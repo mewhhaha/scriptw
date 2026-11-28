@@ -213,7 +213,13 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // append dictionary. Rooted snapshots gain a typed global-row projection.
 // ABI 96 invalidates older artifacts after the Wave 9 property, for-in, and
 // packed array emission changes.
-const LAYOUT_VERSION: u32 = 96;
+// ABI 97 replaces WeakMap host entry calls with in-Wasm GC ephemeron tables
+// (importing weak_map_register_table), adds Stage 1 async/stream/codec fast paths,
+// and adds the JSON parse plain-run and code-unit equality packed-array leaf helpers.
+// ABI 98 adds inline Array.isArray and 1-probe WeakMap.get/set fast paths, 2-entry
+// inline read ICs, inline compact-add transitions, direct computed array/object
+// reads/writes, dead statement-list completion elimination, and try/catch cold hints.
+const LAYOUT_VERSION: u32 = 98;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

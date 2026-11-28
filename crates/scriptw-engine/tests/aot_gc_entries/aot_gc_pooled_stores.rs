@@ -14,7 +14,7 @@ use wasmtime::{
     StoreLimitsBuilder, StructRef, StructRefPre, Trap, Val,
 };
 
-const KEEP_RESIDENT: usize = 32 * 1024 * 1024;
+const KEEP_RESIDENT: usize = scriptw_engine::MAX_POOLED_KEEP_RESIDENT_BYTES;
 
 fn runtime_config() -> Config {
     let mut config = Config::new();
@@ -417,7 +417,7 @@ fn a_reused_slot_is_zero_past_keep_resident_and_past_the_scans_region_limit() {
                     data[page * WASM_PAGE + (page % 7) * 4096 + 13] = 0xa5;
                 }
             }
-            // Every byte: 20 MiB dirty against 16 MiB kept resident.
+            // Every byte: 4 MiB past KEEP_RESIDENT dirty against KEEP_RESIDENT kept resident.
             1 => data.fill(0x5a),
             _ => {}
         }
@@ -536,18 +536,22 @@ fn the_reset_releases_swapped_dirty_pages_and_zeroes_present_ones() {
         // Never populated: 6.18 still says WRITTEN.
         (WRITTEN, Untouched),
         (0, Untouched),
-        // Written and present.
+        // Written and present (6.x sets WRITTEN; 7.x omits WRITTEN without uffd-wp).
         (PRESENT | WRITTEN, Zeroed),
-        (PRESENT | WRITTEN, Zeroed),
+        (PRESENT, Zeroed),
         // Written, then swapped out or being migrated.
         (SWAPPED | WRITTEN, Decommitted),
-        (SWAPPED | WRITTEN, Decommitted),
+        (SWAPPED, Decommitted),
         (PRESENT | WRITTEN | HUGE, Zeroed),
+        (PRESENT | HUGE, Zeroed),
         // Only read: the zero page, an image's page-cache page (present or
         // being migrated).
         (PRESENT | WRITTEN | PFNZERO, Untouched),
+        (PRESENT | PFNZERO, Untouched),
         (PRESENT | WRITTEN | FILE, Untouched),
+        (PRESENT | FILE, Untouched),
         (SWAPPED | WRITTEN | FILE, Untouched),
+        (SWAPPED | FILE, Untouched),
         (SWAPPED | WRITTEN, Decommitted),
     ];
     let reset = model_dirty_page_reset(&pages.map(|(bits, _)| bits));

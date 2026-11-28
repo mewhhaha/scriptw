@@ -2761,29 +2761,13 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let activation = self.control_flow_async_activation(function)?;
-        let awaited = schema.reserve_value_local(function);
         let resumed = schema.reserve_value_local(function);
         let kind = schema.reserve_i32_local(function);
         let row = schema.struct_type::<AsyncActivation>();
         self.emit_resumable_state_equals(suspend_state, function)?;
         self.open_frame(ControlFrameKind::If, function);
         self.emit_checkpoint_generator_statement_list_value(function);
-        self.compile_expr_to_value(value, &awaited, function)?;
-        self.emit_propagate_current_throw_if_needed(function);
-        self.emit_set_resumable_resume_point(resume_state, function)?;
-        if matches!(
-            value.expr,
-            ExprIr::ModuleEvaluate(_) | ExprIr::ModuleDeferredImportEvaluate(_)
-        ) {
-            let promise = schema.reserve_gc_local(function).initialize(
-                awaited.cast_reference::<PromiseObject>(schema, function),
-                function,
-            );
-            self.emit_module_import_await_reactions(&activation, &promise, function)?;
-            promise.clear(function);
-        } else {
-            self.emit_async_await_reactions(&activation, &awaited, function)?;
-        }
+        self.emit_plain_async_await_suspend(&activation, value, resume_state, function)?;
         self.emit_propagate_current_throw_if_needed(function);
         self.emit_return_async_suspension(function)?;
         self.pop_control(ControlFrameKind::If);
@@ -2837,7 +2821,6 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         schema.release_i32_local(kind, function);
         resumed.clear(function);
-        awaited.clear(function);
         activation.clear(function);
         Ok(())
     }
@@ -2993,7 +2976,9 @@ impl<'a> FunctionBuilder<'a> {
                 self.emit_propagate_current_throw_if_needed(function);
                 // The statement's value; its Normal kind is the fact of the
                 // fall-through, already the function's completion.
-                self.completion().value().copy_from(&value, function);
+                if self.observes_statement_completion_value() {
+                    self.completion().value().copy_from(&value, function);
+                }
                 value.clear(function);
             }
             StatementIr::GeneratorYield {
@@ -3332,7 +3317,9 @@ impl<'a> FunctionBuilder<'a> {
                     // Lowering and planning have already visited both branches.
                     // Preserve If's UpdateEmpty(undefined) before the selected
                     // statement, including an empty branch or no else branch.
-                    self.emit_statement_result(function);
+                    if self.observes_statement_completion_value() {
+                        self.emit_statement_result(function);
+                    }
                     if taken {
                         self.compile_statement(then_branch, function)?;
                     } else if let Some(else_branch) = else_branch {
@@ -3350,7 +3337,9 @@ impl<'a> FunctionBuilder<'a> {
                 }
                 self.compile_truthy_i32(condition, function)?;
                 self.emit_propagate_current_throw_if_needed(function);
-                self.emit_statement_result(function);
+                if self.observes_statement_completion_value() {
+                    self.emit_statement_result(function);
+                }
                 self.open_frame(ControlFrameKind::If, function);
                 self.compile_statement(then_branch, function)?;
                 if let Some(else_branch) = else_branch {
@@ -3790,16 +3779,21 @@ impl<'a> FunctionBuilder<'a> {
         catch_block: &BlockIr,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let outer_frame = self.open_frame(ControlFrameKind::Block, function);
         let catch_frame = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(catch_frame, function);
         self.throw_handler_stack.push(catch_frame);
         self.push_scope();
         self.compile_block_contents(try_block, function)?;
         self.pop_scope();
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
-        self.emit_branch_to_target(outer_frame, function);
+        if !Self::block_unconditionally_escapes(try_block) {
+            self.emit_branch_to_target(outer_frame, function);
+        }
         function.instruction(&Instruction::End);
 
         self.push_scope();
@@ -3834,6 +3828,18 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(())
+    }
+
+    fn block_unconditionally_escapes(block: &BlockIr) -> bool {
+        block.statements.last().is_some_and(|statement| {
+            matches!(
+                statement,
+                StatementIr::Return(_)
+                    | StatementIr::Throw(_)
+                    | StatementIr::Break { .. }
+                    | StatementIr::Continue { .. }
+            )
+        })
     }
 
     fn emit_resumable_state_in_range(
@@ -4721,7 +4727,9 @@ impl<'a> FunctionBuilder<'a> {
         finally_block: &BlockIr,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let saved = self.runtime_schema().reserve_completion(function);
 
         let _outer_frame = self.open_frame(ControlFrameKind::Block, function);
@@ -6755,13 +6763,16 @@ impl<'a> FunctionBuilder<'a> {
         finally_block: &BlockIr,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let saved = self.runtime_schema().reserve_completion(function);
 
         let _outer_frame = self.open_frame(ControlFrameKind::Block, function);
         let _finally_frame = self.open_frame(ControlFrameKind::Block, function);
         let catch_skip_frame = self.open_frame(ControlFrameKind::Block, function);
         let catch_frame = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(catch_frame, function);
         self.throw_handler_stack.push(catch_frame);
         // `br` targets exit the selected block. In this layout, branching to
         // `finally_frame` would therefore skip the finalizer itself. The
@@ -6831,7 +6842,9 @@ impl<'a> FunctionBuilder<'a> {
         labels: &[String],
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let continue_frame = self.open_frame(ControlFrameKind::Loop, function);
@@ -6859,7 +6872,9 @@ impl<'a> FunctionBuilder<'a> {
         labels: &[String],
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let loop_frame = self.open_frame(ControlFrameKind::Loop, function);
@@ -6919,7 +6934,9 @@ impl<'a> FunctionBuilder<'a> {
         }
 
         self.push_scope();
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let runtime_environment = lexical_environment.map(|environment| LexicalEnvironmentIr {
@@ -7241,7 +7258,9 @@ impl<'a> FunctionBuilder<'a> {
         debug_assert!(!resources.is_empty());
 
         self.push_scope();
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let runtime_environment = lexical_environment.map(|environment| LexicalEnvironmentIr {
@@ -7330,7 +7349,9 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let dense = dense_switch::DenseIntegerSwitch::analyze(self, cases);
         let discriminant = schema.reserve_value_local(function);
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         // A table dispatch reads an int32-domain discriminant's bits as they
         // are; no case comparison needs its Number.
         let int32 = match (&dense, crate::operations::Int32Expression::of(expression)) {
@@ -7422,7 +7443,9 @@ impl<'a> FunctionBuilder<'a> {
             selected.store(function);
             function.instruction(&Instruction::End);
         }
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         function.instruction(&Instruction::I32Const(0));
         active.store(function);
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
@@ -8754,7 +8777,9 @@ impl<'a> FunctionBuilder<'a> {
         let done = schema.reserve_i32_local(function);
         let pending = schema.reserve_completion(function);
         let closed = schema.reserve_completion(function);
-        self.emit_statement_result(function);
+        if self.observes_statement_completion_value() {
+            self.emit_statement_result(function);
+        }
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let loop_frame = self.open_frame(ControlFrameKind::Loop, function);
