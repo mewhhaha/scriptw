@@ -963,6 +963,17 @@ fn wasm_math_transcendentals_match_ecmascript_special_values() {
     assert!(wasm_math_acos(f64::INFINITY).is_nan());
     assert_eq!(wasm_math_acosh(f64::INFINITY), f64::INFINITY);
     assert!(wasm_math_acosh(0.0).is_nan());
+    assert!(wasm_math_acosh(-1.0).is_nan());
+    // Near 1.0, naive `ln(x + sqrt(x*x - 1))` loses precision from cancellation;
+    // verify the fdlibm `ln_1p` branch stays within 1 ULP of exact `acosh`.
+    let near_one = wasm_math_acosh(1.0000014305114746);
+    let expected_near_one = 0.0016914556651292944_f64;
+    assert!(
+        near_one.to_bits().abs_diff(expected_near_one.to_bits()) <= 1,
+        "acosh near 1.0 drifted: got {near_one:?}, expected {expected_near_one:?}"
+    );
+    // Above 2^28, `x * x` can overflow `f64::MAX` without the large-x branch.
+    assert!(wasm_math_acosh(f64::MAX).is_finite());
     assert_eq!(wasm_math_asinh(f64::INFINITY), f64::INFINITY);
     assert_eq!(wasm_math_asinh(f64::NEG_INFINITY), f64::NEG_INFINITY);
     assert_eq!(wasm_math_atanh(1.0), f64::INFINITY);
