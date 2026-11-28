@@ -688,8 +688,6 @@ impl EmbeddedRuntime {
             bridges,
             entry: None,
             profile_sites: self.profile_sites.clone(),
-            #[cfg(feature = "native-source-compiler")]
-            has_native_source: self.native_source.is_some(),
         })
     }
 }
@@ -707,11 +705,131 @@ pub struct EmbeddedInstance {
     /// `main` has created them; see `operations::EntryContext`.
     entry: Option<operations::EntryContext>,
     profile_sites: Option<execution_profile::ProfileSites>,
-    #[cfg(feature = "native-source-compiler")]
-    has_native_source: bool,
+}
+
+struct CapturedJsValue {
+    tag: JsValueKind,
+    scalar: i64,
+    root_idx: Option<usize>,
+}
+
+/// Shareable, immutable post-bootstrap snapshot of an [`EmbeddedInstance`]'s
+/// compacted Wasm/GC heap, globals, linear memories, tables, weak state, and
+/// retained [`JsValue`] handles. Restoring into a freshly instantiated Store
+/// skips `initialize()` and bootstrap JS replay.
+pub struct EmbeddedSnapshot {
+    module_authority: Arc<()>,
+    store_snapshot: wasmtime::StoreSnapshot,
+    weak_snapshot: wasm_gc_weak_host::WeakGcSnapshot,
+    values: Vec<CapturedJsValue>,
+}
+
+impl EmbeddedSnapshot {
+    /// Returns the compacted GC heap byte size captured in this snapshot.
+    pub fn heap_bytes_len(&self) -> usize {
+        self.store_snapshot.heap_bytes_len()
+    }
 }
 
 impl EmbeddedInstance {
+    /// Captures a shareable binary snapshot of this initialized instance's Store
+    /// plus `values` (compacting the GC heap via Major GC first).
+    pub fn capture_snapshot(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        values: &[&JsValue],
+    ) -> Result<EmbeddedSnapshot, EngineError> {
+        self.check_ready(store)?;
+        for value in values {
+            value.check(store)?;
+        }
+        let module_authority = Arc::clone(
+            &store
+                .data()
+                .embedding
+                .as_ref()
+                .ok_or_else(|| EngineError::new("Store has no embedding authority"))?
+                .module,
+        );
+        let mut extra_roots: Vec<wasmtime::OwnedRooted<wasmtime::EqRef>> = Vec::new();
+        let mut captured_values = Vec::with_capacity(values.len());
+        for value in values {
+            let root_idx = if let Some(ref r) = value.reference {
+                let idx = extra_roots.len();
+                extra_roots.push(r.clone());
+                Some(idx)
+            } else {
+                None
+            };
+            captured_values.push(CapturedJsValue {
+                tag: value.tag,
+                scalar: value.scalar,
+                root_idx,
+            });
+        }
+        let weak_snapshot = store.data().weak.capture_snapshot()?;
+        let store_snapshot = store
+            .capture_snapshot(&extra_roots)
+            .map_err(embedded_error)?;
+        Ok(EmbeddedSnapshot {
+            module_authority,
+            store_snapshot,
+            weak_snapshot,
+            values: captured_values,
+        })
+    }
+
+    /// Restores a previously captured [`EmbeddedSnapshot`] into this freshly
+    /// instantiated (uninitialized) instance, returning reconstructed [`JsValue`]s
+    /// bound to `store`.
+    pub fn restore_snapshot(
+        &mut self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        snapshot: &EmbeddedSnapshot,
+    ) -> Result<Vec<JsValue>, EngineError> {
+        {
+            let state = store
+                .data()
+                .embedding
+                .as_ref()
+                .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
+            if !Arc::ptr_eq(&state.store, &self.store)
+                || !Arc::ptr_eq(&state.module, &snapshot.module_authority)
+                || state.phase != StorePhase::Instantiated
+            {
+                return Err(EngineError::new(
+                    "restore_snapshot requires a freshly instantiated Store for the same EmbeddedRuntime",
+                ));
+            }
+        }
+        let restored_roots = store
+            .restore_snapshot(&snapshot.store_snapshot)
+            .map_err(embedded_error)?;
+        let rebind_eph = {
+            let store_ref: &WasmtimeStore<WasmStoreState> = &*store;
+            snapshot.weak_snapshot.clone_rebound(
+                |e| store_ref.rebind_ephemeron(e),
+                |w| store_ref.rebind_weak_ref(w),
+            )
+        };
+        store.data_mut().weak = rebind_eph;
+        store.data_mut().embedding.as_mut().unwrap().phase = StorePhase::Evaluated;
+
+        let mut roots = wasmtime::RootScope::new(&mut *store);
+        self.entry = operations::EntryContext::resolve(&self.bridges, &mut roots).ok();
+
+        let mut out = Vec::with_capacity(snapshot.values.len());
+        for cv in &snapshot.values {
+            out.push(JsValue {
+                tag: cv.tag,
+                scalar: cv.scalar,
+                reference: cv.root_idx.map(|i| restored_roots[i].clone()),
+                store: Arc::clone(&self.store),
+            });
+        }
+        Ok(out)
+    }
+
     /// Allows an embedder to resume calls after recovering from a host-triggered
     /// `InterruptHandle` preemption (e.g. `cancel_termination`).
     pub fn recover_after_interrupt(&self, store: &mut WasmtimeStore<WasmStoreState>) {
@@ -728,11 +846,7 @@ impl EmbeddedInstance {
         &mut self,
         store: &mut WasmtimeStore<WasmStoreState>,
     ) -> Result<EmbeddedEvaluation, EngineError> {
-        #[cfg(feature = "native-source-compiler")]
-        let retain = !self.has_native_source;
-        #[cfg(not(feature = "native-source-compiler"))]
-        let retain = true;
-        run_on_execution_stack(|| self.initialize_inner(store, retain))
+        run_on_execution_stack(|| self.initialize_inner(store, true))
     }
 
     /// Initialize with CPU time sampled on the actual execution worker.
@@ -981,5 +1095,40 @@ mod native_host_precompile_tests {
             other => panic!("unexpected call outcome: {other:?}"),
         };
         assert_eq!(out.as_number(), Some(42.0));
+
+        // Capture a binary StoreSnapshot of the initialized Realm + `run_fn` and restore it
+        // into a brand-new Store WITHOUT calling `initialize()`!
+        let snap = instance
+            .capture_snapshot(&mut store, &[&run_fn])
+            .expect("capture_snapshot");
+        assert!(snap.heap_bytes_len() > 0);
+        drop(store);
+
+        let state2 = runtime
+            .new_state(RealmBuilder::new().build(), ())
+            .expect("state2");
+        let mut store2 = wasmtime::Store::new(&engine, state2);
+        let mut linker2 = wasmtime::Linker::new(&engine);
+        runtime
+            .register(&mut store2, &mut linker2)
+            .expect("register2");
+        let mut instance2 = runtime
+            .instantiate(&mut store2, &mut linker2)
+            .expect("instantiate2");
+        let restored = instance2
+            .restore_snapshot(&mut store2, &snap)
+            .expect("restore_snapshot");
+        assert_eq!(restored.len(), 1);
+        let arg2 = instance2
+            .value(&mut store2, ForeignValue::Number(100.0))
+            .expect("arg2");
+        let out2 = match instance2
+            .call(&mut store2, &restored[0], None, &[arg2])
+            .expect("call restored run")
+        {
+            JsCompletion::Normal(v) => v,
+            other => panic!("unexpected restored call outcome: {other:?}"),
+        };
+        assert_eq!(out2.as_number(), Some(122.0));
     }
 }

@@ -74,6 +74,37 @@ pub(super) struct Entries {
     used: usize,
 }
 
+#[derive(Clone)]
+pub(super) struct EntriesSnapshot {
+    cells: Vec<Cell>,
+    used: usize,
+}
+
+impl Entries {
+    pub(super) fn snapshot(&self) -> EntriesSnapshot {
+        EntriesSnapshot {
+            cells: self.cells.clone(),
+            used: self.used,
+        }
+    }
+
+    pub(super) fn restore_from(
+        &mut self,
+        snap: &EntriesSnapshot,
+        rebind: impl Fn(GcEphemeron) -> GcEphemeron,
+    ) {
+        self.cells = snap
+            .cells
+            .iter()
+            .map(|c| Cell {
+                hash: c.hash,
+                entry: c.entry.map(&rebind),
+            })
+            .collect();
+        self.used = snap.used;
+    }
+}
+
 const MINIMUM_CELLS: usize = 16;
 
 impl Entries {

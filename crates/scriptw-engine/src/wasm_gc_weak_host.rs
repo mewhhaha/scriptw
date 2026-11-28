@@ -21,6 +21,60 @@ pub(super) struct WeakGcState {
     finalization_dirty: bool,
 }
 
+pub(super) struct WeakGcSnapshot {
+    index: collection_index::EntriesSnapshot,
+    registries: Vec<WeakAnyRef>,
+    poll_cursor: usize,
+    last_swept_weak_retire_count: u64,
+    sweeping_weak_retire_count: u64,
+    finalization_dirty: bool,
+}
+
+impl WeakGcState {
+    pub(super) fn capture_snapshot(&self) -> Result<WeakGcSnapshot, EngineError> {
+        if !self.kept.is_empty() {
+            return Err(EngineError::new(
+                "cannot capture EmbeddedSnapshot while weak kept-alive roots are pending",
+            ));
+        }
+        Ok(WeakGcSnapshot {
+            index: self.index.snapshot(),
+            registries: self.registries.clone(),
+            poll_cursor: self.poll_cursor,
+            last_swept_weak_retire_count: self.last_swept_weak_retire_count,
+            sweeping_weak_retire_count: self.sweeping_weak_retire_count,
+            finalization_dirty: self.finalization_dirty,
+        })
+    }
+
+    pub(super) fn restore_snapshot(
+        &mut self,
+        snap: &WeakGcSnapshot,
+        rebind_ephemeron: impl Fn(GcEphemeron) -> GcEphemeron,
+        rebind_weak: impl Fn(WeakAnyRef) -> WeakAnyRef,
+    ) {
+        self.index.restore_from(&snap.index, rebind_ephemeron);
+        self.kept.clear();
+        self.registries = snap.registries.iter().copied().map(rebind_weak).collect();
+        self.poll_cursor = snap.poll_cursor;
+        self.last_swept_weak_retire_count = snap.last_swept_weak_retire_count;
+        self.sweeping_weak_retire_count = snap.sweeping_weak_retire_count;
+        self.finalization_dirty = snap.finalization_dirty;
+    }
+}
+
+impl WeakGcSnapshot {
+    pub(super) fn clone_rebound(
+        &self,
+        rebind_ephemeron: impl Fn(GcEphemeron) -> GcEphemeron,
+        rebind_weak: impl Fn(WeakAnyRef) -> WeakAnyRef,
+    ) -> WeakGcState {
+        let mut out = WeakGcState::default();
+        out.restore_snapshot(self, rebind_ephemeron, rebind_weak);
+        out
+    }
+}
+
 fn required(reference: Option<Rooted<EqRef>>) -> wasmtime::Result<Rooted<AnyRef>> {
     reference
         .map(|r| r.to_anyref())

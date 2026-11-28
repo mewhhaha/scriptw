@@ -1,6 +1,6 @@
 //! Operations execute compiler-emitted bridges using the owning Realm/program.
 use super::async_host::ForeignAsyncSettlement;
-use super::foreign_host::{allocate_array, copy_array};
+use super::foreign_host::copy_array;
 use super::values::{dynamic_completion, retained_completion, retained_value};
 use super::*;
 use scriptw_aot_wasm::GcHostField;
@@ -9,15 +9,31 @@ use wasmtime::{
     StructRef, StructRefPre, TypedFunc, Val,
 };
 
-/// Store-local bridge handles. The typed call bridge and its GC allocators
-/// are resolved on the first retained call, including a call by `pump` to
-/// settle a foreign operation.
+/// Store-local bridge handles. The typed bridges and their GC allocators
+/// are resolved lazily on first use.
 pub(super) struct Bridges {
     call: OnceLock<CallBridge>,
+    string: OnceLock<StringBridge>,
+    bytes: OnceLock<BytesBridge>,
+    checkpoint: OnceLock<CheckpointBridge>,
     promise: Option<(Func, usize)>,
     realm: Option<Global>,
     pub(super) module_status: Option<WasmtimeExtern>,
     pub(super) prelude_phase: Option<Global>,
+}
+
+struct StringBridge {
+    function: TypedFunc<(Rooted<ArrayRef>,), GcMainCompletion>,
+    array: ArrayRefPre,
+}
+
+struct BytesBridge {
+    function: TypedFunc<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>,
+    array: ArrayRefPre,
+}
+
+struct CheckpointBridge {
+    function: TypedFunc<(Rooted<EqRef>, Rooted<EqRef>), GcMainCompletion>,
 }
 
 /// `scriptw.embed.call`'s exact parameters: callee and receiver as
@@ -77,6 +93,9 @@ impl Bridges {
             .and_then(WasmtimeExtern::into_global);
         Bridges {
             call: OnceLock::new(),
+            string: OnceLock::new(),
+            bytes: OnceLock::new(),
+            checkpoint: OnceLock::new(),
             promise,
             realm,
             module_status,
@@ -255,7 +274,10 @@ impl EmbeddedInstance {
         Ok(())
     }
 
-    fn check_ready(&self, store: &mut WasmtimeStore<WasmStoreState>) -> Result<(), EngineError> {
+    pub(super) fn check_ready(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<(), EngineError> {
         self.check_store(store)?;
         if matches!(
             module_entry_status(self.bridges.module_status.clone(), store)?,
@@ -353,6 +375,115 @@ impl EmbeddedInstance {
         })
     }
 
+    /// Copy a UTF-8 Rust `&str` directly into a JavaScript String in this instance,
+    /// avoiding an intermediate heap `Vec<u16>` allocation for short ASCII strings.
+    pub fn value_str(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        text: &str,
+    ) -> Result<JsValue, EngineError> {
+        self.check_store(store)?;
+        run_on_execution_stack(|| {
+            let mut roots = wasmtime::RootScope::new(store);
+            if text.is_ascii() && text.len() <= 256 {
+                let mut stack_buf = [0u16; 256];
+                for (dst, &b) in stack_buf.iter_mut().zip(text.as_bytes()) {
+                    *dst = u16::from(b);
+                }
+                self.string_from_utf16(&mut roots, &stack_buf[..text.len()])
+            } else {
+                let units: Vec<u16> = text.encode_utf16().collect();
+                self.string_from_utf16(&mut roots, &units)
+            }
+        })
+    }
+
+    fn string_bridge(
+        &self,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+    ) -> Result<&StringBridge, EngineError> {
+        if let Some(bridge) = self.bridges.string.get() {
+            return Ok(bridge);
+        }
+        let factory = self.function(store, "scriptw.embed.string", false)?;
+        let ty = factory
+            .ty(&*store)
+            .params()
+            .next()
+            .and_then(|p| {
+                p.as_ref()
+                    .and_then(|r| r.heap_type().as_concrete_array())
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                EngineError::new("embedding string factory has no canonical array parameter")
+            })?;
+        let typed = factory
+            .typed::<(Rooted<ArrayRef>,), GcMainCompletion>(&*store)
+            .map_err(|error| EngineError::new(format!("embedding string signature: {error:#}")))?;
+        let bridge = StringBridge {
+            function: typed,
+            array: ArrayRefPre::new(&mut *store, ty),
+        };
+        Ok(self.bridges.string.get_or_init(|| bridge))
+    }
+
+    fn bytes_bridge(
+        &self,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+    ) -> Result<&BytesBridge, EngineError> {
+        if let Some(bridge) = self.bridges.bytes.get() {
+            return Ok(bridge);
+        }
+        let factory = self.function(store, "scriptw.embed.bytes", false)?;
+        let ty = factory
+            .ty(&*store)
+            .params()
+            .next()
+            .and_then(|p| {
+                p.as_ref()
+                    .and_then(|r| r.heap_type().as_concrete_array())
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                EngineError::new("embedding bytes factory has no canonical array parameter")
+            })?;
+        let typed = factory
+            .typed::<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>(&*store)
+            .map_err(|error| EngineError::new(format!("embedding bytes signature: {error:#}")))?;
+        let bridge = BytesBridge {
+            function: typed,
+            array: ArrayRefPre::new(&mut *store, ty),
+        };
+        Ok(self.bridges.bytes.get_or_init(|| bridge))
+    }
+
+    fn string_from_utf16(
+        &self,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+        units: &[u16],
+    ) -> Result<JsValue, EngineError> {
+        let bridge = self.string_bridge(store)?;
+        u32::try_from(units.len()).map_err(|e| EngineError::new(e.to_string()))?;
+        let array = ArrayRef::new_from_i16_slice(&mut *store, &bridge.array, units)
+            .map_err(embedded_error)?;
+        let completion = match bridge.function.call(&mut *store, (array,)) {
+            Ok(completion) => completion,
+            Err(error) => {
+                if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {
+                    state.phase = StorePhase::Failed;
+                }
+                return Err(embedded_error(error));
+            }
+        };
+        match retained_completion(store, completion)? {
+            JsCompletion::Normal(value) => Ok(value),
+            JsCompletion::Throw(_) => Err(EngineError::new(
+                "embedding value factory unexpectedly threw",
+            )),
+        }
+    }
+
     fn value_inner(
         &self,
         store: &mut impl AsContextMut<Data = WasmStoreState>,
@@ -375,37 +506,26 @@ impl EmbeddedInstance {
                 None,
             ),
             ForeignValue::Void => retained_value(store, JsValueKind::Undefined.tag(), 0, None),
-            ForeignValue::StringUtf16(_) | ForeignValue::Bytes(_) => {
-                let is_string = matches!(value, ForeignValue::StringUtf16(_));
-                let name = if is_string {
-                    "scriptw.embed.string"
-                } else {
-                    "scriptw.embed.bytes"
+            ForeignValue::StringUtf16(units) => self.string_from_utf16(store, &units),
+            ForeignValue::Bytes(bytes) => {
+                let bridge = self.bytes_bridge(store)?;
+                u32::try_from(bytes.len()).map_err(|e| EngineError::new(e.to_string()))?;
+                let array = ArrayRef::new_from_i8_slice(&mut *store, &bridge.array, &bytes)
+                    .map_err(embedded_error)?;
+                let realm = match realm {
+                    Some(realm) => realm,
+                    None => self.context(store)?.0,
                 };
-                let factory = self.function(store, name, false)?;
-                let ty = factory
-                    .ty(&*store)
-                    .params()
-                    .next()
-                    .and_then(|p| {
-                        p.as_ref()
-                            .and_then(|r| r.heap_type().as_concrete_array())
-                            .cloned()
-                    })
-                    .ok_or_else(|| {
-                        EngineError::new("embedding factory has no canonical array parameter")
-                    })?;
-                let raw = allocate_array(store, ty, &value).map_err(embedded_error)?;
-                let mut inputs = vec![raw];
-                if !is_string {
-                    let realm = match realm {
-                        Some(realm) => realm,
-                        None => self.context(store)?.0,
-                    };
-                    inputs.push(Val::AnyRef(Some(realm.to_anyref())));
-                }
-                let result = self.execute(store, factory, &inputs)?;
-                match dynamic_completion(store, &result)? {
+                let completion = match bridge.function.call(&mut *store, (array, realm)) {
+                    Ok(completion) => completion,
+                    Err(error) => {
+                        if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {
+                            state.phase = StorePhase::Failed;
+                        }
+                        return Err(embedded_error(error));
+                    }
+                };
+                match retained_completion(store, completion)? {
                     JsCompletion::Normal(value) => Ok(value),
                     JsCompletion::Throw(_) => Err(EngineError::new(
                         "embedding value factory unexpectedly threw",
@@ -525,6 +645,44 @@ impl EmbeddedInstance {
         };
         let args = if arguments.is_empty() {
             bridge.empty_arguments(store)?
+        } else if arguments.len() <= 16 {
+            let mut stack_elems = [
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+                Val::I32(0),
+            ];
+            let tag_idx = GcHostField::StoredTag.definition().index() as usize;
+            let scalar_idx = GcHostField::StoredScalar.definition().index() as usize;
+            let ref_idx = GcHostField::StoredReference.definition().index() as usize;
+            for (dst, argument) in stack_elems.iter_mut().zip(arguments.iter()) {
+                let [tag, scalar, reference] = argument.arguments(store)?;
+                let mut fields = [Val::I32(0); 3];
+                fields[tag_idx] = tag;
+                fields[scalar_idx] = scalar;
+                fields[ref_idx] = reference;
+                let value =
+                    StructRef::new(&mut *store, &bridge.stored, &fields).map_err(embedded_error)?;
+                *dst = Val::AnyRef(Some(value.to_anyref()));
+            }
+            ArrayRef::new_fixed(
+                &mut *store,
+                &bridge.arguments,
+                &stack_elems[..arguments.len()],
+            )
+            .map_err(embedded_error)?
         } else {
             u32::try_from(arguments.len())
                 .map_err(|_| EngineError::new("argument count exceeds Wasm32"))?;
@@ -532,12 +690,15 @@ impl EmbeddedInstance {
             elements
                 .try_reserve_exact(arguments.len())
                 .map_err(|e| EngineError::new(e.to_string()))?;
+            let tag_idx = GcHostField::StoredTag.definition().index() as usize;
+            let scalar_idx = GcHostField::StoredScalar.definition().index() as usize;
+            let ref_idx = GcHostField::StoredReference.definition().index() as usize;
             for argument in arguments {
                 let [tag, scalar, reference] = argument.arguments(store)?;
                 let mut fields = [Val::I32(0); 3];
-                fields[GcHostField::StoredTag.definition().index() as usize] = tag;
-                fields[GcHostField::StoredScalar.definition().index() as usize] = scalar;
-                fields[GcHostField::StoredReference.definition().index() as usize] = reference;
+                fields[tag_idx] = tag;
+                fields[scalar_idx] = scalar;
+                fields[ref_idx] = reference;
                 let value =
                     StructRef::new(&mut *store, &bridge.stored, &fields).map_err(embedded_error)?;
                 elements.push(Val::AnyRef(Some(value.to_anyref())));
@@ -727,23 +888,37 @@ impl EmbeddedInstance {
                 }
             }
             let (realm, _, program) = self.context(&mut roots)?;
-            let function = self.function(&mut roots, "scriptw.embed.checkpoint", true)?;
-            let results = self.execute(
-                &mut roots,
-                function,
-                &[
-                    Val::AnyRef(Some(realm.to_anyref())),
-                    Val::AnyRef(Some(program.to_anyref())),
-                ],
-            )?;
+            let checkpoint = match self.bridges.checkpoint.get() {
+                Some(bridge) => bridge,
+                None => {
+                    let function = self.function(&mut roots, "scriptw.embed.checkpoint", true)?;
+                    let typed = function
+                        .typed::<(Rooted<EqRef>, Rooted<EqRef>), GcMainCompletion>(&roots)
+                        .map_err(|error| {
+                            EngineError::new(format!("embedding checkpoint signature: {error:#}"))
+                        })?;
+                    self.bridges
+                        .checkpoint
+                        .get_or_init(|| CheckpointBridge { function: typed })
+                }
+            };
+            let completion = match checkpoint.function.call(&mut roots, (realm, program)) {
+                Ok(completion) => completion,
+                Err(error) => {
+                    if let Some(state) = roots.as_context_mut().data_mut().embedding.as_mut() {
+                        state.phase = StorePhase::Failed;
+                    }
+                    return Err(embedded_error(error));
+                }
+            };
             if matches!(
                 module_entry_status(self.bridges.module_status.clone(), &mut roots)?,
                 Some(WasmModuleEvaluationStatus::Pending)
             ) {
                 return Ok(EmbeddedEvaluation::Pending);
             }
-            Ok(EmbeddedEvaluation::Settled(dynamic_completion(
-                &mut roots, &results,
+            Ok(EmbeddedEvaluation::Settled(retained_completion(
+                &mut roots, completion,
             )?))
         });
         // A failed conversion may have detached an entire ready batch. Do not
