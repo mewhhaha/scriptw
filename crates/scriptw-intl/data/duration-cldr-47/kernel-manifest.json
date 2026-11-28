@@ -1,24 +1,24 @@
 {
   "files": [
     {
-      "bytes": 93069,
+      "bytes": 93476,
       "path": "Cargo.lock",
-      "sha256": "a2172cc14cdeb47c0c13f4ed3b3df38fa7ec3f0f95f12d1af803d486dfb64a60"
+      "sha256": "c4958d02b5714da0d10295eb47563dd613029cc4094b351669d3a9940cbe883e"
     },
     {
-      "bytes": 6633,
+      "bytes": 7434,
       "path": "Cargo.toml",
-      "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+      "sha256": "c36cc84817900b7e0cd73f6d12ea3f8e90a74cfbe7d609a1f2fba0a787000de9"
     },
     {
-      "bytes": 97400,
+      "bytes": 106403,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+      "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
     },
     {
-      "bytes": 93139,
+      "bytes": 100369,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+      "sha256": "9fc1c05e8abcf4f04bbcf5237f3651952849a3ffe2bb875385157fa6af776f93"
     },
     {
       "bytes": 33961,
@@ -31,9 +31,9 @@
       "sha256": "8d404b67c0f8dc3e077c161a6cc6b08971bbbc095a708705398eb8e532d8fdaf"
     },
     {
-      "bytes": 21112,
+      "bytes": 21617,
       "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-      "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+      "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
     },
     {
       "bytes": 3393,
@@ -191,9 +191,9 @@
       "sha256": "38ae2b82a51ff319f10fb3fe18e60fc431a782d057e0dde8c941d8fbd4cd0137"
     },
     {
-      "bytes": 13220,
+      "bytes": 13222,
       "path": "crates/scriptw-intl/data/list-icu-2/manifest.json",
-      "sha256": "712b22a1e476c1c6c94f0ed11191519d0f5fd5189bc8e6b1fbf72ba5cbe057c7"
+      "sha256": "c4d70883645a9fbad74ec724aa87f39bea55aa80385c949d46ef5f5a75815da4"
     },
     {
       "bytes": 3359,
@@ -378,7 +378,7 @@
     {
       "bytes": 327,
       "path": "crates/scriptw-intl/src/list_format/identity.rs",
-      "sha256": "aed6e6669fdbebf232419ae833c0288cc34686613fcc386eaebcbb91d22bdabb"
+      "sha256": "280c9ced739a5df44054085a19d694c265751618c75140d0a0bf31ab6bd2e062"
     },
     {
       "bytes": 5033,
@@ -1058,7 +1058,7 @@
       "version": "1.0.21"
     }
   ],
-  "provider_data_sha256": "3b808413358cfeeb9d125fcdedf4a6f6171b86253fb509f7328ceb10cca726b3",
+  "provider_data_sha256": "7c8e062fdea719edd1ab8a3372e04be4e5a9a2efc579130d2027c41cf49d4ae2",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

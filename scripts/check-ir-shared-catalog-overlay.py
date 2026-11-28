@@ -67,7 +67,8 @@ def check(root: Path, overrides: dict | None = None) -> list[str]:
          'signature propagation cannot flatten overlays into an owned catalog')
     need('#[path = "tests/changed_facts.rs"]\nmod changed_facts;' in source(prefix + 'catalog_overlay/tests.rs'),
          'the ordinary overlay tests must own changed-fact isolation controls')
-    need('FnMut(KindSet,&FunctionTargetKnowledge,&mutHeapShape)->bool' in compact(lowering)
+    need('traitHeapShapeFactVisitor{fnassess(&self,possible_kinds:KindSet,function_targets:&FunctionTargetKnowledge,shape:&HeapShape,)->HeapShapeFactEdit;' in compact(lowering)
+         and 'fnvisit_live_heap_shape_roots(&mutself,visitor:&implHeapShapeFactVisitor)' in compact(lowering)
          and 'signature.has_live_shape_roots()' in lowering
          and 'self.function_signatures.values_mut()' not in lowering,
          'shape invalidation must own only typed present roots')

@@ -55,16 +55,18 @@ impl ScriptLowerer<'_> {
                             .into_iter()
                             .flat_map(|candidate| match candidate {
                                 FiniteSourceValue::Text(text)
-                                | FiniteSourceValue::SupplementalText(text) => vec![text],
-                                FiniteSourceValue::Record(mut properties) => properties
-                                    .remove("source")
-                                    .unwrap_or_default()
+                                | FiniteSourceValue::SupplementalText(text) => {
+                                    vec![text.to_string()]
+                                }
+                                FiniteSourceValue::Record(properties) => properties
+                                    .get("source")
                                     .into_iter()
+                                    .flat_map(|values| values.iter())
                                     .filter_map(|value| value.text().map(str::to_owned))
                                     .collect(),
                                 _ => Vec::new(),
                             })
-                            .map(FiniteSourceValue::SupplementalText),
+                            .map(FiniteSourceValue::supplemental_text),
                     )
                     .into_iter()
                     .filter_map(|value| value.text().map(str::to_owned))
@@ -75,14 +77,14 @@ impl ScriptLowerer<'_> {
         };
         let sources = bounded_candidates(pattern_candidates.into_iter().map(|pattern| {
             let escaped = escape_regexp_pattern_utf16(&decode_js_string_utf16(&pattern));
-            FiniteSourceValue::SupplementalText(encode_js_string_utf16(&escaped))
+            FiniteSourceValue::supplemental_text(encode_js_string_utf16(&escaped))
         }));
         if sources.is_empty() {
             Vec::new()
         } else {
             // Every leaf is supplemental, so the record itself consumes only
             // spare candidate capacity. It proves no instance or getter identity.
-            vec![FiniteSourceValue::Record(BTreeMap::from([(
+            vec![FiniteSourceValue::record(BTreeMap::from([(
                 "source".to_string(),
                 sources,
             )]))]

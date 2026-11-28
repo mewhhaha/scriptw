@@ -3,7 +3,9 @@
 use super::wasm_gc_host::TypedGcHostImport;
 use super::*;
 use scriptw_aot_wasm::{GcHostImport, GcHostLayout};
-use wasmtime::{ArrayRef, ArrayRefPre, ArrayType, FuncType, GcHeapOutOfMemory, Mutability, Val, ValType};
+use wasmtime::{
+    ArrayRef, ArrayRefPre, ArrayType, FuncType, GcHeapOutOfMemory, Mutability, Val, ValType,
+};
 
 /// Use the import's canonical type rather than creating a parallel GC layout.
 struct ByteArrayAllocationSignature {

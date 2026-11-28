@@ -8,7 +8,12 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         if self.is_script_global_binding(name) && self.lookup_binding(name).is_none() {
-            return self.emit_global_property_write(name, value, function);
+            let strictness = if self.is_current_function_strict() {
+                Strictness::Strict
+            } else {
+                Strictness::Sloppy
+            };
+            return self.emit_global_property_write_checked(name, value, strictness, function);
         }
         let storage = self.lookup_binding(name).ok_or_else(|| {
             EmitError::unsupported(format!(

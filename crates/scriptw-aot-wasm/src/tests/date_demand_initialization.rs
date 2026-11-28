@@ -535,9 +535,11 @@ fn date_global_and_resolver_use_the_defining_realm_recipe_and_utc_alias_keeps_on
     }
     .descriptor_word()
     .bits();
-    let hash = "Date".encode_utf16().fold(14695981039346656037u64, |acc, unit| {
-        (acc ^ u64::from(unit)).wrapping_mul(1099511628211)
-    });
+    let hash = "Date"
+        .encode_utf16()
+        .fold(14695981039346656037u64, |acc, unit| {
+            (acc ^ u64::from(unit)).wrapping_mul(1099511628211)
+        });
     let segments = runtime_static_segments(bytes);
     // Both runtime Realm producers point to the immutable Date row without
     // creating its deferred value or entering Date initialization.
@@ -553,12 +555,8 @@ fn date_global_and_resolver_use_the_defining_realm_recipe_and_utc_alias_keeps_on
             .iter()
             .position(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == storage_type))
             .expect("the Realm producer constructs its immutable table reference");
-        let [
-            Operator::I32Const { value: address },
-            Operator::I32Const { value: count },
-            ..,
-            Operator::RefNull { .. },
-        ] = &initial[storage - 6..storage]
+        let [Operator::I32Const { value: address }, Operator::I32Const { value: count }, .., Operator::RefNull { .. }] =
+            &initial[storage - 6..storage]
         else {
             panic!("global layout storage has a sealed extent and a null value cache");
         };

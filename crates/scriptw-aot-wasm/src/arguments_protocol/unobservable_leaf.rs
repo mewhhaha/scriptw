@@ -26,10 +26,12 @@ impl<'a> UserFunctionActivationPlan<'a> {
             Some(leaf) => leaf.consume(arguments),
             None => match super::unobserved_strict::UnobservedStrictArguments::admit(function) {
                 Some(proof) => proof.consume(arguments),
-                None => match super::unobserved_strict::UnobservedSloppyArguments::admit(function) {
-                    Some(proof) => proof.consume(arguments),
-                    None => Self::retaining_storage(function, arguments),
-                },
+                None => {
+                    match super::unobserved_strict::UnobservedSloppyArguments::admit(function) {
+                        Some(proof) => proof.consume(arguments),
+                        None => Self::retaining_storage(function, arguments),
+                    }
+                }
             },
         })
     }

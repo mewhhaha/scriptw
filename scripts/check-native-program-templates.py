@@ -41,7 +41,7 @@ CAPS = {
     T + '/plan/indices.rs': 120, T + '/reencode/declarations.rs': 160,
     T + '/reencode/payload.rs': 100,
     T + '.rs': 160, T + '/plan.rs': 260, T + '/plan/sites.rs': 120,
-    T + '/references.rs': 110, T + '/reencode.rs': 200,
+    T + '/references.rs': 110, T + '/reencode.rs': 240,
     T + '/reencode/names.rs': 80, T + '/tests.rs': 300,
     N + '/instance.rs': 120, N + '/initializer.rs': 80,
     N + '/bindings/allocation/payload.rs': 100, N + '/bindings/types.rs': 90,
@@ -111,7 +111,7 @@ def check(sources):
          'declarations_and_debug_names_follow_map')
     binder = c[N + '.rs'] + c[N + '/instance.rs']
     need('!WasmtimeEngine::same(engine,context.linker.engine())' in binder and
-         '!Arc::ptr_eq(template.runtime(),context.runtime())' in binder and
+         '!Arc::ptr_eq(template.runtime(),context.validated_runtime()?.runtime())' in binder and
          'Instance::new(&mut*store,&module,&imports)?' in binder and
          '.resolve_import(&mut*store,import.module(),import.name())' in binder and
          '!WasmtimeEngine::same(store.as_context().engine(),self.linker.engine())' in c[E + 'wasm_native_source_compiler.rs'] and
@@ -143,7 +143,8 @@ def check(sources):
         factory = c[E + 'wasm_native_' + kind + '_compiler/factory.rs']
         need('NativeProgramTemplate::for_' + kind + '(&artifact)' in factory and
              'crate::wasm_native_program_template::instantiate(&mut*store,engine,context,&template,trace,)?' in factory and
-             '!Arc::ptr_eq(artifact.runtime(),context.runtime())' in factory and
+             'letruntime=context.validated_runtime()?;' in factory and
+             '!Arc::ptr_eq(artifact.runtime(),runtime.runtime())' in factory and
              'context.validated_runtime()' in factory and 'EngineError::new(e.to_string())' in factory and
              'compile_wasm_module(' not in factory and factory.count('context.check_budget()?') >= 4,
              'actual_factory_route_' + kind)

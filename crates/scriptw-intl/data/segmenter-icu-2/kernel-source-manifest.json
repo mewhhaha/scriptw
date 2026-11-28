@@ -10,7 +10,7 @@
     ]
   },
   "host_call_abi": 17,
-  "kernel_sha256": "b243714c76d231034bc5a09ac4f4458b4c1ac3dd9175eef473dd5414ee7f4477",
+  "kernel_sha256": "e44efed8e7b951dda7c269df582f04c17e452fe6e0b728ed4da4d717450f25f8",
   "operations_reserved": [
     33,
     34,
@@ -378,24 +378,24 @@
   "source_manifest_sha256": "8612f2eb0857fab45863f717f63e95220274747717549f92b2f1af394f067cbe",
   "source_rows": [
     {
-      "bytes": 93069,
+      "bytes": 93476,
       "path": "Cargo.lock",
-      "sha256": "a2172cc14cdeb47c0c13f4ed3b3df38fa7ec3f0f95f12d1af803d486dfb64a60"
+      "sha256": "c4958d02b5714da0d10295eb47563dd613029cc4094b351669d3a9940cbe883e"
     },
     {
-      "bytes": 6633,
+      "bytes": 7434,
       "path": "Cargo.toml",
-      "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+      "sha256": "c36cc84817900b7e0cd73f6d12ea3f8e90a74cfbe7d609a1f2fba0a787000de9"
     },
     {
-      "bytes": 93139,
+      "bytes": 100369,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+      "sha256": "9fc1c05e8abcf4f04bbcf5237f3651952849a3ffe2bb875385157fa6af776f93"
     },
     {
-      "bytes": 97400,
+      "bytes": 106403,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+      "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
     },
     {
       "bytes": 33961,
@@ -408,9 +408,9 @@
       "sha256": "ac6f295227ff21b31cdebbd4195eb9ade0cb935c65fc560bf48be95a49f10f56"
     },
     {
-      "bytes": 21112,
+      "bytes": 21617,
       "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-      "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+      "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
     },
     {
       "bytes": 3393,

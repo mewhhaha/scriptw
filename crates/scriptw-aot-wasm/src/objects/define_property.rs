@@ -1555,9 +1555,12 @@ impl FunctionBuilder<'_> {
         Ok(result)
     }
 
-    /// The Array-only tail after ordinary header lookup. Key classification is
-    /// shared with the surrounding non-Proxy dispatch when it already exists.
-    fn emit_array_exotic_own_descriptor(
+    /// The Array-only snapshot tail after ordinary header lookup. Key
+    /// classification is shared with the surrounding non-Proxy dispatch when it
+    /// already exists. Packed indices and `"length"` allocate fresh unaliased
+    /// descriptors directly; dense/sparse table entries are cloned so live
+    /// mutable storage never escapes.
+    fn emit_array_exotic_own_descriptor_snapshot(
         &mut self,
         array: &GcLocal<crate::gc_types::ArrayObject>,
         key: &PropertyKeyLocals,
@@ -1573,9 +1576,16 @@ impl FunctionBuilder<'_> {
         index.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         index64.store(function);
-        let descriptor = self.emit_array_indexed_read_descriptor(array, index64, function);
-        result.replace(descriptor.load(schema, function), function);
-        descriptor.clear(function);
+        schema.array_storage_is_packed(array, function);
+        self.open_frame(ControlFrameKind::If, function);
+        let fresh = self.emit_packed_array_read_descriptor(array, index64, function);
+        result.replace(fresh.load(schema, function), function);
+        fresh.clear(function);
+        function.instruction(&Instruction::Else);
+        let live = self.emit_array_indexed_read_descriptor(array, index64, function);
+        self.emit_completed_descriptor_snapshot(live, result, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         schema.release_i64_local(index64, function);
         function.instruction(&Instruction::Else);
         let name = schema.reserve_gc_local(function).initialize(
@@ -1597,15 +1607,50 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// An actual Array uses only its ordinary header and Array exotic storage.
-    /// Do not emit unrelated exotic-object branches beneath an Array type proof.
-    pub(super) fn emit_array_own_descriptor_reference(
+    /// An actual Array uses only its exotic indexed/`"length"` storage and
+    /// ordinary header. Array indices and `"length"` never live in `OBJECT`,
+    /// so classifying the key first skips ordinary lookup on every index and
+    /// avoids double-cloning freshly built descriptors.
+    pub(super) fn emit_array_own_descriptor_snapshot(
         &mut self,
         array: &GcLocal<crate::gc_types::ArrayObject>,
         key: &PropertyKeyLocals,
+        output: &GcLocal<PropertyDescriptor, Nullable>,
         function: &mut Function,
-    ) -> Result<GcLocal<PropertyDescriptor, Nullable>, EmitError> {
+    ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let index = schema.reserve_i32_local(function);
+        let indexed = schema.reserve_i32_local(function);
+        self.emit_property_key_array_index(key, index, indexed, function)?;
+        indexed.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let index64 = schema.reserve_i64_local(function);
+        index.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        index64.store(function);
+        schema.array_storage_is_packed(array, function);
+        self.open_frame(ControlFrameKind::If, function);
+        let fresh = self.emit_packed_array_read_descriptor(array, index64, function);
+        output.replace(fresh.load(schema, function), function);
+        fresh.clear(function);
+        function.instruction(&Instruction::Else);
+        let live = self.emit_array_indexed_read_descriptor(array, index64, function);
+        self.emit_completed_descriptor_snapshot(live, output, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i64_local(index64, function);
+        function.instruction(&Instruction::Else);
+        let name = schema.reserve_gc_local(function).initialize(
+            self.emit_interned_string_reference("length", function)?,
+            function,
+        );
+        let length_key = PropertyKeyLocals::from_string(schema, &name, function);
+        self.emit_tagged_payload_same_value_i32(key.value(), length_key.value(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        let descriptor = self.emit_array_length_descriptor(array, function);
+        output.replace(descriptor.load(schema, function).nullable(), function);
+        descriptor.clear(function);
+        function.instruction(&Instruction::Else);
         let header = schema.reserve_gc_local(function).initialize(
             schema
                 .struct_type::<crate::gc_types::ArrayObject>()
@@ -1614,31 +1659,137 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let result = self.emit_ordinary_own_descriptor_reference(&header, key, function)?;
-        result.load(schema, function);
-        function.instruction(&Instruction::RefIsNull);
-        self.open_frame(ControlFrameKind::If, function);
+        let live = self.emit_ordinary_own_descriptor_reference(&header, key, function)?;
+        self.emit_completed_descriptor_snapshot(live, output, function);
+        header.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        length_key.clear(function);
+        name.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(indexed, function);
+        schema.release_i32_local(index, function);
+        Ok(())
+    }
+
+    /// Zero-allocation own-property presence and attribute query for an actual
+    /// `ArrayObject`. Handles packed indices, `"length"`, dense/sparse tables,
+    /// and ordinary header properties without allocating descriptors or boxes.
+    pub(super) fn emit_array_own_property_attribute(
+        &mut self,
+        array: &GcLocal<crate::gc_types::ArrayObject>,
+        key: &PropertyKeyLocals,
+        mask: DescriptorMask,
+        found: I32Local,
+        attribute: I32Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        found.set_constant(0, function);
+        attribute.set_constant(0, function);
         let index = schema.reserve_i32_local(function);
         let indexed = schema.reserve_i32_local(function);
         self.emit_property_key_array_index(key, index, indexed, function)?;
-        self.emit_array_exotic_own_descriptor(array, key, index, indexed, &result, function)?;
-        schema.release_i32_local(indexed, function);
-        schema.release_i32_local(index, function);
+        indexed.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let index64 = schema.reserve_i64_local(function);
+        index.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        index64.store(function);
+        schema.array_storage_is_packed(array, function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_packed_array_present(array, index64, found, function);
+        // Every packed Array element has default data attributes {W, E, C}.
+        let packed_word = StoredPropertyAttributes::Data {
+            writable: true,
+            enumerable: true,
+            configurable: true,
+        }
+        .descriptor_word()
+        .bits();
+        if (packed_word & mask.bits()) != 0 {
+            found.load(function);
+            attribute.store(function);
+        }
+        function.instruction(&Instruction::Else);
+        let descriptor = self.emit_array_indexed_read_descriptor(array, index64, function);
+        descriptor.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        found.store(function);
+        found.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let flags = schema.reserve_i32_local(function);
+        schema
+            .field(PropertyDescriptorSchema::FLAGS)
+            .read(&descriptor, schema, function)
+            .store(flags, function);
+        flags.load(function);
+        function.instruction(&Instruction::I32Const(mask.as_i32()));
+        function.instruction(&Instruction::I32And);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::I32Eqz);
+        attribute.store(function);
+        schema.release_i32_local(flags, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+        descriptor.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i64_local(index64, function);
+        function.instruction(&Instruction::Else);
+        let name = schema.reserve_gc_local(function).initialize(
+            self.emit_interned_string_reference("length", function)?,
+            function,
+        );
+        let length_key = PropertyKeyLocals::from_string(schema, &name, function);
+        self.emit_tagged_payload_same_value_i32(key.value(), length_key.value(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        found.set_constant(1, function);
+        // Array "length" is always non-enumerable, non-configurable data; only
+        // WRITABLE varies dynamically via LENGTH_WRITABLE.
+        if (mask.bits() & DescriptorMask::WRITABLE.bits()) != 0 {
+            schema
+                .struct_type::<crate::gc_types::ArrayObject>()
+                .field(crate::gc_types::ArrayObjectSchema::LENGTH_WRITABLE)
+                .read(array, schema, function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::I32Eqz);
+            attribute.store(function);
+        }
+        function.instruction(&Instruction::Else);
+        let header = schema.reserve_gc_local(function).initialize(
+            schema
+                .struct_type::<crate::gc_types::ArrayObject>()
+                .field(crate::gc_types::ArrayObjectSchema::OBJECT)
+                .read(array, schema, function)
+                .reference(),
+            function,
+        );
+        self.emit_ordinary_own_property_attribute(&header, key, mask, found, attribute, function)?;
         header.clear(function);
-        Ok(result)
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        length_key.clear(function);
+        name.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(indexed, function);
+        schema.release_i32_local(index, function);
+        Ok(())
     }
 
-    /// Actual non-Proxy storage descriptor dispatcher. Recursive queries remain
-    /// with the private GetOwnProperty helper; this kernel owns only concrete
-    /// ordinary/exotic storage and never reinterprets a reference as an address.
+    /// Actual non-Proxy storage descriptor snapshot dispatcher. Recursive
+    /// queries remain with the private GetOwnProperty helper; this kernel owns
+    /// only concrete ordinary/exotic storage and returns an already-completed
+    /// snapshot (cloning live ordinary/dense/sparse records once and passing
+    /// freshly allocated exotic descriptors through without a second clone).
     pub(crate) fn emit_non_proxy_own_descriptor(
         &mut self,
         target: &ValueLocals,
         key: &PropertyKeyLocals,
         function: &mut Function,
-    ) -> Result<GcLocal<PropertyDescriptor, Nullable>, EmitError> {
+    ) -> Result<CompletedProxyTargetDescriptor, EmitError> {
         let schema = self.runtime_schema();
         let result = schema
             .reserve_gc_local::<PropertyDescriptor, Nullable>(function)
@@ -1648,8 +1799,7 @@ impl FunctionBuilder<'_> {
             function,
         );
         let ordinary = self.emit_ordinary_own_descriptor_reference(&header, key, function)?;
-        result.replace(ordinary.load(schema, function), function);
-        ordinary.clear(function);
+        self.emit_completed_descriptor_snapshot(ordinary, &result, function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
         result.load(schema, function);
         function.instruction(&Instruction::RefIsNull);
@@ -1679,7 +1829,9 @@ impl FunctionBuilder<'_> {
             target.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
             function,
         );
-        self.emit_array_exotic_own_descriptor(&array, key, index, indexed, &result, function)?;
+        self.emit_array_exotic_own_descriptor_snapshot(
+            &array, key, index, indexed, &result, function,
+        )?;
         array.clear(function);
         function.instruction(&Instruction::Else);
         target.tag().load(function);
@@ -1785,7 +1937,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         header.clear(function);
-        Ok(result)
+        Ok(CompletedProxyTargetDescriptor::from_completed_snapshot(
+            result,
+        ))
     }
 }
 

@@ -242,3 +242,253 @@ fn a_cli_precompiled_image_runs_through_the_embedding_precompiled_path() {
         "precompiled image"
     );
 }
+
+fn run_scriptw_cli(args: &[&str], cache_dir: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_scriptw"))
+        .args(args)
+        .env("SCRIPTW_CACHE_DIR", cache_dir)
+        .stdin(Stdio::null())
+        .output()
+        .expect("the CLI starts")
+}
+
+#[test]
+fn cli_run_executes_precompiled_script_and_module_swep_images() {
+    let directory = Directory::new();
+    let cache = directory.0.join("cache");
+
+    // 1. Precompiled Script (.js -> .swep -> `scriptw run`)
+    let script_src = directory.0.join("script.js");
+    let script_img = directory.0.join("script.swep");
+    fs::write(
+        &script_src,
+        "let sum = 0;\nfor (let i = 1; i <= 6; i++) sum += i;\nprint(`script:${sum}`);\nsum;\n",
+    )
+    .expect("script fixture should be written");
+    let precompiled = run_scriptw_cli(
+        &[
+            "--jobs",
+            "1",
+            "precompile",
+            "--policy",
+            "fast",
+            script_src.to_str().unwrap(),
+            "-o",
+            script_img.to_str().unwrap(),
+        ],
+        &cache,
+    );
+    assert!(
+        precompiled.status.success(),
+        "precompile script failed: {}",
+        String::from_utf8_lossy(&precompiled.stderr)
+    );
+    let executed = run_scriptw_cli(&["run", script_img.to_str().unwrap()], &cache);
+    let stdout = String::from_utf8_lossy(&executed.stdout);
+    let stderr = String::from_utf8_lossy(&executed.stderr);
+    assert!(
+        executed.status.success(),
+        "scriptw run script.swep failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(
+        stdout,
+        "script:21\nrun outcome: RunOutcome { backend_used: WasmAot, note: \"wasm-aot completion: number(21)\" }\n"
+    );
+
+    // 2. Precompiled ES Module (--module on .js -> .swep -> `scriptw run`)
+    let module_src = directory.0.join("mod_goal.js");
+    let module_img = directory.0.join("mod_goal.swep");
+    fs::write(
+        &module_src,
+        "export const answer = 6 * 7;\nprint(`module:${answer}`);\n",
+    )
+    .expect("module fixture should be written");
+    let precompiled = run_scriptw_cli(
+        &[
+            "--jobs",
+            "1",
+            "precompile",
+            "--policy",
+            "fast",
+            "--module",
+            module_src.to_str().unwrap(),
+            "-o",
+            module_img.to_str().unwrap(),
+        ],
+        &cache,
+    );
+    assert!(
+        precompiled.status.success(),
+        "precompile module failed: {}",
+        String::from_utf8_lossy(&precompiled.stderr)
+    );
+    let executed = run_scriptw_cli(&["run", module_img.to_str().unwrap()], &cache);
+    let stdout = String::from_utf8_lossy(&executed.stdout);
+    let stderr = String::from_utf8_lossy(&executed.stderr);
+    assert!(
+        executed.status.success(),
+        "scriptw run mod_goal.swep failed\nstdout: {stdout}\nstderr: {stderr}"
+    );
+    assert_eq!(stdout, format!("module:42\n{WASM_COMPLETION}"));
+
+    // 3. Incompatible options are rejected clearly on .swep without running
+    for (args, expected_fragment) in [
+        (
+            vec!["run", "--module", module_img.to_str().unwrap()],
+            "--module",
+        ),
+        (
+            vec![
+                "run",
+                "--execution-backend",
+                "spec",
+                module_img.to_str().unwrap(),
+            ],
+            "--execution-backend",
+        ),
+        (
+            vec![
+                "--intl-profile",
+                "minimal",
+                "run",
+                module_img.to_str().unwrap(),
+            ],
+            "--intl-*",
+        ),
+        (
+            vec![
+                "--host-surface",
+                "test262",
+                "run",
+                module_img.to_str().unwrap(),
+            ],
+            "--host-surface",
+        ),
+    ] {
+        let output = run_scriptw_cli(&args, &cache);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected_fragment),
+            "args {args:?}: expected failure mentioning {expected_fragment}, got status {} stderr={stderr:?}",
+            output.status
+        );
+    }
+
+    // 4. Truncated/corrupted .swep fails admission cleanly
+    let corrupt_img = directory.0.join("corrupt.swep");
+    let valid_bytes = fs::read(&module_img).expect("valid image should be readable");
+    fs::write(&corrupt_img, &valid_bytes[..valid_bytes.len().min(64)])
+        .expect("corrupt fixture should be written");
+    let corrupt = run_scriptw_cli(&["run", corrupt_img.to_str().unwrap()], &cache);
+    assert!(
+        !corrupt.status.success(),
+        "truncated .swep must fail admission; stdout={:?}",
+        String::from_utf8_lossy(&corrupt.stdout)
+    );
+    assert!(
+        !corrupt.stderr.is_empty(),
+        "truncated .swep should report an admission error on stderr"
+    );
+}
+
+#[test]
+fn cli_run_precompiled_swep_exits_nonzero_on_uncaught_throw() {
+    let directory = Directory::new();
+    let cache = directory.0.join("cache");
+    let source = directory.0.join("thrower.js");
+    let image = directory.0.join("thrower.swep");
+    fs::write(&source, "print('before-throw');\nthrow 'swep-boom';\n")
+        .expect("throw fixture should be written");
+    let precompiled = run_scriptw_cli(
+        &[
+            "--jobs",
+            "1",
+            "precompile",
+            "--policy",
+            "fast",
+            source.to_str().unwrap(),
+            "-o",
+            image.to_str().unwrap(),
+        ],
+        &cache,
+    );
+    assert!(
+        precompiled.status.success(),
+        "precompile thrower failed: {}",
+        String::from_utf8_lossy(&precompiled.stderr)
+    );
+    let executed = run_scriptw_cli(&["run", image.to_str().unwrap()], &cache);
+    let stdout = String::from_utf8_lossy(&executed.stdout);
+    let stderr = String::from_utf8_lossy(&executed.stderr);
+    assert!(
+        !executed.status.success(),
+        "uncaught throw in .swep must exit non-zero; stdout={stdout:?} stderr={stderr:?}"
+    );
+    assert_eq!(stdout, "before-throw\n");
+    assert!(
+        stderr.contains("uncaught throw:") && stderr.contains("swep-boom"),
+        "expected uncaught throw diagnostic on stderr, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn cli_build_wasm_supports_module_flag_and_mjs_extension() {
+    let directory = Directory::new();
+    let cache = directory.0.join("cache");
+    let js_module = directory.0.join("entry.js");
+    let mjs_module = directory.0.join("entry.mjs");
+    let module_source = "export const value = 20 + 22;\nprint(value);\n";
+    fs::write(&js_module, module_source).expect("js module fixture should be written");
+    fs::write(&mjs_module, module_source).expect("mjs module fixture should be written");
+
+    for (label, args) in [
+        (
+            "--module flag",
+            vec![
+                "--jobs",
+                "1",
+                "build",
+                "wasm",
+                "--module",
+                js_module.to_str().unwrap(),
+            ],
+        ),
+        (
+            ".mjs extension",
+            vec!["--jobs", "1", "build", "wasm", mjs_module.to_str().unwrap()],
+        ),
+    ] {
+        let dump = directory
+            .0
+            .join(format!("{}.wasm", label.replace([' ', '.'], "_")));
+        let output = Command::new(env!("CARGO_BIN_EXE_scriptw"))
+            .args(&args)
+            .env("SCRIPTW_CACHE_DIR", &cache)
+            .env("SCRIPTW_WASM_DUMP", &dump)
+            .stdin(Stdio::null())
+            .output()
+            .expect("the CLI starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && stdout.contains("built Wasm artifact:"),
+            "{label}: expected successful build wasm\nstatus: {}\nstdout: {stdout}\nstderr: {stderr}",
+            output.status
+        );
+        let bytes = fs::read(&dump).expect("dumped module Wasm should exist");
+        assert!(
+            bytes.starts_with(b"\0asm"),
+            "{label}: dumped output must be a Wasm binary"
+        );
+    }
+
+    // Without `--module` on a `.js` file, top-level `export` fails Script parsing.
+    let as_script = run_scriptw_cli(
+        &["--jobs", "1", "build", "wasm", js_module.to_str().unwrap()],
+        &cache,
+    );
+    assert!(
+        !as_script.status.success(),
+        "building a `.js` file containing `export` without `--module` must fail"
+    );
+}

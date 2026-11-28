@@ -758,6 +758,12 @@ fn many_short_array_literals_keep_publication_cfg_in_one_runtime_body() {
                 runtime.named("helper::array_indexed_publish_default_data");
             let imported_publish = program.imported_runtime(&runtime, publish);
             let (make_index, make) = program.named("js::make#");
+            let mut make_bodies: Vec<(u32, &[Operator<'_>])> = vec![(make_index, make)];
+            for (&index, name) in &program.names {
+                if name.starts_with("js-chunk::make#") {
+                    make_bodies.push((index, program.functions[&index].as_slice()));
+                }
+            }
             assert!(program.types.len() >= runtime.types.len());
             assert_eq!(&program.types[..runtime.types.len()], &runtime.types,
                 "backing witnesses retain their actual shared core indices");
@@ -765,19 +771,25 @@ fn many_short_array_literals_keep_publication_cfg_in_one_runtime_body() {
                 runtime.witness_type(GcSnapshotLayout::ArrayNumbers),
                 runtime.witness_type(GcSnapshotLayout::ArrayNumberPresence),
             ] {
-                assert!(!make.iter().any(|op| matches!(op,
-                    Operator::ArraySet { array_type_index } if *array_type_index == array)),
-                    "the many-literal P body has no duplicated packed backing publication");
+                assert!(
+                    !make_bodies.iter().any(|(_, body)| body.iter().any(|op| matches!(op,
+                        Operator::ArraySet { array_type_index } if *array_type_index == array))),
+                    "the many-literal P body has no duplicated packed backing publication"
+                );
             }
-            let publications = make
+            let publications: usize = make_bodies
                 .iter()
-                .filter(|operator| {
-                    matches!(operator,
-                        Operator::Call { function_index }
-                        | Operator::ReturnCall { function_index }
-                        if *function_index == imported_publish)
+                .map(|(_, body)| {
+                    body.iter()
+                        .filter(|operator| {
+                            matches!(operator,
+                                Operator::Call { function_index }
+                                | Operator::ReturnCall { function_index }
+                                if *function_index == imported_publish)
+                        })
+                        .count()
                 })
-                .count();
+                .sum();
             assert_eq!(
                 publications,
                 LITERALS * ELEMENTS,
@@ -793,11 +805,13 @@ fn many_short_array_literals_keep_publication_cfg_in_one_runtime_body() {
                         .any(|op| matches!(op, Operator::Loop { .. })),
                 "the R publication owner reaches geometric growth rather than deleting it"
             );
-            assert!(
-                program.body_bytes[&make_index] < SOURCE_BODY_BYTE_CEILING,
-                "the fixed many-short-literal control stays below the large-body native-policy boundary, got {} bytes",
-                program.body_bytes[&make_index]
-            );
+            for (index, _) in &make_bodies {
+                assert!(
+                    program.body_bytes[index] < SOURCE_BODY_BYTE_CEILING,
+                    "the fixed many-short-literal control stays below the large-body native-policy boundary, got {} bytes",
+                    program.body_bytes[index]
+                );
+            }
         })
         .unwrap()
         .join()

@@ -83,7 +83,8 @@ impl FunctionBuilder<'_> {
 
     pub(super) fn emit_advance_local_compact_for_in(
         &mut self,
-        record: &GcLocal<ForInEnumerationRecord>,
+        current: &ValueLocals,
+        record: &GcLocal<ForInEnumerationRecord, Nullable>,
         cursor: &LocalCompactForInCursor,
         output: &CompletionLocals,
         complete: ControlTarget,
@@ -134,14 +135,27 @@ impl FunctionBuilder<'_> {
 
         // R sees precisely the original key snapshot and the processed prefix.
         // It either continues that snapshot or seeds the exact visited Set.
-        s.field(ForInEnumerationRecordSchema::COMPACT_STORAGE)
-            .write(record, GcOperand::nullable_reference(&storage, s), s, f);
-        s.field(ForInEnumerationRecordSchema::NEXT_KEY).write(
-            record,
-            GcOperand::i32_local(cursor.index),
-            s,
+        let stored = s
+            .reserve_gc_local(f)
+            .initialize(s.struct_type::<StoredValue>().from_value(current, f), f);
+        let allocated = s.reserve_gc_local(f).initialize(
+            s.struct_type::<ForInEnumerationRecord>().construct(
+                (
+                    GcOperand::reference(&stored, s),
+                    GcOperand::null(s),
+                    GcOperand::i32_local(cursor.index),
+                    GcOperand::null(s),
+                    GcOperand::nullable_reference(&storage, s),
+                    GcOperand::i64(0),
+                ),
+                f,
+            ),
             f,
         );
+        record.replace(allocated.load(s, f).nullable(), f);
+        allocated.clear(f);
+        stored.clear(f);
+        current.set_undefined(f);
         cursor.storage.set_null(s, f);
         cursor.source.set_null(s, f);
         cursor.keys.set_null(s, f);

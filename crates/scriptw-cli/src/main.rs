@@ -4,9 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scriptw_engine::{
-    cache_status, configure_compilation_jobs, prune_caches, CompileOptions, CustomIntlProfile,
-    CustomProfileId, Engine, ExecutionBackend, HostHooks, HostSurfacePolicy,
-    IntlCompilationProfile, RealmBuilder, RunOptions,
+    cache_status, configure_compilation_jobs, configure_precompiled_wasm_runtime, prune_caches,
+    CompileOptions, CustomIntlProfile, CustomProfileId, EmbeddedRuntime, Engine, ExecutionBackend,
+    HostHooks, HostSurfacePolicy, IntlCompilationProfile, ObservedCompletion, ObservedJsValue,
+    PrecompiledEmbeddedProgram, RealmBuilder, RunOptions, RunOutcome,
 };
 use scriptw_test262::{
     differential::{
@@ -181,19 +182,27 @@ Commands:
       --machine-label LABEL --idle-machine [--fixture-root PATH] [--baseline report.json]
                                         execute the fixed emitted corpus in fresh Stores,
                                         retain runtime spans and GC capacity snapshots
-  run [--execution-backend wasm|spec] [--module] <file>
-                                        compile and run a script through Rust engine path
-                                        (default backend: wasm; wasm-aot is the only
-                                        supported product execution path). A `.mjs` file
+  run [--execution-backend wasm|spec] [--module] <file.js|file.mjs|file.swep>
+                                        compile and run JavaScript through the Rust engine
+                                        path (default backend: wasm; wasm-aot is the only
+                                        supported product execution path), or execute a
+                                        trusted precompiled `.swep` image on the
+                                        compiler-disabled Wasmtime runtime. A `.mjs` file
                                         is parsed as an ES module; `--module` forces the
-                                        module goal for any other extension
-  build wasm <file>                     compile JavaScript directly to Wasm
+                                        module goal for any other source extension. For
+                                        `.swep` images, `--execution-backend spec`,
+                                        `--module`, `--intl-*`, and non-default
+                                        `--host-surface` are rejected (baked at
+                                        `scriptw precompile` time)
+  build wasm [--module] <file>          compile JavaScript directly to Wasm (`.mjs` or
+                                        `--module` selects the ES module goal)
   precompile [--policy speed|fast] [--module] <file> -o <image>
                                         compile JavaScript to the embedding API's
                                         precompiled native image (default policy:
                                         speed; global --jobs sets compiler threads);
                                         writes a read-only file by atomic rename.
-                                        Load it with PrecompiledEmbeddedProgram::from_file
+                                        Run it with `scriptw run <image.swep>` or load it
+                                        with PrecompiledEmbeddedProgram::from_file
                                         on the same Scriptw build and CPU features.
                                         Keep the file inode unchanged during execution
   cache status                          report bounded Scriptw caches and the
@@ -414,11 +423,6 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
         return precompile::command(args.collect(), host_surface_policy);
     }
 
-    let engine = Engine::new(
-        RealmBuilder::new()
-            .with_host_hooks(Box::new(StdoutHostHooks { output: stdout }))
-            .build(),
-    );
     match command.as_str() {
         "run" => {
             let ParsedRunArgs {
@@ -426,10 +430,21 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
                 path,
                 force_module,
             } = parse_run_args(&args.collect::<Vec<_>>())?;
+            let path = path.ok_or_else(|| "run needs a source file".to_string())?;
+            if is_precompiled_path(&path) {
+                return run_precompiled_image(
+                    &path,
+                    backend,
+                    force_module,
+                    host_surface_policy,
+                    intl_profile.as_ref(),
+                    stdout,
+                );
+            }
             if intl_profile.is_some() && backend != ExecutionBackend::WasmAot {
                 return Err("--intl-profile requires the Wasm execution backend".into());
             }
-            let path = path.ok_or_else(|| "run needs a source file".to_string())?;
+            let engine = cli_engine(stdout);
             let source = read_source(&path)?;
             // Goal selection is the product's only module entry point: `.mjs`
             // by extension, or `--module` for a module written to any other
@@ -461,49 +476,57 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
             if format != "wasm" {
                 return Err(format!("unknown build target: {format}"));
             }
-            let path = args
-                .next()
-                .ok_or_else(|| "build needs a source file".to_string())?;
+            let ParsedBuildWasmArgs { path, force_module } =
+                parse_build_wasm_args(&args.collect::<Vec<_>>())?;
             let source = read_source(&path)?;
-            engine
-                .compile_script_to_wasm(
-                    source,
-                    CompileOptions {
-                        filename: Some(path),
-                        host_surface_policy,
-                        intl_profile: intl_profile.unwrap_or_default(),
-                        ..CompileOptions::default()
-                    },
-                )
-                .map(|artifact| {
-                    // `SCRIPTW_WASM_DUMP` receives the program module; a linked
-                    // program's runtime module goes beside it. Runtime-free
-                    // replacements remove any prior runtime sidecar.
-                    let runtime_bytes = artifact.runtime.as_ref().map(|runtime| runtime.bytes());
-                    if let Some(mut runtime_path) = std::env::var_os("SCRIPTW_WASM_DUMP") {
-                        fs::write(&runtime_path, &artifact.bytes).unwrap_or_else(|err| {
-                            panic!("failed to write SCRIPTW_WASM_DUMP artifact: {err}");
-                        });
-                        runtime_path.push(".runtime.wasm");
-                        if let Some(bytes) = runtime_bytes {
-                            fs::write(&runtime_path, bytes).unwrap_or_else(|err| {
-                                panic!("failed to write SCRIPTW_WASM_DUMP runtime artifact: {err}");
-                            });
-                        } else if let Err(err) = fs::remove_file(&runtime_path) {
-                            if err.kind() != std::io::ErrorKind::NotFound {
-                                panic!("failed to remove stale SCRIPTW_WASM_DUMP runtime artifact: {err}");
-                            }
-                        }
+            let is_module = force_module || is_module_path(&path);
+            let options = CompileOptions {
+                filename: Some(path),
+                host_surface_policy,
+                intl_profile: intl_profile.unwrap_or_default(),
+                ..CompileOptions::default()
+            };
+            let engine = cli_engine(stdout);
+            let artifact = if is_module {
+                let unit = engine
+                    .compile_module(&source, options)
+                    .map_err(|err| err.to_string())?;
+                engine.emit_wasm(&unit).map_err(|err| err.to_string())?
+            } else {
+                engine
+                    .compile_script_to_wasm(source, options)
+                    .map_err(|err| err.to_string())?
+            };
+            // `SCRIPTW_WASM_DUMP` receives the program module; a linked
+            // program's runtime module goes beside it. Runtime-free
+            // replacements remove any prior runtime sidecar.
+            let runtime_bytes = artifact.runtime.as_ref().map(|runtime| runtime.bytes());
+            if let Some(mut runtime_path) = std::env::var_os("SCRIPTW_WASM_DUMP") {
+                fs::write(&runtime_path, &artifact.bytes).unwrap_or_else(|err| {
+                    panic!("failed to write SCRIPTW_WASM_DUMP artifact: {err}");
+                });
+                runtime_path.push(".runtime.wasm");
+                if let Some(bytes) = runtime_bytes {
+                    fs::write(&runtime_path, bytes).unwrap_or_else(|err| {
+                        panic!("failed to write SCRIPTW_WASM_DUMP runtime artifact: {err}");
+                    });
+                } else if let Err(err) = fs::remove_file(&runtime_path) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        panic!("failed to remove stale SCRIPTW_WASM_DUMP runtime artifact: {err}");
                     }
-                    if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
-                        eprintln!("scriptw wasm trace: artifact bytes: {}", artifact.bytes.len());
-                        if let Some(bytes) = runtime_bytes {
-                            eprintln!("scriptw wasm trace: runtime bytes: {}", bytes.len());
-                        }
-                    }
-                    println!("built Wasm artifact: {}", artifact.description)
-                })
-                .map_err(|err| err.to_string())
+                }
+            }
+            if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
+                eprintln!(
+                    "scriptw wasm trace: artifact bytes: {}",
+                    artifact.bytes.len()
+                );
+                if let Some(bytes) = runtime_bytes {
+                    eprintln!("scriptw wasm trace: runtime bytes: {}", bytes.len());
+                }
+            }
+            println!("built Wasm artifact: {}", artifact.description);
+            Ok(())
         }
         "types" | "typegen" => handle_types_command(args.collect()),
         "test262" => handle_test262_command(args.collect()),
@@ -512,6 +535,7 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
                 .next()
                 .ok_or_else(|| "inspect needs a source file".to_string())?;
             let source = read_source(&path)?;
+            let engine = cli_engine(stdout);
             let goal = if is_module_path(&path) {
                 "module"
             } else {
@@ -3566,6 +3590,204 @@ fn is_module_path(path: &str) -> bool {
         .is_some_and(|ext| ext == "mjs")
 }
 
+fn is_precompiled_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext == "swep")
+}
+
+fn cli_engine(stdout: OutputBuffer) -> Engine {
+    Engine::new(
+        RealmBuilder::new()
+            .with_host_hooks(Box::new(StdoutHostHooks { output: stdout }))
+            .build(),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedBuildWasmArgs {
+    path: String,
+    /// `--module`: force `ParseGoal::Module` regardless of the file extension.
+    force_module: bool,
+}
+
+fn parse_build_wasm_args(args: &[String]) -> Result<ParsedBuildWasmArgs, String> {
+    let mut path = None;
+    let mut force_module = false;
+    for arg in args {
+        match arg.as_str() {
+            "--module" if !force_module => force_module = true,
+            "--module" => return Err("--module may only be specified once".into()),
+            value if !value.starts_with('-') && path.is_none() => {
+                path = Some(value.to_owned());
+            }
+            value if !value.starts_with('-') => {
+                return Err(format!("unexpected build wasm argument: {value}"));
+            }
+            value => return Err(format!("unknown build wasm option: {value}")),
+        }
+    }
+    let path = path.ok_or_else(|| "build needs a source file".to_string())?;
+    Ok(ParsedBuildWasmArgs { path, force_module })
+}
+
+fn validate_precompiled_run_options(
+    backend: ExecutionBackend,
+    force_module: bool,
+    host_surface_policy: HostSurfacePolicy,
+    intl_profile: Option<&IntlCompilationProfile>,
+) -> Result<(), String> {
+    if backend != ExecutionBackend::WasmAot {
+        return Err(
+            "--execution-backend spec/spec-exec is incompatible with precompiled .swep images; \
+             native images execute only on the compiler-disabled Wasmtime runtime"
+                .into(),
+        );
+    }
+    if force_module {
+        return Err("--module is incompatible with precompiled .swep images; \
+             the script or module goal is baked at `scriptw precompile` time"
+            .into());
+    }
+    if intl_profile.is_some() {
+        return Err(
+            "--intl-* options are incompatible with precompiled .swep images; \
+             the Intl profile is baked at `scriptw precompile` time"
+                .into(),
+        );
+    }
+    if host_surface_policy != HostSurfacePolicy::default() {
+        return Err(
+            "non-default --host-surface is incompatible with precompiled .swep images; \
+             the host surface is baked at `scriptw precompile` time"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn format_observed_completion(value: &ObservedJsValue) -> String {
+    match value {
+        ObservedJsValue::Undefined => "wasm-aot completion: undefined(undefined)".to_string(),
+        ObservedJsValue::Null => "wasm-aot completion: null(null)".to_string(),
+        ObservedJsValue::Boolean(value) => format!("wasm-aot completion: boolean({value})"),
+        ObservedJsValue::Number(value) => {
+            format!("wasm-aot completion: number({})", value.to_f64())
+        }
+        ObservedJsValue::String(units) => {
+            format!(
+                "wasm-aot completion: string({})",
+                String::from_utf16_lossy(units)
+            )
+        }
+        ObservedJsValue::BigInt(value) => {
+            format!("wasm-aot completion: bigint({}n)", value.as_str())
+        }
+        ObservedJsValue::Symbol => "wasm-aot completion: symbol".to_string(),
+        ObservedJsValue::Object => "wasm-aot completion: object".to_string(),
+    }
+}
+
+/// Read a `.swep` image once into an owned in-memory buffer so the CLI
+/// validates and deserializes that exact immutable byte snapshot rather than
+/// mmapping a user-supplied filesystem path whose inode could be mutated or
+/// truncated by a concurrent writer holding an open file descriptor.
+fn read_precompiled_image_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    // Matches `scriptw_engine::embedding::precompiled::envelope::MAX_BYTES`.
+    const MAX_PRECOMPILED_IMAGE_BYTES: u64 = 256 * 1024 * 1024;
+    let io_error = |error| format!("precompiled image {}: {error}", path.display());
+    let file = fs::File::open(path).map_err(io_error)?;
+    let metadata = file.metadata().map_err(io_error)?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "precompiled image {} is not a regular file",
+            path.display()
+        ));
+    }
+    if metadata.len() > MAX_PRECOMPILED_IMAGE_BYTES {
+        return Err(format!(
+            "precompiled image {} exceeds maximum size ({} bytes)",
+            path.display(),
+            MAX_PRECOMPILED_IMAGE_BYTES
+        ));
+    }
+    let capacity = usize::try_from(metadata.len()).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
+    file.take(MAX_PRECOMPILED_IMAGE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(io_error)?;
+    if bytes.len() as u64 > MAX_PRECOMPILED_IMAGE_BYTES {
+        return Err(format!(
+            "precompiled image {} exceeds maximum size ({} bytes)",
+            path.display(),
+            MAX_PRECOMPILED_IMAGE_BYTES
+        ));
+    }
+    Ok(bytes)
+}
+
+fn run_precompiled_image(
+    path: &str,
+    backend: ExecutionBackend,
+    force_module: bool,
+    host_surface_policy: HostSurfacePolicy,
+    intl_profile: Option<&IntlCompilationProfile>,
+    stdout: OutputBuffer,
+) -> Result<(), String> {
+    validate_precompiled_run_options(backend, force_module, host_surface_policy, intl_profile)?;
+    let bytes = read_precompiled_image_bytes(Path::new(path))?;
+    // SAFETY: Passing a `.swep` path to `scriptw run` is an explicit CLI trust
+    // boundary for a precompiled native image produced by `scriptw precompile`
+    // on this same Scriptw build and CPU feature set. Reading the file once
+    // into an owned `Vec<u8>` and admitting it via `from_vec` checks frame
+    // bounds, compiler source fingerprint, runtime key, and envelope digest on
+    // an immutable in-memory snapshot, eliminating any Unix inode TOCTOU race
+    // against concurrent writers holding an open file descriptor.
+    let image = unsafe { PrecompiledEmbeddedProgram::from_vec(bytes) }
+        .map_err(|error| error.to_string())?;
+    let mut config = wasmtime::Config::new();
+    configure_precompiled_wasm_runtime(&mut config);
+    let wasm_engine = wasmtime::Engine::new(&config)
+        .map_err(|error| format!("cannot create the precompiled Wasmtime Engine: {error:#}"))?;
+    let runtime = EmbeddedRuntime::from_precompiled(&wasm_engine, &image)
+        .map_err(|error| error.to_string())?;
+    let realm = RealmBuilder::new()
+        .with_host_hooks(Box::new(StdoutHostHooks { output: stdout }))
+        .build();
+    let state = runtime
+        .new_state(realm, ())
+        .map_err(|error| error.to_string())?;
+    let mut store = wasmtime::Store::new(&wasm_engine, state);
+    store.limiter(|state| state.limits_mut());
+    let mut linker = wasmtime::Linker::new(&wasm_engine);
+    runtime
+        .register(&mut store, &mut linker)
+        .map_err(|error| error.to_string())?;
+    let instance = runtime
+        .instantiate(&mut store, &mut linker)
+        .map_err(|error| error.to_string())?;
+    let observed = instance
+        .evaluate(&mut store)
+        .map_err(|error| error.to_string())?;
+    match observed.completion {
+        ObservedCompletion::Normal(value) => {
+            let outcome = RunOutcome {
+                backend_used: observed.backend_used,
+                note: format_observed_completion(&value),
+            };
+            println!("run outcome: {:?}", outcome);
+            Ok(())
+        }
+        ObservedCompletion::Throw(thrown) => Err(format!(
+            "uncaught throw: {}",
+            format_observed_completion(&thrown)
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5322,6 +5544,134 @@ mod tests {
     #[test]
     fn usage_omits_the_removed_javascript_oracle() {
         assert!(!usage().contains("compare-js-oracle"));
+        assert!(usage().contains("<file.js|file.mjs|file.swep>"));
+        assert!(usage().contains("build wasm [--module] <file>"));
+    }
+
+    #[test]
+    fn precompiled_path_detection_matches_only_swep_extension() {
+        assert!(is_precompiled_path("app.swep"));
+        assert!(is_precompiled_path("/tmp/dir/app.swep"));
+        assert!(!is_precompiled_path("app.js"));
+        assert!(!is_precompiled_path("app.mjs"));
+        assert!(!is_precompiled_path("app.swep.js"));
+        assert!(!is_precompiled_path("swep"));
+    }
+
+    #[test]
+    fn precompiled_run_options_reject_compile_time_overrides() {
+        assert!(validate_precompiled_run_options(
+            ExecutionBackend::WasmAot,
+            false,
+            HostSurfacePolicy::Product,
+            None,
+        )
+        .is_ok());
+        assert!(validate_precompiled_run_options(
+            ExecutionBackend::SpecExec,
+            false,
+            HostSurfacePolicy::Product,
+            None,
+        )
+        .unwrap_err()
+        .contains("--execution-backend"));
+        assert!(validate_precompiled_run_options(
+            ExecutionBackend::WasmAot,
+            true,
+            HostSurfacePolicy::Product,
+            None,
+        )
+        .unwrap_err()
+        .contains("--module"));
+        assert!(validate_precompiled_run_options(
+            ExecutionBackend::WasmAot,
+            false,
+            HostSurfacePolicy::Product,
+            Some(&IntlCompilationProfile::Minimal),
+        )
+        .unwrap_err()
+        .contains("--intl-*"));
+        assert!(validate_precompiled_run_options(
+            ExecutionBackend::WasmAot,
+            false,
+            HostSurfacePolicy::Test262,
+            None,
+        )
+        .unwrap_err()
+        .contains("--host-surface"));
+    }
+
+    #[test]
+    fn parse_build_wasm_args_accepts_optional_module_flag() {
+        assert_eq!(
+            parse_build_wasm_args(&["app.js".to_string()]).unwrap(),
+            ParsedBuildWasmArgs {
+                path: "app.js".to_string(),
+                force_module: false,
+            }
+        );
+        assert_eq!(
+            parse_build_wasm_args(&["--module".to_string(), "app.js".to_string()]).unwrap(),
+            ParsedBuildWasmArgs {
+                path: "app.js".to_string(),
+                force_module: true,
+            }
+        );
+        assert_eq!(
+            parse_build_wasm_args(&["app.mjs".to_string(), "--module".to_string()]).unwrap(),
+            ParsedBuildWasmArgs {
+                path: "app.mjs".to_string(),
+                force_module: true,
+            }
+        );
+        assert_eq!(
+            parse_build_wasm_args(&[]).unwrap_err(),
+            "build needs a source file"
+        );
+        assert!(parse_build_wasm_args(&[
+            "--module".to_string(),
+            "--module".to_string(),
+            "app.js".to_string()
+        ])
+        .is_err());
+        assert!(parse_build_wasm_args(&["--unknown".to_string(), "app.js".to_string()]).is_err());
+        assert!(parse_build_wasm_args(&["a.js".to_string(), "b.js".to_string()]).is_err());
+    }
+
+    #[test]
+    fn format_observed_completion_matches_wasm_aot_run_outcome_notes() {
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Undefined),
+            "wasm-aot completion: undefined(undefined)"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Null),
+            "wasm-aot completion: null(null)"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Boolean(true)),
+            "wasm-aot completion: boolean(true)"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Number(
+                scriptw_engine::ObservedNumber::from_f64(42.0)
+            )),
+            "wasm-aot completion: number(42)"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::String(
+                "ok".encode_utf16().collect::<Vec<_>>().into_boxed_slice()
+            )),
+            "wasm-aot completion: string(ok)"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Symbol),
+            "wasm-aot completion: symbol"
+        );
+        assert_eq!(
+            format_observed_completion(&ObservedJsValue::Object),
+            "wasm-aot completion: object"
+        );
     }
 
     #[test]

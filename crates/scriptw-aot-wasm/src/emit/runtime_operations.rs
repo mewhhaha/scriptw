@@ -220,7 +220,9 @@ impl<'a> FunctionBuilder<'a> {
         let mut function = self.begin_helper_body(RuntimeHelperId::JsonParsePlainRun);
         let schema = self.runtime_schema();
         let parameters = self
-            .helper_parameters::<crate::runtime_helpers::JsonParsePlainRunParameters>(&mut function);
+            .helper_parameters::<crate::runtime_helpers::JsonParsePlainRunParameters>(
+                &mut function,
+            );
         crate::gc_types::emit_json_parse_plain_run_kernel(
             &parameters.source,
             parameters.start,
@@ -236,8 +238,8 @@ impl<'a> FunctionBuilder<'a> {
     pub(super) fn compile_code_unit_equal_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::CodeUnitEqual);
         let schema = self.runtime_schema();
-        let parameters =
-            self.helper_parameters::<crate::runtime_helpers::CodeUnitEqualParameters>(&mut function);
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::CodeUnitEqualParameters>(&mut function);
         crate::gc_types::emit_code_unit_equal_kernel(
             &parameters.left,
             &parameters.right,

@@ -324,3 +324,155 @@ print(run());
         .expect("the script executes compiled Wasm");
     assert_printed(observed, &["7,x1", "7"], agent);
 }
+
+#[test]
+fn dormant_function_observes_layout_backed_prototype_and_native_function_mutations() {
+    // Cold mutation before first call: Number.prototype.toFixed returns a
+    // Number instead of a String so a stale String return kind would concatenate.
+    run(
+        r#"
+function run() { return (1).toFixed(2) + 1; }
+Number.prototype.toFixed = function () { return 42; };
+print(run());
+"#,
+        "43",
+    );
+    // Warm proof cached on first call, invalidated when Number.prototype mutates.
+    run_lines(
+        r#"
+function run() { return (1).toFixed(2) + 1; }
+print(run());
+Number.prototype.toFixed = function () { return 42; };
+print(run());
+"#,
+        &["1.001", "43"],
+    );
+    // Boolean.prototype (boxed layout prototype) and non-constructor native
+    // function own-property mutation (`parseInt.call`).
+    run_lines(
+        r#"
+function boolStr() { return true.toString() + 1; }
+function callParseInt() { return parseInt.call(null, "3") + 1; }
+print(boolStr());
+print(callParseInt());
+Boolean.prototype.toString = function () { return 99; };
+parseInt.call = function () { return "patched"; };
+print(boolStr());
+print(callParseInt());
+"#,
+        &["true1", "4", "100", "patched1"],
+    );
+}
+
+#[test]
+fn dormant_function_observes_set_prototype_of_on_intrinsics() {
+    // Reparenting Array.prototype leaves both Array.prototype and
+    // Object.prototype own rows untouched; only the [[Prototype]] check +
+    // epoch advance on Object.setPrototypeOf catches it.
+    run_lines(
+        r#"
+function run() { return [1, 2].hasOwnProperty("0") + 1; }
+print(run());
+Object.setPrototypeOf(Array.prototype, { hasOwnProperty() { return "patched"; } });
+print(run());
+"#,
+        &["2", "patched1"],
+    );
+    // Cold reparenting of Array.prototype before first call.
+    run(
+        r#"
+function run() { return [1, 2].hasOwnProperty("0") + 1; }
+Object.setPrototypeOf(Array.prototype, { hasOwnProperty() { return "patched"; } });
+print(run());
+"#,
+        "patched1",
+    );
+    // Reparenting a namespace (`Math`) and a native function (`parseInt`).
+    run_lines(
+        r#"
+function mathToString() { return Math.toString() + 1; }
+function callParseInt() { return parseInt.call(null, "3") + 1; }
+print(mathToString());
+print(callParseInt());
+Object.setPrototypeOf(Math, { toString() { return 42; } });
+Object.setPrototypeOf(parseInt, { call() { return "patched"; } });
+print(mathToString());
+print(callParseInt());
+"#,
+        &["[object Math]1", "4", "43", "patched1"],
+    );
+    // Reparenting a non-protected layout prototype (`Number.prototype`).
+    run_lines(
+        r#"
+function run() { return (1).hasOwnProperty("a") + 1; }
+print(run());
+Object.setPrototypeOf(Number.prototype, { hasOwnProperty() { return "patched"; } });
+print(run());
+"#,
+        &["1", "patched1"],
+    );
+}
+
+#[test]
+fn dormant_function_observes_demand_family_intrinsic_mutations() {
+    // RegExp.prototype.test (cold and warm).
+    run(
+        r#"
+function run(s) { return /abc/.test(s) + 1; }
+RegExp.prototype.test = function () { return "patched"; };
+print(run("xyz"));
+"#,
+        "patched1",
+    );
+    run_lines(
+        r#"
+function run(s) { return /abc/.test(s) + 1; }
+print(run("xyz"));
+RegExp.prototype.test = function () { return true; };
+print(run("xyz"));
+"#,
+        &["1", "2"],
+    );
+    // Uint8Array.prototype.subarray (new property added to watched dictionary)
+    // and %TypedArray%.prototype.subarray (existing property edited on parent).
+    run_lines(
+        r#"
+function run() { return new Uint8Array(4).subarray(0, 2).length + 1; }
+print(run());
+Uint8Array.prototype.subarray = function () { return { length: "patched" }; };
+print(run());
+"#,
+        &["3", "patched1"],
+    );
+    run(
+        r#"
+function run() { return new Uint8Array(4).subarray(0, 2).length + 1; }
+Object.getPrototypeOf(Uint8Array.prototype).subarray = function () { return { length: "parent" }; };
+print(run());
+"#,
+        "parent1",
+    );
+    // Error.prototype.toString observed by both Error and derived TypeError.
+    run_lines(
+        r#"
+function errStr() { return new Error("e").toString() + 1; }
+function typeErrStr() { return new TypeError("t").toString() + 1; }
+print(errStr());
+print(typeErrStr());
+Error.prototype.toString = function () { return 42; };
+print(errStr());
+print(typeErrStr());
+"#,
+        &["Error: e1", "TypeError: t1", "43", "43"],
+    );
+    // Date.prototype.getTime (cold and warm).
+    run_lines(
+        r#"
+function run() { return new Date(10).getTime() + 1; }
+print(run());
+Date.prototype.getTime = function () { return "patched"; };
+print(run());
+"#,
+        &["11", "patched1"],
+    );
+}

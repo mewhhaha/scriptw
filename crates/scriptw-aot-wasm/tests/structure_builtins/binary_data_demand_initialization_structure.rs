@@ -166,7 +166,9 @@ fn ordinary_global_properties_retain_closed_defining_realm_recipes_and_never_res
         "pub(crate) fn encode_global_builtin_recipe(",
         "pub(crate) fn emit_global_builtin_layout_recipe_value(",
     );
-    assert!(encode.contains("I::BuiltinFunction(builtin) => (R::StandardFunction, *builtin as u32),"));
+    assert!(
+        encode.contains("I::BuiltinFunction(builtin) => (R::StandardFunction, *builtin as u32),")
+    );
     let publication = bounded(
         BINARY,
         "pub(super) fn emit_deferred_binary_data_constructor_value(",

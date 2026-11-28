@@ -508,10 +508,14 @@ impl EmbeddedRuntime {
         {
             Some(func) => func
                 .typed::<(), GcMainCompletion>(&*store)
-                .map_err(|error| EngineError::new(format!("embedding main signature: {error:#}")))?,
+                .map_err(|error| {
+                    EngineError::new(format!("embedding main signature: {error:#}"))
+                })?,
             None => program
                 .get_typed_func::<(), GcMainCompletion>(&mut *store, "main")
-                .map_err(|error| EngineError::new(format!("embedding main signature: {error:#}")))?,
+                .map_err(|error| {
+                    EngineError::new(format!("embedding main signature: {error:#}"))
+                })?,
         };
         let bridges = operations::Bridges::new(&mut *store, &program, &roots, &self.modules);
         let state = store.data_mut().embedding.as_mut().unwrap();

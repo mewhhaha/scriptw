@@ -566,6 +566,41 @@ fn build_wasm_succeeds_for_supported_fixture() {
 }
 
 #[test]
+fn build_wasm_supports_es_module_flag_and_mjs_extension() {
+    let project = unique_project_dir("build-wasm-module");
+    write_project_file(&project, "entry.js", "export const x = 40 + 2;\n");
+    write_project_file(&project, "entry.mjs", "export const x = 40 + 2;\n");
+    let js_module = project.join("entry.js");
+    let mjs_module = project.join("entry.mjs");
+
+    let with_flag = ProcessCommand::new(env!("CARGO_BIN_EXE_scriptw"))
+        .args(["build", "wasm", "--module"])
+        .arg(&js_module)
+        .output()
+        .expect("build wasm --module should run");
+    assert!(
+        with_flag.status.success(),
+        "build wasm --module failed: {}",
+        String::from_utf8_lossy(&with_flag.stderr)
+    );
+    assert!(String::from_utf8_lossy(&with_flag.stdout).contains("built Wasm artifact"));
+
+    let with_mjs = ProcessCommand::new(env!("CARGO_BIN_EXE_scriptw"))
+        .args(["build", "wasm"])
+        .arg(&mjs_module)
+        .output()
+        .expect("build wasm .mjs should run");
+    assert!(
+        with_mjs.status.success(),
+        "build wasm .mjs failed: {}",
+        String::from_utf8_lossy(&with_mjs.stderr)
+    );
+    assert!(String::from_utf8_lossy(&with_mjs.stdout).contains("built Wasm artifact"));
+
+    let _ = fs::remove_dir_all(&project);
+}
+
+#[test]
 fn build_wasm_succeeds_for_supported_function_fixture() {
     let output = Command::new(env!("CARGO_BIN_EXE_scriptw"))
         .arg("build")

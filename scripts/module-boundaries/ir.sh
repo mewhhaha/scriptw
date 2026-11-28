@@ -485,7 +485,7 @@ check_no_inline_legacy_includes "$ir_modules_mod"
 check_raw_line_budget "crates/scriptw-ir/src/modules/callable_source.rs" 340
 require_file "crates/scriptw-ir/src/lowering/function_environment.rs"
 require_module_decl "$ir_lowering" "function_environment"
-check_raw_line_budget "crates/scriptw-ir/src/lowering/function_environment.rs" 140
+check_raw_line_budget "crates/scriptw-ir/src/lowering/function_environment.rs" 180
 require_pub_use "$ir_lib" '^pub use modules::\{' 'the module-record surface'
 
 # 160 against a CODE-ONLY count, measured 140 at batch 6.
@@ -1774,9 +1774,9 @@ require_fixed_string_count \
   0 \
   'ordinary-function lowering outside child module'
 check_no_inline_legacy_includes "$ir_function_definition_lowering"
-# Measured with the private ModuleActivation protocol: 789 raw lines. The
+# Measured with the private ModuleActivation protocol: 952 raw lines. The
 # margin is for this function lifecycle, not unrelated lowering.
-check_raw_line_budget "$ir_function_definition_lowering" 810
+check_raw_line_budget "$ir_function_definition_lowering" 990
 # T02's try-statement boundary owns catch-parameter environment construction,
 # resumable entry/exit planning and final TryCatch/TryFinally IR assembly. The
 # catch and finally lifecycle records are named so their generator and async
@@ -2158,10 +2158,11 @@ require_exact_line_count \
   'narrow static-string fact owner import'
 require_exact_line_count \
   "$ir_lowering" \
-  '    static_string_bindings: StaticStringBindingFacts,' \
+  '    static_string_bindings: SharedStaticStringBindingFacts,' \
   1 \
   'binding-owned lowerer static-string facts'
-require_exact_line_count crates/scriptw-ir/src/lowering/conditional_flow.rs '    static_string_bindings: StaticStringBindingFacts,' 1 'conditional-flow snapshots retain the same binding-owned facts'
+require_exact_line_count crates/scriptw-ir/src/lowering/conditional_flow.rs '    static_string_bindings: SharedStaticStringBindingFacts,' 1 'conditional-flow snapshots retain the same binding-owned facts'
+require_exact_line_count crates/scriptw-ir/src/lowering/conditional_flow.rs '    inner: Arc<StaticStringBindingFacts>,' 1 'shared static-string facts wrap the binding-owned fact map'
 require_tree_regex_count \
   'crates/scriptw-ir/src' \
   '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?struct[[:space:]]+StaticStringBindingFacts[[:space:]]*\{' \
@@ -2448,7 +2449,7 @@ array_destructuring_variant_product_files="$({
       | grep -F 'ArrayDestructuringEvaluationIr::' >/dev/null; then
       printf '%s\n' "$product_source_file"
     fi
-  done < <(find crates -type f -path '*/src/*.rs' ! -path 'crates/scriptw-ir/src/tests/*' -print | sort)
+  done < <(find crates -type f -path '*/src/*.rs' ! -path 'crates/scriptw-ir/src/tests/*' -print | LC_ALL=C sort)
 })"
 expected_array_destructuring_variant_product_files='crates/scriptw-aot-wasm/src/control_flow.rs
 crates/scriptw-aot-wasm/src/control_flow/array_destructuring.rs

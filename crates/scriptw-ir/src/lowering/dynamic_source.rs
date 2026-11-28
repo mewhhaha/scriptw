@@ -324,12 +324,12 @@ impl ScriptLowerer<'_> {
             for candidate in candidates {
                 match candidate {
                     FiniteSourceValue::Text(source) => {
-                        sources.insert(source);
+                        sources.insert(source.to_string());
                     }
                     FiniteSourceValue::SupplementalText(source) => match purpose {
                         FirstArgumentTextPurpose::ScriptCompilation => {
                             if conversions.len() < MAX_SOURCE_CANDIDATES {
-                                conversions.insert(source);
+                                conversions.insert(source.to_string());
                             }
                         }
                         // Speculative conversion views cannot authorize eager
@@ -394,42 +394,453 @@ impl ScriptLowerer<'_> {
         }
     }
 
-    /// A temporary syntax projection reuses ordinary finite-source discovery,
-    /// including forwarded argument positions. It is never lowered or emitted:
-    /// the original chain owns its short circuit, property Get and actual Call.
+    /// Walks the optional chain incrementally without cloning AST subtrees,
+    /// reusing ordinary finite-source discovery including forwarded argument
+    /// positions. The original chain owns its short circuit, property Get and
+    /// actual Call.
     pub(super) fn register_optional_source_candidates(&mut self, optional: &Optional) {
-        if !optional
+        let Some(last_call_index) = optional
             .chain()
             .iter()
-            .any(|operation| matches!(operation.kind(), OptionalOperationKind::Call { .. }))
-        {
+            .rposition(|operation| matches!(operation.kind(), OptionalOperationKind::Call { .. }))
+        else {
             return;
+        };
+
+        enum OptionalPrefix<'a> {
+            Root(&'a Expression),
+            SimpleProperty {
+                target_expr: Option<&'a Expression>,
+                target_candidates: Vec<FiniteSourceValue>,
+                field: &'a PropertyAccessField,
+            },
+            Value,
         }
-        // Candidate function identities use retained source spans; this path
-        // only reads their real analysis plans and records bounded source hints.
-        // No pointer-keyed environment/continuation owner sees this projection.
-        let mut candidate = optional.target().clone();
-        for operation in optional.chain() {
-            let span = boa_ast::Span::new(optional.span().start(), operation.span().end());
-            candidate = match operation.kind() {
+
+        let mut prefix = OptionalPrefix::Root(optional.target());
+        let mut current_candidates = if matches!(
+            optional
+                .chain()
+                .first()
+                .map(boa_ast::expression::OptionalOperation::kind),
+            Some(OptionalOperationKind::Call { .. })
+        ) {
+            Vec::new()
+        } else {
+            self.function_source_value_candidates(optional.target())
+        };
+
+        for (index, operation) in optional.chain().iter().enumerate() {
+            if index > last_call_index {
+                break;
+            }
+            match operation.kind() {
                 OptionalOperationKind::SimplePropertyAccess { field } => {
-                    PropertyAccess::Simple(boa_ast::expression::access::SimplePropertyAccess::new(
-                        candidate,
-                        field.clone(),
-                    ))
-                    .into()
+                    let target_expr = match prefix {
+                        OptionalPrefix::Root(expr) => Some(expr),
+                        OptionalPrefix::SimpleProperty { .. } | OptionalPrefix::Value => None,
+                    };
+                    let next_candidates = self.finite_property_access_field_source_candidates(
+                        None,
+                        target_expr,
+                        field,
+                        current_candidates.clone(),
+                    );
+                    prefix = OptionalPrefix::SimpleProperty {
+                        target_expr,
+                        target_candidates: current_candidates,
+                        field,
+                    };
+                    current_candidates = next_candidates;
                 }
-                OptionalOperationKind::PrivatePropertyAccess { field } => PropertyAccess::Private(
-                    boa_ast::expression::access::PrivatePropertyAccess::new(
-                        candidate, *field, span,
-                    ),
-                )
-                .into(),
+                OptionalOperationKind::PrivatePropertyAccess { .. } => {
+                    prefix = OptionalPrefix::Value;
+                    current_candidates = Vec::new();
+                }
                 OptionalOperationKind::Call { args } => {
-                    self.register_dynamic_source_candidates(&candidate, args);
-                    boa_ast::expression::Call::new(candidate, args.clone(), span).into()
+                    let call_callee_candidates = match &prefix {
+                        OptionalPrefix::Root(root) => {
+                            self.register_dynamic_source_candidates_returning(root, args)
+                        }
+                        OptionalPrefix::SimpleProperty {
+                            target_expr,
+                            target_candidates,
+                            field,
+                        } => {
+                            self.register_source_call_argument_candidates_from_callees(
+                                None,
+                                &current_candidates,
+                                args,
+                            );
+                            self.register_optional_property_call_source_candidates(
+                                *target_expr,
+                                target_candidates,
+                                field,
+                                &current_candidates,
+                                args,
+                            );
+                            current_candidates
+                        }
+                        OptionalPrefix::Value => {
+                            self.register_source_call_argument_candidates_from_callees(
+                                None,
+                                &current_candidates,
+                                args,
+                            );
+                            let argument_refs = args.iter().collect::<Vec<_>>();
+                            self.register_resolved_dynamic_source_candidates(
+                                None,
+                                None,
+                                &current_candidates,
+                                &argument_refs,
+                                false,
+                                false,
+                            );
+                            current_candidates
+                        }
+                    };
+                    if index < last_call_index {
+                        let mut root_target_candidates = None;
+                        let (prop_target_expr, prop_target_candidates, prop_field) = match &prefix {
+                            OptionalPrefix::SimpleProperty {
+                                target_expr,
+                                target_candidates,
+                                field,
+                            } => (
+                                *target_expr,
+                                Some(target_candidates.as_slice()),
+                                Some(*field),
+                            ),
+                            OptionalPrefix::Root(root) => {
+                                match Self::unwrap_parenthesized_expr(root) {
+                                    Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+                                        if self.finite_source_access_name(access).as_deref()
+                                            == Some("filter")
+                                        {
+                                            root_target_candidates =
+                                                Some(self.function_source_value_candidates(
+                                                    access.target(),
+                                                ));
+                                        }
+                                        (
+                                            Some(access.target()),
+                                            root_target_candidates.as_deref(),
+                                            Some(access.field()),
+                                        )
+                                    }
+                                    _ => (None, None, None),
+                                }
+                            }
+                            OptionalPrefix::Value => (None, None, None),
+                        };
+                        current_candidates = self.optional_call_result_source_candidates(
+                            prop_target_expr,
+                            prop_target_candidates,
+                            prop_field,
+                            &call_callee_candidates,
+                            args,
+                        );
+                        prefix = OptionalPrefix::Value;
+                    } else {
+                        current_candidates = Vec::new();
+                        prefix = OptionalPrefix::Value;
+                    }
                 }
-            };
+            }
+        }
+    }
+
+    fn register_optional_property_call_source_candidates(
+        &mut self,
+        target_expr: Option<&Expression>,
+        target_candidates: &[FiniteSourceValue],
+        field: &PropertyAccessField,
+        callee_candidates: &[FiniteSourceValue],
+        arguments: &[Expression],
+    ) {
+        let property_name = self.finite_source_field_name(field);
+        match property_name.as_deref() {
+            Some("call") => {
+                let candidate_arguments = arguments.iter().skip(1).collect::<Vec<_>>();
+                if let Some(target_expr) = target_expr {
+                    let mut candidate_callee = Self::unwrap_parenthesized_expr(target_expr);
+                    let mut unwrapped_comma = false;
+                    while let Expression::Binary(binary) = candidate_callee {
+                        if binary.op() != BinaryOp::Comma {
+                            break;
+                        }
+                        candidate_callee = Self::unwrap_parenthesized_expr(binary.rhs());
+                        unwrapped_comma = true;
+                    }
+                    let candidates = if unwrapped_comma {
+                        self.function_source_value_candidates(candidate_callee)
+                    } else {
+                        target_candidates.to_vec()
+                    };
+                    self.register_resolved_dynamic_source_candidates(
+                        Some(candidate_callee),
+                        None,
+                        &candidates,
+                        &candidate_arguments,
+                        true,
+                        false,
+                    );
+                } else {
+                    self.register_resolved_dynamic_source_candidates(
+                        None,
+                        None,
+                        target_candidates,
+                        &candidate_arguments,
+                        true,
+                        false,
+                    );
+                }
+            }
+            Some(method @ ("apply" | "construct")) => {
+                let is_reflect = target_expr.is_some_and(|target| {
+                    matches!(
+                        Self::unwrap_parenthesized_expr(target),
+                        Expression::Identifier(identifier)
+                            if self.interner.resolve_expect(identifier.sym()).to_string() == "Reflect"
+                    )
+                });
+                let reflected_constructor = method == "construct" && is_reflect;
+                let argument_list_index = match (method, is_reflect) {
+                    ("apply", true) => 2,
+                    ("construct", true) => 1,
+                    ("apply", false) => 1,
+                    ("construct", false) => return,
+                    _ => unreachable!("forwarding method was matched above"),
+                };
+                let Some(array_argument) = arguments.get(argument_list_index) else {
+                    return;
+                };
+                let Expression::ArrayLiteral(array) =
+                    Self::unwrap_parenthesized_expr(array_argument)
+                else {
+                    return;
+                };
+                let Some(candidate_arguments) = array
+                    .as_ref()
+                    .iter()
+                    .map(Option::as_ref)
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return;
+                };
+                if is_reflect {
+                    let Some(target) = arguments.first() else {
+                        return;
+                    };
+                    let mut candidate_callee = Self::unwrap_parenthesized_expr(target);
+                    while let Expression::Binary(binary) = candidate_callee {
+                        if binary.op() != BinaryOp::Comma {
+                            break;
+                        }
+                        candidate_callee = Self::unwrap_parenthesized_expr(binary.rhs());
+                    }
+                    let candidates = self.function_source_value_candidates(candidate_callee);
+                    self.register_resolved_dynamic_source_candidates(
+                        Some(candidate_callee),
+                        None,
+                        &candidates,
+                        &candidate_arguments,
+                        true,
+                        reflected_constructor,
+                    );
+                } else if let Some(target_expr) = target_expr {
+                    let mut candidate_callee = Self::unwrap_parenthesized_expr(target_expr);
+                    let mut unwrapped_comma = false;
+                    while let Expression::Binary(binary) = candidate_callee {
+                        if binary.op() != BinaryOp::Comma {
+                            break;
+                        }
+                        candidate_callee = Self::unwrap_parenthesized_expr(binary.rhs());
+                        unwrapped_comma = true;
+                    }
+                    let candidates = if unwrapped_comma {
+                        self.function_source_value_candidates(candidate_callee)
+                    } else {
+                        target_candidates.to_vec()
+                    };
+                    self.register_resolved_dynamic_source_candidates(
+                        Some(candidate_callee),
+                        None,
+                        &candidates,
+                        &candidate_arguments,
+                        true,
+                        false,
+                    );
+                } else {
+                    self.register_resolved_dynamic_source_candidates(
+                        None,
+                        None,
+                        target_candidates,
+                        &candidate_arguments,
+                        true,
+                        false,
+                    );
+                }
+            }
+            _ => {
+                let Some(name) = property_name else {
+                    return;
+                };
+                let argument_refs = arguments.iter().collect::<Vec<_>>();
+                self.register_resolved_dynamic_source_candidates(
+                    None,
+                    Some(name),
+                    callee_candidates,
+                    &argument_refs,
+                    false,
+                    false,
+                );
+            }
+        }
+    }
+
+    pub(super) fn optional_call_result_source_candidates(
+        &self,
+        prop_target_expr: Option<&Expression>,
+        prop_target_candidates: Option<&[FiniteSourceValue]>,
+        prop_field: Option<&PropertyAccessField>,
+        callee_candidates: &[FiniteSourceValue],
+        arguments: &[Expression],
+    ) -> Vec<FiniteSourceValue> {
+        use super::finite_function_source::bounded_candidates;
+        let prop_name = prop_field.and_then(|field| self.finite_source_field_name(field));
+        let is_direct_get_prototype_of = prop_name.as_deref() == Some("getPrototypeOf")
+            && prop_target_expr.is_some_and(|target| {
+                matches!(
+                    Self::unwrap_parenthesized_expr(target),
+                    Expression::Identifier(identifier)
+                        if matches!(
+                            self.interner.resolve_expect(identifier.sym()).to_string().as_str(),
+                            "Object" | "Reflect"
+                        )
+                )
+            });
+        if is_direct_get_prototype_of {
+            let constructor_kind = arguments
+                .first()
+                .map(Self::unwrap_parenthesized_expr)
+                .and_then(|source| match source {
+                    Expression::FunctionExpression(_) | Expression::ArrowFunction(_) => {
+                        Some(DynamicFunctionKind::Ordinary)
+                    }
+                    Expression::GeneratorExpression(_) => Some(DynamicFunctionKind::Generator),
+                    Expression::AsyncFunctionExpression(_) | Expression::AsyncArrowFunction(_) => {
+                        Some(DynamicFunctionKind::Async)
+                    }
+                    Expression::AsyncGeneratorExpression(_) => {
+                        Some(DynamicFunctionKind::AsyncGenerator)
+                    }
+                    _ => None,
+                });
+            if let Some(kind) = constructor_kind {
+                return vec![FiniteSourceValue::record(BTreeMap::from([(
+                    "constructor".to_string(),
+                    vec![FiniteSourceValue::FunctionConstructor(kind)],
+                )]))];
+            }
+        }
+        let reads_prototype = callee_candidates.iter().any(|candidate| {
+            matches!(candidate,
+            FiniteSourceValue::Function(function_id)
+            if matches!(
+                StandardBuiltinId::from_function_id(function_id),
+                Some(
+                    StandardBuiltinId::ObjectGetPrototypeOf
+                        | StandardBuiltinId::ReflectGetPrototypeOf
+                )
+            ))
+        });
+        if reads_prototype {
+            let constructors = bounded_candidates(
+                arguments
+                    .first()
+                    .into_iter()
+                    .flat_map(|source| self.function_source_value_candidates(source))
+                    .filter_map(|candidate| match candidate {
+                        FiniteSourceValue::Function(function_id) => self
+                            .finite_function_constructor_kind(&function_id)
+                            .map(FiniteSourceValue::FunctionConstructor),
+                        _ => None,
+                    }),
+            );
+            if !constructors.is_empty() {
+                return vec![FiniteSourceValue::record(BTreeMap::from([(
+                    "constructor".to_string(),
+                    constructors,
+                )]))];
+            }
+        }
+        let mut hints = Vec::new();
+        if callee_candidates.iter().any(|candidate| {
+            matches!(candidate,
+                FiniteSourceValue::Function(function_id)
+                if StandardBuiltinId::from_function_id(function_id)
+                    == Some(StandardBuiltinId::ShadowRealmPrototypeEvaluate))
+        }) {
+            if let Some(source) = arguments.first() {
+                if !matches!(source, Expression::Spread(_)) {
+                    hints.extend(bounded_candidates(
+                        self.function_source_value_candidates(source)
+                            .into_iter()
+                            .filter_map(|candidate| {
+                                self.analysis
+                                    .allocations
+                                    .prepared_sources
+                                    .returned_shadow_callable_source(candidate.text()?)
+                                    .map(FiniteSourceValue::ReturnedCallableSource)
+                            }),
+                    ));
+                }
+            }
+        }
+        if callee_candidates.iter().any(|candidate| {
+            matches!(candidate,
+                FiniteSourceValue::Function(function_id)
+                if StandardBuiltinId::from_function_id(function_id)
+                    == Some(StandardBuiltinId::StringConstructor))
+        }) {
+            if let Some(argument) = arguments.first() {
+                if !matches!(argument, Expression::Spread(_)) {
+                    hints.extend(bounded_candidates(
+                        self.function_source_value_candidates(argument)
+                            .into_iter()
+                            .filter_map(|value| {
+                                value.text().map(FiniteSourceValue::supplemental_text)
+                            }),
+                    ));
+                }
+            }
+        } else if prop_name.as_deref() == Some("filter") {
+            if let Some(receiver) = prop_target_candidates {
+                let elements = bounded_candidates(
+                    receiver
+                        .iter()
+                        .cloned()
+                        .flat_map(|value| match value {
+                            FiniteSourceValue::Array(elements) => elements.to_vec(),
+                            FiniteSourceValue::Text(_)
+                            | FiniteSourceValue::SupplementalText(_)
+                            | FiniteSourceValue::ReturnedCallableSource(_)
+                            | FiniteSourceValue::Function(_)
+                            | FiniteSourceValue::FunctionConstructor(_)
+                            | FiniteSourceValue::Record(_) => Vec::new(),
+                        })
+                        .map(FiniteSourceValue::supplemental),
+                );
+                if !elements.is_empty() {
+                    hints.push(FiniteSourceValue::array(elements));
+                }
+            }
+        }
+        if hints.is_empty() {
+            Vec::new()
+        } else {
+            bounded_candidates(hints)
         }
     }
 
@@ -475,8 +886,16 @@ impl ScriptLowerer<'_> {
         callee: &Expression,
         arguments: &[Expression],
     ) {
+        let _ = self.register_dynamic_source_candidates_returning(callee, arguments);
+    }
+
+    fn register_dynamic_source_candidates_returning(
+        &mut self,
+        callee: &Expression,
+        arguments: &[Expression],
+    ) -> Vec<FiniteSourceValue> {
         self.register_function_global_hint_candidates(callee, arguments);
-        self.register_source_call_argument_candidates(callee, arguments);
+        let initial_callees = self.register_source_call_argument_candidates(callee, arguments);
         let property_name =
             |access: &boa_ast::expression::access::SimplePropertyAccess| match access.field() {
                 PropertyAccessField::Const(name) => {
@@ -518,19 +937,19 @@ impl ScriptLowerer<'_> {
                         ("apply", true) => (arguments.first(), 2),
                         ("construct", true) => (arguments.first(), 1),
                         ("apply", false) => (Some(access.target()), 1),
-                        ("construct", false) => return,
+                        ("construct", false) => return initial_callees,
                         _ => unreachable!("forwarding method was matched above"),
                     };
                     let Some(target) = target else {
-                        return;
+                        return initial_callees;
                     };
                     let Some(arguments) = arguments.get(argument_list_index) else {
-                        return;
+                        return initial_callees;
                     };
                     let Expression::ArrayLiteral(array) =
                         Self::unwrap_parenthesized_expr(arguments)
                     else {
-                        return;
+                        return initial_callees;
                     };
                     let Some(arguments) = array
                         .as_ref()
@@ -538,7 +957,7 @@ impl ScriptLowerer<'_> {
                         .map(Option::as_ref)
                         .collect::<Option<Vec<_>>>()
                     else {
-                        return;
+                        return initial_callees;
                     };
                     candidate_callee = Self::unwrap_parenthesized_expr(target);
                     candidate_arguments = arguments;
@@ -555,16 +974,41 @@ impl ScriptLowerer<'_> {
             candidate_callee = Self::unwrap_parenthesized_expr(binary.rhs());
             forwarded = true;
         }
+        let candidates = if forwarded {
+            self.function_source_value_candidates(candidate_callee)
+        } else {
+            initial_callees.clone()
+        };
+        self.register_resolved_dynamic_source_candidates(
+            Some(candidate_callee),
+            None,
+            &candidates,
+            &candidate_arguments,
+            forwarded,
+            reflected_constructor,
+        );
+        initial_callees
+    }
+
+    fn register_resolved_dynamic_source_candidates(
+        &mut self,
+        candidate_callee: Option<&Expression>,
+        explicit_property_name: Option<String>,
+        callee_candidates: &[FiniteSourceValue],
+        candidate_arguments: &[&Expression],
+        forwarded: bool,
+        reflected_constructor: bool,
+    ) {
         let mut known_constructor_kinds = Vec::new();
         let mut known_script_kinds = Vec::new();
         let mut known_realm_import = false;
-        for candidate in self.function_source_value_candidates(candidate_callee) {
+        for candidate in callee_candidates {
             match candidate {
-                FiniteSourceValue::FunctionConstructor(kind) => known_constructor_kinds.push(kind),
+                FiniteSourceValue::FunctionConstructor(kind) => known_constructor_kinds.push(*kind),
                 FiniteSourceValue::Function(function_id) => {
-                    known_realm_import |= StandardBuiltinId::from_function_id(&function_id)
+                    known_realm_import |= StandardBuiltinId::from_function_id(function_id)
                         == Some(StandardBuiltinId::ShadowRealmPrototypeImportValue);
-                    match dynamic_source_kind_for_function_id(&function_id) {
+                    match dynamic_source_kind_for_function_id(function_id) {
                         Some(DynamicSourceKind::Function(kind)) => {
                             known_constructor_kinds.push(kind)
                         }
@@ -587,70 +1031,81 @@ impl ScriptLowerer<'_> {
                 | FiniteSourceValue::Array(_) => {}
             }
         }
-        let name = match candidate_callee {
-            Expression::Identifier(identifier) => {
-                let name = self.interner.resolve_expect(identifier.sym()).to_string();
-                let targets = self
-                    .lookup_binding(&name)
-                    .map(|binding| binding.function_targets)
-                    .or_else(|| {
-                        self.lookup_global_property_info(&name)
-                            .map(|property| property.value_info.function_targets.clone())
-                    });
-                if let Some(targets) = targets {
-                    for function_id in targets.known_targets() {
-                        known_realm_import |= StandardBuiltinId::from_function_id(function_id)
-                            == Some(StandardBuiltinId::ShadowRealmPrototypeImportValue);
-                        match dynamic_source_kind_for_function_id(function_id) {
-                            Some(DynamicSourceKind::Function(kind)) => {
-                                if !known_constructor_kinds.contains(&kind) {
-                                    known_constructor_kinds.push(kind);
+        let name = if let Some(name) = explicit_property_name {
+            name
+        } else {
+            match candidate_callee {
+                Some(Expression::Identifier(identifier)) => {
+                    let name = self.interner.resolve_expect(identifier.sym()).to_string();
+                    let targets = self
+                        .lookup_binding(&name)
+                        .map(|binding| binding.function_targets)
+                        .or_else(|| {
+                            self.lookup_global_property_info(&name)
+                                .map(|property| property.value_info.function_targets.clone())
+                        });
+                    if let Some(targets) = targets {
+                        for function_id in targets.known_targets() {
+                            known_realm_import |= StandardBuiltinId::from_function_id(function_id)
+                                == Some(StandardBuiltinId::ShadowRealmPrototypeImportValue);
+                            match dynamic_source_kind_for_function_id(function_id) {
+                                Some(DynamicSourceKind::Function(kind)) => {
+                                    if !known_constructor_kinds.contains(&kind) {
+                                        known_constructor_kinds.push(kind);
+                                    }
                                 }
+                                Some(DynamicSourceKind::IndirectEval) => {
+                                    known_script_kinds.push(PreparedScriptKind::IndirectEval);
+                                }
+                                Some(DynamicSourceKind::RealmEvalScript) => {
+                                    known_script_kinds.push(PreparedScriptKind::RealmScript);
+                                }
+                                Some(DynamicSourceKind::ShadowRealmEvaluate) => {
+                                    known_script_kinds
+                                        .push(PreparedScriptKind::ShadowRealmEvaluate);
+                                }
+                                Some(DynamicSourceKind::DirectEval) | None => {}
                             }
-                            Some(DynamicSourceKind::IndirectEval) => {
-                                known_script_kinds.push(PreparedScriptKind::IndirectEval);
-                            }
-                            Some(DynamicSourceKind::RealmEvalScript) => {
-                                known_script_kinds.push(PreparedScriptKind::RealmScript);
-                            }
-                            Some(DynamicSourceKind::ShadowRealmEvaluate) => {
-                                known_script_kinds.push(PreparedScriptKind::ShadowRealmEvaluate);
-                            }
-                            Some(DynamicSourceKind::DirectEval) | None => {}
                         }
                     }
+                    if name != "Function"
+                        && !(forwarded && name == "eval")
+                        && !reflected_constructor
+                        && known_constructor_kinds.is_empty()
+                        && known_script_kinds.is_empty()
+                        && !known_realm_import
+                    {
+                        return;
+                    }
+                    name
                 }
-                if name != "Function"
-                    && !(forwarded && name == "eval")
-                    && !reflected_constructor
-                    && known_constructor_kinds.is_empty()
-                    && known_script_kinds.is_empty()
-                    && !known_realm_import
+                Some(Expression::PropertyAccess(PropertyAccess::Simple(access))) => {
+                    let Some(name) = self.finite_source_access_name(access) else {
+                        return;
+                    };
+                    name
+                }
+                _ if reflected_constructor
+                    || !known_constructor_kinds.is_empty()
+                    || !known_script_kinds.is_empty()
+                    || known_realm_import =>
                 {
-                    return;
+                    String::new()
                 }
-                name
+                _ => return,
             }
-            Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
-                let Some(name) = property_name(access) else {
-                    return;
-                };
-                name
-            }
-            _ if reflected_constructor || !known_constructor_kinds.is_empty() => String::new(),
-            _ => return,
         };
         if let Some(kind) = Self::named_script_source_kind(&name) {
             known_script_kinds.push(kind);
         }
         known_realm_import |= name == "importValue";
         if known_realm_import {
-            self.register_realm_import_source_candidates(&candidate_arguments);
+            self.register_realm_import_source_candidates(candidate_arguments);
         }
         for kind in known_script_kinds {
             self.register_script_source_candidates(
                 kind,
-                &candidate_arguments,
+                candidate_arguments,
                 PreparedScriptAdmission::RuntimeCandidate,
             );
         }
@@ -672,8 +1127,8 @@ impl ScriptLowerer<'_> {
             return;
         };
         for kind in kinds {
-            for arguments in self
-                .function_source_argument_candidates_with_body_hints(*kind, &candidate_arguments)
+            for arguments in
+                self.function_source_argument_candidates_with_body_hints(*kind, candidate_arguments)
             {
                 self.register_dynamic_function_source(DynamicFunctionSource {
                     admission:

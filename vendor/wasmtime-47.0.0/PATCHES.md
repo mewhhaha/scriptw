@@ -709,3 +709,44 @@ Two targeted runtime patches accompany `CONFIGURATION_SCHEMA` 11:
     `keep_resident` budget (accounting for tracked resident bytes),
     `clear_and_remain_ready` zeroes that exact slice in userspace and skips
     both `PAGEMAP_SCAN` and `MADV_DONTNEED`.
+
+## Wave 12 runtime, weak-GC, and bulk UTF-16 array patches
+
+Four targeted runtime patches accompany `CONFIGURATION_SCHEMA` 12:
+
+- **`FuncRefTable` non-null invariant assertion
+  (`src/runtime/vm/gc/func_ref.rs`)**:
+  `FuncRefTable::intern` now debug-asserts `id.0 == 0 || func_ref.is_some()`
+  and `id.0 != 0 || func_ref.is_none()`, matching `FuncRefTable::default()`
+  reserving index 0 (`FuncRefTableId::NULL`) as the sole `None` entry. This
+  documents and checks the runtime half of the Cranelift
+  `translate_read_interned_func_ref` null short-circuit and single-branch hot
+  path.
+- **Minor-GC `WeakArrays::prepare` fast-skip
+  (`src/runtime/vm/gc/enabled/copying/weak.rs`)**:
+  During a minor collection with `remembered_overflow == 0`,
+  `remembered_len == 0`, empty `direct_old`, and no young entries in
+  `table_arrays`, `WeakArrays::prepare` sets `preserve_table_arrays = true` and
+  returns immediately without allocating or sorting `ranges`. Because minor GC
+  neither moves nor collects old objects, `update_weak_increment` skips
+  truncating `table_arrays` when `preserve_table_arrays` is set, leaving all
+  old weak arrays registered intact.
+- **GC weak retirement counter (`src/runtime/vm/gc/weak.rs`,
+  `src/runtime/vm/gc/enabled/copying/weak.rs`, `src/runtime/vm/gc.rs`,
+  `src/runtime/store/gc.rs`, `src/runtime/func.rs`)**:
+  `WeakGcRegistry` maintains a monotonic `retire_count: u64` incremented
+  whenever GC retires a weak slot (`owner` or ephemeron `key` dead), clears a
+  `WeakGcEdge::Target`'s target from `Some` to `None`, retires a dead weak
+  array from `table_arrays`, or clears a dead key in `update_weak_pair`.
+  Exposed as `gc_weak_retire_count(&self) -> u64` on `Store`, `StoreContext`,
+  `StoreContextMut`, and `Caller` so host `FinalizationRegistry` sweeps can
+  skip idle scans when no weak targets have been retired.
+- **Bulk UTF-16 `ArrayRef` slice helpers
+  (`src/runtime/gc/enabled/arrayref.rs`)**:
+  Adds `ArrayRef::new_from_i16_slice`, `ArrayRef::new_from_i16_slice_async`, and
+  `ArrayRef::copy_to_i16_slice` alongside the existing `i8` bulk helpers. Each
+  validates `StorageType::I16`, exact slice length, and `u32` byte-length
+  bounds, uses `AutoAssertNoGc` with eager `dealloc_uninit_array` on failure,
+  and copies via a single `memcpy` on little-endian targets (or explicit
+  little-endian conversion on big-endian targets).
+  Covered by `copying::generational_tests::{weak_references_follow_young_targets_through_minor_collections,old_weak_arrays_survive_minor_fast_skip_and_retire_on_full_gc,array_ref_i16_slice_round_trips_and_validates}`.

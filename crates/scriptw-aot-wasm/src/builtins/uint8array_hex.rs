@@ -230,7 +230,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Mul);
         output_length.store(f);
         output_length.load(f);
-        f.instruction(&Instruction::I64Const(u32::MAX as i64));
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64GtU);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_throw_current_function_realm_range_error(

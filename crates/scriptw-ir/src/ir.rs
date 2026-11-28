@@ -1,10 +1,10 @@
 mod async_for_of_iterator;
 mod small_inline_body;
-pub use small_inline_body::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializationIr};
 pub use async_for_of_iterator::{
     AsyncFunctionForAwaitOfIteratorIr, AsyncFunctionForOfIteratorExecutionIr,
     AsyncFunctionForOfIteratorPlanIr, AsyncFunctionForOfSynchronousIteratorIr,
 };
+pub use small_inline_body::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializationIr};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -4540,7 +4540,9 @@ impl GlobalBindingPlan {
 
     pub fn insert_initial(&mut self, binding: ScriptGlobalBindingIr) {
         match binding.initializer {
-            GlobalPropertyInitializerIr::SourceFunction(_) => self.function_order.push(binding.name.clone()),
+            GlobalPropertyInitializerIr::SourceFunction(_) => {
+                self.function_order.push(binding.name.clone())
+            }
             GlobalPropertyInitializerIr::FreshUndefined => {
                 self.var_order.push(binding.name.clone());
             }
@@ -4592,7 +4594,8 @@ impl GlobalBindingPlan {
         let fresh = !self.object_bindings.contains_key(&name);
         self.record_var(name);
         if fresh {
-            self.annex_b_order.push(self.var_order.pop().expect("the new var was just recorded"));
+            self.annex_b_order
+                .push(self.var_order.pop().expect("the new var was just recorded"));
         }
     }
 
@@ -4607,7 +4610,10 @@ impl GlobalBindingPlan {
         );
         if self.object_bindings.get(&name).is_some_and(|binding| {
             binding.declarations.with_function() == binding.declarations
-                || matches!(binding.initializer, GlobalPropertyInitializerIr::SourceFunction(_))
+                || matches!(
+                    binding.initializer,
+                    GlobalPropertyInitializerIr::SourceFunction(_)
+                )
         }) {
             self.function_order.retain(|previous| previous != &name);
         }
@@ -4654,13 +4660,26 @@ impl GlobalBindingPlan {
     pub fn entry_declarations(&self) -> impl Iterator<Item = &ScriptGlobalBindingIr> {
         let vars = |name: &String| {
             let binding = &self.object_bindings[name];
-            matches!(binding.initializer, GlobalPropertyInitializerIr::FreshUndefined)
-                .then_some(binding)
+            matches!(
+                binding.initializer,
+                GlobalPropertyInitializerIr::FreshUndefined
+            )
+            .then_some(binding)
         };
-        self.annex_b_order.iter().filter_map(vars)
-            .chain(self.function_order.iter()
-                .map(|name| &self.object_bindings[name])
-                .filter(|binding| matches!(binding.initializer, GlobalPropertyInitializerIr::SourceFunction(_))))
+        self.annex_b_order
+            .iter()
+            .filter_map(vars)
+            .chain(
+                self.function_order
+                    .iter()
+                    .map(|name| &self.object_bindings[name])
+                    .filter(|binding| {
+                        matches!(
+                            binding.initializer,
+                            GlobalPropertyInitializerIr::SourceFunction(_)
+                        )
+                    }),
+            )
             .chain(self.var_order.iter().filter_map(vars))
     }
 

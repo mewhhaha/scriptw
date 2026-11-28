@@ -179,29 +179,19 @@ fn hundred_thousand_term_chains_compile_and_run() {
     );
 }
 
-// Known-failure tracker for the inventory's template code size item (owner:
-// AOT codegen), not a capability: each substitution emits about 500 Wasm bytes
-// into its function body, so from about 14,000 substitutions in one function
-// the body exceeds the validator's body size limit, a compile error, where
-// Node runs 100,000. 20,000 are past it with margin and emit about 10 MB
-// before the validator rejects them. When out-of-line ToString helpers or
-// body splitting land, this compiles and the test is inverted. The IR test
-// `template_literals_lower_to_bounded_ir` keeps 100,000 substitutions bounded.
+// Template literals with tens of thousands of `${x}` substitutions emit compact
+// runtime-owned `StringConcatChecked` / `StringAppendValue` helper calls and
+// flatten left-associative concat chains iteratively, so 20,000 substitutions
+// compile cleanly inside Wasm/Cranelift body limits and execute with exact
+// length and content.
 #[test]
 fn template_bodies_past_the_wasm_body_size_limit_are_a_compile_error() {
-    scriptw_engine::configure_compilation_jobs(1).unwrap();
     let source = format!(
-        "print((function (x) {{ return `{}`; }})('a').length);",
+        "var s = (function (x) {{ return `{}`; }})('a'); \
+         print(s.length + ':' + s[0] + s[19999] + ':' + (s === 'a'.repeat(20000)));",
         "${x}".repeat(20_000)
     );
-    let (compile, run) = options();
-    let error = Engine::new(RealmBuilder::new().build())
-        .run_script(&source, compile, run)
-        .expect_err("one function body of 20,000 substitutions exceeds the Wasm body size limit");
-    assert!(
-        format!("{error:?}").contains("function body size count exceeds limit"),
-        "{error:?}"
-    );
+    prints(&source, "20000:aa:true");
 }
 
 // Each substitution is evaluated and ToString'd (hint String) before the next
@@ -642,4 +632,157 @@ fn regular_expression_nesting_is_bounded() {
         ),
         "RangeError",
     );
+}
+
+fn emitted_chunk_names(source: &str) -> Vec<String> {
+    scriptw_engine::configure_compilation_jobs(1).unwrap();
+    let (compile, _) = options();
+    let artifact = Engine::new(RealmBuilder::new().build())
+        .compile_script_to_wasm(source.to_string(), compile)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    let mut chunks = Vec::new();
+    for payload in wasmparser::Parser::new(0).parse_all(&artifact.bytes) {
+        let wasmparser::Payload::CustomSection(section) = payload.unwrap() else {
+            continue;
+        };
+        let wasmparser::KnownCustom::Name(subsections) = section.as_known() else {
+            continue;
+        };
+        for subsection in subsections {
+            if let wasmparser::Name::Function(names) = subsection.unwrap() {
+                for naming in names {
+                    let naming = naming.unwrap();
+                    if naming.name.starts_with("js-chunk::") {
+                        chunks.push(naming.name.to_string());
+                    }
+                }
+            }
+        }
+    }
+    chunks
+}
+
+// Large flat top-level scripts split at statement boundaries into multiple
+// `js-chunk::main#N` functions while preserving ECMA-262 `UpdateEmpty`
+// completion values, cross-chunk `let`/`const`/`var` reads and writes, `const`
+// immutability, and mid-script abrupt throws.
+#[test]
+fn large_top_level_script_splits_across_statement_chunks() {
+    use std::fmt::Write;
+    let mut source =
+        String::from("let acc = 0; const factor = 2; var last = 0; var constErr = '';\n");
+    for i in 0..750 {
+        let _ = writeln!(
+            source,
+            "var v{i} = {i}; if (v{i} >= 0) {{ acc = acc + 1; last = v{i}; }}"
+        );
+    }
+    source.push_str(
+        "try { factor = 99; } catch (e) { constErr = e.name; }\n\
+         acc * factor + last + (constErr === 'TypeError' ? 1 : 0);\n\
+         var emptyTrailing = 12345;\n",
+    );
+    let main_chunks: Vec<String> = emitted_chunk_names(&source)
+        .into_iter()
+        .filter(|name| name.starts_with("js-chunk::main#"))
+        .collect();
+    assert!(
+        main_chunks.len() > 1,
+        "expected >1 emitted main body chunks, got {main_chunks:?}"
+    );
+    scriptw_engine::configure_compilation_jobs(1).unwrap();
+    let (compile, run) = options();
+    let outcome = Engine::new(RealmBuilder::new().build())
+        .run_script(&source, compile, run)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(
+        outcome.note.contains("number(2250)"),
+        "expected UpdateEmpty completion number(2250), got: {}",
+        outcome.note
+    );
+
+    // Mid-script throw must exit from the middle chunk without running later
+    // chunks.
+    let mut throwing = String::from("let count = 0;\n");
+    for i in 0..750 {
+        let _ = writeln!(
+            throwing,
+            "var t{i} = {i}; if (t{i} >= 0) {{ count = count + 1; }}"
+        );
+        if i == 349 {
+            throwing.push_str(
+                "if (count === 350) { print(count); throw new RangeError('mid-script-throw'); }\n",
+            );
+        }
+    }
+    throwing.push_str("print('UNREACHABLE');\n");
+    let throwing_chunks: Vec<String> = emitted_chunk_names(&throwing)
+        .into_iter()
+        .filter(|name| name.starts_with("js-chunk::main#"))
+        .collect();
+    assert!(
+        throwing_chunks.len() > 1,
+        "expected >1 emitted throwing script chunks, got {throwing_chunks:?}"
+    );
+    scriptw_engine::configure_compilation_jobs(1).unwrap();
+    let (compile, run) = options();
+    let observed = Engine::new(RealmBuilder::new().build())
+        .observe_script(&throwing, compile, run)
+        .unwrap_or_else(|error| panic!("{error:?}"));
+    assert!(
+        matches!(observed.completion, ObservedCompletion::Throw(_)),
+        "expected mid-script throw, got {:?}",
+        observed.completion
+    );
+    assert_eq!(
+        observed.output_events,
+        [HostOutputEvent::PrintLine("350".into())]
+    );
+}
+
+// Large ordinary function bodies split at statement boundaries into multiple
+// `js-chunk::<name>#N` functions while preserving cross-chunk parameter,
+// `let`/`const`/`var` reads and writes, early `return` from an earlier chunk,
+// and mid-body `throw`.
+#[test]
+fn large_ordinary_function_body_splits_across_statement_chunks() {
+    use std::fmt::Write;
+    let mut source = String::from(
+        "function big(seed, mode) {\n\
+         let acc = seed;\n\
+         const mult = 3;\n\
+         var total = 0;\n\
+         var constErr = '';\n",
+    );
+    for i in 0..750 {
+        let _ = writeln!(
+            source,
+            "var t{i} = {i}; if (t{i} >= 0) {{ acc = acc + 1; total = total + 1; }}"
+        );
+        if i == 250 {
+            source.push_str("if (mode === 1) { return acc * mult + total; }\n");
+        }
+        if i == 500 {
+            source.push_str("if (mode === 2) { throw new RangeError('mid-fn-throw:' + acc); }\n");
+        }
+    }
+    source.push_str(
+        "try { mult = 99; } catch (e) { constErr = e.name; }\n\
+         return acc * mult + total + (constErr === 'TypeError' ? 1 : 0);\n\
+         }\n\
+         var r0 = big(10, 0);\n\
+         var r1 = big(10, 1);\n\
+         var r2 = 'no-throw';\n\
+         try { big(10, 2); } catch (e) { r2 = e.name + ':' + e.message; }\n\
+         print(r0 + '|' + r1 + '|' + r2);\n",
+    );
+    let fn_chunks: Vec<String> = emitted_chunk_names(&source)
+        .into_iter()
+        .filter(|name| name.starts_with("js-chunk::big#"))
+        .collect();
+    assert!(
+        fn_chunks.len() > 1,
+        "expected >1 emitted function body chunks for `big`, got {fn_chunks:?}"
+    );
+    prints(&source, "3031|1034|RangeError:mid-fn-throw:511");
 }

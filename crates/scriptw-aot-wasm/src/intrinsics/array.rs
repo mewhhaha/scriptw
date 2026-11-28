@@ -10,9 +10,10 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let array = schema
-            .reserve_gc_local(function)
-            .initialize(self.emit_load_realm_array_prototype(realm.realm(), function), function);
+        let array = schema.reserve_gc_local(function).initialize(
+            self.emit_load_realm_array_prototype(realm.realm(), function),
+            function,
+        );
         let prototype = schema.reserve_value_local(function);
         prototype.set_reference(&array, schema, function);
         let constructor = self.init_builtin_constructor_object(

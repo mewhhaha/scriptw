@@ -154,6 +154,41 @@ impl FunctionBuilder<'_> {
             prototype.clear(function);
         }
         constructor_parent.clear(function);
+        let watched = schema.reserve_value_local(function);
+        for slot in [
+            NonArrayRealmIntrinsicSlot::ArrayBufferPrototype,
+            NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype,
+            NonArrayRealmIntrinsicSlot::DataViewPrototype,
+            NonArrayRealmIntrinsicSlot::TypedArrayPrototype,
+            NonArrayRealmIntrinsicSlot::ArrayBufferConstructor,
+            NonArrayRealmIntrinsicSlot::SharedArrayBufferConstructor,
+            NonArrayRealmIntrinsicSlot::DataViewConstructor,
+            NonArrayRealmIntrinsicSlot::TypedArrayConstructor,
+        ] {
+            self.emit_load_building_binary_data_intrinsic(building, slot, &watched, function);
+            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+        }
+        for kind in TypedArrayElementKind::ALL {
+            self.emit_load_building_binary_data_intrinsic(
+                building,
+                NonArrayRealmIntrinsicSlot::prototype_identity(kind),
+                &watched,
+                function,
+            );
+            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+            let constructor_slot = standard_builtin_constructor_realm_slot(kind.constructor())
+                .ok_or_else(|| {
+                    EmitError::unsupported("typed array constructor lacks canonical Realm slot")
+                })?;
+            self.emit_load_building_binary_data_intrinsic(
+                building,
+                constructor_slot,
+                &watched,
+                function,
+            );
+            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+        }
+        watched.clear(function);
         parent.clear(function);
         self.release_realm_function_materialization_context(context, function);
         Ok(())

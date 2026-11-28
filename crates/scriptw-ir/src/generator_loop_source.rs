@@ -331,8 +331,8 @@ pub(crate) fn append_classic_generator_statement(
             Some(())
         }
         Statement::Switch(source) => {
-            if contains(source, ContainsSymbol::YieldExpression)
-                || crate::lowering_helpers::contains_ordinary_generator_phase_owner(source)
+            if contains(&**source, ContainsSymbol::YieldExpression)
+                || crate::lowering_helpers::contains_ordinary_generator_phase_owner(&**source)
             {
                 append_generator_switch_suspensions(source, cursor, points)
             } else {

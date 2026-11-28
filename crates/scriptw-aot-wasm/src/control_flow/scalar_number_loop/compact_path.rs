@@ -840,7 +840,8 @@ impl RowScratch {
         function: &mut Function,
     ) {
         let s = builder.runtime_schema();
-        s.field(StoredValueSchema::TAG).read(&self.stored, s, function);
+        s.field(StoredValueSchema::TAG)
+            .read(&self.stored, s, function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
         function.instruction(&Instruction::I32Ne);
         builder.emit_branch_if_to_target(declined, function);

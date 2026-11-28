@@ -3434,12 +3434,134 @@ mod generational_tests {
                 WeakAnyRef::new(&mut scope, &owner, &kept).unwrap(),
             )
         };
+        let retires_before = f.store.gc_weak_retire_count();
         f.churn();
+        assert_eq!(f.store.gc_weak_retire_count(), retires_before + 1);
+        assert_eq!(
+            f.store.as_context().gc_weak_retire_count(),
+            retires_before + 1
+        );
         assert!(weak_dead.upgrade(&mut f.store).unwrap().is_none());
         let mut scope = RootScope::new(&mut f.store);
         let kept = weak_kept.upgrade(&mut scope).unwrap().unwrap();
         let kept = kept.unwrap_struct(&scope).unwrap();
         assert_eq!(kept.field(&mut scope, 1).unwrap().unwrap_i32(), 2);
+        drop(scope);
+        // Idle minor collections with no new retirements leave the count steady.
+        f.churn();
+        assert_eq!(f.store.gc_weak_retire_count(), retires_before + 1);
+    }
+
+    #[test]
+    fn old_weak_arrays_survive_minor_fast_skip_and_retire_on_full_gc() {
+        use crate::{ArrayRef, ArrayRefPre, ArrayType, FieldType, Mutability, StorageType, ValType};
+        let mut f = Fixture::new(2 << 20);
+        f.call("make_old", &[Val::I32(1)], 0);
+        f.churn();
+        let old = f.call("old", &[], 1).remove(0);
+        let eq_ty = ArrayType::new(
+            f.store.engine(),
+            FieldType::new(Mutability::Var, StorageType::ValType(ValType::EQREF)),
+        );
+        let pre = ArrayRefPre::new(&mut f.store, eq_ty);
+        let (table, key) = {
+            let mut scope = RootScope::new(&mut f.store);
+            let old_struct = old.unwrap_anyref().unwrap().unwrap_struct(&scope).unwrap();
+            let table = ArrayRef::new(&mut scope, &pre, &Val::AnyRef(None), 2).unwrap();
+            let raw_table = table.to_anyref().to_raw(&mut scope).unwrap();
+            // SAFETY: `raw_table` was just allocated in this Store and no GC has run.
+            unsafe { GcEphemeron::register_table_raw(&mut scope, raw_table) }.unwrap();
+            let key = young_struct(&mut scope, &old_struct, 11).to_anyref();
+            let value = young_struct(&mut scope, &old_struct, 99).to_anyref();
+            table.set(&mut scope, 0, Val::AnyRef(Some(key))).unwrap();
+            table.set(&mut scope, 1, Val::AnyRef(Some(value))).unwrap();
+            (
+                table.to_owned_rooted(&mut scope).unwrap(),
+                key.to_owned_rooted(&mut scope).unwrap(),
+            )
+        };
+        // Promote `table`, `key`, and `value` into old space.
+        f.churn();
+        assert_eq!(
+            f.store
+                .as_context()
+                .0
+                .optional_gc_store()
+                .unwrap()
+                .weak_gc
+                .table_arrays
+                .len(),
+            1
+        );
+        // Subsequent minor collections have only old weak arrays and no
+        // remembered slots, exercising `WeakArrays::prepare`'s fast-skip.
+        let retires_before = f.store.gc_weak_retire_count();
+        f.churn();
+        assert_eq!(f.store.gc_weak_retire_count(), retires_before);
+        assert_eq!(
+            f.store
+                .as_context()
+                .0
+                .optional_gc_store()
+                .unwrap()
+                .weak_gc
+                .table_arrays
+                .len(),
+            1
+        );
+        {
+            let mut scope = RootScope::new(&mut f.store);
+            let view = table.to_rooted(&mut scope);
+            let val = view
+                .get(&mut scope, 1)
+                .unwrap()
+                .unwrap_anyref()
+                .unwrap()
+                .unwrap_struct(&scope)
+                .unwrap();
+            assert_eq!(val.field(&mut scope, 1).unwrap().unwrap_i32(), 99);
+        }
+        // Dropping `key` and running a full GC must clear the pair and count the retirement.
+        drop(key);
+        f.store.gc(None).unwrap();
+        assert_eq!(f.store.gc_weak_retire_count(), retires_before + 1);
+        let mut scope = RootScope::new(&mut f.store);
+        let view = table.to_rooted(&mut scope);
+        assert!(view.get(&mut scope, 0).unwrap().unwrap_anyref().is_none());
+        assert!(view.get(&mut scope, 1).unwrap().unwrap_anyref().is_none());
+    }
+
+    #[test]
+    fn array_ref_i16_slice_round_trips_and_validates() {
+        use crate::{ArrayRef, ArrayRefPre, ArrayType, FieldType, Mutability, StorageType};
+        let engine = engine(2 << 20);
+        let mut store = Store::new(&engine, ());
+        let i16_ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I16));
+        let i8_ty = ArrayType::new(&engine, FieldType::new(Mutability::Var, StorageType::I8));
+        let i16_pre = ArrayRefPre::new(&mut store, i16_ty);
+        let i8_pre = ArrayRefPre::new(&mut store, i8_ty);
+        let units: [u16; 6] = [0x0000, 0x0041, 0x1234, 0xD800, 0xDFFF, 0xFFFF];
+        let mut scope = RootScope::new(&mut store);
+        let array = ArrayRef::new_from_i16_slice(&mut scope, &i16_pre, &units).unwrap();
+        assert_eq!(array.len(&scope).unwrap(), units.len() as u32);
+        for (i, &expected) in units.iter().enumerate() {
+            assert_eq!(
+                array.get(&mut scope, i as u32).unwrap().unwrap_i32(),
+                i32::from(expected)
+            );
+        }
+        let mut out = vec![0u16; units.len()];
+        array.copy_to_i16_slice(&mut scope, &mut out).unwrap();
+        assert_eq!(out, units);
+        // Empty round-trip.
+        let empty = ArrayRef::new_from_i16_slice(&mut scope, &i16_pre, &[]).unwrap();
+        assert_eq!(empty.len(&scope).unwrap(), 0);
+        empty.copy_to_i16_slice(&mut scope, &mut []).unwrap();
+        // Length mismatch and wrong storage type errors.
+        assert!(array.copy_to_i16_slice(&mut scope, &mut [0u16; 2]).is_err());
+        assert!(ArrayRef::new_from_i16_slice(&mut scope, &i8_pre, &[1u16]).is_err());
+        let bytes = ArrayRef::new_from_i8_slice(&mut scope, &i8_pre, &[1u8, 2u8]).unwrap();
+        assert!(bytes.copy_to_i16_slice(&mut scope, &mut [0u16; 1]).is_err());
     }
 
     #[test]

@@ -4611,7 +4611,242 @@ impl<'a> FunctionBuilder<'a> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.compile_coercive_add_to_locals(lhs, rhs, output, function)
+        if !self.uses_heap {
+            return self.compile_coercive_add_to_locals(lhs, rhs, output, function);
+        }
+        let string_only = scriptw_ir::KindSet::from_kind(ValueKind::String);
+        let is_proven_string = |expr: &TypedExpr| {
+            expr.kind == ValueKind::String && expr.possible_kinds.is_subset_of(string_only)
+        };
+        if !is_proven_string(lhs) {
+            return self.compile_coercive_add_to_locals(lhs, rhs, output, function);
+        }
+
+        // Flatten left-associative `ExprIr::StringConcat` chains whose intermediate
+        // left operands are proven `String`, so long template/concat chains reuse
+        // one accumulator and one set of call temporaries instead of O(depth) locals.
+        let mut parts: Vec<&TypedExpr> = Vec::new();
+        let mut head: &TypedExpr = lhs;
+        parts.push(rhs);
+        while let ExprIr::StringConcat {
+            lhs: inner_lhs,
+            rhs: inner_rhs,
+        } = &head.expr
+        {
+            if !is_proven_string(inner_lhs) {
+                break;
+            }
+            parts.push(inner_rhs);
+            head = inner_lhs;
+        }
+        parts.reverse();
+        parts.retain(|part| !matches!(&part.expr, ExprIr::String(text) if text.is_empty()));
+
+        let mut tail = parts.as_slice();
+        if matches!(&head.expr, ExprIr::String(text) if text.is_empty()) {
+            match tail.split_first() {
+                None => return self.compile_expr_to_value(head, output, function),
+                Some((first, rest)) if is_proven_string(first) => {
+                    head = first;
+                    tail = rest;
+                }
+                Some(_) => {}
+            }
+        }
+        if tail.is_empty() {
+            return self.compile_expr_to_value(head, output, function);
+        }
+
+        let schema = self.runtime_schema();
+        let helper_base = self.runtime_helper_base()?;
+        let acc = match &head.expr {
+            ExprIr::String(text) => schema
+                .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
+                .initialize(
+                    self.emit_interned_string_reference(text, function)?
+                        .nullable(),
+                    function,
+                ),
+            _ => {
+                self.compile_expr_to_value(head, output, function)?;
+                let value = schema
+                    .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
+                    .initialize(
+                        output
+                            .cast_reference::<StringValue>(schema, function)
+                            .nullable(),
+                        function,
+                    );
+                output.reference().clear(function);
+                value
+            }
+        };
+        let realm = self.emit_string_concat_realm(function);
+        let right = schema.reserve_value_local(function);
+        let result = schema.reserve_completion(function);
+        result.initialize(function);
+
+        for part in tail {
+            if let ExprIr::SpecOperation {
+                operation: scriptw_ir::SpecOperationIr::ToString,
+                operands,
+            } = &part.expr
+            {
+                if let [inner] = operands.as_slice() {
+                    self.compile_expr_to_value(inner, &right, function)?;
+                    let prefix = schema.reserve_gc_local(function).initialize(
+                        acc.load(schema, function).require_non_null(function),
+                        function,
+                    );
+                    acc.set_null(schema, function);
+                    schema
+                        .call_helper(
+                            crate::runtime_helpers::StringAppendValueArguments::new(
+                                &prefix,
+                                &right,
+                                &realm,
+                                self.current_environment(),
+                                self.current_program(),
+                            ),
+                            helper_base,
+                            function,
+                        )
+                        .store(&result, function);
+                    prefix.clear_null(schema, function);
+                    right.reference().clear(function);
+                    self.emit_propagate_pending_throw(&result, &[result.value()], function);
+                    acc.replace(
+                        result
+                            .value()
+                            .cast_reference::<StringValue>(schema, function)
+                            .nullable(),
+                        function,
+                    );
+                    result.value().reference().clear(function);
+                    continue;
+                }
+            }
+            if let ExprIr::String(text) = &part.expr {
+                let literal = schema.reserve_gc_local(function).initialize(
+                    self.emit_interned_string_reference(text, function)?,
+                    function,
+                );
+                let prefix = schema.reserve_gc_local(function).initialize(
+                    acc.load(schema, function).require_non_null(function),
+                    function,
+                );
+                acc.set_null(schema, function);
+                schema
+                    .call_helper(
+                        crate::runtime_helpers::StringConcatCheckedArguments::new(
+                            &prefix, &literal, &realm,
+                        ),
+                        helper_base,
+                        function,
+                    )
+                    .store(&result, function);
+                prefix.clear_null(schema, function);
+                literal.clear_null(schema, function);
+                self.emit_propagate_pending_throw(&result, &[result.value()], function);
+                acc.replace(
+                    result
+                        .value()
+                        .cast_reference::<StringValue>(schema, function)
+                        .nullable(),
+                    function,
+                );
+                result.value().reference().clear(function);
+            } else if is_proven_string(part) {
+                self.compile_expr_to_value(part, &right, function)?;
+                let right_string = schema.reserve_gc_local(function).initialize(
+                    right.cast_reference::<StringValue>(schema, function),
+                    function,
+                );
+                right.reference().clear(function);
+                let prefix = schema.reserve_gc_local(function).initialize(
+                    acc.load(schema, function).require_non_null(function),
+                    function,
+                );
+                acc.set_null(schema, function);
+                schema
+                    .call_helper(
+                        crate::runtime_helpers::StringConcatCheckedArguments::new(
+                            &prefix,
+                            &right_string,
+                            &realm,
+                        ),
+                        helper_base,
+                        function,
+                    )
+                    .store(&result, function);
+                prefix.clear_null(schema, function);
+                right_string.clear_null(schema, function);
+                self.emit_propagate_pending_throw(&result, &[result.value()], function);
+                acc.replace(
+                    result
+                        .value()
+                        .cast_reference::<StringValue>(schema, function)
+                        .nullable(),
+                    function,
+                );
+                result.value().reference().clear(function);
+            } else {
+                self.compile_expr_to_value(part, &right, function)?;
+                let prefix = schema.reserve_gc_local(function).initialize(
+                    acc.load(schema, function).require_non_null(function),
+                    function,
+                );
+                acc.set_null(schema, function);
+                schema
+                    .call_helper(
+                        crate::runtime_helpers::StringAppendValueArguments::new(
+                            &prefix,
+                            &right,
+                            &realm,
+                            self.current_environment(),
+                            self.current_program(),
+                        ),
+                        helper_base,
+                        function,
+                    )
+                    .store(&result, function);
+                prefix.clear_null(schema, function);
+                right.reference().clear(function);
+                self.emit_propagate_pending_throw(&result, &[result.value()], function);
+                acc.replace(
+                    result
+                        .value()
+                        .cast_reference::<StringValue>(schema, function)
+                        .nullable(),
+                    function,
+                );
+                result.value().reference().clear(function);
+            }
+        }
+
+        let final_acc = schema.reserve_gc_local(function).initialize(
+            acc.load(schema, function).require_non_null(function),
+            function,
+        );
+        acc.set_null(schema, function);
+        output.set_reference(&final_acc, schema, function);
+        final_acc.clear(function);
+        result.clear(function);
+        right.clear(function);
+        realm.clear(function);
+        acc.clear(function);
+        Ok(())
+    }
+
+    fn emit_string_concat_realm(
+        &mut self,
+        function: &mut Function,
+    ) -> GcLocal<crate::gc_types::RealmRecord> {
+        if self.is_main() {
+            self.load_current_realm(function)
+        } else {
+            self.emit_execution_realm(function)
+        }
     }
 
     pub(crate) fn emit_value_to_string_payload(

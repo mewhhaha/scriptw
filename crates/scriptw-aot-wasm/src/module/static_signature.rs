@@ -193,6 +193,15 @@ static_signature_domain! {
     // Null bytes select ToInt32; canonical decimal bytes select an exact BigInt.
     HostAgentBroadcastResource => ([ExternRef(NonNullable), I64, Gc(GcLayout::ByteArray, Nullable)], [I64]),
     HostAgentReceiveResource => ([], [ExternRef(Nullable), I64, Gc(GcLayout::ByteArray, Nullable)]),
+    // Statement-boundary chunks for oversized top-level scripts and ordinary functions.
+    ScriptBodyChunk => ([Gc(GcLayout::Environment, Nullable),
+        Gc(GcLayout::PrivateEnvironment, Nullable),
+        Gc(GcLayout::ProgramInstance, NonNullable),
+        I32, I64, EqRef], COMPLETION_TYPES),
+    FunctionBodyChunk => ([Gc(GcLayout::FunctionContext, NonNullable),
+        Gc(GcLayout::Environment, Nullable),
+        Gc(GcLayout::PrivateEnvironment, Nullable),
+        Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),
 }
 
 // Registration emits the independent prefix before the mutually recursive tail.

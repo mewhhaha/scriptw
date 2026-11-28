@@ -340,9 +340,11 @@ impl FunctionBuilder<'_> {
         let map = schema
             .reserve_gc_local::<ArgumentsParameterMap, NonNullable>(function)
             .initialize(
-                schema
-                    .array_type::<ArgumentsParameterMap>()
-                    .filled(GcOperand::null(schema), count, function),
+                schema.array_type::<ArgumentsParameterMap>().filled(
+                    GcOperand::null(schema),
+                    count,
+                    function,
+                ),
                 function,
             );
         let mapped_count = schema.reserve_i32_local(function);
@@ -367,7 +369,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, function);
         let env_non_null = schema.reserve_gc_local(function).initialize(
-            environment.load(schema, function).require_non_null(function),
+            environment
+                .load(schema, function)
+                .require_non_null(function),
             function,
         );
         let declarative = schema

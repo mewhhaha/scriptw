@@ -422,4 +422,4 @@ require_file crates/scriptw-engine/src/wasm_gc_byte_array_host.rs
 check_raw_line_budget crates/scriptw-engine/src/wasm_gc_byte_array_host.rs 180
 check_no_inline_legacy_includes crates/scriptw-engine/src/wasm_gc_byte_array_host.rs
 require_fixed_string_count crates/scriptw-engine/src/wasm_gc_host.rs \
-  'wasm_gc_byte_array_host::link(linker, module)?;' 1 'current collector allocation linker'
+  'wasm_gc_byte_array_host::link(linker.linker, scanned.byte_array_allocate)?;' 1 'current collector allocation linker'

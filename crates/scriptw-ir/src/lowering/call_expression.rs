@@ -238,41 +238,92 @@ impl<'a> ScriptLowerer<'a> {
                         }
                         PropertyAccessField::Expr(_) => false,
                     };
+                    let builtin_target_hint = BuiltinTargetHint {
+                        is_array_global: self.is_builtin_reference_expr(&receiver, ARRAY_NAME),
+                        is_array_prototype: self.is_builtin_property_expr(
+                            &receiver,
+                            ARRAY_NAME,
+                            "prototype",
+                        ),
+                    };
+                    let mut materialized_receiver_name = None;
+                    let mut make_callee_receiver =
+                        |this: &mut Self, info: ValueInfo, receiver: &TypedExpr| -> TypedExpr {
+                            if Self::is_cheap_receiver_leaf(&receiver.expr) {
+                                TypedExpr::from_info(info, receiver.expr.clone())
+                            } else {
+                                let name = this.alloc_temp_binding_name("call.receiver.");
+                                materialized_receiver_name = Some(name.clone());
+                                TypedExpr::from_info(info, ExprIr::Identifier(name))
+                            }
+                        };
                     let mut callee = match receiver.kind {
                         ValueKind::Object | ValueKind::Function => {
-                            self.lower_object_property_key(receiver.clone(), access.field())
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_object_property_key_with_hint(
+                                target,
+                                access.field(),
+                                builtin_target_hint,
+                            )
                         }
-                        ValueKind::String => self.lower_primitive_property_key(
-                            IntrinsicPrototype::String,
-                            receiver.clone(),
-                            access.field(),
-                        ),
-                        ValueKind::Number => self.lower_primitive_property_key(
-                            IntrinsicPrototype::Number,
-                            receiver.clone(),
-                            access.field(),
-                        ),
-                        ValueKind::Boolean => self.lower_primitive_property_key(
-                            IntrinsicPrototype::Boolean,
-                            receiver.clone(),
-                            access.field(),
-                        ),
-                        ValueKind::BigInt => self.lower_primitive_property_key(
-                            IntrinsicPrototype::BigInt,
-                            receiver.clone(),
-                            access.field(),
-                        ),
-                        ValueKind::Symbol => self.lower_primitive_property_key(
-                            IntrinsicPrototype::Symbol,
-                            receiver.clone(),
-                            access.field(),
-                        ),
+                        ValueKind::String => {
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_primitive_property_key(
+                                IntrinsicPrototype::String,
+                                target,
+                                access.field(),
+                            )
+                        }
+                        ValueKind::Number => {
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_primitive_property_key(
+                                IntrinsicPrototype::Number,
+                                target,
+                                access.field(),
+                            )
+                        }
+                        ValueKind::Boolean => {
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_primitive_property_key(
+                                IntrinsicPrototype::Boolean,
+                                target,
+                                access.field(),
+                            )
+                        }
+                        ValueKind::BigInt => {
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_primitive_property_key(
+                                IntrinsicPrototype::BigInt,
+                                target,
+                                access.field(),
+                            )
+                        }
+                        ValueKind::Symbol => {
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_primitive_property_key(
+                                IntrinsicPrototype::Symbol,
+                                target,
+                                access.field(),
+                            )
+                        }
                         ValueKind::Array
                             if self.array_prototype_mutated
                                 || Self::array_shape_has_custom_prototype(&receiver)
                                 || receiver_has_known_own_property =>
                         {
-                            self.lower_object_property_key(receiver.clone(), access.field())
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_object_property_key_with_hint(
+                                target,
+                                access.field(),
+                                builtin_target_hint,
+                            )
                         }
                         ValueKind::Array => {
                             if let PropertyAccessField::Const(field) = access.field() {
@@ -396,28 +447,56 @@ impl<'a> ScriptLowerer<'a> {
                                     return result;
                                 }
                                 if let Some(builtin) = builtin {
+                                    let target = make_callee_receiver(
+                                        self,
+                                        receiver.value_info(),
+                                        &receiver,
+                                    );
                                     TypedExpr::from_info(
                                         Self::standard_builtin_value_info(builtin),
                                         ExprIr::PropertyRead {
-                                            target: Box::new(receiver.clone()),
+                                            target: Box::new(target),
                                             key: PropertyKeyIr::StaticString(field_name),
                                         },
                                     )
                                 } else {
-                                    self.lower_array_index_key(receiver.clone(), access.field())
+                                    let target = make_callee_receiver(
+                                        self,
+                                        receiver.value_info(),
+                                        &receiver,
+                                    );
+                                    self.lower_array_index_key_with_hint(
+                                        target,
+                                        access.field(),
+                                        builtin_target_hint,
+                                    )
                                 }
                             } else {
-                                self.lower_array_index_key(receiver.clone(), access.field())
+                                let target =
+                                    make_callee_receiver(self, receiver.value_info(), &receiver);
+                                self.lower_array_index_key_with_hint(
+                                    target,
+                                    access.field(),
+                                    builtin_target_hint,
+                                )
                             }
                         }
                         ValueKind::Arguments => {
-                            self.lower_arguments_index_key(receiver.clone(), access.field())
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_arguments_index_key(target, access.field())
                         }
                         ValueKind::Dynamic
                             if receiver.heap_shape.is_some()
                                 && matches!(access.field(), PropertyAccessField::Const(_)) =>
                         {
-                            self.lower_object_property_key(receiver.clone(), access.field())
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_object_property_key_with_hint(
+                                target,
+                                access.field(),
+                                builtin_target_hint,
+                            )
                         }
                         // An unshaped receiver that is an Array (or nullish, which
                         // throws before the call) reaches `%Array.prototype%`
@@ -527,10 +606,15 @@ impl<'a> ScriptLowerer<'a> {
                                     _ => None,
                                 };
                                 if let Some(builtin) = builtin {
+                                    let target = make_callee_receiver(
+                                        self,
+                                        receiver.value_info(),
+                                        &receiver,
+                                    );
                                     TypedExpr::from_info(
                                         Self::standard_builtin_value_info(builtin),
                                         ExprIr::PropertyRead {
-                                            target: Box::new(receiver.clone()),
+                                            target: Box::new(target),
                                             key: PropertyKeyIr::StaticString(field_name),
                                         },
                                     )
@@ -540,25 +624,43 @@ impl<'a> ScriptLowerer<'a> {
                                     );
                                 }
                             } else {
-                                self.lower_object_property_key(receiver.clone(), access.field())
+                                let target =
+                                    make_callee_receiver(self, receiver.value_info(), &receiver);
+                                self.lower_object_property_key_with_hint(
+                                    target,
+                                    access.field(),
+                                    builtin_target_hint,
+                                )
                             }
                         }
                         ValueKind::Dynamic => {
-                            self.lower_object_property_key(receiver.clone(), access.field())
+                            let target =
+                                make_callee_receiver(self, receiver.value_info(), &receiver);
+                            self.lower_object_property_key_with_hint(
+                                target,
+                                access.field(),
+                                builtin_target_hint,
+                            )
                         }
                         _ => {
-                            let dynamic_receiver = TypedExpr::from_info(
+                            let dynamic_receiver = make_callee_receiver(
+                                self,
                                 ValueInfo {
                                     kind: ValueKind::Dynamic,
                                     possible_kinds: KindSet::all_runtime_tags(),
                                     heap_shape: receiver.heap_shape.clone(),
                                     function_targets: FunctionTargetKnowledge::unknown(),
                                 },
-                                receiver.expr.clone(),
+                                &receiver,
                             );
-                            self.lower_object_property_key(dynamic_receiver, access.field())
+                            self.lower_object_property_key_with_hint(
+                                dynamic_receiver,
+                                access.field(),
+                                builtin_target_hint,
+                            )
                         }
                     };
+                    drop(make_callee_receiver);
                     if self.intervening_effect_epoch != receiver_capture_epoch {
                         receiver.heap_shape = None;
                     }
@@ -577,7 +679,13 @@ impl<'a> ScriptLowerer<'a> {
                             return TypedExpr::undefined();
                         };
                         return self.lower_indirect_method_call(
-                            result, callee, receiver, args, None, effects,
+                            result,
+                            callee,
+                            receiver,
+                            args,
+                            None,
+                            effects,
+                            materialized_receiver_name,
                         );
                     };
                     let Some(signature) = self.function_signatures.get(&function_id) else {
@@ -620,6 +728,7 @@ impl<'a> ScriptLowerer<'a> {
                                 args,
                                 None,
                                 AnalyzedInvocationEffects::already_applied(),
+                                materialized_receiver_name,
                             );
                         }
                         self.record_builtin_receiver_mutation(array_builtin);
@@ -811,6 +920,7 @@ impl<'a> ScriptLowerer<'a> {
                             args,
                             None,
                             AnalyzedInvocationEffects::already_applied(),
+                            materialized_receiver_name,
                         );
                     }
                     let source_arguments = args;
@@ -835,6 +945,7 @@ impl<'a> ScriptLowerer<'a> {
                             args,
                             None,
                             invocation_effects,
+                            materialized_receiver_name,
                         );
                     }
                     if let Some(method) = NonGenericBuiltinMethod::from_function_id(&function_id) {
@@ -864,6 +975,7 @@ impl<'a> ScriptLowerer<'a> {
                                     args,
                                     None,
                                     invocation_effects,
+                                    materialized_receiver_name,
                                 );
                             }
                         }
@@ -1135,6 +1247,7 @@ impl<'a> ScriptLowerer<'a> {
                         args,
                         static_regexp_compilation,
                         invocation_effects,
+                        materialized_receiver_name,
                     );
                 }
                 PropertyAccess::Private(access) => {

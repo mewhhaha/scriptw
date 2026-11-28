@@ -98,6 +98,12 @@ pub(crate) enum FunctionIdentity {
     BinaryNumericSource { id: FunctionId, name: String },
     /// An independently prepared Script body with its distinct typed entry.
     PreparedScript { id: FunctionId, name: String },
+    /// A statement-boundary chunk extracted from an oversized script or function body.
+    BodyChunk {
+        owner: String,
+        chunk: u32,
+        is_script: bool,
+    },
     /// A standard builtin compiled with its real body.
     StandardBuiltin(StandardBuiltinId),
     /// A host builtin (`print`, the `$262.agent` surface, ...).
@@ -131,6 +137,7 @@ impl FunctionIdentity {
             Self::Script { id, name } | Self::PreparedScript { id, name } => {
                 format!("js::{name}#{id}")
             }
+            Self::BodyChunk { owner, chunk, .. } => format!("js-chunk::{owner}#{chunk}"),
             Self::StandardBuiltin(builtin) => format!("builtin::{}", builtin.debug_name()),
             Self::HostBuiltin(builtin) => format!("host::{}", builtin.as_str()),
             Self::RuntimeHelper(helper) => format!("helper::{}", helper.debug_name()),
@@ -144,7 +151,7 @@ impl FunctionIdentity {
         match self {
             Self::Main => "main",
             Self::ProgramInitialize => "program-initialize",
-            Self::Script { .. } | Self::PreparedScript { .. } => "script",
+            Self::Script { .. } | Self::PreparedScript { .. } | Self::BodyChunk { .. } => "script",
             Self::BinaryNumericSource { .. } => "numeric-callback",
             Self::LocalArgumentsAdapter { .. } | Self::NativeLocalArgumentsAdapter(_) => {
                 "arguments-adapter"
@@ -173,6 +180,13 @@ impl FunctionIdentity {
             | Self::StandardBuiltin(_)
             | Self::HostBuiltin(_) => StaticSignature::JavaScriptFunction.type_index(),
             Self::PreparedScript { .. } => StaticSignature::PreparedScript.type_index(),
+            Self::BodyChunk { is_script, .. } => {
+                if *is_script {
+                    StaticSignature::ScriptBodyChunk.type_index()
+                } else {
+                    StaticSignature::FunctionBodyChunk.type_index()
+                }
+            }
             Self::BinaryNumericSource { .. } => StaticSignature::BinaryNumericCallback.type_index(),
             Self::RuntimeHelper(helper) => helper.type_index(),
             // `() -> ()`, a type every module declares.
@@ -344,6 +358,7 @@ enum FunctionDeclaration {
     Planned(crate::function_entry::PlannedFunctionEntry),
     BinaryNumeric(crate::function_entry::PlannedBinaryNumericEntry),
     LocalArguments(crate::function_entry::PlannedLocalArgumentsEntry),
+    BodyChunk(crate::function_layout::BodyChunkFunctionIndex),
 }
 
 #[derive(Debug, Clone)]
@@ -421,6 +436,25 @@ impl EmittedFunction {
     ) -> Self {
         let mut function = Self::new(entry.local_arguments_adapter_identity(), body);
         function.declaration = FunctionDeclaration::Planned(entry);
+        function
+    }
+
+    pub(crate) fn body_chunk(
+        index: crate::function_layout::BodyChunkFunctionIndex,
+        owner: String,
+        chunk: u32,
+        is_script: bool,
+        body: Function,
+    ) -> Self {
+        let mut function = Self::new(
+            FunctionIdentity::BodyChunk {
+                owner,
+                chunk,
+                is_script,
+            },
+            body,
+        );
+        function.declaration = FunctionDeclaration::BodyChunk(index);
         function
     }
 
@@ -523,6 +557,10 @@ impl ModuleCode {
             FunctionDeclaration::LocalArguments(entry) => {
                 entry.assert_body_index(wasm_index);
                 entry.signature().type_index()
+            }
+            FunctionDeclaration::BodyChunk(index) => {
+                index.assert_body_index(wasm_index);
+                function.identity.type_index()
             }
         };
         self.functions.function(type_index);

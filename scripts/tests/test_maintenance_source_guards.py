@@ -110,7 +110,7 @@ class MaintenanceSourceGuards(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertEqual(source.count(before), 1)
                 self.assertIn(invariant, pool.check(ROOT, {path: source.replace(before, after)}))
-        freeze = "prefix.0.bytes.freeze();"
+        freeze = "Ok(prefix.freeze())"
         boundary = "runtime.layout().require_pool(&prefix.0)?;"
         changed = source.replace(freeze, "").replace(boundary, freeze + boundary)
         self.assertIn(invariant, pool.check(ROOT, {path: changed}))

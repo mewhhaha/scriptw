@@ -337,6 +337,12 @@ fn emit_script_module_with_factory(
     };
     let runtime_helper_count = helpers_of(false);
     let program_helper_count = helpers_of(true);
+    let body_chunk_plans = body_chunks::ModuleBodyChunkPlans::plan(
+        script,
+        &source,
+        compile_program && uses_heap,
+        factory.is_none(),
+    )?;
     let layout = FunctionIndexLayout::new(
         imported_function_count,
         source.runtime_owned.len(),
@@ -356,7 +362,9 @@ fn emit_script_module_with_factory(
     )
     .with_standard_builtin_local_arguments(&compiled_standard_builtins)
     .with_foreign_imports(script.foreign_modules.functions().count(), kind)?
+    .with_body_chunks(body_chunk_plans.total_chunks(), kind)?
     .with_profile_dump(collects_profile, kind)?;
+    let body_chunks = body_chunk_plans.assign_indices(script, &source, &layout);
     let (module_types, foreign_types) = ModuleTypeRegistry::new(kind)
         .with_global_prelude(compile_program && script.module_prelude.is_some())
         .with_foreign_modules(&script.foreign_modules)?;
@@ -500,6 +508,7 @@ fn emit_script_module_with_factory(
             uses_heap,
             runtime_bootstrap_plan.clone(),
             runtime_helper_base,
+            body_chunks.main(),
         ))?;
     }
 
@@ -509,18 +518,27 @@ fn emit_script_module_with_factory(
     let mut compiled_functions: Vec<EmittedFunction> = Vec::new();
     let mut program_functions: Vec<EmittedFunction> = Vec::new();
     let mut local_argument_functions = Vec::new();
-    for (compiled_here, functions, destination) in [
+    for (compiled_here, functions, destination, is_program) in [
         (
             compile_runtime,
             &source.runtime_owned,
             &mut compiled_functions,
+            false,
         ),
-        (compile_program, &source.program, &mut program_functions),
+        (
+            compile_program,
+            &source.program,
+            &mut program_functions,
+            true,
+        ),
     ] {
         if !compiled_here {
             continue;
         }
         for function in functions {
+            let chunk_plan = is_program
+                .then(|| body_chunks.function(&function.id))
+                .flatten();
             let mut builder = FunctionBuilder::new_function(
                 module_package.schema(),
                 function,
@@ -533,6 +551,7 @@ fn emit_script_module_with_factory(
                 uses_heap,
                 runtime_bootstrap_plan.clone(),
                 runtime_helper_base,
+                chunk_plan,
             )?;
             let entry = &function_metas
                 .get(&function.id)
@@ -558,6 +577,7 @@ fn emit_script_module_with_factory(
             uses_heap,
             runtime_bootstrap_plan.clone(),
             runtime_helper_base,
+            body_chunks.prepared_script(&unit.id.function_id()),
         );
         program_functions.push(builder.compile_callable()?);
     }
@@ -1521,6 +1541,8 @@ fn emit_script_module_with_factory(
             StringConcatStringNumber,
             compile_string_concat_string_number_helper
         );
+        register_runtime_helper!(StringConcatChecked, compile_string_concat_checked_helper);
+        register_runtime_helper!(StringAppendValue, compile_string_append_value_helper);
         register_runtime_helper!(
             LexicalBindingUninitialized,
             compile_lexical_binding_uninitialized_helper
@@ -1688,6 +1710,85 @@ fn emit_script_module_with_factory(
             .map(|(_, body)| body),
     );
     program_functions.extend(program_helpers);
+    // Statement-boundary body chunks follow P helpers in exact planned order:
+    // main, then `source.program`, then prepared scripts.
+    if compile_program && uses_heap {
+        if let Some(plan) = body_chunks.main() {
+            for chunk in &plan.chunks {
+                let mut builder = FunctionBuilder::new_main_body_chunk(
+                    module_package.schema(),
+                    script,
+                    plan.owned_env_bindings(),
+                    string_pool,
+                    &function_metas,
+                    uses_heap,
+                    runtime_bootstrap_plan.clone(),
+                    runtime_helper_base,
+                );
+                let body = builder.compile_script_body_chunk(chunk)?;
+                program_functions.push(EmittedFunction::body_chunk(
+                    chunk.index,
+                    plan.owner_name.clone(),
+                    chunk.chunk_ordinal,
+                    plan.is_script,
+                    body,
+                ));
+            }
+        }
+        for function in &source.program {
+            if let Some(plan) = body_chunks.function(&function.id) {
+                let global_bindings = script
+                    .prepared_script_units()
+                    .find(|unit| unit.function_ids.contains(&function.id))
+                    .map_or(&script.global_bindings, |unit| &unit.global_bindings);
+                for chunk in &plan.chunks {
+                    let mut builder = FunctionBuilder::new_function_body_chunk(
+                        module_package.schema(),
+                        function,
+                        plan.owned_env_bindings(),
+                        global_bindings,
+                        string_pool,
+                        &function_metas,
+                        uses_heap,
+                        runtime_bootstrap_plan.clone(),
+                        runtime_helper_base,
+                    );
+                    let body = builder.compile_function_body_chunk(chunk)?;
+                    program_functions.push(EmittedFunction::body_chunk(
+                        chunk.index,
+                        plan.owner_name.clone(),
+                        chunk.chunk_ordinal,
+                        plan.is_script,
+                        body,
+                    ));
+                }
+            }
+        }
+        for unit in script.prepared_script_units() {
+            if let Some(plan) = body_chunks.prepared_script(&unit.id.function_id()) {
+                for chunk in &plan.chunks {
+                    let mut builder = FunctionBuilder::new_prepared_script_body_chunk(
+                        module_package.schema(),
+                        unit,
+                        plan.owned_env_bindings(),
+                        string_pool,
+                        &function_metas,
+                        uses_heap,
+                        runtime_bootstrap_plan.clone(),
+                        runtime_helper_base,
+                    );
+                    let body = builder.compile_script_body_chunk(chunk)?;
+                    program_functions.push(EmittedFunction::body_chunk(
+                        chunk.index,
+                        plan.owner_name.clone(),
+                        chunk.chunk_ordinal,
+                        plan.is_script,
+                        body,
+                    ));
+                }
+            }
+        }
+    }
     // A Collect-mode P's dump follows every body whose sites it reads.
     let profile_collection = function_metas.finish_profile_collection()?;
     if let Some(collected) = &profile_collection {

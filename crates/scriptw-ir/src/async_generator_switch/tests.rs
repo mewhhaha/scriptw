@@ -41,7 +41,7 @@ fn with_plan(
                 type BreakTy = ();
                 fn visit_statement(&mut self, source: &'ast boa_ast::Statement) -> ControlFlow<()> {
                     if let boa_ast::Statement::Switch(switch) = source {
-                        self.0 = Some(switch);
+                        self.0 = Some(&**switch);
                         return ControlFlow::Break(());
                     }
                     source.visit_with(self)

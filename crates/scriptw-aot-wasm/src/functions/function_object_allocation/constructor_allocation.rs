@@ -41,6 +41,7 @@ impl<'a> ConstructorAllocationPlan<'a> {
             | FunctionIdentity::LocalArgumentsAdapter { .. }
             | FunctionIdentity::NativeLocalArgumentsAdapter(_)
             | FunctionIdentity::PreparedScript { .. }
+            | FunctionIdentity::BodyChunk { .. }
             | FunctionIdentity::RuntimeHelper(_)
             | FunctionIdentity::ProfileDump => false,
         };

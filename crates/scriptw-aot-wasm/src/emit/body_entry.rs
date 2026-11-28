@@ -232,6 +232,8 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree
             | RuntimeHelperId::StringConcatStringNumber
+            | RuntimeHelperId::StringConcatChecked
+            | RuntimeHelperId::StringAppendValue
             | RuntimeHelperId::PooledStringsInitialize
             | RuntimeHelperId::GlobalLexicalDeclarationCheck
             | RuntimeHelperId::GlobalVarDeclarationCheck

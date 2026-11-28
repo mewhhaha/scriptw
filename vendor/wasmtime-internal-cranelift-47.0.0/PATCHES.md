@@ -802,3 +802,21 @@ callee's entry/hot blocks cold when inlined into a cold caller block;
 re-running `cold_paths::spread` after inlining ensures every block inlined into
 a cold caller block inherits `cold` and stays out-of-line behind the function's
 likely code, while `Inlining::No` skips the redundant pass.
+
+## Interned funcref read null short-circuit and single-branch hot path
+
+`src/func_environ/gc/copying.rs` (`translate_read_interned_func_ref`,
+accompanying `CONFIGURATION_SCHEMA` 12):
+
+- Before loading `VMCopyingHeapData`, `func_refs_len`, `func_refs`, or an
+  entry, emit `brif(func_ref_id, non_null_block, done_block(0))`. Because
+  `FuncRefTable::default()` reserves index `0` (`FuncRefTableId::NULL`) for the
+  null funcref, reading a null funcref returns `0` with zero memory loads.
+- In `entry_block` (`0 < func_ref_id < len`), every entry in `FuncRefTable` is
+  guaranteed non-null (`Some(SendSyncPtr<VMFuncRef>)`, asserted in
+  `wasmtime`'s `FuncRefTable::intern`). For typed funcref fields, load
+  `vmfuncref_type_index(entry)` immediately and branch on
+  `actual_ty == expected_ty` to `done_block(entry)` vs cold `slow_block`
+  (`get_interned_func_ref`), removing the redundant `brif(entry, ...)` null
+  check while preserving 100% of Wasmtime's CFI type validation against GC heap
+  corruption. Untyped `funcref` fields jump directly to `done_block(entry)`.

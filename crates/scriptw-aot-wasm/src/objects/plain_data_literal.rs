@@ -153,9 +153,9 @@ impl<'ir> PlainDataLiteral<'ir> {
                         .map_or(GcOperand::i64(0), |v| GcOperand::i64_local(v.scalar()))
                 };
                 let ref_operand = |index: usize| {
-                    values
-                        .get(index)
-                        .map_or(GcOperand::null_eq(), |v| GcOperand::eq_reference(v.reference()))
+                    values.get(index).map_or(GcOperand::null_eq(), |v| {
+                        GcOperand::eq_reference(v.reference())
+                    })
                 };
                 let inline = schema.struct_type::<InlineCompactDataStorage>().construct(
                     (
@@ -267,8 +267,10 @@ fn emit_five_field_compact_storage(
     f: &mut Function,
 ) -> GcStackReference<ObjectPropertyStorage> {
     let tags = s.reserve_gc_local(f).initialize(
-        s.array_type::<CompactTagArray>()
-            .fixed(values.iter().map(|value| GcOperand::i32_local(value.tag())), f),
+        s.array_type::<CompactTagArray>().fixed(
+            values.iter().map(|value| GcOperand::i32_local(value.tag())),
+            f,
+        ),
         f,
     );
     let scalars = s
@@ -285,7 +287,9 @@ fn emit_five_field_compact_storage(
     scalars.replace(
         s.array_type::<CompactScalarArray>()
             .fixed(
-                values.iter().map(|value| GcOperand::i64_local(value.scalar())),
+                values
+                    .iter()
+                    .map(|value| GcOperand::i64_local(value.scalar())),
                 f,
             )
             .nullable(),

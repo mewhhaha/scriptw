@@ -35,6 +35,17 @@ impl CaseDeadline {
     }
 }
 
+/// Typed transport/supervision error for one case-worker pipe exchange.
+///
+/// Separates abrupt worker death (signal/abnormal exit, unexpected EOF, broken
+/// pipe, or transport I/O failure before a terminal reply) from deterministic
+/// harness/framing/protocol errors so retry logic never matches substrings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum PipeExchangeError {
+    AbruptWorkerCrash(String),
+    Harness(String),
+}
+
 pub(super) struct CaseProcess {
     child: Child,
     #[cfg(unix)]
@@ -126,35 +137,33 @@ impl CaseProcess {
         request: &[u8],
         deadline: CaseDeadline,
         frame_limit: usize,
-    ) -> Result<Option<Vec<u8>>, String> {
+    ) -> Result<Option<Vec<u8>>, PipeExchangeError> {
         #[cfg(not(unix))]
         {
             let _ = (request, deadline, frame_limit);
-            Err("bounded case worker pipe supervision requires Unix".into())
+            Err(PipeExchangeError::Harness(
+                "bounded case worker pipe supervision requires Unix".into(),
+            ))
         }
         #[cfg(unix)]
         {
             use std::io::{Read, Write};
             use std::os::fd::AsRawFd;
-            let input = self
-                .child
-                .stdin
-                .as_ref()
-                .ok_or("case worker has no input pipe")?;
-            let output = self
-                .child
-                .stdout
-                .as_ref()
-                .ok_or("case worker has no output pipe")?;
+            let input = self.child.stdin.as_ref().ok_or_else(|| {
+                PipeExchangeError::Harness("case worker has no input pipe".into())
+            })?;
+            let output = self.child.stdout.as_ref().ok_or_else(|| {
+                PipeExchangeError::Harness("case worker has no output pipe".into())
+            })?;
             for fd in [input.as_raw_fd(), output.as_raw_fd()] {
                 let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
                 if flags < 0
                     || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
                 {
-                    return Err(format!(
+                    return Err(PipeExchangeError::Harness(format!(
                         "cannot bound case worker pipe: {}",
                         std::io::Error::last_os_error()
-                    ));
+                    )));
                 }
             }
             let mut written = 0;
@@ -173,7 +182,11 @@ impl CaseProcess {
                         .unwrap()
                         .write(&request[written..])
                     {
-                        Ok(0) => return Err("case worker input pipe closed".into()),
+                        Ok(0) => {
+                            return Err(PipeExchangeError::AbruptWorkerCrash(
+                                "case worker input pipe closed".into(),
+                            ))
+                        }
                         Ok(count) => written += count,
                         Err(error)
                             if matches!(
@@ -181,24 +194,34 @@ impl CaseProcess {
                                 std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                             ) => {}
                         Err(error) => {
-                            return Err(format!("failed to send case worker request: {error}"))
+                            return Err(PipeExchangeError::AbruptWorkerCrash(format!(
+                                "failed to send case worker request: {error}"
+                            )))
                         }
                     }
                 }
                 match self.child.stdout.as_mut().unwrap().read(&mut bytes) {
                     Ok(0) => {
-                        return Err("child case runner crashed before its terminal response".into())
+                        let detail = match exited {
+                            Some(status) => format!(
+                                "child case runner crashed before its terminal response: {status}"
+                            ),
+                            None => "child case runner crashed before its terminal response".into(),
+                        };
+                        return Err(PipeExchangeError::AbruptWorkerCrash(detail));
                     }
                     Ok(count) => {
                         response.extend_from_slice(&bytes[..count]);
                         if response.len() > frame_limit {
-                            return Err("case worker response exceeds its byte limit".into());
+                            return Err(PipeExchangeError::Harness(
+                                "case worker response exceeds its byte limit".into(),
+                            ));
                         }
                         if let Some(end) = response.iter().position(|byte| *byte == b'\n') {
                             if end + 1 != response.len() || written != request.len() {
-                                return Err(
-                                    "case worker sent an unsolicited or multiple response".into()
-                                );
+                                return Err(PipeExchangeError::Harness(
+                                    "case worker sent an unsolicited or multiple response".into(),
+                                ));
                             }
                             return Ok((!deadline.expired()).then_some(response));
                         }
@@ -212,15 +235,21 @@ impl CaseProcess {
                             std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                         ) => {}
                     Err(error) => {
-                        return Err(format!("failed to read case worker response: {error}"))
+                        return Err(PipeExchangeError::AbruptWorkerCrash(format!(
+                            "failed to read case worker response: {error}"
+                        )))
                     }
                 }
                 if let Some(status) = exited {
-                    return Err(format!(
+                    return Err(PipeExchangeError::AbruptWorkerCrash(format!(
                         "child case runner crashed before its terminal response: {status}"
-                    ));
+                    )));
                 }
-                if let Some(status) = self.child.try_wait().map_err(|error| error.to_string())? {
+                if let Some(status) = self
+                    .child
+                    .try_wait()
+                    .map_err(|error| PipeExchangeError::Harness(error.to_string()))?
+                {
                     // The terminal write can land between read(WouldBlock)
                     // and try_wait. Drain the pipe once more before classifying
                     // the exited process as missing its response.
@@ -362,10 +391,11 @@ mod tests {
             .stdout(Stdio::piped());
         let deadline = CaseDeadline::new(500, ExecutionBackend::SpecExec).unwrap();
         let mut process = CaseProcess::spawn(&mut command, deadline).unwrap();
-        assert!(process
-            .exchange(b"request\n", deadline, 4)
-            .unwrap_err()
-            .contains("byte limit"));
+        let error = process.exchange(b"request\n", deadline, 4).unwrap_err();
+        assert!(
+            matches!(&error, PipeExchangeError::Harness(detail) if detail.contains("byte limit")),
+            "{error:?}"
+        );
         process.retire().unwrap();
     }
 

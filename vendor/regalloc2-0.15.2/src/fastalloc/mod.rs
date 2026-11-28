@@ -416,6 +416,11 @@ pub struct Env<'a, F: Function> {
 
     /// The virtual registers that are currently live.
     live_vregs: VRegSet,
+    /// Virtual registers assigned a physical register during the current block,
+    /// in insertion order (so reverse iteration matches `live_vregs.iter()`
+    /// LIFO order). Drained at `reload_at_begin` so block entry avoids scanning
+    /// already-spilled live-across virtual registers.
+    block_reg_vregs: Vec<VReg>,
     /// `reused_input_to_reuse_op[i]` is the operand index of the reuse operand
     /// that uses the `i`th operand in the current instruction as its input.
     reused_input_to_reuse_op: Vec<usize>,
@@ -485,6 +490,7 @@ impl<'a, F: Function> Env<'a, F> {
             func,
             allocatable_regs,
             live_vregs: VRegSet::with_capacity(func.num_vregs()),
+            block_reg_vregs: Vec::new(),
             fixed_stack_slots,
             vreg_to_live_inst_range: vec![
                 (
@@ -854,6 +860,7 @@ impl<'a, F: Function> Env<'a, F> {
                 self.vreg_allocs[op.vreg().vreg()] = new_alloc;
                 if let Some(preg) = new_alloc.as_reg() {
                     self.vreg_in_preg[preg.index()] = op.vreg();
+                    self.block_reg_vregs.push(op.vreg());
                 }
             }
             // Need to insert a move to propagate flow from the current
@@ -1379,7 +1386,17 @@ impl<'a, F: Function> Env<'a, F> {
                 InstPosition::Before,
             )?;
         }
-        for vreg in self.live_vregs.iter() {
+        // Every live virtual register carried in from a previously-processed
+        // block already resides in its valid spillslot (`vreg_allocs[v] ==
+        // Allocation::stack(vreg_spillslots[v])`). Only virtual registers
+        // assigned a physical register during this block can still hold a
+        // register allocation at block start, and reverse `block_reg_vregs`
+        // order matches `live_vregs.iter()` LIFO order identically.
+        for vreg in self.block_reg_vregs.drain(..).rev() {
+            let prev_alloc = self.state.vreg_allocs[vreg.vreg()];
+            let Some(preg) = prev_alloc.as_reg() else {
+                continue;
+            };
             trace!("Processing {}", vreg);
             trace!(
                 "{} is not a block param. It's a liveout vreg from some predecessor",
@@ -1387,23 +1404,12 @@ impl<'a, F: Function> Env<'a, F> {
             );
             // The allocation where the vreg is expected to be before
             // the first instruction.
-            let prev_alloc = self.vreg_allocs[vreg.vreg()];
             let slot = Allocation::stack(self.state.get_spillslot(vreg));
             trace!("Setting {}'s current allocation to its spillslot", vreg);
             self.state.vreg_allocs[vreg.vreg()] = slot;
-            if let Some(preg) = prev_alloc.as_reg() {
-                trace!("{} was in {}. Removing it", preg, vreg);
-                // Nothing is in that preg anymore.
-                self.state.vreg_in_preg[preg.index()] = VReg::invalid();
-            }
-            if slot == prev_alloc {
-                // No need to do any movements if the spillslot is where the vreg is expected to be.
-                trace!(
-                    "No need to reload {} because it's already in its expected allocation",
-                    vreg
-                );
-                continue;
-            }
+            trace!("{} was in {}. Removing it", preg, vreg);
+            // Nothing is in that preg anymore.
+            self.state.vreg_in_preg[preg.index()] = VReg::invalid();
             trace!(
                 "Move reason: reload {} at begin - move from its spillslot",
                 vreg
@@ -1455,8 +1461,23 @@ impl<'a, F: Function> Env<'a, F> {
                 )?;
             }
         }
-        for vreg in self.live_vregs.iter() {
-            for pred in self.func.block_preds(block).iter().cloned() {
+        for pred in self.func.block_preds(block).iter().cloned() {
+            let pred_last_inst = self.func.block_insns(pred).last();
+            let operands = self.func.inst_operands(pred_last_inst);
+            for (op_idx, op) in operands.iter().enumerate() {
+                if op.kind() != OperandKind::Def {
+                    continue;
+                }
+                let vreg = op.vreg();
+                if !self.live_vregs.contains(vreg) {
+                    continue;
+                }
+                if operands[..op_idx]
+                    .iter()
+                    .any(|prev| prev.kind() == OperandKind::Def && prev.vreg() == vreg)
+                {
+                    continue;
+                }
                 let slot = self.state.vreg_spillslots[vreg.vreg()];
                 // Move from the reg into its spillslot if it's defined in a predecessor's
                 // branch instruction.

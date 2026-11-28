@@ -72,17 +72,18 @@ impl FunctionBuilder<'_> {
     }
 
     /// The first access publishes a well-known Symbol in its Store-wide slot.
-    pub(crate) fn compile_well_known_symbol_resolve_helper(&mut self) -> Result<Function, EmitError> {
+    pub(crate) fn compile_well_known_symbol_resolve_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
         self.strings.require_runtime_only()?;
         let base = self.runtime_helper_base()?;
         let mut f = self.begin_helper_body(RuntimeHelperId::WellKnownSymbolResolve);
         let parameters = self
             .helper_parameters::<crate::runtime_helpers::WellKnownSymbolResolveParameters>(&mut f);
         let s = self.schema;
-        let table = s.reserve_gc_local(&mut f).initialize(
-            s.well_known_symbol_table_reference(&mut f),
-            &mut f,
-        );
+        let table = s
+            .reserve_gc_local(&mut f)
+            .initialize(s.well_known_symbol_table_reference(&mut f), &mut f);
         let output = s.reference_type::<SymbolValue>(GcNullability::NonNullable);
         f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
         let array = s.array_type::<WellKnownSymbolTable>();
@@ -98,7 +99,10 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::Block(BlockType::Empty));
         }
         parameters.ordinal.load(&mut f);
-        f.instruction(&Instruction::BrTable((0..count).collect::<Vec<_>>().into(), count));
+        f.instruction(&Instruction::BrTable(
+            (0..count).collect::<Vec<_>>().into(),
+            count,
+        ));
         for (ordinal, symbol) in symbols.into_iter().enumerate() {
             f.instruction(&Instruction::End);
             let description = self.strings.pooled_string_index(symbol.description())?;

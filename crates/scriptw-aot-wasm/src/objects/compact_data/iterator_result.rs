@@ -88,9 +88,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(255));
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::I32Const(
-            ((WasmRuntimeValueTag::Boolean as i32) << 8)
-                | (undefined << 16)
-                | (undefined << 24),
+            ((WasmRuntimeValueTag::Boolean as i32) << 8) | (undefined << 16) | (undefined << 24),
         ));
         f.instruction(&Instruction::I32Or);
         tags.store(f);

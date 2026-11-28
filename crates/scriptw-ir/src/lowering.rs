@@ -33,7 +33,6 @@ mod builtin_shapes;
 mod catalog_overlay;
 use catalog_overlay::{CatalogOverlay, IdempotentEdit};
 type FunctionSignatures = CatalogOverlay<FunctionSignature>;
-type GlobalProperties = CatalogOverlay<GlobalPropertyInfo>;
 mod builtin_entry_guard;
 mod call_candidate_analysis;
 mod call_expression;
@@ -42,6 +41,10 @@ mod capture_invalidation_tests;
 mod class_definition;
 mod class_suspension;
 mod conditional_flow;
+use conditional_flow::{
+    next_fact_version, GlobalProperties, SharedFact, SharedScope, SharedStaticStringBindingFacts,
+    SharedValueMap, VarBindings,
+};
 mod define_property_call;
 mod delete_expression;
 mod direct_eval;
@@ -82,7 +85,7 @@ mod resumable_pattern;
 mod resumable_switch;
 mod super_construct;
 mod suspended_call;
-use finite_function_source::{FiniteSourceValue, SourceCandidates};
+use finite_function_source::{source_candidates_epoch, FiniteSourceValue, SourceCandidates};
 use finite_source_binding::FiniteSourceBindingKey;
 mod prepared_function;
 mod prepared_script;
@@ -687,6 +690,53 @@ pub(crate) fn binary_chain_longer_than(expression: &Expression, limit: usize) ->
     false
 }
 
+/// Whether `expression` is a call, construction or property-access chain with
+/// more than `limit` links on its receiver/callee spine.
+pub(crate) fn call_or_member_chain_longer_than(expression: &Expression, limit: usize) -> bool {
+    let mut current = expression;
+    let mut links = 0;
+    loop {
+        match ScriptLowerer::unwrap_parenthesized_expr(current) {
+            Expression::Call(call) => {
+                links += 1;
+                if links > limit {
+                    return true;
+                }
+                current = call.function();
+            }
+            Expression::New(construct) => {
+                links += 1;
+                if links > limit {
+                    return true;
+                }
+                current = construct.constructor();
+            }
+            Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+                links += 1;
+                if links > limit {
+                    return true;
+                }
+                current = access.target();
+            }
+            Expression::PropertyAccess(PropertyAccess::Private(access)) => {
+                links += 1;
+                if links > limit {
+                    return true;
+                }
+                current = access.target();
+            }
+            Expression::Optional(optional) => {
+                links += optional.chain().len().max(1);
+                if links > limit {
+                    return true;
+                }
+                current = optional.target();
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// The longest binary chain whose dynamic `Function` source candidates are
 /// enumerated (see [`binary_chain_longer_than`]).
 pub(crate) const MAX_SOURCE_CANDIDATE_CHAIN: usize = 64;
@@ -944,10 +994,10 @@ enum GeneratedClassElementFlow {
 #[derive(Debug, Clone)]
 struct ExecutedClassElementPostState {
     global_properties: GlobalProperties,
-    well_known_symbol_prototype_properties: BTreeMap<(String, WellKnownSymbol), ValueInfo>,
+    well_known_symbol_prototype_properties: SharedValueMap<(String, WellKnownSymbol), ValueInfo>,
     script_global_values: BTreeMap<String, ValueInfo>,
     captured_parent_values: Vec<(String, ValueInfo)>,
-    invalidated_static_binding_names: BTreeSet<String>,
+    invalidated_static_binding_names: SharedFact<BTreeSet<String>>,
     boolean_alias_shapes_invalidated: bool,
     array_prototype_mutated: bool,
     number_prototype_to_string_state: PrototypeToStringState,
@@ -1434,6 +1484,252 @@ impl PreparedIdentifierWrite {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct BuiltinTargetHint {
+    pub(super) is_array_global: bool,
+    pub(super) is_array_prototype: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct FiniteSourceCacheEpoch {
+    source_candidates_epoch: u64,
+    global_properties_version: u64,
+    var_bindings_version: u64,
+    scopes_signature: u64,
+    static_string_version: u64,
+    static_boolean_version: u64,
+    static_regexp_version: u64,
+    with_chain_version: u64,
+    body_scope: Option<usize>,
+    capture_keys_len: usize,
+    visible_functions_len: usize,
+    dynamic_script_sources_len: usize,
+}
+
+#[derive(Debug)]
+struct TrackedWithEnvironmentChain {
+    inner: OrderedWithEnvironmentChain,
+    version: u64,
+}
+
+impl Default for TrackedWithEnvironmentChain {
+    fn default() -> Self {
+        Self {
+            inner: OrderedWithEnvironmentChain::default(),
+            version: next_fact_version(),
+        }
+    }
+}
+
+impl TrackedWithEnvironmentChain {
+    fn enter_current(
+        &mut self,
+        binding_object: ObjectEnvironmentBindingObject,
+        depth: CurrentScopeDepth,
+    ) {
+        self.version = next_fact_version();
+        self.inner.enter_current(binding_object, depth);
+    }
+
+    fn leave_current(&mut self) {
+        self.version = next_fact_version();
+        self.inner.leave_current();
+    }
+
+    fn seed_captured(&mut self, captured: Vec<PositionedWithEnvironment>) {
+        self.version = next_fact_version();
+        self.inner.seed_captured(captured);
+    }
+
+    fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    fn select_preceding(
+        &self,
+        fallback: Option<DeclarativeEnvironmentPosition>,
+    ) -> Option<SelectedWithEnvironmentObjects> {
+        self.inner.select_preceding(fallback)
+    }
+
+    fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+struct MemoContainsVisitor<'m> {
+    symbol: ContainsSymbol,
+    cache: &'m mut HashMap<usize, bool>,
+    found: bool,
+}
+
+impl<'ast> Visitor<'ast> for MemoContainsVisitor<'_> {
+    type BreakTy = std::convert::Infallible;
+
+    fn visit_expression(&mut self, expr: &'ast Expression) -> ControlFlow<Self::BreakTy> {
+        let key = std::ptr::from_ref(expr) as usize;
+        if let Some(&cached) = self.cache.get(&key) {
+            self.found |= cached;
+            return ControlFlow::Continue(());
+        }
+        if matches!(expr, Expression::Binary(_)) {
+            let mut spine = Vec::new();
+            let mut current = expr;
+            let mut lhs_found;
+            loop {
+                let current_key = std::ptr::from_ref(current) as usize;
+                if let Some(&cached) = self.cache.get(&current_key) {
+                    lhs_found = cached;
+                    break;
+                }
+                if let Expression::Binary(binary) = current {
+                    spine.push((current_key, binary.rhs()));
+                    current = binary.lhs();
+                } else {
+                    let saved = self.found;
+                    self.found = false;
+                    let _ = current.visit_with(self);
+                    lhs_found = self.found;
+                    self.cache.insert(current_key, lhs_found);
+                    self.found = saved;
+                    break;
+                }
+            }
+            for (node_key, rhs) in spine.into_iter().rev() {
+                let saved = self.found;
+                self.found = false;
+                let _ = self.visit_expression(rhs);
+                let rhs_found = self.found;
+                self.found = saved;
+                lhs_found |= rhs_found;
+                self.cache.insert(node_key, lhs_found);
+            }
+            self.found |= lhs_found;
+            return ControlFlow::Continue(());
+        }
+        let saved = self.found;
+        self.found = false;
+        let _ = expr.visit_with(self);
+        let expr_found = self.found;
+        self.cache.insert(key, expr_found);
+        self.found = saved || expr_found;
+        ControlFlow::Continue(())
+    }
+
+    fn visit_function_expression(
+        &mut self,
+        _node: &'ast FunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_function_declaration(
+        &mut self,
+        _node: &'ast FunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_expression(
+        &mut self,
+        _node: &'ast AsyncFunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_declaration(
+        &mut self,
+        _node: &'ast AsyncFunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_expression(
+        &mut self,
+        _node: &'ast GeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_declaration(
+        &mut self,
+        _node: &'ast GeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_expression(
+        &mut self,
+        _node: &'ast AsyncGeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_declaration(
+        &mut self,
+        _node: &'ast AsyncGeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_arrow_function(&mut self, _node: &'ast ArrowFunction) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_arrow_function(
+        &mut self,
+        _node: &'ast AsyncArrowFunction,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
+        match node {
+            ClassElement::MethodDefinition(m) => {
+                if let ClassElementName::PropertyName(name) = m.name() {
+                    name.visit_with(self)
+                } else {
+                    ControlFlow::Continue(())
+                }
+            }
+            ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
+                field.name().visit_with(self)
+            }
+            _ => ControlFlow::Continue(()),
+        }
+    }
+
+    fn visit_property_definition(
+        &mut self,
+        node: &'ast PropertyDefinition,
+    ) -> ControlFlow<Self::BreakTy> {
+        if let PropertyDefinition::MethodDefinition(m) = node {
+            return m.name().visit_with(self);
+        }
+        node.visit_with(self)
+    }
+
+    fn visit_yield(
+        &mut self,
+        node: &'ast boa_ast::expression::Yield,
+    ) -> ControlFlow<Self::BreakTy> {
+        if self.symbol == ContainsSymbol::YieldExpression {
+            self.found = true;
+        }
+        node.visit_with(self)
+    }
+
+    fn visit_await(
+        &mut self,
+        node: &'ast boa_ast::expression::Await,
+    ) -> ControlFlow<Self::BreakTy> {
+        if self.symbol == ContainsSymbol::AwaitExpression {
+            self.found = true;
+        }
+        node.visit_with(self)
+    }
+}
+
 pub(crate) struct ScriptLowerer<'a> {
     dynamic_script_sources: Vec<DynamicScriptSource>,
     dynamic_function_sources: Vec<DynamicFunctionSource>,
@@ -1441,18 +1737,26 @@ pub(crate) struct ScriptLowerer<'a> {
     finite_source_capture_keys: BTreeMap<(usize, String), FiniteSourceBindingKey>,
     finite_source_body_scope: Option<usize>,
     function_source_parameter_candidates: BTreeMap<(FunctionId, usize), SourceCandidates>,
+    finite_source_value_cache: std::cell::RefCell<(
+        FiniteSourceCacheEpoch,
+        HashMap<usize, Vec<FiniteSourceValue>>,
+    )>,
+    contains_await_cache: std::cell::RefCell<HashMap<usize, bool>>,
+    contains_yield_cache: std::cell::RefCell<HashMap<usize, bool>>,
     interner: &'a Interner,
     analysis: &'a Analysis<'a>,
     source_text: CompilerSourceText<'a>,
     current_owner_id: String,
     lexical_strictness: Option<Strictness>,
     host_surface_policy: HostSurfacePolicy,
-    scopes: Vec<BTreeMap<String, BindingInfo>>,
+    scopes: Vec<SharedScope>,
     direct_lexical_scopes: Vec<bool>,
-    var_bindings: BTreeMap<String, VarBindingInfo>,
+    var_bindings: VarBindings,
     function_signatures: FunctionSignatures,
     visible_function_names: BTreeMap<String, FunctionId>,
     diagnostics: Vec<IrDiagnostic>,
+    diagnostics_by_message: HashMap<String, Vec<usize>>,
+    synced_diagnostics_len: usize,
     breakable_depth: usize,
     loop_depth: usize,
     ordinary_generator_region_depth: usize,
@@ -1478,6 +1782,7 @@ pub(crate) struct ScriptLowerer<'a> {
     /// builtin fact changed the code.
     binding_cell_proof_owner_override: Option<FunctionId>,
     current_param_names: Vec<String>,
+    current_param_indices: HashMap<String, usize>,
     current_return: Option<FunctionReturnObservation>,
     current_generator_resume_state: Option<u32>,
     current_async_resume_state: Option<u32>,
@@ -1497,6 +1802,8 @@ pub(crate) struct ScriptLowerer<'a> {
     current_new_target_info: ValueInfo,
     current_construct_this_info: Option<ValueInfo>,
     global_properties: GlobalProperties,
+    cached_global_this_shape: std::cell::RefCell<Option<(u64, u64, Arc<HeapShape>)>>,
+    all_writable_globals_invalidated_cache: Option<([u64; 7], bool)>,
     /// Globals observed written anywhere in the script: an append-only side
     /// channel fed by every real global-write recording, merged from nested
     /// bodies like the installed-getter sets, and carried from the prepass to
@@ -1519,9 +1826,9 @@ pub(crate) struct ScriptLowerer<'a> {
     /// ~6,300 lines away by string equality alone. It is the closed domain, so
     /// it is the enum: a lookup naming a symbol no producer writes is now a
     /// compile error rather than a permanent miss.
-    well_known_symbol_prototype_properties: BTreeMap<(String, WellKnownSymbol), ValueInfo>,
+    well_known_symbol_prototype_properties: SharedValueMap<(String, WellKnownSymbol), ValueInfo>,
     /// Facts written by this lowerer (or one of its nested lowerers).
-    nested_script_global_value_infos: BTreeMap<String, ValueInfo>,
+    nested_script_global_value_infos: SharedValueMap<String, ValueInfo>,
     /// Script-global facts learned before this lowerer was entered.
     known_nested_script_global_value_infos: BTreeMap<String, ValueInfo>,
     /// Live script-global values observed when a source function is called.
@@ -1530,8 +1837,8 @@ pub(crate) struct ScriptLowerer<'a> {
     array_prototype_mutated: bool,
     number_prototype_to_string_state: PrototypeToStringState,
     boolean_prototype_to_string_state: PrototypeToStringState,
-    dynamically_installed_getters: BTreeSet<FunctionId>,
-    dynamically_installed_setters: BTreeSet<FunctionId>,
+    dynamically_installed_getters: SharedFact<BTreeSet<FunctionId>>,
+    dynamically_installed_setters: SharedFact<BTreeSet<FunctionId>>,
     unknown_user_code_effects_observed: bool,
     unknown_user_code_effects_introduced: bool,
     /// Capture plans cannot change while this lowerer borrows their Analysis.
@@ -1541,11 +1848,11 @@ pub(crate) struct ScriptLowerer<'a> {
     function_signature_shape_evidence: FunctionSignatureShapeEvidence,
     source_call_flow_effects: SourceCallFlowEffects,
     intervening_effect_epoch: u64,
-    static_boolean_bindings: BTreeMap<String, bool>,
-    static_string_bindings: StaticStringBindingFacts,
-    static_to_string_regexp_object_bindings: BTreeSet<String>,
+    static_boolean_bindings: SharedFact<BTreeMap<String, bool>>,
+    static_string_bindings: SharedStaticStringBindingFacts,
+    static_to_string_regexp_object_bindings: SharedFact<BTreeSet<String>>,
     sloppy_immutable_binding_storage_names: BTreeSet<String>,
-    invalidated_static_binding_names: BTreeSet<String>,
+    invalidated_static_binding_names: SharedFact<BTreeSet<String>>,
     boolean_alias_shapes_invalidated: bool,
     top_level_this_uses: usize,
     used_host_builtins: BTreeSet<HostBuiltinId>,
@@ -1564,6 +1871,8 @@ pub(crate) struct ScriptLowerer<'a> {
     boxed_builtin_constructs: usize,
     boxed_receiver_adaptations: usize,
     generated_functions: Vec<FunctionIr>,
+    generated_function_positions: HashMap<FunctionId, usize>,
+    synced_generated_functions_len: usize,
     generated_owned_env_bindings: Vec<OwnedEnvBindingIr>,
     /// Capture slots of SuperProperty destructuring targets lowered by the
     /// pattern in flight; its top-level entry declares them.
@@ -1580,12 +1889,93 @@ pub(crate) struct ScriptLowerer<'a> {
     exact_context_function_specializations: BTreeMap<ExactCallbackContextKey, FunctionId>,
     class_context: Option<ClassLoweringContext>,
     private_environment_id: Option<PrivateEnvironmentId>,
-    with_environment_chain: OrderedWithEnvironmentChain,
+    with_environment_chain: TrackedWithEnvironmentChain,
     captured_binding_positions: BTreeMap<String, CapturedBindingPosition>,
     error_proto_to_strings: usize,
 }
 
 impl<'a> ScriptLowerer<'a> {
+    pub(super) fn push_current_param_name(&mut self, name: String) {
+        let index = self.current_param_names.len();
+        self.current_param_indices
+            .entry(name.clone())
+            .or_insert(index);
+        self.current_param_names.push(name);
+    }
+
+    pub(super) fn current_finite_source_cache_epoch(&self) -> FiniteSourceCacheEpoch {
+        let mut scopes_signature = self.scopes.len() as u64;
+        for scope in &self.scopes {
+            scopes_signature = scopes_signature
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+                .wrapping_add(scope.version());
+        }
+        FiniteSourceCacheEpoch {
+            source_candidates_epoch: source_candidates_epoch(),
+            global_properties_version: self.global_properties.version(),
+            var_bindings_version: self.var_bindings.version(),
+            scopes_signature,
+            static_string_version: self.static_string_bindings.version(),
+            static_boolean_version: self.static_boolean_bindings.version(),
+            static_regexp_version: self.static_to_string_regexp_object_bindings.version(),
+            with_chain_version: self.with_environment_chain.version(),
+            body_scope: self.finite_source_body_scope,
+            capture_keys_len: self.finite_source_capture_keys.len(),
+            visible_functions_len: self.visible_function_names.len(),
+            dynamic_script_sources_len: self.dynamic_script_sources.len(),
+        }
+    }
+
+    pub(super) fn expression_contains_await(&self, expression: &Expression) -> bool {
+        let key = std::ptr::from_ref(expression) as usize;
+        if let Some(&cached) = self.contains_await_cache.borrow().get(&key) {
+            return cached;
+        }
+        let mut cache = self.contains_await_cache.borrow_mut();
+        let mut visitor = MemoContainsVisitor {
+            symbol: ContainsSymbol::AwaitExpression,
+            cache: &mut cache,
+            found: false,
+        };
+        let _ = visitor.visit_expression(expression);
+        visitor.found
+    }
+
+    pub(super) fn expression_contains_yield(&self, expression: &Expression) -> bool {
+        let key = std::ptr::from_ref(expression) as usize;
+        if let Some(&cached) = self.contains_yield_cache.borrow().get(&key) {
+            return cached;
+        }
+        let mut cache = self.contains_yield_cache.borrow_mut();
+        let mut visitor = MemoContainsVisitor {
+            symbol: ContainsSymbol::YieldExpression,
+            cache: &mut cache,
+            found: false,
+        };
+        let _ = visitor.visit_expression(expression);
+        visitor.found
+    }
+
+    pub(super) fn is_cheap_receiver_leaf(expr: &ExprIr) -> bool {
+        matches!(
+            expr,
+            ExprIr::Identifier(_)
+                | ExprIr::This
+                | ExprIr::Undefined
+                | ExprIr::Null
+                | ExprIr::Boolean(_)
+                | ExprIr::Number(_)
+                | ExprIr::BigInt(_)
+                | ExprIr::String(_)
+                | ExprIr::WellKnownSymbol(_)
+                | ExprIr::ExecutionGlobalObject
+                | ExprIr::Arguments
+                | ExprIr::GlobalPropertyRead { .. }
+                | ExprIr::GlobalIdentifierRead { .. }
+                | ExprIr::FunctionValue(_)
+        )
+    }
+
     fn seed_definition_environment_positions(&mut self, function: &FunctionPlan<'a>) {
         let (binding_positions, with_positions) =
             captured_environment_positions(self.analysis, function);
@@ -1965,12 +2355,14 @@ impl<'a> ScriptLowerer<'a> {
             current_owner_id,
             lexical_strictness: None,
             host_surface_policy,
-            scopes: vec![BTreeMap::new()],
+            scopes: vec![SharedScope::default()],
             direct_lexical_scopes: vec![false],
-            var_bindings: BTreeMap::new(),
+            var_bindings: VarBindings::default(),
             function_signatures: FunctionSignatures::default(),
             visible_function_names: BTreeMap::new(),
             diagnostics: Vec::new(),
+            diagnostics_by_message: HashMap::new(),
+            synced_diagnostics_len: 0,
             breakable_depth: 0,
             loop_depth: 0,
             ordinary_generator_region_depth: 0,
@@ -1991,6 +2383,7 @@ impl<'a> ScriptLowerer<'a> {
             current_output_function_id: None,
             binding_cell_proof_owner_override: None,
             current_param_names: Vec::new(),
+            current_param_indices: HashMap::new(),
             current_return: None,
             current_generator_resume_state: None,
             current_async_resume_state: None,
@@ -2008,12 +2401,14 @@ impl<'a> ScriptLowerer<'a> {
             },
             current_construct_this_info: None,
             global_properties: builtin_catalog::global_properties(host_surface_policy),
+            cached_global_this_shape: std::cell::RefCell::new(None),
+            all_writable_globals_invalidated_cache: None,
             observed_script_global_writes: BTreeSet::new(),
             dormant_builtin_facts: DormantBuiltinFacts::Guarded,
             consulted_builtin_globals: std::cell::RefCell::new(BTreeSet::new()),
             last_consulted_builtin_globals: BTreeSet::new(),
-            well_known_symbol_prototype_properties: BTreeMap::new(),
-            nested_script_global_value_infos: BTreeMap::new(),
+            well_known_symbol_prototype_properties: SharedValueMap::default(),
+            nested_script_global_value_infos: SharedValueMap::default(),
             known_nested_script_global_value_infos: BTreeMap::new(),
             called_script_global_value_infos: BTreeMap::new(),
             script_global_call_observation_mode: ScriptGlobalCallObservationMode::DormantSummary,
@@ -2023,18 +2418,18 @@ impl<'a> ScriptLowerer<'a> {
             array_prototype_mutated: true,
             number_prototype_to_string_state: PrototypeToStringState::Intrinsic,
             boolean_prototype_to_string_state: PrototypeToStringState::Intrinsic,
-            dynamically_installed_getters: BTreeSet::new(),
-            dynamically_installed_setters: BTreeSet::new(),
+            dynamically_installed_getters: SharedFact::default(),
+            dynamically_installed_setters: SharedFact::default(),
             unknown_user_code_effects_observed: false,
             unknown_user_code_effects_introduced: false,
             function_signature_shape_evidence: FunctionSignatureShapeEvidence::Available,
             source_call_flow_effects: SourceCallFlowEffects::unobserved(),
             intervening_effect_epoch: 0,
-            static_boolean_bindings: BTreeMap::new(),
-            static_string_bindings: StaticStringBindingFacts::default(),
-            static_to_string_regexp_object_bindings: BTreeSet::new(),
+            static_boolean_bindings: SharedFact::default(),
+            static_string_bindings: SharedStaticStringBindingFacts::default(),
+            static_to_string_regexp_object_bindings: SharedFact::default(),
             sloppy_immutable_binding_storage_names: BTreeSet::new(),
-            invalidated_static_binding_names: BTreeSet::new(),
+            invalidated_static_binding_names: SharedFact::default(),
             boolean_alias_shapes_invalidated: false,
             top_level_this_uses: 0,
             used_host_builtins: BTreeSet::new(),
@@ -2053,11 +2448,19 @@ impl<'a> ScriptLowerer<'a> {
             boxed_builtin_constructs: 0,
             boxed_receiver_adaptations: 0,
             generated_functions: Vec::new(),
+            generated_function_positions: HashMap::new(),
+            synced_generated_functions_len: 0,
             dynamic_function_sources: Vec::new(),
             function_source_binding_candidates: BTreeMap::new(),
             finite_source_capture_keys: BTreeMap::new(),
             finite_source_body_scope: None,
             function_source_parameter_candidates: BTreeMap::new(),
+            finite_source_value_cache: std::cell::RefCell::new((
+                FiniteSourceCacheEpoch::default(),
+                HashMap::new(),
+            )),
+            contains_await_cache: std::cell::RefCell::new(HashMap::new()),
+            contains_yield_cache: std::cell::RefCell::new(HashMap::new()),
             dynamic_script_sources: Vec::new(),
             generated_owned_env_bindings: Vec::new(),
             pending_super_destructuring_slots: Vec::new(),
@@ -2073,7 +2476,7 @@ impl<'a> ScriptLowerer<'a> {
             exact_context_function_specializations: BTreeMap::new(),
             class_context: None,
             private_environment_id,
-            with_environment_chain: OrderedWithEnvironmentChain::default(),
+            with_environment_chain: TrackedWithEnvironmentChain::default(),
             captured_binding_positions: BTreeMap::new(),
             error_proto_to_strings: 0,
         };
@@ -2446,18 +2849,28 @@ impl<'a> ScriptLowerer<'a> {
         use boa_ast::operations::{var_scoped_declarations, VarScopedDeclaration};
         for name in var_scoped_declarations(script)
             .into_iter()
-            .filter(|declaration| matches!(declaration, VarScopedDeclaration::VariableDeclaration(_)))
+            .filter(|declaration| {
+                matches!(declaration, VarScopedDeclaration::VariableDeclaration(_))
+            })
             .flat_map(|declaration| declaration.bound_names())
         {
             let name = self.interner.resolve_expect(name).to_string();
-            if self.var_bindings.get(&name).is_some_and(|binding| binding.is_script_global) {
+            if self
+                .var_bindings
+                .get(&name)
+                .is_some_and(|binding| binding.is_script_global)
+            {
                 bindings.record_var(name);
             }
         }
         for function in annex_b_function_declarations(script) {
-            if let Some(plan) = self.analysis.annex_b_function_plans
+            if let Some(plan) = self
+                .analysis
+                .annex_b_function_plans
                 .get(&function_declaration_key(function))
-                .filter(|plan| plan.owner_id == SCRIPT_OWNER_ID && plan.copy_to_variable_environment)
+                .filter(|plan| {
+                    plan.owner_id == SCRIPT_OWNER_ID && plan.copy_to_variable_environment
+                })
             {
                 bindings.record_annex_b_var(plan.source_name.clone());
             }
@@ -3205,7 +3618,7 @@ impl<'a> ScriptLowerer<'a> {
             return (StatementIr::LexicalBlock(statements), ValueKind::Undefined);
         }
         if self.plain_generator_entry_state().is_some()
-            && contains(throw.target(), ContainsSymbol::YieldExpression)
+            && self.expression_contains_yield(throw.target())
         {
             let Some((mut statements, value)) =
                 self.lower_staged_generator_expression(throw.target())
@@ -3220,7 +3633,7 @@ impl<'a> ScriptLowerer<'a> {
             return (StatementIr::LexicalBlock(statements), ValueKind::Undefined);
         }
         if self.plain_async_entry_state().is_some()
-            && contains(throw.target(), ContainsSymbol::AwaitExpression)
+            && self.expression_contains_await(throw.target())
         {
             let Some((mut statements, value)) =
                 self.lower_async_prefixed_expression(throw.target())
@@ -3365,11 +3778,11 @@ impl<'a> ScriptLowerer<'a> {
     /// first `?.` link short-circuits every time, so the awaits behind it are
     /// uniformly skipped rather than path-dependent.
     fn has_branch_sensitive_await(&self, expression: &Expression) -> bool {
-        if !contains(expression, ContainsSymbol::AwaitExpression) {
+        if !self.expression_contains_await(expression) {
             return false;
         }
         if let Expression::Optional(optional) = Self::unwrap_parenthesized_expr(expression) {
-            if !contains(optional.target(), ContainsSymbol::AwaitExpression)
+            if !self.expression_contains_await(optional.target())
                 && optional
                     .chain()
                     .first()
@@ -4113,8 +4526,7 @@ impl<'a> ScriptLowerer<'a> {
             );
         }
         if let Some(target) = ret.target().filter(|target| {
-            self.current_generator_resume_state.is_some()
-                && contains(*target, ContainsSymbol::YieldExpression)
+            self.current_generator_resume_state.is_some() && self.expression_contains_yield(target)
         }) {
             let Some((mut statements, value)) = self.lower_staged_generator_expression(target)
             else {
@@ -4246,8 +4658,8 @@ impl<'a> ScriptLowerer<'a> {
         resume_mode: GeneratorResumeModeIr,
     ) -> (StatementIr, ValueKind) {
         let (mut statements, value) = match target {
-            Some(target) if contains(target, ContainsSymbol::YieldExpression) => {
-                if contains(target, ContainsSymbol::AwaitExpression) {
+            Some(target) if self.expression_contains_yield(target) => {
+                if self.expression_contains_await(target) {
                     self.unsupported("mixed await/yield in a generator yield operand");
                     return (StatementIr::Empty, ValueKind::Undefined);
                 }
@@ -4328,7 +4740,7 @@ impl<'a> ScriptLowerer<'a> {
         &mut self,
         expression: &Expression,
     ) -> Option<(Vec<StatementIr>, TypedExpr)> {
-        if !contains(expression, ContainsSymbol::YieldExpression) {
+        if !self.expression_contains_yield(expression) {
             return Some((Vec::new(), self.lower_expression(expression)));
         }
         let admission = self.generator_value_branch_admission();
@@ -4355,7 +4767,7 @@ impl<'a> ScriptLowerer<'a> {
             }
             Expression::Yield(yield_expression) => {
                 let (mut statements, value) = match yield_expression.target() {
-                    Some(target) if contains(target, ContainsSymbol::YieldExpression) => {
+                    Some(target) if self.expression_contains_yield(target) => {
                         self.lower_staged_generator_expression(target)?
                     }
                     Some(target) => (Vec::new(), self.lower_expression(target)),
@@ -4384,7 +4796,7 @@ impl<'a> ScriptLowerer<'a> {
                 Some((statements, self.lower_identifier_name(received_name, false)))
             }
             Expression::Call(_) | Expression::New(_) | Expression::TaggedTemplate(_)
-                if contains(expression, ContainsSymbol::YieldExpression) =>
+                if self.expression_contains_yield(expression) =>
             {
                 self.lower_staged_generator_invocation(expression)
             }
@@ -4425,7 +4837,7 @@ impl<'a> ScriptLowerer<'a> {
                 }
             }
             Expression::PropertyAccess(PropertyAccess::Simple(access))
-                if contains(expression, ContainsSymbol::YieldExpression) =>
+                if self.expression_contains_yield(expression) =>
             {
                 let (statements, _, value) = self.lower_staged_generator_property(access)?;
                 Some((statements, value))
@@ -4442,7 +4854,7 @@ impl<'a> ScriptLowerer<'a> {
             Expression::ArrayLiteral(array) => self.lower_staged_generator_array_literal(array),
             Expression::ObjectLiteral(object) => self.lower_staged_generator_object_literal(object),
             Expression::ClassExpression(class) => self.lower_staged_class_expression(class),
-            expression if contains(expression, ContainsSymbol::YieldExpression) => None,
+            expression if self.expression_contains_yield(expression) => None,
             _ => Some((Vec::new(), self.lower_expression(expression))),
         }
     }
@@ -4497,7 +4909,7 @@ impl<'a> ScriptLowerer<'a> {
         expression: &Expression,
     ) -> Option<Vec<StatementIr>> {
         let ungrouped = Self::unwrap_parenthesized_expr(expression);
-        if contains(expression, ContainsSymbol::YieldExpression)
+        if self.expression_contains_yield(expression)
             && (matches!(
                 ungrouped,
                 Expression::Unary(_) | Expression::TemplateLiteral(_)
@@ -4585,7 +4997,7 @@ impl<'a> ScriptLowerer<'a> {
                 };
                 if condition_yield
                     .target()
-                    .is_some_and(|target| contains(target, ContainsSymbol::YieldExpression))
+                    .is_some_and(|target| self.expression_contains_yield(target))
                 {
                     return None;
                 }
@@ -4671,7 +5083,7 @@ impl<'a> ScriptLowerer<'a> {
             Expression::Assign(assignment)
                 if assignment.op() == AssignOp::Assign
                     && matches!(assignment.lhs(), AssignTarget::Identifier(_))
-                    && contains(assignment.rhs(), ContainsSymbol::YieldExpression)
+                    && self.expression_contains_yield(assignment.rhs())
                     && matches!(
                         self.generator_value_branch_admission(),
                         GeneratorValueBranchAdmission::OrdinaryOutsideLoops
@@ -4689,7 +5101,7 @@ impl<'a> ScriptLowerer<'a> {
             Expression::Assign(assignment)
                 if assignment.op() == AssignOp::Assign
                     && matches!(assignment.lhs(), AssignTarget::Identifier(_))
-                    && contains(assignment.rhs(), ContainsSymbol::YieldExpression)
+                    && self.expression_contains_yield(assignment.rhs())
                     && matches!(
                         self.generator_value_branch_admission(),
                         GeneratorValueBranchAdmission::LinearOnly
@@ -4716,13 +5128,13 @@ impl<'a> ScriptLowerer<'a> {
             | Expression::ObjectLiteral(_)
             | Expression::Update(_)
             | Expression::Assign(_)
-                if contains(expression, ContainsSymbol::YieldExpression) =>
+                if self.expression_contains_yield(expression) =>
             {
                 let (mut statements, value) = self.lower_staged_generator_expression(expression)?;
                 statements.push(StatementIr::Expression(value));
                 Some(statements)
             }
-            expression if contains(expression, ContainsSymbol::YieldExpression) => None,
+            expression if self.expression_contains_yield(expression) => None,
             _ => Some(vec![StatementIr::Expression(
                 self.lower_expression(expression),
             )]),
@@ -4753,9 +5165,7 @@ impl<'a> ScriptLowerer<'a> {
                     let value = self.interned_runtime_string(*sym);
                     TypedExpr::from_info(ValueInfo::new(ValueKind::String), ExprIr::String(value))
                 }
-                TemplateElement::Expr(expression)
-                    if contains(expression, ContainsSymbol::YieldExpression) =>
-                {
+                TemplateElement::Expr(expression) if self.expression_contains_yield(expression) => {
                     let Expression::Yield(yield_expression) =
                         Self::unwrap_parenthesized_expr(expression)
                     else {
@@ -4763,7 +5173,7 @@ impl<'a> ScriptLowerer<'a> {
                     };
                     if yield_expression
                         .target()
-                        .is_some_and(|target| contains(target, ContainsSymbol::YieldExpression))
+                        .is_some_and(|target| self.expression_contains_yield(target))
                     {
                         return None;
                     }
@@ -4799,7 +5209,13 @@ impl<'a> ScriptLowerer<'a> {
                 TemplateElement::Expr(expression) => {
                     let value = self.lower_expression(expression);
                     self.record_possible_to_primitive_effects(&value.value_info());
-                    TypedExpr::spec_to_string(value)
+                    if value.kind == ValueKind::String
+                        && value.possible_kinds == KindSet::from_kind(ValueKind::String)
+                    {
+                        value
+                    } else {
+                        TypedExpr::spec_to_string(value)
+                    }
                 }
             };
             let accumulator = self.lower_identifier_name(accumulator_name.clone(), false);
@@ -4827,9 +5243,7 @@ impl<'a> ScriptLowerer<'a> {
         target: &Expression,
         resume_mode: AsyncResumeModeIr,
     ) -> (StatementIr, ValueKind) {
-        if self.async_expression_prefix.is_none()
-            && contains(target, ContainsSymbol::AwaitExpression)
-        {
+        if self.async_expression_prefix.is_none() && self.expression_contains_await(target) {
             let Some((mut prefix, value)) = self.lower_async_prefixed_expression(target) else {
                 self.unsupported("conditionally reached or mixed suspension in async await target");
                 return (StatementIr::Empty, ValueKind::Undefined);
@@ -4947,8 +5361,8 @@ impl<'a> ScriptLowerer<'a> {
 
         if owner == SyncDisposableScopeOwnerPlan::AsyncGenerator
             && list.iter().filter_map(Variable::init).any(|initializer| {
-                contains(initializer, ContainsSymbol::AwaitExpression)
-                    || contains(initializer, ContainsSymbol::YieldExpression)
+                self.expression_contains_await(initializer)
+                    || self.expression_contains_yield(initializer)
             })
         {
             self.unsupported("suspension inside an async-generator using initializer");
@@ -5174,16 +5588,14 @@ impl<'a> ScriptLowerer<'a> {
         }
         let name = self.interner.resolve_expect(class.name().sym()).to_string();
         let info = self.infer_class_declaration_binding_info(class);
-        self.var_bindings
-            .entry(name)
-            .or_insert_with(|| VarBindingInfo {
-                kind: info.kind,
-                possible_kinds: info.possible_kinds,
-                heap_shape: info.heap_shape.clone(),
-                function_targets: info.function_targets.clone(),
-                is_script_global: false,
-                is_lexical_metadata: true,
-            });
+        self.var_bindings.insert_if_absent(name, || VarBindingInfo {
+            kind: info.kind,
+            possible_kinds: info.possible_kinds,
+            heap_shape: info.heap_shape.clone(),
+            function_targets: info.function_targets.clone(),
+            is_script_global: false,
+            is_lexical_metadata: true,
+        });
     }
 
     fn hoist_var_name(&mut self, name: String) {
@@ -5212,7 +5624,7 @@ impl<'a> ScriptLowerer<'a> {
                 .analysis
                 .module_execution
                 .is_private_dispatcher_name(&name);
-        self.var_bindings.entry(name).or_insert(VarBindingInfo {
+        self.var_bindings.insert_if_absent(name, || VarBindingInfo {
             kind: ValueKind::Undefined,
             possible_kinds: KindSet::from_kind(ValueKind::Undefined),
             heap_shape: None,
@@ -5250,21 +5662,33 @@ impl<'a> ScriptLowerer<'a> {
                 }
             };
             for name in names {
-                self.var_bindings
-                    .entry(name)
-                    .or_insert_with(|| VarBindingInfo {
-                        kind: info.kind,
-                        possible_kinds: info.possible_kinds,
-                        heap_shape: info.heap_shape.clone(),
-                        function_targets: info.function_targets.clone(),
-                        is_script_global: false,
-                        is_lexical_metadata: true,
-                    });
+                self.var_bindings.insert_if_absent(name, || VarBindingInfo {
+                    kind: info.kind,
+                    possible_kinds: info.possible_kinds,
+                    heap_shape: info.heap_shape.clone(),
+                    function_targets: info.function_targets.clone(),
+                    is_script_global: false,
+                    is_lexical_metadata: true,
+                });
             }
         }
     }
 
     fn global_this_info(&self) -> ValueInfo {
+        let versions = (
+            self.global_properties.version(),
+            self.var_bindings.version(),
+        );
+        if let Some((gp_v, vb_v, shape)) = self.cached_global_this_shape.borrow().as_ref() {
+            if (*gp_v, *vb_v) == versions {
+                return ValueInfo {
+                    kind: ValueKind::Object,
+                    possible_kinds: KindSet::from_kind(ValueKind::Object),
+                    heap_shape: Some(Arc::clone(shape)),
+                    function_targets: FunctionTargetKnowledge::none(),
+                };
+            }
+        }
         let mut properties = BTreeMap::new();
         for (name, binding) in &self.var_bindings {
             if !binding.is_script_global {
@@ -5289,16 +5713,19 @@ impl<'a> ScriptLowerer<'a> {
                 ObjectShapeProperty::Data(info.value_info.clone()),
             );
         }
+        let shape = Arc::new(HeapShape::Object(ObjectShape {
+            provenance: HeapShapeProvenance::Program,
+            prototype: None,
+            properties,
+            private_brands: BTreeSet::new(),
+            boxed_primitive: None,
+        }));
+        *self.cached_global_this_shape.borrow_mut() =
+            Some((versions.0, versions.1, Arc::clone(&shape)));
         ValueInfo {
             kind: ValueKind::Object,
             possible_kinds: KindSet::from_kind(ValueKind::Object),
-            heap_shape: Some(Arc::new(HeapShape::Object(ObjectShape {
-                provenance: HeapShapeProvenance::Program,
-                prototype: None,
-                properties,
-                private_brands: BTreeSet::new(),
-                boxed_primitive: None,
-            }))),
+            heap_shape: Some(shape),
             function_targets: FunctionTargetKnowledge::none(),
         }
     }
@@ -5650,7 +6077,30 @@ impl<'a> ScriptLowerer<'a> {
                 })
     }
 
+    fn writable_global_invalidation_versions(&self) -> [u64; 7] {
+        [
+            self.global_properties.version(),
+            self.var_bindings.version(),
+            self.nested_script_global_value_infos.version(),
+            self.invalidated_static_binding_names.version(),
+            self.static_boolean_bindings.version(),
+            self.static_string_bindings.version(),
+            self.static_to_string_regexp_object_bindings.version(),
+        ]
+    }
+
     fn invalidate_all_possible_global_property_value_infos(&mut self) {
+        let versions = self.writable_global_invalidation_versions();
+        if let Some((cached_versions, had_writable_name)) =
+            self.all_writable_globals_invalidated_cache
+        {
+            if cached_versions == versions {
+                if had_writable_name {
+                    self.record_caller_flow_invalidation();
+                }
+                return;
+            }
+        }
         let mut names = BTreeSet::new();
         let mut already_invalidated = false;
         let writable_names = self
@@ -5670,6 +6120,7 @@ impl<'a> ScriptLowerer<'a> {
                 names.insert(name.clone());
             }
         }
+        let had_writable_name = already_invalidated || !names.is_empty();
         // Readers compare the effect epoch only for change, so one advance
         // stands for every skipped invalidation.
         if already_invalidated {
@@ -5678,6 +6129,10 @@ impl<'a> ScriptLowerer<'a> {
         for name in names {
             self.invalidate_possible_global_property_value_info(&name);
         }
+        self.all_writable_globals_invalidated_cache = Some((
+            self.writable_global_invalidation_versions(),
+            had_writable_name,
+        ));
     }
 
     /// Discard every flow fact which arbitrary source code can invalidate.
@@ -5688,12 +6143,13 @@ impl<'a> ScriptLowerer<'a> {
     /// from preserving a cache or prototype guard which an explicit call could
     /// have changed.
     fn visit_live_heap_shape_roots(&mut self, visitor: &impl HeapShapeFactVisitor) {
-        self.visit_heap_shape_roots(true, visitor);
+        self.visit_heap_shape_roots(true, true, visitor);
     }
 
     fn visit_heap_shape_roots(
         &mut self,
         visit_global_properties: bool,
+        visit_var_bindings: bool,
         visitor: &impl HeapShapeFactVisitor,
     ) {
         // This visitor can refine an existing shape or discard it. Its typed
@@ -5784,6 +6240,16 @@ impl<'a> ScriptLowerer<'a> {
         }
 
         for scope in &mut self.scopes {
+            if !scope.values().any(|binding| {
+                present_edit(
+                    binding.possible_kinds,
+                    &binding.function_targets,
+                    binding.heap_shape.as_deref(),
+                    visitor,
+                ) != HeapShapeFactEdit::Keep
+            }) {
+                continue;
+            }
             for binding in scope.values_mut() {
                 visit_present(
                     binding.possible_kinds,
@@ -5793,12 +6259,24 @@ impl<'a> ScriptLowerer<'a> {
                 );
             }
         }
-        for binding in self.var_bindings.values_mut() {
-            visit_present(
-                binding.possible_kinds,
-                &binding.function_targets,
-                &mut binding.heap_shape,
-                visitor,
+        if visit_var_bindings {
+            self.var_bindings.edit_matching(
+                |_, binding| {
+                    present_edit(
+                        binding.possible_kinds,
+                        &binding.function_targets,
+                        binding.heap_shape.as_deref(),
+                        visitor,
+                    ) != HeapShapeFactEdit::Keep
+                },
+                |_, binding| {
+                    visit_present(
+                        binding.possible_kinds,
+                        &binding.function_targets,
+                        &mut binding.heap_shape,
+                        visitor,
+                    );
+                },
             );
         }
         if visit_global_properties {
@@ -5807,16 +6285,26 @@ impl<'a> ScriptLowerer<'a> {
                 |_, property| visit_info(&mut property.value_info, visitor),
             );
         }
-        for info in self.well_known_symbol_prototype_properties.values_mut() {
-            visit_info(info, visitor);
-        }
-        for infos in [
-            &mut self.nested_script_global_value_infos,
-            &mut self.known_nested_script_global_value_infos,
-        ] {
-            for info in infos.values_mut() {
+        if self
+            .well_known_symbol_prototype_properties
+            .values()
+            .any(|info| info_edits(info, visitor))
+        {
+            for info in self.well_known_symbol_prototype_properties.values_mut() {
                 visit_info(info, visitor);
             }
+        }
+        if self
+            .nested_script_global_value_infos
+            .values()
+            .any(|info| info_edits(info, visitor))
+        {
+            for info in self.nested_script_global_value_infos.values_mut() {
+                visit_info(info, visitor);
+            }
+        }
+        for info in self.known_nested_script_global_value_infos.values_mut() {
+            visit_info(info, visitor);
         }
         if let CurrentThisBinding::Activation(info) = &mut self.current_this_binding {
             if info_edits(info, visitor) {
@@ -5876,13 +6364,10 @@ impl<'a> ScriptLowerer<'a> {
     /// shape. Global property facts are rebuilt without their shapes rather
     /// than copied from the catalog or a shared row and then cleared.
     fn discard_live_heap_shape_roots(&mut self) {
-        self.global_properties.replace_selected(
-            IdempotentEdit::DiscardHeapShape,
-            |_, property| property.value_info.heap_shape.is_some(),
-            |_, property| property.without_heap_shape(),
-        );
-        // No global property fact has a shape left to visit.
-        self.visit_heap_shape_roots(false, &DiscardHeapShapeFacts);
+        self.global_properties.discard_heap_shapes();
+        self.var_bindings.discard_heap_shapes();
+        // Neither global properties nor var bindings have any shape left.
+        self.visit_heap_shape_roots(false, false, &DiscardHeapShapeFacts);
     }
 
     fn invalidate_unknown_user_code_effects(&mut self) {
@@ -5896,6 +6381,15 @@ impl<'a> ScriptLowerer<'a> {
         self.unknown_user_code_effects_introduced = true;
         let unknown = unknown_runtime_value_info();
         for scope in &mut self.scopes {
+            if !scope.values().any(|binding| {
+                binding.mode != BindingMode::Const
+                    && self.captured_binding_names.contains(&binding.storage_name)
+                    && (binding.kind != unknown.kind
+                        || binding.possible_kinds != unknown.possible_kinds
+                        || !matches!(binding.function_targets, FunctionTargetKnowledge::Open(_)))
+            }) {
+                continue;
+            }
             for binding in scope.values_mut() {
                 // Const protects the binding, not the object it denotes.
                 if binding.mode != BindingMode::Const
@@ -5907,28 +6401,36 @@ impl<'a> ScriptLowerer<'a> {
                 }
             }
         }
-        for (name, binding) in &mut self.var_bindings {
-            if self.captured_binding_names.contains(name) {
+        let captured_binding_names = Arc::clone(&self.captured_binding_names);
+        self.var_bindings.edit_matching(
+            |name, binding| {
+                captured_binding_names.contains(name)
+                    && (binding.kind != unknown.kind
+                        || binding.possible_kinds != unknown.possible_kinds
+                        || !matches!(binding.function_targets, FunctionTargetKnowledge::Open(_)))
+            },
+            |_, binding| {
                 binding.kind = unknown.kind;
                 binding.possible_kinds = unknown.possible_kinds;
                 binding.function_targets.widen_for_possible_replacement();
-            }
-        }
+            },
+        );
         self.discard_live_heap_shape_roots();
 
         self.invalidate_all_possible_global_property_value_infos();
-        self.global_properties.edit_selected(
-            IdempotentEdit::ForgetConfigurablePresence,
-            |_, property| property.configurable && property.proven_present,
-            |_, property| property.proven_present = false,
-        );
-        for infos in [
-            &mut self.nested_script_global_value_infos,
-            &mut self.known_nested_script_global_value_infos,
-        ] {
-            for info in infos.values_mut() {
+        self.global_properties.forget_configurable_presence();
+        if self.nested_script_global_value_infos.values().any(|info| {
+            info.kind != ValueKind::Dynamic
+                || info.possible_kinds != KindSet::all_runtime_tags()
+                || info.heap_shape.is_some()
+                || !matches!(info.function_targets, FunctionTargetKnowledge::Open(_))
+        }) {
+            for info in self.nested_script_global_value_infos.values_mut() {
                 info.widen_for_possible_replacement();
             }
+        }
+        for info in self.known_nested_script_global_value_infos.values_mut() {
+            info.widen_for_possible_replacement();
         }
 
         self.well_known_symbol_prototype_properties.clear();
@@ -5974,11 +6476,14 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     fn set_script_global_var_value_info(&mut self, name: &str, info: ValueInfo) {
-        let Some(binding) = self
+        if !self
             .var_bindings
-            .get_mut(name)
-            .filter(|binding| binding.is_script_global)
-        else {
+            .get(name)
+            .is_some_and(|binding| binding.is_script_global)
+        {
+            return;
+        }
+        let Some(binding) = self.var_bindings.get_mut(name) else {
             return;
         };
         binding.kind = info.kind;
@@ -6144,7 +6649,9 @@ impl<'a> ScriptLowerer<'a> {
                 heap_shape: binding.heap_shape.clone(),
                 function_targets: binding.function_targets.clone(),
             };
-            if self.current_param_names.contains(&binding.storage_name)
+            if self
+                .current_param_indices
+                .contains_key(&binding.storage_name)
                 && info.possible_kinds == KindSet::all_runtime_tags()
             {
                 info = ValueInfo {
@@ -6322,9 +6829,7 @@ impl<'a> ScriptLowerer<'a> {
         {
             return TypedExpr::clone(pinned);
         }
-        if self.async_expression_prefix.is_none()
-            || !contains(expression, ContainsSymbol::AwaitExpression)
-        {
+        if self.async_expression_prefix.is_none() || !self.expression_contains_await(expression) {
             return self.lower_expression_with_pinned_operands(expression);
         }
         if let Some(invocation) = self.lower_suspended_invocation(expression) {
@@ -6354,7 +6859,7 @@ impl<'a> ScriptLowerer<'a> {
         let operands = Self::ordered_operands_for_pinning(expression);
         let Some(last_suspending) = operands
             .iter()
-            .rposition(|operand| contains(*operand, ContainsSymbol::AwaitExpression))
+            .rposition(|operand| self.expression_contains_await(operand))
         else {
             return Vec::new();
         };
@@ -6594,8 +7099,8 @@ impl<'a> ScriptLowerer<'a> {
             Expression::Conditional(conditional)
                 if self.async_expression_prefix.is_some()
                     && self.has_plain_async_value_branch_owner()
-                    && (contains(conditional.if_true(), ContainsSymbol::AwaitExpression)
-                        || contains(conditional.if_false(), ContainsSymbol::AwaitExpression)) =>
+                    && (self.expression_contains_await(conditional.if_true())
+                        || self.expression_contains_await(conditional.if_false())) =>
             {
                 self.lower_conditional_await_value(conditional)
             }
@@ -6674,12 +7179,14 @@ impl<'a> ScriptLowerer<'a> {
         let elements = template.elements();
         // Each part before the last substitution that suspends is pinned, so
         // it is evaluated before that substitution is awaited.
-        let last_suspending = elements.iter().rposition(|element| match element {
-            TemplateElement::Expr(expression) => {
-                contains(expression, ContainsSymbol::AwaitExpression)
-            }
-            TemplateElement::String(_) => false,
-        });
+        let last_suspending = if self.async_expression_prefix.is_some() {
+            elements.iter().rposition(|element| match element {
+                TemplateElement::Expr(expression) => self.expression_contains_await(expression),
+                TemplateElement::String(_) => false,
+            })
+        } else {
+            None
+        };
         let mut parts = elements
             .iter()
             .enumerate()
@@ -6708,7 +7215,13 @@ impl<'a> ScriptLowerer<'a> {
                     // `toString`, which is user code: facts lowered after it
                     // must not survive it.
                     this.record_possible_to_primitive_effects(&value.value_info());
-                    TypedExpr::spec_to_string(value)
+                    if value.kind == ValueKind::String
+                        && value.possible_kinds == KindSet::from_kind(ValueKind::String)
+                    {
+                        value
+                    } else {
+                        TypedExpr::spec_to_string(value)
+                    }
                 }
             };
             let rest_suspends = last_suspending.is_some_and(|last| index < last);
@@ -7589,7 +8102,7 @@ impl<'a> ScriptLowerer<'a> {
                     initialization: Initialization::Initialized,
                 },
             );
-            lowerer.current_param_names.push(name.clone());
+            lowerer.push_current_param_name(name.clone());
             let parameter_ir = function_parameter(
                 self.interner,
                 binding,
@@ -8398,7 +8911,32 @@ impl<'a> ScriptLowerer<'a> {
         args: Vec<TypedExpr>,
         static_regexp_compilation: Option<StaticRegExpCompilation>,
         invocation_effects: AnalyzedInvocationEffects,
+        already_materialized: Option<String>,
     ) -> TypedExpr {
+        if let Some(receiver_storage_name) = already_materialized {
+            let materialized_receiver = TypedExpr::from_info(
+                receiver.value_info(),
+                ExprIr::Identifier(receiver_storage_name.clone()),
+            );
+            let call = invocation_effects.attach_to_emitted_call(TypedExpr::from_info(
+                info.clone(),
+                ExprIr::CallIndirect {
+                    direct_eval: None,
+                    callee: Box::new(callee),
+                    this_arg: Some(Box::new(materialized_receiver)),
+                    args,
+                    static_regexp_compilation,
+                },
+            ));
+            return TypedExpr::from_info(
+                info,
+                ExprIr::MaterializeBinding {
+                    name: receiver_storage_name,
+                    value: Box::new(receiver),
+                    body: Box::new(call),
+                },
+            );
+        }
         let receiver_is_callee_base = match &callee.expr {
             ExprIr::PropertyRead { target, .. } => target.expr == receiver.expr,
             ExprIr::SpecOperation {
@@ -9881,7 +10419,7 @@ impl<'a> ScriptLowerer<'a> {
             return false;
         };
         let name = self.interner.resolve_expect(identifier.sym()).to_string();
-        self.current_param_names.iter().any(|param| param == &name)
+        self.current_param_indices.contains_key(&name)
     }
 
     fn is_builtin_reference_expr(&self, expr: &TypedExpr, name: &str) -> bool {
@@ -10077,6 +10615,15 @@ impl<'a> ScriptLowerer<'a> {
         target: TypedExpr,
         field: &PropertyAccessField,
     ) -> TypedExpr {
+        self.lower_object_property_key_with_hint(target, field, BuiltinTargetHint::default())
+    }
+
+    pub(super) fn lower_object_property_key_with_hint(
+        &mut self,
+        target: TypedExpr,
+        field: &PropertyAccessField,
+        builtin_target_hint: BuiltinTargetHint,
+    ) -> TypedExpr {
         let known_symbol = match field {
             PropertyAccessField::Expr(expression) => {
                 self.try_well_known_symbol_key_name(expression)
@@ -10135,7 +10682,8 @@ impl<'a> ScriptLowerer<'a> {
         if unknown_getter_possible || builtin_getter_may_dispatch {
             self.observe_all_planned_source_as_unknown_property_hooks();
         }
-        let result = self.lower_object_property_key_inner(target, field);
+        let result =
+            self.lower_object_property_key_inner_with_hint(target, field, builtin_target_hint);
         if property_get_may_call_user_code {
             self.invalidate_unknown_user_code_effects();
         }
@@ -10221,10 +10769,11 @@ impl<'a> ScriptLowerer<'a> {
         result
     }
 
-    fn lower_object_property_key_inner(
+    fn lower_object_property_key_inner_with_hint(
         &mut self,
         target: TypedExpr,
         field: &PropertyAccessField,
+        builtin_target_hint: BuiltinTargetHint,
     ) -> TypedExpr {
         let key = match field {
             PropertyAccessField::Const(name) => {
@@ -10263,6 +10812,7 @@ impl<'a> ScriptLowerer<'a> {
         };
         let mutable_array_prototype_target = self.array_prototype_mutated
             && (Self::has_array_prototype_shape(&target)
+                || builtin_target_hint.is_array_prototype
                 || self.is_builtin_property_expr(&target, ARRAY_NAME, "prototype"));
         if let PropertyKeyIr::StaticString(name) = &key {
             if target.possible_kinds.contains(ValueKind::Object) {
@@ -10356,6 +10906,17 @@ impl<'a> ScriptLowerer<'a> {
                     },
                 );
             }
+            if name == "of" && builtin_target_hint.is_array_global {
+                return TypedExpr::from_info(
+                    IntrinsicMethodLookup::Unproven(StandardBuiltinId::ArrayOf)
+                        .callee_info()
+                        .expect("an unproven catalogue entry retains its possible target"),
+                    ExprIr::PropertyRead {
+                        target: Box::new(target),
+                        key: key.clone(),
+                    },
+                );
+            }
             if let Some(read) = self.intrinsic_object_method_read(
                 IntrinsicPrototype::Object,
                 &target,
@@ -10434,6 +10995,15 @@ impl<'a> ScriptLowerer<'a> {
         target: TypedExpr,
         field: &PropertyAccessField,
     ) -> TypedExpr {
+        self.lower_array_index_key_with_hint(target, field, BuiltinTargetHint::default())
+    }
+
+    pub(super) fn lower_array_index_key_with_hint(
+        &mut self,
+        target: TypedExpr,
+        field: &PropertyAccessField,
+        builtin_target_hint: BuiltinTargetHint,
+    ) -> TypedExpr {
         if let PropertyAccessField::Const(name) = field {
             if self.interner.resolve_expect(name.sym()).to_string() == "length" {
                 return TypedExpr::from_info(
@@ -10463,7 +11033,7 @@ impl<'a> ScriptLowerer<'a> {
         // A named method, a hole, an absent element and an unbounded index may
         // all reach a mutable prototype or accessor. Use the same live Get
         // owner as every other object, including for Symbol.iterator.
-        self.lower_object_property_key(target, field)
+        self.lower_object_property_key_with_hint(target, field, builtin_target_hint)
     }
 
     fn lower_string_index_key(
@@ -13038,13 +13608,13 @@ impl<'a> ScriptLowerer<'a> {
         lhs: &Expression,
         rhs: &Expression,
     ) -> TypedExpr {
-        if contains(rhs, ContainsSymbol::AwaitExpression) {
+        if self.expression_contains_await(rhs) {
             return self.lower_binary_operator(op, lhs, rhs);
         }
         let mut links = vec![(op, rhs)];
         let mut first = lhs;
         while let Expression::Binary(binary) = first {
-            if contains(binary.rhs(), ContainsSymbol::AwaitExpression) {
+            if self.expression_contains_await(binary.rhs()) {
                 break;
             }
             links.push((binary.op(), binary.rhs()));
@@ -13174,7 +13744,8 @@ impl<'a> ScriptLowerer<'a> {
             BinaryOp::Logical(logical) => self.lower_logical(logical, lhs, rhs),
             BinaryOp::Bitwise(bitwise) => self.lower_bitwise(bitwise, lhs, rhs),
             BinaryOp::Comma => {
-                let rhs_suspends = contains(rhs, ContainsSymbol::AwaitExpression);
+                let rhs_suspends =
+                    self.async_expression_prefix.is_some() && self.expression_contains_await(rhs);
                 let lhs = self.lower_expression(lhs);
                 let lhs =
                     self.pin_async_operand_before_suspension(lhs, rhs_suspends, "async.comma.lhs.");
@@ -13196,7 +13767,8 @@ impl<'a> ScriptLowerer<'a> {
         lhs: &Expression,
         rhs: &Expression,
     ) -> TypedExpr {
-        let rhs_suspends = contains(rhs, ContainsSymbol::AwaitExpression);
+        let rhs_suspends =
+            self.async_expression_prefix.is_some() && self.expression_contains_await(rhs);
         let lhs = self.lower_expression(lhs);
         let lhs = self.pin_async_operand_before_suspension(lhs, rhs_suspends, "async.bitwise.lhs.");
         let rhs = self.lower_expression(rhs);
@@ -13314,7 +13886,7 @@ impl<'a> ScriptLowerer<'a> {
             matches!(Self::unwrap_parenthesized_expr(lhs), Expression::Await(_));
         let mut lhs = self.lower_expression(lhs);
         if self.async_expression_prefix.is_some()
-            && contains(rhs, ContainsSymbol::AwaitExpression)
+            && self.expression_contains_await(rhs)
             && !lhs_is_direct_await
         {
             let lhs_name =
@@ -13823,7 +14395,8 @@ impl<'a> ScriptLowerer<'a> {
         lhs: &Expression,
         rhs: &Expression,
     ) -> TypedExpr {
-        let rhs_suspends = contains(rhs, ContainsSymbol::AwaitExpression);
+        let rhs_suspends =
+            self.async_expression_prefix.is_some() && self.expression_contains_await(rhs);
         let lhs = self.lower_expression(lhs);
         let lhs =
             self.pin_async_operand_before_suspension(lhs, rhs_suspends, "async.relational.lhs.");
@@ -13838,7 +14411,7 @@ impl<'a> ScriptLowerer<'a> {
     ) -> TypedExpr {
         if self.async_expression_prefix.is_some()
             && self.has_plain_async_value_branch_owner()
-            && contains(rhs, ContainsSymbol::AwaitExpression)
+            && self.expression_contains_await(rhs)
         {
             return self.lower_logical_await_value(logical, lhs, rhs);
         }
@@ -14771,6 +15344,13 @@ impl<'a> ScriptLowerer<'a> {
         self.boolean_alias_shapes_invalidated = true;
 
         for (scope_index, scope) in self.scopes.iter_mut().enumerate() {
+            if !scope.iter().any(|(name, binding)| {
+                let is_target = target_name == Some(name.as_str())
+                    && target_location == Some(BindingLookupLocation::Scope(scope_index));
+                candidates.contains_key(name) && !is_target && binding.heap_shape.is_some()
+            }) {
+                continue;
+            }
             for (name, binding) in scope {
                 let is_target = target_name == Some(name.as_str())
                     && target_location == Some(BindingLookupLocation::Scope(scope_index));
@@ -14779,14 +15359,15 @@ impl<'a> ScriptLowerer<'a> {
                 }
             }
         }
-        for (name, binding) in &mut self.var_bindings {
-            let is_target = target_name == Some(name.as_str())
-                && (target_location == Some(BindingLookupLocation::VariableEnvironment)
-                    || (target_location.is_none() && binding.is_script_global));
-            if candidates.contains_key(name) && !is_target {
-                binding.heap_shape = None;
-            }
-        }
+        self.var_bindings.edit_matching(
+            |name, binding| {
+                let is_target = target_name == Some(name.as_str())
+                    && (target_location == Some(BindingLookupLocation::VariableEnvironment)
+                        || (target_location.is_none() && binding.is_script_global));
+                candidates.contains_key(name) && !is_target && binding.heap_shape.is_some()
+            },
+            |_, binding| binding.heap_shape = None,
+        );
         self.global_properties.edit_matching(
             |name, property| {
                 let is_target = target_name == Some(name.as_str())
@@ -14797,16 +15378,28 @@ impl<'a> ScriptLowerer<'a> {
             },
             |_, property| property.value_info.heap_shape = None,
         );
-        for infos in [
-            &mut self.nested_script_global_value_infos,
-            &mut self.known_nested_script_global_value_infos,
-        ] {
-            for (name, info) in infos {
+        if self
+            .nested_script_global_value_infos
+            .iter()
+            .any(|(name, info)| {
+                let is_target = target_name == Some(name.as_str())
+                    && !matches!(target_location, Some(BindingLookupLocation::Scope(_)));
+                candidates.contains_key(name) && !is_target && info.heap_shape.is_some()
+            })
+        {
+            for (name, info) in self.nested_script_global_value_infos.iter_mut() {
                 let is_target = target_name == Some(name.as_str())
                     && !matches!(target_location, Some(BindingLookupLocation::Scope(_)));
                 if candidates.contains_key(name) && !is_target {
                     info.heap_shape = None;
                 }
+            }
+        }
+        for (name, info) in &mut self.known_nested_script_global_value_infos {
+            let is_target = target_name == Some(name.as_str())
+                && !matches!(target_location, Some(BindingLookupLocation::Scope(_)));
+            if candidates.contains_key(name) && !is_target {
+                info.heap_shape = None;
             }
         }
         if target_name != Some(LEXICAL_THIS_NAME) && candidates.contains_key(LEXICAL_THIS_NAME) {
@@ -15486,7 +16079,7 @@ impl<'a> ScriptLowerer<'a> {
         self.scopes
             .iter()
             .rev()
-            .flat_map(BTreeMap::values)
+            .flat_map(|scope| scope.values())
             .find(|binding| binding.storage_name == storage_name)
             .map(|binding| ValueInfo {
                 kind: binding.kind,
@@ -16233,16 +16826,15 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     fn reset_script_global_var_flow_facts(&mut self) {
-        for binding in self
-            .var_bindings
-            .values_mut()
-            .filter(|binding| binding.is_script_global)
-        {
-            binding.kind = ValueKind::Undefined;
-            binding.possible_kinds = KindSet::from_kind(ValueKind::Undefined);
-            binding.heap_shape = None;
-            binding.function_targets.replace_with_no_function();
-        }
+        self.var_bindings.edit_matching(
+            |_, binding| binding.is_script_global,
+            |_, binding| {
+                binding.kind = ValueKind::Undefined;
+                binding.possible_kinds = KindSet::from_kind(ValueKind::Undefined);
+                binding.heap_shape = None;
+                binding.function_targets.replace_with_no_function();
+            },
+        );
     }
 
     /// Degrade every observed-written intrinsic in a nested body lowerer to
@@ -16256,17 +16848,18 @@ impl<'a> ScriptLowerer<'a> {
     /// by construction.
     fn degrade_observed_written_globals(&self, lowerer: &mut ScriptLowerer<'a>) {
         for name in &self.observed_script_global_writes {
-            let Some(property) = lowerer.global_properties.get_mut(name) else {
-                continue;
-            };
-            if !matches!(
-                property.source,
-                GlobalPropertySource::Builtin | GlobalPropertySource::HostBuiltin
-            ) {
+            if !lowerer.global_properties.get(name).is_some_and(|property| {
+                matches!(
+                    property.source,
+                    GlobalPropertySource::Builtin | GlobalPropertySource::HostBuiltin
+                )
+            }) {
                 continue;
             }
-            property.value_info = ValueInfo::new(ValueKind::Dynamic);
-            property.source = GlobalPropertySource::GlobalWrite;
+            if let Some(property) = lowerer.global_properties.get_mut(name) {
+                property.value_info = ValueInfo::new(ValueKind::Dynamic);
+                property.source = GlobalPropertySource::GlobalWrite;
+            }
         }
     }
 
@@ -16408,11 +17001,7 @@ impl<'a> ScriptLowerer<'a> {
         let Some(function_id) = &self.current_function_id else {
             return;
         };
-        let Some(index) = self
-            .current_param_names
-            .iter()
-            .position(|param| param == name)
-        else {
+        let Some(index) = self.current_param_indices.get(name).copied() else {
             return;
         };
         if let Some(signature) = self.function_signatures.get_mut(function_id) {
@@ -16514,7 +17103,7 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     fn push_scope(&mut self) {
-        self.scopes.push(BTreeMap::new());
+        self.scopes.push(SharedScope::default());
         self.direct_lexical_scopes.push(false);
     }
 

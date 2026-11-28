@@ -1,19 +1,19 @@
 {
   "files": [
     {
-      "bytes": 6633,
+      "bytes": 7434,
       "path": "Cargo.toml",
-      "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+      "sha256": "c36cc84817900b7e0cd73f6d12ea3f8e90a74cfbe7d609a1f2fba0a787000de9"
     },
     {
-      "bytes": 97400,
+      "bytes": 106403,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+      "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
     },
     {
-      "bytes": 93139,
+      "bytes": 100369,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+      "sha256": "9fc1c05e8abcf4f04bbcf5237f3651952849a3ffe2bb875385157fa6af776f93"
     },
     {
       "bytes": 33961,
@@ -26,9 +26,9 @@
       "sha256": "3fd864584c7e83496e9f64054cdefd7b8aa09da650a9f7049075d22e32c6268d"
     },
     {
-      "bytes": 21112,
+      "bytes": 21617,
       "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-      "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+      "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
     },
     {
       "bytes": 3393,
@@ -623,7 +623,7 @@
       "version": "0.10.9"
     }
   ],
-  "provider_data_sha256": "3f23c08958ebb1d368586b86fa7299550a1a9c3478436846b9dcd2ea7ae1b70d",
+  "provider_data_sha256": "7e74dc2a3321268c8d5444c2de4894fa4656ab1c05ae956987c5aab3aafc0bd9",
   "schema_version": 1,
   "scope": "actual immutable image admission, retained selected data owners, checked native algorithm, primitive codecs, host consumer and captured CLDR inputs; tests and self identities excluded; runtime acceptance pending",
   "service": "DisplayNames",

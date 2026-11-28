@@ -170,7 +170,13 @@ pub fn foreign_registry_from_module(bytes: &[u8]) -> Result<ForeignModuleRegistr
 /// type section only when foreign imports or tags are actually present.
 pub fn inspect_linked_program_metadata(
     bytes: &[u8],
-) -> Result<(crate::RuntimeSourceCompilationProfile, ForeignModuleRegistry), EmitError> {
+) -> Result<
+    (
+        crate::RuntimeSourceCompilationProfile,
+        ForeignModuleRegistry,
+    ),
+    EmitError,
+> {
     let (profile, registry) = parse_program_module_metadata(bytes, true)?;
     Ok((
         profile.expect("profile admission is requested and validated"),
@@ -181,15 +187,21 @@ pub fn inspect_linked_program_metadata(
 fn parse_program_module_metadata(
     bytes: &[u8],
     require_profile: bool,
-) -> Result<(Option<crate::RuntimeSourceCompilationProfile>, ForeignModuleRegistry), EmitError> {
+) -> Result<
+    (
+        Option<crate::RuntimeSourceCompilationProfile>,
+        ForeignModuleRegistry,
+    ),
+    EmitError,
+> {
     use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
     let mut metadata = None;
     let mut type_sections = Vec::new();
     let mut functions = Vec::new();
     let mut tags = Vec::new();
     let mut reached_foreign_functions = false;
-    let mut profile_admission = require_profile
-        .then(crate::runtime_artifact::SourceCompilationProfileAdmission::default);
+    let mut profile_admission =
+        require_profile.then(crate::runtime_artifact::SourceCompilationProfileAdmission::default);
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(foreign_error)? {
             Payload::Version {
@@ -259,7 +271,9 @@ fn parse_program_module_metadata(
             _ => {}
         }
     }
-    let profile = profile_admission.map(|admission| admission.finish()).transpose()?;
+    let profile = profile_admission
+        .map(|admission| admission.finish())
+        .transpose()?;
     let registry = match metadata {
         Some(wire) => {
             let registry =

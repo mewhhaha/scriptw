@@ -316,7 +316,7 @@ fn lowering_intercepts_only_simple_property_logical_assignments() {
         "struct ConditionalFlowFacts {",
         "current_this_binding: CurrentThisBinding",
         "current_construct_this_info: Option<ValueInfo>",
-        "nested_script_global_value_infos: BTreeMap<String, ValueInfo>",
+        "nested_script_global_value_infos: SharedValueMap<String, ValueInfo>",
         "fn capture_conditional_flow_facts(&self) -> ConditionalFlowFacts",
         "fn merge_conditional_flow_facts(",
     ] {

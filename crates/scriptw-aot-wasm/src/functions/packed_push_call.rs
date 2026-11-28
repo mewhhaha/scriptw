@@ -103,8 +103,7 @@ impl FunctionBuilder<'_> {
                             .read(&array, s, function);
                         function.instruction(&Instruction::I32Eqz);
                         builder.emit_branch_if_to_target(inline_miss, function);
-                        s.field(ArrayObjectSchema::COUNT)
-                            .read(&array, s, function);
+                        s.field(ArrayObjectSchema::COUNT).read(&array, s, function);
                         captured_length.load(function);
                         function.instruction(&Instruction::I64Ne);
                         builder.emit_branch_if_to_target(inline_miss, function);
@@ -160,9 +159,8 @@ impl FunctionBuilder<'_> {
                         function.instruction(&Instruction::I64GtU);
                         builder.emit_branch_if_to_target(inline_miss, function);
                         first.tag().load(function);
-                        function.instruction(&Instruction::I32Const(
-                            ValueKind::Undefined.tag() as i32,
-                        ));
+                        function
+                            .instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
                         function.instruction(&Instruction::I32Eq);
                         builder.open_frame(ControlFrameKind::If, function);
                         let stored = s
@@ -193,9 +191,8 @@ impl FunctionBuilder<'_> {
                             function,
                         );
                         first.tag().load(function);
-                        function.instruction(&Instruction::I32Const(
-                            ValueKind::Number.tag() as i32,
-                        ));
+                        function
+                            .instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
                         function.instruction(&Instruction::I32Eq);
                         function.instruction(&Instruction::I32And);
                         function.instruction(&Instruction::I32Eqz);
@@ -343,9 +340,7 @@ impl FunctionBuilder<'_> {
                     );
                     header.clear(function);
                     builder.emit_array_prototype_chain_without_indices_or_branch(
-                        &prototype,
-                        skip,
-                        function,
+                        &prototype, skip, function,
                     );
                     prototype.clear(function);
                     emit_chunk(&saved[..3], function);

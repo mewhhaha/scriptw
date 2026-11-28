@@ -61,6 +61,10 @@ impl FunctionBuilder<'_> {
         protocol: PresentArgumentsObjectProtocol,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        assert!(
+            self.projected_arguments.is_none(),
+            "projected arguments bind once per activation"
+        );
         proof.require_source(
             self.function_id
                 .as_ref()

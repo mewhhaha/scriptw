@@ -231,20 +231,25 @@ impl ScriptLowerer<'_> {
         let info = ValueInfo::new(ValueKind::String);
         if matches!(head.destination, ForInDestination::Binding) || captured_key.is_none() {
             if head.mode == BindingMode::Var {
-                self.set_binding_value_info(&head.name, info.clone());
+                let mut var_info = info.clone();
+                if self.is_unshadowed_script_global_binding(&head.name) {
+                    var_info.widen_for_possible_replacement();
+                }
+                self.set_binding_value_info(&head.name, var_info);
+            } else {
+                self.declare_binding(
+                    head.name.clone(),
+                    BindingInfo {
+                        mode: head.mode,
+                        storage_name: head.storage_name.clone(),
+                        kind: info.kind,
+                        possible_kinds: info.possible_kinds,
+                        heap_shape: info.heap_shape.clone(),
+                        function_targets: info.function_targets.clone(),
+                        initialization: Initialization::Initialized,
+                    },
+                );
             }
-            self.declare_binding(
-                head.name.clone(),
-                BindingInfo {
-                    mode: head.mode,
-                    storage_name: head.storage_name.clone(),
-                    kind: info.kind,
-                    possible_kinds: info.possible_kinds,
-                    heap_shape: info.heap_shape.clone(),
-                    function_targets: info.function_targets.clone(),
-                    initialization: Initialization::Initialized,
-                },
-            );
         }
         let explicit_key = captured_key.is_some();
         let key = captured_key.unwrap_or_else(|| {

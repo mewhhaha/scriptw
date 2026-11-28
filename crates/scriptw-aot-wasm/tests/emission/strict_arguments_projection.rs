@@ -81,7 +81,10 @@ fn check_projection(body: &[Operator<'_>], arguments: u32, stored: u32, vector_e
         let (snapshot, _) = if_parts(body, entry);
         assert_eq!(snapshot.iter().filter(|op| matches!(op, Operator::StructGet { struct_type_index, .. } if *struct_type_index == stored)).count(), 3, "snapshot preserves complete tag/scalar/reference");
     } else {
-        assert!(projected_entry(body, arguments).is_none(), "wide local entry carries count directly without an argv length snapshot");
+        assert!(
+            projected_entry(body, arguments).is_none(),
+            "wide local entry carries count directly without an argv length snapshot"
+        );
     }
     // Each read tests whether the real object exists (its local's null
     // reference sentinel) before answering from the local lanes or vector.
@@ -177,4 +180,104 @@ fn actual_observed_workload_and_five_formals_keep_vector_abi_with_count_guarded_
             }
         }
     }).unwrap().join().unwrap();
+}
+
+#[test]
+fn sole_arguments_slot_elides_activation_environment_and_adjusts_capture_hops() {
+    std::thread::Builder::new()
+        .name("strict-arguments-activation-elision".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let source = "(function() { var tick = 1; function projected(a, b) { 'use strict'; var x = tick; tick = x + 1; return arguments[0] + arguments.length + tick; } globalThis.projected = projected; })();";
+            let baseline_ir = lower(&parse(source, ParseOptions::script()).unwrap());
+            assert!(baseline_ir.is_wasm_supported(), "{:?}", baseline_ir.diagnostics);
+            let mut elided_ir = baseline_ir.clone();
+            let projected_id = {
+                let projected = elided_ir
+                    .script
+                    .as_mut()
+                    .unwrap()
+                    .functions
+                    .iter_mut()
+                    .find(|function| function.name == "projected")
+                    .expect("lowered projected function");
+                assert!(projected.eval_environment.is_none());
+                assert!(projected.owned_env_bindings.is_empty());
+                assert!(!projected.captured_bindings.is_empty());
+                projected
+                    .owned_env_bindings
+                    .push(scriptw_ir::OwnedEnvBindingIr {
+                        name: scriptw_ir::LEXICAL_ARGUMENTS_NAME.into(),
+                        slot: 0,
+                        mutability: scriptw_ir::EnvironmentBindingMutabilityIr::Mutable,
+                    });
+                for binding in &mut projected.captured_bindings {
+                    binding.hops += 1;
+                }
+                projected.id.clone()
+            };
+
+            let baseline_artifact = emit_with_rooted_snapshot(
+                &baseline_ir,
+                PromiseRejectionPolicy::Ignore,
+                &scriptw_intl::IntlCompilationProfile::Minimal,
+            )
+            .unwrap();
+            let elided_artifact = emit_with_rooted_snapshot(
+                &elided_ir,
+                PromiseRejectionPolicy::Ignore,
+                &scriptw_intl::IntlCompilationProfile::Minimal,
+            )
+            .unwrap();
+            for bytes in [
+                elided_artifact.bytes.as_slice(),
+                elided_artifact.runtime().unwrap().bytes(),
+            ] {
+                Validator::new_with_features(WasmFeatures::all())
+                    .validate_all(bytes)
+                    .unwrap();
+            }
+            let runtime = Module::read(elided_artifact.runtime().unwrap().bytes(), false);
+            let baseline_program = Module::read(&baseline_artifact.bytes, true);
+            let elided_program = Module::read(&elided_artifact.bytes, true);
+            let arguments = runtime.witness_type(GcSnapshotLayout::Arguments);
+            let stored = runtime.witness_type(GcSnapshotLayout::Stored);
+            let symbol = format!("js::projected#{projected_id}");
+            let (_, baseline_body) = baseline_program.named(&symbol);
+            let (_, elided_body) = elided_program.named(&symbol);
+            check_projection(elided_body, arguments, stored, false);
+            let struct_news = |body: &[Operator<'_>]| {
+                body.iter()
+                    .filter(|op| matches!(op, Operator::StructNew { .. }))
+                    .count()
+            };
+            let array_fixed = |body: &[Operator<'_>]| {
+                body.iter()
+                    .filter(|op| matches!(op, Operator::ArrayNewFixed { .. }))
+                    .count()
+            };
+            let struct_gets = |body: &[Operator<'_>]| {
+                body.iter()
+                    .filter(|op| matches!(op, Operator::StructGet { .. }))
+                    .count()
+            };
+            assert_eq!(
+                struct_news(elided_body),
+                struct_news(baseline_body),
+                "elided activation emits no Environment, DeclarativeEnvironment, or BindingCell"
+            );
+            assert_eq!(
+                array_fixed(elided_body),
+                array_fixed(baseline_body),
+                "elided activation emits no BindingCellTable"
+            );
+            assert_eq!(
+                struct_gets(elided_body),
+                struct_gets(baseline_body),
+                "adjusted capture hops walk the exact same parent chain depth as the baseline"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

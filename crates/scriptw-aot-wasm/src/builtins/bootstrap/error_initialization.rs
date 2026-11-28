@@ -152,6 +152,19 @@ impl FunctionBuilder<'_> {
             prototype.clear(function);
         }
         constructor_parent.clear(function);
+        let watched = schema.reserve_value_local(function);
+        for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
+            self.emit_load_building_error_intrinsic(
+                building,
+                identity.prototype_slot(),
+                &watched,
+                function,
+            );
+            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+            self.emit_load_building_error_intrinsic(building, identity.slot(), &watched, function);
+            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+        }
+        watched.clear(function);
         // DOMException.prototype is an ordinary layout object inheriting the
         // completed Error.prototype; its constructor inherits Function.prototype.
         self.emit_load_building_error_intrinsic(

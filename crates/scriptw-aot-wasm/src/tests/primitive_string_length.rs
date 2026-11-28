@@ -122,10 +122,9 @@ fn empty_string_number_concat_reuses_the_pooled_decimal_payload() {
     };
 
     let decimal_ops = body_operators(runtime.bytes(), decimal);
-    assert!(decimal_ops.windows(2).any(|ops| matches!(
-        ops,
-        [Operator::I32Const { value: 128 }, Operator::I32LtU]
-    )));
+    assert!(decimal_ops
+        .windows(2)
+        .any(|ops| matches!(ops, [Operator::I32Const { value: 128 }, Operator::I32LtU])));
     let read = decimal_ops
         .iter()
         .position(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == table))
@@ -146,7 +145,9 @@ fn empty_string_number_concat_reuses_the_pooled_decimal_payload() {
             ),
         "only a missing slot enters the pooled-string resolver"
     );
-    let extend = decimal_ops.iter().position(|op| matches!(op, Operator::ArrayCopy { .. }))
+    let extend = decimal_ops
+        .iter()
+        .position(|op| matches!(op, Operator::ArrayCopy { .. }))
         .expect("lazy cache growth preserves all existing literal entries");
     let extended_hit = decimal_ops[extend + 1..]
         .iter()
@@ -514,8 +515,7 @@ fn concat_length_has_two_actual_tag_guards_no_allocation_and_one_saved_operand_f
         .expect("widened total is bounded before conversion");
     let max_len = crate::gc_types::MAX_STRING_LENGTH;
     assert_eq!(
-        bound,
-        max_len as u64,
+        bound, max_len as u64,
         "retain the exact MAX_STRING_LENGTH concat representable-unit boundary"
     );
     for (left, right, admitted) in [

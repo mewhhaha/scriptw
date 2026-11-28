@@ -1681,8 +1681,15 @@ impl<'a> FunctionBuilder<'a> {
             .field(PromiseObjectSchema::STATE)
             .read(promise, schema, function)
             .store(state, function);
-        let states = if matches!(initialization, PromiseReactionInitialization::AsyncFunction { .. }) {
-            [PromiseState::Fulfilled, PromiseState::Pending, PromiseState::Rejected]
+        let states = if matches!(
+            initialization,
+            PromiseReactionInitialization::AsyncFunction { .. }
+        ) {
+            [
+                PromiseState::Fulfilled,
+                PromiseState::Pending,
+                PromiseState::Rejected,
+            ]
         } else {
             PromiseState::ALL
         };
@@ -1842,7 +1849,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let argument = schema.reserve_gc_local(function).initialize(
-            schema.struct_type::<StoredValue>().from_value(value, function),
+            schema
+                .struct_type::<StoredValue>()
+                .from_value(value, function),
             function,
         );
         let job = self.emit_initialize_promise_reaction(
@@ -3604,8 +3613,15 @@ impl<'a> FunctionBuilder<'a> {
             // intrinsic constructor and a primitive, only it and its result
             // are needed; the private capability has no observable effects.
             let promise = self.emit_alloc_promise_in_realm(&realm, function)?;
-            self.emit_settle_promise_record(&promise, PromiseSettlement::Fulfill, &value, function)?;
-            self.completion().value().set_reference(&promise, schema, function);
+            self.emit_settle_promise_record(
+                &promise,
+                PromiseSettlement::Fulfill,
+                &value,
+                function,
+            )?;
+            self.completion()
+                .value()
+                .set_reference(&promise, schema, function);
             self.completion().set_kind(CompletionKind::Normal, function);
             self.completion().target().set_constant(0, function);
             promise.clear(function);

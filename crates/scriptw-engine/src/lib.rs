@@ -4460,7 +4460,9 @@ impl Engine {
         }
         #[cfg(feature = "native-source-compiler")]
         if let (Some(runtime), Some(policy)) = (program.runtime, program.compilation_policy) {
-            if runtime.source_compilation_profile() == scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost {
+            if runtime.source_compilation_profile()
+                == scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost
+            {
                 let context = wasm_native_source_compiler::NativeSourceCompilerContext::new(
                     linker,
                     observed_instance,

@@ -354,7 +354,8 @@ impl FunctionBuilder<'_> {
             parameters.index,
             &mut function,
         )?;
-        key.value().cast_reference::<StringValue>(schema, &mut function);
+        key.value()
+            .cast_reference::<StringValue>(schema, &mut function);
         descriptor.load(schema, &mut function);
         descriptor.clear(&mut function);
         key.clear(&mut function);
