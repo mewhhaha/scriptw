@@ -1,8 +1,8 @@
 use super::*;
 
-struct FinalizationCellResource {
-    target: WeakAnyRef,
-    token: Option<WeakAnyRef>,
+pub(super) struct FinalizationCellResource {
+    pub(super) target: WeakAnyRef,
+    pub(super) token: Option<WeakAnyRef>,
 }
 
 pub(super) fn link(linker: &mut FixedHostFunctions<'_, '_>) -> Result<(), EngineError> {

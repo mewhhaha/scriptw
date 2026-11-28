@@ -13,4 +13,4 @@ pub(super) use bindings::NativeArrayConstructorCache;
 mod initializer;
 mod instance;
 pub(super) use initializer::arguments as initializer_arguments;
-pub(super) use instance::instantiate;
+pub(super) use instance::{instantiate, restore_dynamic_instance};

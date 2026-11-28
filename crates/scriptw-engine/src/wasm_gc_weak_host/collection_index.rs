@@ -76,14 +76,18 @@ pub(super) struct Entries {
 
 #[derive(Clone)]
 pub(super) struct EntriesSnapshot {
-    cells: Vec<Cell>,
+    cells: Vec<(u64, Option<(u32, u32)>)>,
     used: usize,
 }
 
 impl Entries {
     pub(super) fn snapshot(&self) -> EntriesSnapshot {
         EntriesSnapshot {
-            cells: self.cells.clone(),
+            cells: self
+                .cells
+                .iter()
+                .map(|c| (c.hash, c.entry.map(GcEphemeron::to_raw_parts)))
+                .collect(),
             used: self.used,
         }
     }
@@ -91,17 +95,80 @@ impl Entries {
     pub(super) fn restore_from(
         &mut self,
         snap: &EntriesSnapshot,
-        rebind: impl Fn(GcEphemeron) -> GcEphemeron,
+        rebind: impl Fn(u32, u32) -> GcEphemeron,
     ) {
         self.cells = snap
             .cells
             .iter()
-            .map(|c| Cell {
-                hash: c.hash,
-                entry: c.entry.map(&rebind),
+            .map(|&(hash, parts)| Cell {
+                hash,
+                entry: parts.map(|(slot_idx, gen_id)| rebind(slot_idx, gen_id)),
             })
             .collect();
         self.used = snap.used;
+    }
+}
+
+impl EntriesSnapshot {
+    pub(super) fn encode_bytes(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.used as u32).to_le_bytes());
+        out.extend_from_slice(&(self.cells.len() as u32).to_le_bytes());
+        for &(hash, parts) in &self.cells {
+            out.extend_from_slice(&hash.to_le_bytes());
+            match parts {
+                None => out.push(0),
+                Some((slot_idx, gen_id)) => {
+                    out.push(1);
+                    out.extend_from_slice(&slot_idx.to_le_bytes());
+                    out.extend_from_slice(&gen_id.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    pub(super) fn decode_bytes(buf: &[u8], pos: &mut usize) -> Result<Self, EngineError> {
+        fn read_exact<'a>(
+            buf: &'a [u8],
+            pos: &mut usize,
+            n: usize,
+        ) -> Result<&'a [u8], EngineError> {
+            let end = pos
+                .checked_add(n)
+                .ok_or_else(|| EngineError::new("weak entries snapshot overflow"))?;
+            if end > buf.len() {
+                return Err(EngineError::new("weak entries snapshot unexpected EOF"));
+            }
+            let s = &buf[*pos..end];
+            *pos = end;
+            Ok(s)
+        }
+        let used = u32::from_le_bytes(read_exact(buf, pos, 4)?.try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(read_exact(buf, pos, 4)?.try_into().unwrap()) as usize;
+        if len.saturating_mul(9) > buf.len().saturating_sub(*pos) {
+            return Err(EngineError::new(
+                "weak entries snapshot count exceeds payload",
+            ));
+        }
+        let mut cells = Vec::with_capacity(len);
+        for _ in 0..len {
+            let hash = u64::from_le_bytes(read_exact(buf, pos, 8)?.try_into().unwrap());
+            let tag = read_exact(buf, pos, 1)?[0];
+            let parts = match tag {
+                0 => None,
+                1 => {
+                    let slot_idx = u32::from_le_bytes(read_exact(buf, pos, 4)?.try_into().unwrap());
+                    let gen_id = u32::from_le_bytes(read_exact(buf, pos, 4)?.try_into().unwrap());
+                    Some((slot_idx, gen_id))
+                }
+                other => {
+                    return Err(EngineError::new(format!(
+                        "weak entries snapshot invalid entry tag {other}"
+                    )));
+                }
+            };
+            cells.push((hash, parts));
+        }
+        Ok(Self { cells, used })
     }
 }
 

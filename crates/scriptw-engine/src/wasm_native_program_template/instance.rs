@@ -102,3 +102,31 @@ pub(crate) fn instantiate(
     }
     Ok(instance)
 }
+
+/// Re-instantiates a dynamically compiled native module captured in an
+/// `EmbeddedSnapshot` into a freshly instantiated destination Store before
+/// `Store::restore_snapshot` overwrites its globals and GC heap.
+pub(crate) fn restore_dynamic_instance(
+    store: &mut impl AsContextMut<Data = WasmHostState>,
+    context: &NativeSourceCompilerContext,
+    module: &WasmtimeModule,
+) -> wasmtime::Result<Instance> {
+    let mut imports = Vec::new();
+    for import in module.imports() {
+        let value = if import.module() == NATIVE_PROGRAM_DATA_MODULE {
+            bindings::restore_data_import(&mut *store, context, &import)?
+        } else {
+            context
+                .resolve_import(&mut *store, import.module(), import.name())
+                .map_err(|error| {
+                    wasmtime::Error::msg(format!(
+                        "restored native module lacks import {}.{}: {error}",
+                        import.module(),
+                        import.name()
+                    ))
+                })?
+        };
+        imports.push(value);
+    }
+    Instance::new(&mut *store, module, &imports)
+}

@@ -1,6 +1,6 @@
 use super::*;
 
-struct WeakRefResource(WeakAnyRef);
+pub(super) struct WeakRefResource(pub(super) WeakAnyRef);
 
 pub(super) fn link(linker: &mut FixedHostFunctions<'_, '_>) -> Result<(), EngineError> {
     let row = GcHostImport::WeakRefAllocate;

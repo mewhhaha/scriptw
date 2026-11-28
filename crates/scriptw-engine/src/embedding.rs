@@ -646,6 +646,7 @@ impl EmbeddedRuntime {
             });
         let (program, roots) =
             wasm_runtime_link::instantiate_with_linkage(linker, store, &self.modules, prepared)?;
+        let base_instance_count = store.instance_count();
         #[cfg(feature = "native-source-compiler")]
         if let Some((ref rt_runtime, ref policy, native_mode)) = self.native_source {
             let execution_control = Arc::new(WasmAgentExecutionControl::new());
@@ -684,6 +685,7 @@ impl EmbeddedRuntime {
             main,
             program,
             roots,
+            base_instance_count,
             store: Arc::clone(&state.store),
             bridges,
             entry: None,
@@ -698,6 +700,7 @@ pub struct EmbeddedInstance {
     main: wasmtime::TypedFunc<(), GcMainCompletion>,
     program: Instance,
     roots: Instance,
+    base_instance_count: usize,
     store: Arc<()>,
     /// Store-local bridge handles, with typed call setup deferred until use.
     bridges: operations::Bridges,
@@ -713,21 +716,187 @@ struct CapturedJsValue {
     root_idx: Option<usize>,
 }
 
-/// Shareable, immutable post-bootstrap snapshot of an [`EmbeddedInstance`]'s
-/// compacted Wasm/GC heap, globals, linear memories, tables, weak state, and
-/// retained [`JsValue`] handles. Restoring into a freshly instantiated Store
-/// skips `initialize()` and bootstrap JS replay.
+const EMBEDDED_SNAPSHOT_MAGIC: &[u8; 8] = b"SCWS0001";
+const EMBEDDED_SNAPSHOT_VERSION: u32 = 1;
+
+/// Shareable, immutable snapshot of an [`EmbeddedInstance`]'s compacted Wasm/GC
+/// heap, globals, linear memories, tables, weak state, dynamically compiled
+/// native JS modules (`eval` / `new Function`), and retained [`JsValue`]
+/// handles. Can be restored directly in memory or serialized to portable bytes
+/// via [`Self::to_bytes`] / [`Self::from_bytes`].
 pub struct EmbeddedSnapshot {
-    module_authority: Arc<()>,
+    base_instance_count: usize,
     store_snapshot: wasmtime::StoreSnapshot,
     weak_snapshot: wasm_gc_weak_host::WeakGcSnapshot,
     values: Vec<CapturedJsValue>,
+    dynamic_modules: Vec<WasmtimeModule>,
 }
 
 impl EmbeddedSnapshot {
     /// Returns the compacted GC heap byte size captured in this snapshot.
     pub fn heap_bytes_len(&self) -> usize {
         self.store_snapshot.heap_bytes_len()
+    }
+
+    /// Returns the number of dynamically compiled native JS modules bundled in
+    /// this snapshot.
+    pub fn dynamic_module_count(&self) -> usize {
+        self.dynamic_modules.len()
+    }
+
+    /// Serializes this snapshot (including compacted GC heap, weak state,
+    /// retained handles, and any dynamically compiled native JS modules) into
+    /// portable bytes that can be persisted and restored in another Store,
+    /// Engine, or process.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, EngineError> {
+        let store_bytes = self.store_snapshot.to_bytes();
+        let mut out = Vec::with_capacity(store_bytes.len() + 4096);
+        out.extend_from_slice(EMBEDDED_SNAPSHOT_MAGIC);
+        out.extend_from_slice(&EMBEDDED_SNAPSHOT_VERSION.to_le_bytes());
+        out.extend_from_slice(&(self.base_instance_count as u32).to_le_bytes());
+        out.extend_from_slice(&(store_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&store_bytes);
+        self.weak_snapshot.encode_bytes(&mut out);
+
+        out.extend_from_slice(&(self.values.len() as u32).to_le_bytes());
+        for cv in &self.values {
+            out.extend_from_slice(&cv.tag.tag().to_le_bytes());
+            out.extend_from_slice(&cv.scalar.to_le_bytes());
+            match cv.root_idx {
+                None => out.push(0),
+                Some(idx) => {
+                    out.push(1);
+                    out.extend_from_slice(&(idx as u32).to_le_bytes());
+                }
+            }
+        }
+
+        out.extend_from_slice(&(self.dynamic_modules.len() as u32).to_le_bytes());
+        for module in &self.dynamic_modules {
+            let mod_bytes = module.serialize().map_err(|error| {
+                EngineError::new(format!(
+                    "snapshot dynamic module serialize failed: {error:#}"
+                ))
+            })?;
+            out.extend_from_slice(&(mod_bytes.len() as u32).to_le_bytes());
+            out.extend_from_slice(&mod_bytes);
+        }
+        Ok(out)
+    }
+
+    /// Decodes a serialized [`EmbeddedSnapshot`] produced by [`Self::to_bytes`]
+    /// into `engine`.
+    ///
+    /// # Safety
+    ///
+    /// `bytes` must be the exact unchanged output of [`Self::to_bytes`]
+    /// produced by a compatible compiler build and target architecture (any
+    /// bundled dynamic native modules are loaded via `Module::deserialize`).
+    pub unsafe fn from_bytes(engine: &wasmtime::Engine, bytes: &[u8]) -> Result<Self, EngineError> {
+        let mut pos = 0usize;
+        fn read_exact<'a>(
+            buf: &'a [u8],
+            pos: &mut usize,
+            n: usize,
+        ) -> Result<&'a [u8], EngineError> {
+            let end = pos
+                .checked_add(n)
+                .ok_or_else(|| EngineError::new("EmbeddedSnapshot read overflow"))?;
+            if end > buf.len() {
+                return Err(EngineError::new("EmbeddedSnapshot unexpected EOF"));
+            }
+            let s = &buf[*pos..end];
+            *pos = end;
+            Ok(s)
+        }
+        let magic = read_exact(bytes, &mut pos, 8)?;
+        if magic != EMBEDDED_SNAPSHOT_MAGIC {
+            return Err(EngineError::new("invalid EmbeddedSnapshot magic"));
+        }
+        let version = u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap());
+        if version != EMBEDDED_SNAPSHOT_VERSION {
+            return Err(EngineError::new(format!(
+                "unsupported EmbeddedSnapshot version {version}"
+            )));
+        }
+        let base_instance_count =
+            u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap()) as usize;
+        let store_len =
+            u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap()) as usize;
+        let store_bytes = read_exact(bytes, &mut pos, store_len)?;
+        let store_snapshot = wasmtime::StoreSnapshot::from_bytes(store_bytes).map_err(|error| {
+            EngineError::new(format!("EmbeddedSnapshot store decode failed: {error:#}"))
+        })?;
+        let weak_snapshot = wasm_gc_weak_host::WeakGcSnapshot::decode_bytes(bytes, &mut pos)?;
+
+        let val_len =
+            u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap()) as usize;
+        if val_len.saturating_mul(13) > bytes.len().saturating_sub(pos) {
+            return Err(EngineError::new(
+                "EmbeddedSnapshot values count exceeds remaining payload",
+            ));
+        }
+        let mut values = Vec::with_capacity(val_len);
+        for _ in 0..val_len {
+            let raw_tag = i32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap());
+            let tag = JsValueKind::from_tag(raw_tag).ok_or_else(|| {
+                EngineError::new(format!(
+                    "EmbeddedSnapshot invalid JsValueKind tag {raw_tag}"
+                ))
+            })?;
+            let scalar = i64::from_le_bytes(read_exact(bytes, &mut pos, 8)?.try_into().unwrap());
+            let root_idx = match read_exact(bytes, &mut pos, 1)?[0] {
+                0 => None,
+                1 => Some(
+                    u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap())
+                        as usize,
+                ),
+                other => {
+                    return Err(EngineError::new(format!(
+                        "EmbeddedSnapshot invalid root_idx tag {other}"
+                    )));
+                }
+            };
+            values.push(CapturedJsValue {
+                tag,
+                scalar,
+                root_idx,
+            });
+        }
+
+        let dyn_len =
+            u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap()) as usize;
+        if dyn_len.saturating_mul(4) > bytes.len().saturating_sub(pos) {
+            return Err(EngineError::new(
+                "EmbeddedSnapshot dynamic module count exceeds remaining payload",
+            ));
+        }
+        let mut dynamic_modules = Vec::with_capacity(dyn_len);
+        for _ in 0..dyn_len {
+            let mod_len =
+                u32::from_le_bytes(read_exact(bytes, &mut pos, 4)?.try_into().unwrap()) as usize;
+            let mod_bytes = read_exact(bytes, &mut pos, mod_len)?;
+            // SAFETY: upheld by `EmbeddedSnapshot::from_bytes` caller contract.
+            let module =
+                unsafe { WasmtimeModule::deserialize(engine, mod_bytes) }.map_err(|error| {
+                    EngineError::new(format!(
+                        "EmbeddedSnapshot dynamic module deserialize failed: {error:#}"
+                    ))
+                })?;
+            dynamic_modules.push(module);
+        }
+        if pos != bytes.len() {
+            return Err(EngineError::new(
+                "EmbeddedSnapshot has unexpected trailing bytes",
+            ));
+        }
+        Ok(Self {
+            base_instance_count,
+            store_snapshot,
+            weak_snapshot,
+            values,
+            dynamic_modules,
+        })
     }
 }
 
@@ -743,14 +912,6 @@ impl EmbeddedInstance {
         for value in values {
             value.check(store)?;
         }
-        let module_authority = Arc::clone(
-            &store
-                .data()
-                .embedding
-                .as_ref()
-                .ok_or_else(|| EngineError::new("Store has no embedding authority"))?
-                .module,
-        );
         let mut extra_roots: Vec<wasmtime::OwnedRooted<wasmtime::EqRef>> = Vec::new();
         let mut captured_values = Vec::with_capacity(values.len());
         for value in values {
@@ -768,14 +929,26 @@ impl EmbeddedInstance {
             });
         }
         let weak_snapshot = store.data().weak.capture_snapshot()?;
+        let total_instances = store.instance_count();
+        let mut dynamic_modules =
+            Vec::with_capacity(total_instances.saturating_sub(self.base_instance_count));
+        for idx in self.base_instance_count..total_instances {
+            let module = store.instance_module(idx).ok_or_else(|| {
+                EngineError::new(format!(
+                    "capture_snapshot missing dynamic module at instance index {idx}"
+                ))
+            })?;
+            dynamic_modules.push(module);
+        }
         let store_snapshot = store
-            .capture_snapshot(&extra_roots)
+            .capture_snapshot_with_externs(&extra_roots, wasm_gc_weak_host::encode_weak_extern)
             .map_err(embedded_error)?;
         Ok(EmbeddedSnapshot {
-            module_authority,
+            base_instance_count: self.base_instance_count,
             store_snapshot,
             weak_snapshot,
             values: captured_values,
+            dynamic_modules,
         })
     }
 
@@ -794,22 +967,50 @@ impl EmbeddedInstance {
                 .as_ref()
                 .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
             if !Arc::ptr_eq(&state.store, &self.store)
-                || !Arc::ptr_eq(&state.module, &snapshot.module_authority)
                 || state.phase != StorePhase::Instantiated
+                || store.instance_count() != self.base_instance_count
+                || snapshot.base_instance_count != self.base_instance_count
             {
                 return Err(EngineError::new(
-                    "restore_snapshot requires a freshly instantiated Store for the same EmbeddedRuntime",
+                    "restore_snapshot requires a freshly instantiated Store for a compatible EmbeddedRuntime",
+                ));
+            }
+        }
+        if !snapshot.dynamic_modules.is_empty() {
+            #[cfg(feature = "native-source-compiler")]
+            {
+                let context = store.data().native_source_compiler.clone().ok_or_else(|| {
+                    EngineError::new(
+                        "restore_snapshot with dynamic modules requires NativeHost embedding",
+                    )
+                })?;
+                for module in &snapshot.dynamic_modules {
+                    wasm_native_program_template::restore_dynamic_instance(
+                        &mut *store,
+                        &context,
+                        module,
+                    )
+                    .map_err(embedded_error)?;
+                }
+            }
+            #[cfg(not(feature = "native-source-compiler"))]
+            {
+                return Err(EngineError::new(
+                    "restore_snapshot with dynamic modules requires native-source-compiler feature",
                 ));
             }
         }
         let restored_roots = store
-            .restore_snapshot(&snapshot.store_snapshot)
+            .restore_snapshot_with_externs(
+                &snapshot.store_snapshot,
+                wasm_gc_weak_host::decode_weak_extern,
+            )
             .map_err(embedded_error)?;
         let rebind_eph = {
             let store_ref: &WasmtimeStore<WasmStoreState> = &*store;
             snapshot.weak_snapshot.clone_rebound(
-                |e| store_ref.rebind_ephemeron(e),
-                |w| store_ref.rebind_weak_ref(w),
+                |slot_idx, gen_id| store_ref.ephemeron_from_raw_parts(slot_idx, gen_id),
+                |slot_idx, gen_id| store_ref.weak_ref_from_raw_parts(slot_idx, gen_id),
             )
         };
         store.data_mut().weak = rebind_eph;
@@ -820,10 +1021,21 @@ impl EmbeddedInstance {
 
         let mut out = Vec::with_capacity(snapshot.values.len());
         for cv in &snapshot.values {
+            let reference = match cv.root_idx {
+                Some(i) => Some(
+                    restored_roots
+                        .get(i)
+                        .ok_or_else(|| {
+                            EngineError::new(format!("EmbeddedSnapshot root_idx {i} out of bounds"))
+                        })?
+                        .clone(),
+                ),
+                None => None,
+            };
             out.push(JsValue {
                 tag: cv.tag,
                 scalar: cv.scalar,
-                reference: cv.root_idx.map(|i| restored_roots[i].clone()),
+                reference,
                 store: Arc::clone(&self.store),
             });
         }
@@ -1130,5 +1342,216 @@ mod native_host_precompile_tests {
             other => panic!("unexpected restored call outcome: {other:?}"),
         };
         assert_eq!(out2.as_number(), Some(122.0));
+    }
+
+    #[test]
+    fn portable_snapshot_bytes_hibernate_and_resume_async_eval_across_engines() {
+        let make_engine = || {
+            let mut config = wasmtime::Config::new();
+            configure_wasm_runtime(
+                &mut config,
+                NativeCompilationPolicy::default(),
+                CompilationJobs::current(),
+            );
+            config.cranelift_opt_level(wasmtime::OptLevel::SpeedAndSize);
+            wasmtime::Engine::new(&config).expect("engine")
+        };
+
+        let engine_a = make_engine();
+        let compiler = Engine::new(RealmBuilder::new().build());
+        let artifact = compiler
+            .compile_and_emit_module_native_host_cached(
+                r#"
+                const pending = new Map();
+                const wm = new WeakMap();
+                let nextId = 1;
+                export function waitIo() {
+                    const id = nextId++;
+                    let resolveFn;
+                    const p = new Promise((r) => { resolveFn = r; });
+                    pending.set(id, resolveFn);
+                    return p;
+                }
+                export function startDynamicWorker(src) {
+                    const fn = new Function("waitIo", "wm", src);
+                    return fn(waitIo, wm);
+                }
+                export function settleIo(id, value) {
+                    const r = pending.get(id);
+                    pending.delete(id);
+                    r(value);
+                }
+                "#,
+                CompileOptions::default(),
+            )
+            .expect("emit native host");
+        let prog_bytes = EmbeddedRuntime::precompile_native_host_program(&engine_a, &artifact)
+            .expect("precompile");
+
+        let runtime_a = unsafe {
+            EmbeddedRuntime::from_precompiled_native_host_program(
+                &engine_a,
+                &prog_bytes,
+                ForeignModuleRegistry::default(),
+            )
+        }
+        .expect("load runtime_a");
+
+        let state_a = runtime_a
+            .new_state(RealmBuilder::new().build(), ())
+            .expect("state_a");
+        let mut store_a = wasmtime::Store::new(&engine_a, state_a);
+        let mut linker_a = wasmtime::Linker::new(&engine_a);
+        runtime_a.register(&mut store_a, &mut linker_a).unwrap();
+        let mut inst_a = runtime_a.instantiate(&mut store_a, &mut linker_a).unwrap();
+        inst_a.initialize(&mut store_a).unwrap();
+
+        let start_fn = inst_a
+            .get_export(&mut store_a, "startDynamicWorker")
+            .unwrap()
+            .into_value();
+        let settle_fn = inst_a
+            .get_export(&mut store_a, "settleIo")
+            .unwrap()
+            .into_value();
+        let worker_src = inst_a
+            .value_str(
+                &mut store_a,
+                r#"
+                const key = { label: "hibernated" };
+                wm.set(key, 40);
+                const wr = new WeakRef(key);
+                const fr = new FinalizationRegistry(() => {});
+                fr.register(key, "held", key);
+                async function run() {
+                    const prefix = "resumed";
+                    const a = await waitIo();
+                    const b = await waitIo();
+                    const derefLabel = wr.deref()?.label ?? "gone";
+                    return `${prefix}:${wm.get(key) + a + b}:${derefLabel}`;
+                }
+                return run();
+                "#,
+            )
+            .unwrap();
+
+        // Start dynamic async worker: executes up to first `await waitIo()` and suspends!
+        let pending_promise = inst_a
+            .call(&mut store_a, &start_fn, None, &[worker_src])
+            .unwrap()
+            .into_value();
+        inst_a.pump(&mut store_a).unwrap();
+        assert!(matches!(
+            inst_a
+                .promise_state(&mut store_a, &pending_promise)
+                .unwrap(),
+            JsPromiseState::Pending
+        ));
+
+        // Hibernate mid-`await` to portable bytes (bundling dynamic worker Wasm module!).
+        let snap_a = inst_a
+            .capture_snapshot(&mut store_a, &[&pending_promise, &settle_fn])
+            .expect("capture mid-await snapshot");
+        assert!(snap_a.dynamic_module_count() >= 1);
+        let bytes = snap_a.to_bytes().expect("to_bytes");
+        drop(store_a);
+        drop(runtime_a);
+        drop(engine_a);
+
+        // Wake in a brand-new Engine + Runtime + Store from the portable bytes!
+        let engine_b = make_engine();
+        let runtime_b = unsafe {
+            EmbeddedRuntime::from_precompiled_native_host_program(
+                &engine_b,
+                &prog_bytes,
+                ForeignModuleRegistry::default(),
+            )
+        }
+        .expect("load runtime_b");
+        let snap_b = unsafe { EmbeddedSnapshot::from_bytes(&engine_b, &bytes) }
+            .expect("from_bytes into engine_b");
+        assert_eq!(snap_b.dynamic_module_count(), snap_a.dynamic_module_count());
+
+        let state_b = runtime_b
+            .new_state(RealmBuilder::new().build(), ())
+            .expect("state_b");
+        let mut store_b = wasmtime::Store::new(&engine_b, state_b);
+        let mut linker_b = wasmtime::Linker::new(&engine_b);
+        runtime_b.register(&mut store_b, &mut linker_b).unwrap();
+        let mut inst_b = runtime_b.instantiate(&mut store_b, &mut linker_b).unwrap();
+        let restored = inst_b
+            .restore_snapshot(&mut store_b, &snap_b)
+            .expect("restore_snapshot into engine_b");
+        let (restored_promise, restored_settle) = (&restored[0], &restored[1]);
+
+        // Resolve first `await waitIo()` with 2 -> advances to second `await waitIo()` and pauses again!
+        let id1 = inst_b
+            .value(&mut store_b, ForeignValue::Number(1.0))
+            .unwrap();
+        let v1 = inst_b
+            .value(&mut store_b, ForeignValue::Number(2.0))
+            .unwrap();
+        inst_b
+            .call(&mut store_b, restored_settle, None, &[id1, v1])
+            .unwrap();
+        inst_b.pump(&mut store_b).unwrap();
+        assert!(matches!(
+            inst_b
+                .promise_state(&mut store_b, restored_promise)
+                .unwrap(),
+            JsPromiseState::Pending
+        ));
+
+        // Hibernate a SECOND time mid-second-`await`, wake in Engine C, and finish!
+        let bytes2 = inst_b
+            .capture_snapshot(&mut store_b, &[restored_promise, restored_settle])
+            .unwrap()
+            .to_bytes()
+            .unwrap();
+        drop(store_b);
+        drop(runtime_b);
+        drop(engine_b);
+
+        let engine_c = make_engine();
+        let runtime_c = unsafe {
+            EmbeddedRuntime::from_precompiled_native_host_program(
+                &engine_c,
+                &prog_bytes,
+                ForeignModuleRegistry::default(),
+            )
+        }
+        .unwrap();
+        let snap_c = unsafe { EmbeddedSnapshot::from_bytes(&engine_c, &bytes2) }.unwrap();
+        let state_c = runtime_c
+            .new_state(RealmBuilder::new().build(), ())
+            .unwrap();
+        let mut store_c = wasmtime::Store::new(&engine_c, state_c);
+        let mut linker_c = wasmtime::Linker::new(&engine_c);
+        runtime_c.register(&mut store_c, &mut linker_c).unwrap();
+        let mut inst_c = runtime_c.instantiate(&mut store_c, &mut linker_c).unwrap();
+        let restored_c = inst_c.restore_snapshot(&mut store_c, &snap_c).unwrap();
+        let (promise_c, settle_c) = (&restored_c[0], &restored_c[1]);
+
+        let id2 = inst_c
+            .value(&mut store_c, ForeignValue::Number(2.0))
+            .unwrap();
+        let v2 = inst_c
+            .value(&mut store_c, ForeignValue::Number(58.0))
+            .unwrap();
+        inst_c
+            .call(&mut store_c, settle_c, None, &[id2, v2])
+            .unwrap();
+        inst_c.pump(&mut store_c).unwrap();
+
+        match inst_c.promise_state(&mut store_c, promise_c).unwrap() {
+            JsPromiseState::Fulfilled(val) => {
+                let units = val.to_utf16(&mut store_c).unwrap();
+                assert_eq!(
+                    String::from_utf16(&units).unwrap(),
+                    "resumed:100:hibernated"
+                );
+            }
+            other => panic!("expected fulfilled promise after 2nd wake, got {other:?}"),
+        }
     }
 }
