@@ -1,51 +1,71 @@
 # scriptw
 
-Scriptw is an experimental JavaScript-to-WebAssembly compiler written in Rust.
-The goal is ECMAScript correctness with competitive compilation and execution.
-Programs and builtins compile to real Wasm; WebAssembly is the sole output target.
+**JavaScript compiled ahead of time to WebAssembly.** No interpreter, no JIT warmup: a precompiled program starts in a few milliseconds.
 
-## Try it
+![Scriptw and Node 24 latency across six edge workloads: process launch, fresh tenant and execution](docs/rust-rewrite/assets/local-20261129/edge-latency.svg)
 
-Download the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.1) or build from this checkout. The native runtime uses the pinned `wtime-aot-host` backend and requires Rust 1.99 or newer.
+From process launch, precompiled Scriptw finished six edge workloads **4.67× faster than Node 24** (geometric mean, 2026-11-29).
+
+## What it is
+
+Scriptw is an experimental compiler, written in Rust, that turns JavaScript into real Wasm code. It aims for two things:
+
+- **Correctness.** It passes the whole pinned Test262 suite apart from four tests we believe are faulty and the tests that need runtime `eval` ([details below](#conformance)).
+- **Fast starts.** Compile once, then launch or create a fresh tenant with no parsing or warmup. This suits edge functions, CLIs and short-lived requests.
+
+It is pre-1.0 and runs on one backend, a vendored Wasmtime 47 with Wasm GC. See the [limits](#limits) before depending on it.
+
+## Get started
+
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.1).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
+
 printf 'print("Hello Wasm");\n' > hello.js
 ./target/release/scriptw run hello.js
-SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js
 ```
 
-Rust applications can [embed Scriptw](docs/rust-rewrite/contracts/foreign-modules.md)
-in their own Engine, Store and Linker with synchronous and async host
-functions (two `CompilationJobs` by default). For production servers or direct
-precompiled CLI execution, precompile once with `scriptw precompile app.mjs -o app.swep`
-and run `scriptw run app.swep` or load the native image without a compiler on the
-same Scriptw build and CPU features
-([flow](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)).
-Servers can restore a captured, initialized Portable application directly into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
-Optional fat-LTO + jemalloc + PGO builds are available via `scripts/build-dist.sh pgo`
-([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md));
-CI releases and Test262 publication use `--release`.
+For fast starts, compile ahead of time and run the image:
 
-## Benchmarks
+```sh
+./target/release/scriptw precompile hello.js -o hello.swep
+./target/release/scriptw run hello.swep
+```
 
-### Native cold start and edge (2026-11-29)
+A precompiled image runs on the same Scriptw build and CPU features that produced it.
 
-Precompiled Scriptw was **4.67× faster than Node 24** from process launch across six edge workloads (geometric mean, Ryzen 7 7800X3D, warm filesystem cache). With code loaded, Scriptw led in **5/6** including fresh Store or V8 context creation and **1/6** on execution alone.
+Going further:
 
-![Scriptw and Node latency across six edge workloads](docs/rust-rewrite/assets/local-20261129/edge-latency.svg)
+- **Embed in Rust.** Use your own Engine, Store and Linker with sync and async host functions ([embedding guide](docs/rust-rewrite/contracts/foreign-modules.md), [precompiled flow](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)).
+- **Snapshot an initialized app.** Restore it into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
+- **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.
+- **Build an optimized compiler binary.** `scripts/build-dist.sh pgo` ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md)).
 
-Porffor 0.61.13 failed to compile all six edge workloads. In a separate 17-kernel suite, Scriptw led on **1 of 7** kernels where Porffor native matched Node’s output. [Full results and methods](docs/rust-rewrite/benchmarks.md) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
+## Compared with Node
 
-## Current Status
-<!-- scriptw-status:start -->
-Published Test262 (`wasm-aot`, `2026-11-29`): `102990/102994` passed; `4` failed.
-Native-host conformance includes cases unsupported by standalone Wasm; it does not establish current HEAD coverage.
-Pinned revisions: `ecma262=5345883164f463e87f8b40aca4956157ecba8783` `test262=6a4268a9354a545d41c3b62efebc478ed8c521f4`
-Compiler build fingerprint: `2abffb5596dcd119067a2005e8e590b84d7d4e7a876cde6e2a6dbaf34b092413`; executing image SHA-256: `200c49561643b134b9f973019590e6b682ce4d8ad36bc998780313b97f116a35`
-Published status artifacts: `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.json` and `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.txt`
-[Full test details](docs/rust-rewrite/test262-current.md) · [Refresh workflow](CONTRIBUTING.md#test262).
-<!-- scriptw-status:end -->
+Measured 2026-11-29 on a Ryzen 7 7800X3D with a warm file cache. Scriptw ran a precompiled image; Node ran the same JavaScript.
+
+| | Scriptw | Node |
+| --- | ---: | ---: |
+| Empty program, launch to exit | **5.4 ms** | 75.3 ms |
+| Six edge workloads, launch to exit | **7.0–10.9 ms** | 32.8–49.7 ms |
+| React SSR, launch to first HTML | **35.4 ms** | 70.8 ms |
+| React SSR, code loaded, fresh tenant to HTML | 4.4 ms | **2.6 ms** |
+| React Flight request, warmed up (median) | 405 µs | **283 µs** |
+
+Scriptw wins when startup is part of the cost. With code already loaded, it was faster on **5 of 6** edge workloads when each request gets a fresh tenant, and on **1 of 6** for execution alone. Once V8 is warm, V8 is usually faster.
+
+The React SSR rows use a Scriptw snapshot and Node 26 with a persisted code cache; the other rows use Node 24. [Full results and methods](docs/rust-rewrite/benchmarks.md)
+
+## Conformance
+
+Scriptw passes **102,561 of 102,994** pinned Test262 executions. The rest fall into two groups:
+
+- **4 tests we believe are faulty.** Each disagrees with the specification or with upstream data and is tracked upstream. They stay counted as failures ([reasons and upstream links](docs/rust-rewrite/test262-current.md#remaining-failures)).
+- **429 tests that need `eval` or `new Function`.** Standalone Wasm ships no parser or interpreter, so compiling source at run time is out of scope by design ([scope policy](docs/rust-rewrite/runtime-requirements.md#out-of-scope-tests)).
+
+Nothing else fails and nothing is unimplemented.
 
 <!-- scriptw-test-graph:start -->
 ![Test262: 102,561 passing in scope, 4 failing, 0 not implemented, 429 out of standalone Wasm scope](docs/rust-rewrite/assets/test262-status.svg)
@@ -59,43 +79,36 @@ retain the full denominator, including every failure.
 [Scope policy](docs/rust-rewrite/runtime-requirements.md#out-of-scope-tests).
 <!-- scriptw-test-graph:end -->
 
-The published full Test262 run covers ancestor `bac35c4b8` (Runtime ABI 99 on
-vendored Wasmtime 47) across all 748 matrix nodes and 102,994 executions; the
-subsequent merge onto `wtime-aot-host` (`d8083e4c9`) ran affected Rust suites
-and CI checks ([current work](docs/rust-rewrite/current-inventory.md)).
+## Current Status
+<!-- scriptw-status:start -->
+Published Test262 (`wasm-aot`, `2026-11-29`): `102990/102994` passed; `4` failed.
+Native-host conformance includes cases unsupported by standalone Wasm; it does not establish current HEAD coverage.
+Pinned revisions: `ecma262=5345883164f463e87f8b40aca4956157ecba8783` `test262=6a4268a9354a545d41c3b62efebc478ed8c521f4`
+Compiler build fingerprint: `2abffb5596dcd119067a2005e8e590b84d7d4e7a876cde6e2a6dbaf34b092413`; executing image SHA-256: `200c49561643b134b9f973019590e6b682ce4d8ad36bc998780313b97f116a35`
+Published status artifacts: `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.json` and `test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.txt`
+[Full test details](docs/rust-rewrite/test262-current.md) · [Refresh workflow](CONTRIBUTING.md#test262).
+<!-- scriptw-status:end -->
 
-## Caveats
+The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust suites and CI checks, not a new full run ([current work](docs/rust-rewrite/current-inventory.md)).
 
-- **Experimental backend:** Requires Wasm GC, typed function references, exception
-  handling, tail calls, multi-memory and threads via vendored Wasmtime 47. Browser,
-  bare WASI and other Wasm engines are unverified.
-- **Incomplete conformance:** Remaining failures stay counted. Published full-suite
-  numbers belong to their recorded compiler; targeted subtrees do not replace a
-  full Test262 publication.
-- **Dynamic source compilation:** Standalone Wasm has no parser or general runtime
-  `eval`/`new Function`; prepared-source and native-host limits are documented in
-  [runtime requirements](docs/rust-rewrite/runtime-requirements.md).
-- **Bounded Web APIs:** UTF-8 codecs, byte streams with default readers, events,
-  abort signals and tasks support the tested RSC fixtures; Fetch/Request/URL, DOM
-  and full WHATWG APIs are unsupported.
-- **Deadlines:** Execution timeouts revoke access to the Store's GC heap and
-  private linear memory via Unix signals (exercised on Linux x86-64;
-  [contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Pooled stores & PGO (opt-in):** Precompiled embedders can reuse kept-resident
-  GC heaps via `PooledStores::engine`
-  ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)).
-  Profile-guided compilation is experimental and off by default
-  ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)).
-- **Implementation & compile limits:** Strings/BigInts (> `2^27 - 6 * 2^20`
-  units/bits), nesting (> 1,000 levels; 8 less in modules), recursion (> 4,096
-  frames), and > 65,535 parameters throw `RangeError`/`SyntaxError`. Compilation
-  itself has no internal memory limit or deadline — compile untrusted input under
-  an OS memory cap and timeout
-  ([limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
-- **Runtime ABI 99:** Rebuild Portable bundles and native images built under an
-  earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+## Compared with other compilers
 
-[Development and verification](CONTRIBUTING.md) ·
-[Current work](docs/rust-rewrite/current-inventory.md) ·
-[Compiler/runtime contracts](docs/rust-rewrite/contracts/README.md) ·
-[Benchmark details](docs/rust-rewrite/benchmarks.md).
+**Porffor** (0.61.13, compiled to native) starts faster on the small programs it compiles correctly: 1.9 ms against Scriptw's 5.4 ms for an empty program. It failed to compile all six edge workloads. On a 17-kernel suite its output matched Node's on 7 kernels, where it was faster on 6 and Scriptw on 1. Scriptw matched Node on all 17.
+
+![Fresh-process latency on the seven kernels where Scriptw, Node 24 and Porffor all produced matching output](docs/rust-rewrite/assets/local-20261129/native-kernels.svg)
+
+**Scriptc** (compiled to Wasm, same Wasmtime host) was last measured on 2026-11-17 against an older Scriptw. Scriptw was faster on 15 of 17 kernels, taking about 0.47× Scriptc's time. On the five edge workloads Scriptc completed, Scriptw took 0.9–2.6× its time.
+
+[Porffor results](docs/rust-rewrite/benchmarks.md) · [Scriptc results](docs/rust-rewrite/benchmark-archive.md#runtime-comparison) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
+
+## Limits
+
+- **One backend.** Scriptw needs Wasm GC, typed function references, exception handling, tail calls, multi-memory and threads, through vendored Wasmtime 47. Browsers, bare WASI and other Wasm engines are unverified.
+- **No runtime `eval`.** `eval` and `new Function` are unsupported in standalone Wasm ([runtime requirements](docs/rust-rewrite/runtime-requirements.md)).
+- **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
+- **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
+- **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
+- **Runtime ABI 99.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
+
+[Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)
