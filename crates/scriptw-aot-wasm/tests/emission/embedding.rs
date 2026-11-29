@@ -1,7 +1,8 @@
 //! Validate the real Portable bridge contract against its canonical GC types.
 use scriptw_aot_wasm::{
     emit, EMBEDDING_BYTES, EMBEDDING_BYTES_READ, EMBEDDING_CALL, EMBEDDING_CANCEL,
-    EMBEDDING_CHECKPOINT, EMBEDDING_EXPORT, EMBEDDING_PROMISE, EMBEDDING_READ, EMBEDDING_STRING,
+    EMBEDDING_CHECKPOINT, EMBEDDING_EXPORT, EMBEDDING_OWNED_BYTES, EMBEDDING_PROMISE,
+    EMBEDDING_READ, EMBEDDING_STRING,
 };
 use scriptw_ir::{lower_module_graph, ModuleGraphSources, ModuleKey, ModuleSourceIr};
 use std::collections::BTreeMap;
@@ -85,6 +86,7 @@ fn portable_retained_embedding_bridges_use_real_gc_calls_and_complete_results() 
             for (name, signature) in [
                 (EMBEDDING_CALL, (10, 5)), (EMBEDDING_READ, (7, 5)),
                 (EMBEDDING_STRING, (1, 5)), (EMBEDDING_BYTES, (2, 5)),
+                (EMBEDDING_OWNED_BYTES, (3, 5)),
                 (EMBEDDING_BYTES_READ, (3, 1)), (EMBEDDING_PROMISE, (3, 6)),
                 (EMBEDDING_CANCEL, (2, 5)),
             ] {

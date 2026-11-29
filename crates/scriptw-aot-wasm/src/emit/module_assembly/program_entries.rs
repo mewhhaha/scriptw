@@ -131,6 +131,7 @@ impl ProgramExports {
                 (EMBEDDING_READ, RuntimeHelperId::EmbeddingRead),
                 (EMBEDDING_STRING, RuntimeHelperId::EmbeddingString),
                 (EMBEDDING_BYTES, RuntimeHelperId::EmbeddingBytes),
+                (EMBEDDING_OWNED_BYTES, RuntimeHelperId::EmbeddingOwnedBytes),
                 (EMBEDDING_BYTES_READ, RuntimeHelperId::EmbeddingBytesRead),
                 (EMBEDDING_PROMISE, RuntimeHelperId::EmbeddingPromise),
                 (EMBEDDING_CANCEL, RuntimeHelperId::EmbeddingCancel),

@@ -60,6 +60,7 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::SourceDepthOverflow
             | RuntimeHelperId::EmbeddingString
             | RuntimeHelperId::EmbeddingBytes
+            | RuntimeHelperId::EmbeddingOwnedBytes
             | RuntimeHelperId::EmbeddingBytesRead
             | RuntimeHelperId::EmbeddingPromise
             | RuntimeHelperId::EmbeddingCancel

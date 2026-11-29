@@ -153,6 +153,69 @@ impl FunctionBuilder<'_> {
         )?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        let buffer = self.emit_binary_array_buffer_with_backing(
+            &object, &bytes, length, maximum, resizable, immutable, f,
+        );
+        object.clear(f);
+        bytes.clear(f);
+        s.release_i32_local(size, f);
+        Ok(buffer)
+    }
+
+    /// Wrap a fresh padded backing owned by the embedding call.
+    pub(in crate::builtins) fn emit_binary_adopt_array_buffer(
+        &mut self,
+        prototype: &ValueLocals,
+        bytes: &GcLocal<ByteArray>,
+        length: I64Local,
+        fixed: I32Local,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<GcLocal<ArrayBuffer>, EmitError> {
+        let s = self.runtime_schema();
+        length.load(f);
+        f.instruction(&Instruction::I64Const(MAX_ARRAY_BUFFER_BACKING_LENGTH));
+        f.instruction(&Instruction::I64GtU);
+        s.array_type::<ByteArray>().length(bytes, s, f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        length.load(f);
+        f.instruction(&Instruction::I64Const(7));
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(-8));
+        f.instruction(&Instruction::I64And);
+        f.instruction(&Instruction::I64Ne);
+        f.instruction(&Instruction::I32Or);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_binary_range_error(
+            RuntimeErrorMessage::ARRAYBUFFER_ALLOCATION_SIZE_IS_TOO_LARGE,
+            output,
+            exit,
+            f,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let object = s.reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(prototype), f)?,
+            f,
+        );
+        let buffer = self
+            .emit_binary_array_buffer_with_backing(&object, bytes, length, length, fixed, false, f);
+        object.clear(f);
+        Ok(buffer)
+    }
+
+    fn emit_binary_array_buffer_with_backing(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        bytes: &GcLocal<ByteArray>,
+        length: I64Local,
+        maximum: I64Local,
+        resizable: I32Local,
+        immutable: bool,
+        f: &mut Function,
+    ) -> GcLocal<ArrayBuffer> {
+        let s = self.runtime_schema();
         let undefined = s.reserve_value_local(f);
         undefined.set_undefined(f);
         let key = s
@@ -161,8 +224,8 @@ impl FunctionBuilder<'_> {
         let buffer = s.reserve_gc_local(f).initialize(
             s.struct_type::<ArrayBuffer>().construct(
                 (
-                    GcOperand::reference(&object, s),
-                    GcOperand::nullable_reference(&bytes, s),
+                    GcOperand::reference(object, s),
+                    GcOperand::nullable_reference(bytes, s),
                     GcOperand::i64_local(maximum),
                     GcOperand::reference(&key, s),
                     GcOperand::boolean_local(resizable),
@@ -175,10 +238,7 @@ impl FunctionBuilder<'_> {
         );
         key.clear(f);
         undefined.clear(f);
-        object.clear(f);
-        bytes.clear(f);
-        s.release_i32_local(size, f);
-        Ok(buffer)
+        buffer
     }
 
     pub(in crate::builtins) fn emit_array_buffer_constructor_builtin(

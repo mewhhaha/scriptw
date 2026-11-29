@@ -13,6 +13,8 @@ pub const EMBEDDING_READ: &str = "scriptw.embed.read";
 pub const EMBEDDING_CHECKPOINT: &str = "scriptw.embed.checkpoint";
 pub const EMBEDDING_STRING: &str = "scriptw.embed.string";
 pub const EMBEDDING_BYTES: &str = "scriptw.embed.bytes";
+/// Adopt a freshly allocated padded byte backing. The embedding host surrenders it.
+pub const EMBEDDING_OWNED_BYTES: &str = "scriptw.embed.bytes.owned";
 pub const EMBEDDING_BYTES_READ: &str = "scriptw.embed.bytes.read";
 pub const EMBEDDING_PROMISE: &str = "scriptw.embed.promise";
 pub const EMBEDDING_CANCEL: &str = "scriptw.embed.cancel";
@@ -236,6 +238,27 @@ impl FunctionBuilder<'_> {
         self.completion().initialize(&mut function);
         let output = self.runtime_schema().reserve_value_local(&mut function);
         self.emit_foreign_bytes_result(&parameters.bytes, &output, &mut function)?;
+        self.completion().set_normal(&output, &mut function);
+        output.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_embedding_owned_bytes(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::EmbeddingOwnedBytes);
+        let parameters = self.helper_parameters::<EmbeddingOwnedBytesParameters>(&mut function);
+        self.replace_current_realm(&parameters.caller_execution_realm, &mut function);
+        self.completion().initialize(&mut function);
+        let output = self.runtime_schema().reserve_value_local(&mut function);
+        self.emit_embed_owned_bytes_result(
+            &parameters.bytes,
+            parameters.length,
+            &output,
+            &mut function,
+        )?;
         self.completion().set_normal(&output, &mut function);
         output.clear(&mut function);
         self.completion().emit(&mut function);

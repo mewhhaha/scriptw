@@ -10,7 +10,7 @@
     ]
   },
   "host_call_abi": 17,
-  "kernel_sha256": "2019978e31f2fd2850e697703579e0025cf8d9a026cae59272d649ff23ff27da",
+  "kernel_sha256": "a2079356f6b74e577d157bf779a0d1ecc28e63290d3f9450a7f59ead23b8497a",
   "operations_reserved": [
     33,
     34,
@@ -410,7 +410,7 @@
     {
       "bytes": 91099,
       "path": "Cargo.lock",
-      "sha256": "8e3cd890ceb671c7b4db7e91eab3d1babfabc5b5126194a03e0dfc4b4325b991"
+      "sha256": "a0ad56efabd63d33fbe31641eef4d165e7d862dc6a7ba12328f52586587bb1fa"
     },
     {
       "bytes": 6675,
@@ -418,9 +418,9 @@
       "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
     },
     {
-      "bytes": 100723,
+      "bytes": 100787,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "45339c5c9556583e80422aa767c9e85566fd164c3d26733b8e3580abd318f33f"
+      "sha256": "aa6bbf2810c87ae67975d5c906a9704de959413ab6d46c848644c875d65f2c54"
     },
     {
       "bytes": 106403,

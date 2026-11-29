@@ -1625,6 +1625,7 @@ fn emit_script_module_with_factory(
             EmbeddingRead, compile_embedding_read;
             EmbeddingString, compile_embedding_string;
             EmbeddingBytes, compile_embedding_bytes;
+            EmbeddingOwnedBytes, compile_embedding_owned_bytes;
             EmbeddingBytesRead, compile_embedding_bytes_read;
             EmbeddingPromise, compile_embedding_promise;
             EmbeddingCancel, compile_embedding_cancel;

@@ -1378,6 +1378,7 @@ runtime_helper_domain! {
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
+    EmbeddingOwnedBytes / EmbeddingOwnedBytesArguments / EmbeddingOwnedBytesParameters / "embedding_owned_bytes" { bytes:(Ref ByteArray NonNullable),length:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1408,6 +1409,7 @@ impl RuntimeHelperId {
             | Self::EmbeddingRead
             | Self::EmbeddingString
             | Self::EmbeddingBytes
+            | Self::EmbeddingOwnedBytes
             | Self::EmbeddingBytesRead
             | Self::EmbeddingPromise
             | Self::EmbeddingCancel
@@ -1607,6 +1609,7 @@ impl RuntimeHelperId {
             | Self::EmbeddingRead
             | Self::EmbeddingString
             | Self::EmbeddingBytes
+            | Self::EmbeddingOwnedBytes
             | Self::EmbeddingBytesRead
             | Self::EmbeddingPromise
             | Self::EmbeddingCancel

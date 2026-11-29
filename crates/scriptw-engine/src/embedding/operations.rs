@@ -3,7 +3,9 @@ use super::async_host::ForeignAsyncSettlement;
 use super::foreign_host::copy_array;
 use super::values::{dynamic_completion, retained_completion, retained_value};
 use super::*;
-use scriptw_aot_wasm::{check_gc_main_completion, GcHostField, GcHostValue};
+use scriptw_aot_wasm::{
+    check_gc_main_completion, GcHostField, GcHostValue, EMBEDDING_BYTES, EMBEDDING_OWNED_BYTES,
+};
 use wasmtime::{
     ArrayRef, ArrayRefPre, ArrayType, EqRef, Func, Global, OwnedRooted, Rooted, StorageType,
     StructRef, StructRefPre, TypedFunc, Val,
@@ -41,9 +43,15 @@ struct StringBridge {
     array: ArrayRefPre,
 }
 
-struct BytesBridge {
-    function: TypedFunc<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>,
-    array: ArrayRefPre,
+enum BytesBridge {
+    Owned {
+        function: TypedFunc<(Rooted<ArrayRef>, i32, Rooted<EqRef>), GcMainCompletion>,
+        array: ArrayRefPre,
+    },
+    Copies {
+        function: TypedFunc<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>,
+        array: ArrayRefPre,
+    },
 }
 
 struct CheckpointBridge {
@@ -458,7 +466,10 @@ impl EmbeddedInstance {
         if let Some(bridge) = self.bridges.bytes.get() {
             return Ok(bridge);
         }
-        let factory = self.function(store, "scriptw.embed.bytes", false)?;
+        let (factory, owned) = match self.roots.get_func(&mut *store, EMBEDDING_OWNED_BYTES) {
+            Some(function) => (function, true),
+            None => (self.function(store, EMBEDDING_BYTES, false)?, false),
+        };
         let ty = factory
             .ty(&*store)
             .params()
@@ -471,12 +482,21 @@ impl EmbeddedInstance {
             .ok_or_else(|| {
                 EngineError::new("embedding bytes factory has no canonical array parameter")
             })?;
-        let typed = factory
-            .typed::<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>(&*store)
-            .map_err(|error| EngineError::new(format!("embedding bytes signature: {error:#}")))?;
-        let bridge = BytesBridge {
-            function: typed,
-            array: ArrayRefPre::new(&mut *store, ty),
+        let array = ArrayRefPre::new(&mut *store, ty);
+        let bridge = if owned {
+            let function = factory
+                .typed::<(Rooted<ArrayRef>, i32, Rooted<EqRef>), GcMainCompletion>(&*store)
+                .map_err(|error| {
+                    EngineError::new(format!("embedding bytes signature: {error:#}"))
+                })?;
+            BytesBridge::Owned { function, array }
+        } else {
+            let function = factory
+                .typed::<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>(&*store)
+                .map_err(|error| {
+                    EngineError::new(format!("embedding bytes signature: {error:#}"))
+                })?;
+            BytesBridge::Copies { function, array }
         };
         Ok(self.bridges.bytes.get_or_init(|| bridge))
     }
@@ -508,14 +528,25 @@ impl EmbeddedInstance {
         realm: Option<Rooted<EqRef>>,
     ) -> Result<GcMainCompletion, EngineError> {
         let bridge = self.bytes_bridge(store)?;
-        u32::try_from(bytes.len()).map_err(|e| EngineError::new(e.to_string()))?;
-        let array = ArrayRef::new_from_i8_slice(&mut *store, &bridge.array, bytes)
-            .map_err(embedded_error)?;
+        let length = u32::try_from(bytes.len()).map_err(|e| EngineError::new(e.to_string()))?;
         let realm = match realm {
             Some(realm) => realm,
             None => self.context(store)?.0,
         };
-        match bridge.function.call(&mut *store, (array, realm)) {
+        let completion = match bridge {
+            BytesBridge::Owned { function, array } => {
+                // One host copy into the new ArrayBuffer's final backing.
+                let backing = ArrayRef::new_from_i8_slice_padded(&mut *store, array, bytes)
+                    .map_err(embedded_error)?;
+                function.call(&mut *store, (backing, length as i32, realm))
+            }
+            BytesBridge::Copies { function, array } => {
+                let copy = ArrayRef::new_from_i8_slice(&mut *store, array, bytes)
+                    .map_err(embedded_error)?;
+                function.call(&mut *store, (copy, realm))
+            }
+        };
+        match completion {
             Ok(completion) => Ok(completion),
             Err(error) => {
                 if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {

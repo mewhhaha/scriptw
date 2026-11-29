@@ -132,8 +132,13 @@ export function invoke(n, text, bytes, bool, nil, missing, value) {
   if (arguments.length !== 7 || this !== identity || value !== identity ||
       !Object.is(n, -0) || bool !== true || nil !== null || missing !== undefined ||
       !(bytes instanceof Uint8Array)) throw 'host arguments';
+  if (bytes.byteLength !== 3 || bytes.buffer.byteLength !== 3 ||
+      bytes.buffer.maxByteLength !== 3 || bytes.buffer.resizable) throw 'backing extent';
   const result = consume(n, text, bytes);
   bytes[0] = 99;
+  const moved = new Uint8Array(bytes.buffer.transfer());
+  if (bytes.byteLength !== 0 || moved.length !== 3 || moved[0] !== 99 ||
+      moved[2] !== 255) throw 'mutable private backing';
   return result;
 }
 export function wide() {

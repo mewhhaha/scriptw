@@ -355,7 +355,9 @@ its methods.
 `call_with_host_arguments` applies the same invocation rules. It constructs
 scalars, strings, and mutable byte arrays from borrowed host data in the
 call's guarded stack and root scope. A retained `HostArgument::Value` keeps
-its JavaScript identity and must belong to the caller's Store.
+its JavaScript identity and must belong to the caller's Store. Current
+program images copy the bytes into the final private ArrayBuffer backing
+and keep its logical length separate from zeroed allocator padding.
 
 `JsValue` retains exact GC identity using RAII roots. Cloning a handle retains
 the same object. Every reference operation checks Store authority before any
