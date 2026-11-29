@@ -1,18 +1,46 @@
 //! `scriptw precompile`: the embedder's precompiled image, produced ahead of
-//! deployment through the same `EmbeddedRuntime::precompile` an embedder calls.
+//! deployment through the same API an embedder calls.
 use scriptw_engine::{
     configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedRuntime, Engine,
-    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, RealmBuilder,
+    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, PrecompiledProgramFormat,
+    RealmBuilder,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PrecompilePolicy {
+    #[default]
+    Speed,
+    Fast,
+    Size,
+}
+
+impl PrecompilePolicy {
+    fn native(self) -> NativeCompilationPolicy {
+        match self {
+            Self::Speed | Self::Size => NativeCompilationPolicy::Speed,
+            Self::Fast => NativeCompilationPolicy::Fast,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Speed => "speed",
+            Self::Fast => "fast",
+            Self::Size => "size",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct PrecompileArgs {
-    policy: NativeCompilationPolicy,
+    policy: PrecompilePolicy,
     source: String,
     module: bool,
+    native_only: bool,
+    size_optimizer: Option<PathBuf>,
     output: PathBuf,
     /// An execution profile of this same program and compiler to build
     /// with (feature `profile-experiments` only).
@@ -24,6 +52,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut policy = None;
     let mut source = None;
     let mut force_module = false;
+    let mut native_only = false;
+    let mut size_optimizer = None;
     let mut output = None;
     #[cfg(feature = "profile-experiments")]
     let mut profile = None;
@@ -32,14 +62,15 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         match argument.as_str() {
             "--policy" if policy.is_none() => {
                 policy = Some(match args.next().map(String::as_str) {
-                    Some("speed") => NativeCompilationPolicy::Speed,
-                    Some("fast") => NativeCompilationPolicy::Fast,
+                    Some("speed") => PrecompilePolicy::Speed,
+                    Some("fast") => PrecompilePolicy::Fast,
+                    Some("size") => PrecompilePolicy::Size,
                     Some(value) => {
                         return Err(format!(
-                            "unknown --policy value: {value} (expected speed or fast)"
+                            "unknown --policy value: {value} (expected speed, fast, or size)"
                         ))
                     }
-                    None => return Err("--policy needs speed or fast".into()),
+                    None => return Err("--policy needs speed, fast, or size".into()),
                 });
             }
             "-o" | "--output" if output.is_none() => {
@@ -57,8 +88,16 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
                     .ok_or_else(|| "--profile needs an execution profile path".to_owned())?;
                 profile = Some(PathBuf::from(path));
             }
+            "--size-optimizer" if size_optimizer.is_none() => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.starts_with('-'))
+                    .ok_or_else(|| "--size-optimizer needs a trusted wasm-opt path".to_owned())?;
+                size_optimizer = Some(PathBuf::from(path));
+            }
             "--module" if !force_module => force_module = true,
-            "--policy" | "-o" | "--output" | "--module" => {
+            "--native-only" if !native_only => native_only = true,
+            "--policy" | "-o" | "--output" | "--module" | "--native-only" | "--size-optimizer" => {
                 return Err(format!("{argument} may only be specified once"));
             }
             #[cfg(feature = "profile-experiments")]
@@ -73,6 +112,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     Ok(PrecompileArgs {
         policy: policy.unwrap_or_default(),
         module: force_module || super::is_module_path(&source),
+        native_only,
+        size_optimizer,
         source,
         output: output.ok_or_else(|| "precompile needs -o IMAGE".to_string())?,
         #[cfg(feature = "profile-experiments")]
@@ -109,6 +150,8 @@ pub(super) fn command(
         policy,
         source: path,
         module,
+        native_only,
+        size_optimizer,
         output,
         ..
     } = arguments;
@@ -126,27 +169,37 @@ pub(super) fn command(
         compiler.compile_script(&source, options)
     }
     .map_err(|error| error.to_string())?;
-    let artifact = compiler
-        .emit_wasm(&unit)
-        .map_err(|error| error.to_string())?;
+    let artifact = match policy {
+        PrecompilePolicy::Size => compiler.emit_wasm_compact(&unit),
+        PrecompilePolicy::Speed | PrecompilePolicy::Fast => compiler.emit_wasm(&unit),
+    }
+    .map_err(|error| error.to_string())?;
     drop(unit);
     drop(compiler);
     let jobs = CompilationJobs::current();
     let mut config = wasmtime::Config::new();
-    configure_wasm_runtime(&mut config, policy, jobs);
+    configure_wasm_runtime(&mut config, policy.native(), jobs);
     let engine = wasmtime::Engine::new(&config)
         .map_err(|error| format!("cannot create the Wasmtime Engine: {error:#}"))?;
-    let image =
-        EmbeddedRuntime::precompile(&engine, &artifact).map_err(|error| error.to_string())?;
+    let image = match (size_optimizer.as_deref(), native_only) {
+        (Some(wasm_opt), native_only) => {
+            let format = if native_only {
+                PrecompiledProgramFormat::NativeOnly
+            } else {
+                PrecompiledProgramFormat::PortableAndNative
+            };
+            EmbeddedRuntime::precompile_with_size_optimizer(&engine, &artifact, wasm_opt, format)
+        }
+        (None, true) => EmbeddedRuntime::precompile_native_only(&engine, &artifact),
+        (None, false) => EmbeddedRuntime::precompile(&engine, &artifact),
+    }
+    .map_err(|error| error.to_string())?;
     publish(&output, image.as_bytes())?;
     println!(
         "precompiled image: {} ({} bytes, {} policy, {} compilation job(s))",
         output.display(),
         image.as_bytes().len(),
-        match policy {
-            NativeCompilationPolicy::Speed => "speed",
-            NativeCompilationPolicy::Fast => "fast",
-        },
+        policy.label(),
         jobs.get()
     );
     Ok(())
@@ -255,9 +308,11 @@ mod tests {
         assert_eq!(
             parse(&strings(&["app.js", "-o", "app.swep"])).unwrap(),
             PrecompileArgs {
-                policy: NativeCompilationPolicy::Speed,
+                policy: PrecompilePolicy::Speed,
                 source: "app.js".into(),
                 module: false,
+                native_only: false,
+                size_optimizer: None,
                 output: "app.swep".into(),
                 #[cfg(feature = "profile-experiments")]
                 profile: None,
@@ -276,10 +331,14 @@ mod tests {
         ]));
         assert_eq!(
             parsed.as_ref().map(|args| args.policy),
-            Ok(NativeCompilationPolicy::Fast)
+            Ok(PrecompilePolicy::Fast)
         );
         assert_eq!(parsed.map(|args| args.module), Ok(true));
         assert!(parse(&strings(&["app.mjs", "-o", "a"])).unwrap().module);
+        assert_eq!(
+            parse(&strings(&["--policy", "size", "app.js", "-o", "a"])).map(|args| args.policy),
+            Ok(PrecompilePolicy::Size)
+        );
         for invalid in [
             &["app.js"][..],
             &["-o", "a"],
@@ -287,9 +346,11 @@ mod tests {
             &["app.js", "-o", ""],
             &["app.js", "-o", "a", "-o", "b"],
             &["app.js", "other.js", "-o", "a"],
-            &["--policy", "size", "app.js", "-o", "a"],
+            &["--policy", "small", "app.js", "-o", "a"],
             &["--policy", "fast", "--policy", "fast", "app.js", "-o", "a"],
             &["--module", "--module", "app.js", "-o", "a"],
+            &["--native-only", "--native-only", "app.js", "-o", "a"],
+            &["--size-optimizer", "--native-only", "app.js", "-o", "a"],
             &["--jobs", "2", "app.js", "-o", "a"],
             &["app.js", "-o", "a", "--profile"],
             &["app.js", "-o", "a", "--profile", ""],

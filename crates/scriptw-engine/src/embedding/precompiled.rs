@@ -14,6 +14,8 @@ mod file_bytes;
 mod foreign_facts;
 #[cfg(test)]
 mod tests;
+#[cfg(all(target_os = "linux", not(miri)))]
+mod verity;
 
 /// The normal required Wasmtime runtime, with its native compiler disabled.
 /// Apply fuel/deadline settings separately; configuring compiler options after
@@ -27,7 +29,16 @@ pub fn configure_precompiled_wasm_runtime(config: &mut wasmtime::Config) {
     config.enable_compiler(false);
 }
 
-/// A native P produced by Wasmtime, its exact raw P metadata, and the identity
+/// Whether a deployment image also carries the canonical portable program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrecompiledProgramFormat {
+    /// Keep the original portable Wasm and its compiler metadata.
+    PortableAndNative,
+    /// Keep the native program and execution facts only.
+    NativeOnly,
+}
+
+/// A native P, its optional raw Wasm, and the identity
 /// of the matching Cargo Minimal Portable R. Loading requires no JavaScript
 /// source files or source compiler; P can retain function `toString` text.
 /// External-native constructors are explicitly unsafe.
@@ -114,6 +125,7 @@ impl PrecompiledEmbeddedProgram {
             Sha256::digest(self.as_bytes()).into()
         })
     }
+    /// Raw portable Wasm retained for inspection. Native-only images return an empty slice.
     pub fn program_wasm(&self) -> &[u8] {
         &self.as_bytes()[self.program.clone()]
     }
@@ -135,14 +147,13 @@ impl PrecompiledEmbeddedProgram {
     ///
     /// # Safety
     ///
-    /// The complete envelope must be the unchanged output of
-    /// EmbeddedRuntime::precompile from this compiler/runtime identity,
-    /// including its execution facts, foreign declarations, raw P and native P.
-    /// The native payload must be the exact Module::serialize output for that
-    /// accompanying validated raw program. Never recover attacker-controlled
-    /// native bytes or rewritten execution facts. Checksums and static lifetime
-    /// detect neither forged provenance nor incorrect raw/native correspondence.
-    /// This includes Module::deserialize's native-code trust requirement.
+    /// The complete envelope must be unchanged output from a trusted
+    /// EmbeddedRuntime precompile producer with this compiler/runtime identity.
+    /// That includes the execution facts, foreign declarations, optional raw P
+    /// and native P. The native payload must be the serialization produced by
+    /// compiling the validated canonical P or its checked size-optimized view.
+    /// Checksums and static lifetime establish neither producer authority nor
+    /// raw/native correspondence. Module::deserialize's trust requirement applies.
     pub unsafe fn from_bytes(bytes: &[u8]) -> Result<Self, EngineError> {
         let frame = envelope::decode(bytes)?;
         Ok(Self::admitted(
@@ -185,11 +196,7 @@ impl PrecompiledEmbeddedProgram {
         };
         #[cfg(not(unix))]
         let file = File::open(path).map_err(io_error)?;
-        let metadata = file.metadata().map_err(io_error)?;
-        let len = usize::try_from(metadata.len()).map_err(|_| envelope::invalid())?;
-        if !metadata.is_file() || !(envelope::FOOTER_BYTES..=envelope::MAX_BYTES).contains(&len) {
-            return Err(envelope::invalid());
-        }
+        let len = Self::file_length(&file.metadata().map_err(io_error)?)?;
 
         #[cfg(all(unix, not(miri)))]
         let (backing, frame) = {
@@ -222,6 +229,43 @@ impl PrecompiledEmbeddedProgram {
             (ImageBacking::Owned(Arc::new(bytes)), frame)
         };
         Ok(Self::admitted(backing, frame))
+    }
+
+    /// Load an already verified deployment image by its Linux fs-verity
+    /// SHA-256 digest. The kernel protects the retained file and checks its
+    /// pages on read. Scriptw verifies the expected digest on that descriptor,
+    /// checks the envelope and runtime compatibility, and skips the full-file
+    /// BLAKE3 scan.
+    ///
+    /// # Safety
+    ///
+    /// The same native provenance requirements as [`Self::from_bytes`] apply.
+    /// The caller must obtain the expected fs-verity digest from a trusted
+    /// deployment authority that checked this exact producer artifact once.
+    /// An image and a digest supplied by the same untrusted party grant no
+    /// authority to execute native code.
+    #[cfg(all(target_os = "linux", not(miri)))]
+    pub unsafe fn from_fs_verity(
+        file: std::fs::File,
+        expected_sha256: [u8; 32],
+    ) -> Result<Self, EngineError> {
+        let metadata = file
+            .metadata()
+            .map_err(|error| EngineError::new(format!("precompiled file metadata: {error}")))?;
+        let len = Self::file_length(&metadata)?;
+        let verified = verity::VerifiedImage::open(file, len, &expected_sha256)?;
+        let frame = envelope::decode_verity(&verified)?;
+        Self::check_file_runtime(&frame)?;
+        let backing = ImageBacking::File(Arc::new(verified.into_bytes()));
+        Ok(Self::admitted(backing, frame))
+    }
+
+    fn file_length(metadata: &std::fs::Metadata) -> Result<usize, EngineError> {
+        let len = usize::try_from(metadata.len()).map_err(|_| envelope::invalid())?;
+        if !metadata.is_file() || !(envelope::FOOTER_BYTES..=envelope::MAX_BYTES).contains(&len) {
+            return Err(envelope::invalid());
+        }
+        Ok(len)
     }
 
     fn check_file_runtime(frame: &envelope::Frame) -> Result<(), EngineError> {
@@ -294,6 +338,43 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
     ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
+        Self::precompile_image(
+            engine,
+            artifact,
+            PrecompiledProgramFormat::PortableAndNative,
+            None,
+        )
+    }
+
+    /// Precompile Portable Wasm for deployment without retaining its raw bytes.
+    /// The producer performs the same Wasm admission and the resulting image
+    /// requires the same compiler, CPU features, and runtime as `precompile`.
+    pub fn precompile_native_only(
+        engine: &wasmtime::Engine,
+        artifact: &Artifact,
+    ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
+        Self::precompile_image(engine, artifact, PrecompiledProgramFormat::NativeOnly, None)
+    }
+
+    /// Use the supplied trusted Binaryen `wasm-opt` binary to optimize the
+    /// native compiler input. Any portable Wasm in the resulting deployment
+    /// image is the canonical, unchanged program with its original metadata.
+    /// The deployment host needs only the matching Scriptw and wtime build.
+    pub fn precompile_with_size_optimizer(
+        engine: &wasmtime::Engine,
+        artifact: &Artifact,
+        wasm_opt: &Path,
+        format: PrecompiledProgramFormat,
+    ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
+        Self::precompile_image(engine, artifact, format, Some(wasm_opt))
+    }
+
+    fn precompile_image(
+        engine: &wasmtime::Engine,
+        artifact: &Artifact,
+        format: PrecompiledProgramFormat,
+        size_optimizer: Option<&Path>,
+    ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
         run_on_sized_stack(|| {
             // Precompiled execution does not attach a collection session.
             if execution_profile::ProfileSites::in_program(&artifact.bytes)? {
@@ -326,7 +407,7 @@ impl EmbeddedRuntime {
             if let Some(key) = &key {
                 admission::cargo_runtime(key.as_bytes())?;
             }
-            let runtime = Self::compile(engine, artifact)?;
+            let runtime = Self::compile_with_profile(engine, artifact, false, size_optimizer)?;
             let native = runtime.modules.program.serialize().map_err(|error| {
                 EngineError::new(format!(
                     "precompiled program serialization failed: {error:#}"
@@ -336,9 +417,13 @@ impl EmbeddedRuntime {
             // Producer admission above established Portable/inert/linkage/Intl
             // requirements; compile admitted the exact foreign signatures.
             let facts = ProgramExecutionFacts::from_compiled(&runtime, key);
-            let bytes = envelope::encode(&artifact.bytes, &native, &facts, mode)?;
-            // SAFETY: Self::compile compiled this exact P and the matching R.
-            // The envelope carries its actual immutable Wasmtime serialization.
+            let program: &[u8] = match format {
+                PrecompiledProgramFormat::PortableAndNative => &artifact.bytes,
+                PrecompiledProgramFormat::NativeOnly => &[],
+            };
+            let bytes = envelope::encode(program, &native, &facts, mode)?;
+            // SAFETY: this producer compiled the admitted P (or its checked
+            // native view) and matching R. The image carries that serialization.
             unsafe { PrecompiledEmbeddedProgram::from_vec(bytes) }
         })
     }

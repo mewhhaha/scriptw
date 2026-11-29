@@ -561,6 +561,36 @@ pub fn emit_with_intl_profile_and_runtime_inputs(
         false,
         inputs,
         profile,
+        ProgramPropertyAccess::Inline,
+    )
+}
+
+/// Emit a portable program with shared runtime property access outside loops.
+/// Applied read profiles can still specialise individual sites. NativeHost
+/// artifacts require the ordinary emitter and return an error here.
+pub fn emit_compact_program_with_runtime_inputs(
+    program: &ProgramIr,
+    promise_rejection_policy: PromiseRejectionPolicy,
+    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    inputs: crate::RuntimeArtifactInputs<'_>,
+    profile: crate::ProfileMode<'_>,
+) -> Result<WasmArtifact, EmitError> {
+    match inputs.source_compilation_profile() {
+        crate::RuntimeSourceCompilationProfile::Portable => {}
+        crate::RuntimeSourceCompilationProfile::NativeHost => {
+            return Err(EmitError::unsupported(
+                "compact program emission requires the Portable source compilation profile",
+            ));
+        }
+    }
+    emit_with_observation_mode(
+        program,
+        promise_rejection_policy,
+        intl_profile,
+        false,
+        inputs,
+        profile,
+        ProgramPropertyAccess::SharedOutsideLoops,
     )
 }
 
@@ -611,6 +641,7 @@ pub fn emit_with_rooted_snapshot_and_runtime_inputs(
         true,
         inputs,
         profile,
+        ProgramPropertyAccess::Inline,
     )
 }
 
@@ -621,6 +652,7 @@ fn emit_with_observation_mode(
     snapshot: bool,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
+    property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
     let profile = crate::profile::ProfileUse::of(profile);
     // Diagnostics are scanned *before* `program.script`: a stage that reports a
@@ -652,6 +684,7 @@ fn emit_with_observation_mode(
         snapshot,
         inputs,
         profile,
+        property_access,
     )
 }
 
@@ -662,6 +695,7 @@ fn emit_script(
     snapshot: bool,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::profile::ProfileUse,
+    property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
     if !snapshot {
         if let Some(standalone) = runtime_requirement::StandaloneAdmission::new(script) {
@@ -671,6 +705,7 @@ fn emit_script(
                 promise_rejection_policy,
                 intl_selection,
                 profile,
+                property_access,
             )?
             .artifact);
         }
@@ -706,6 +741,7 @@ fn emit_script(
         promise_rejection_policy,
         intl_selection,
         profile,
+        property_access,
     )?
     .artifact)
 }
@@ -814,6 +850,7 @@ pub(crate) fn emit_runtime_module(
         PromiseRejectionPolicy::default(),
         intl_selection,
         crate::profile::ProfileUse::None,
+        ProgramPropertyAccess::Inline,
     )
 }
 

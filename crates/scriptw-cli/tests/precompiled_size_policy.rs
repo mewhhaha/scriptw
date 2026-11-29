@@ -1,0 +1,192 @@
+//! The inspectable Wasm and the optimizer's native compiler input have separate owners.
+#![cfg(unix)]
+
+use scriptw_engine::PrecompiledEmbeddedProgram;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+
+struct Directory(PathBuf);
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn succeeded(output: Output) -> Vec<u8> {
+    assert!(
+        output.status.success(),
+        "{}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output.stdout
+}
+
+#[test]
+fn size_policy_preserves_static_property_effects_and_strict_assignment_errors() {
+    let dir = Directory(
+        std::env::temp_dir().join(format!("scriptw-size-properties-{}", std::process::id())),
+    );
+    fs::create_dir(&dir.0).unwrap();
+    fs::write(
+        dir.0.join("app.js"),
+        r#"
+'use strict';
+const events = [];
+let value = 5;
+const proto = {
+  get value() { events.push('get'); return value; },
+  set value(next) { events.push('set:' + next); value = next; }
+};
+function rhs() { events.push('rhs'); return 42; }
+function exercise(receiver) {
+  const before = receiver.value;
+  receiver.value = rhs();
+  return before + ':' + receiver.value;
+}
+const proxy = new Proxy(Object.create(proto), {
+  get(target, key, receiver) {
+    events.push('proxy:get');
+    return Reflect.get(target, key, receiver);
+  },
+  set(target, key, next, receiver) {
+    events.push('proxy:set');
+    return Reflect.set(target, key, next, receiver);
+  }
+});
+print(exercise(proxy));
+print(exercise({ value: 11 }));
+try {
+  exercise(Object.defineProperty({}, 'value', {value: 9}));
+} catch (error) {
+  print(error.name);
+}
+print(events.join(','));
+"#,
+    )
+    .unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        cmd.current_dir(&dir.0)
+            .env("SCRIPTW_CACHE_DIR", dir.0.join("cache"))
+            .args(["--jobs", "1"]);
+        cmd
+    };
+    succeeded(
+        cli()
+            .args([
+                "precompile",
+                "--policy",
+                "size",
+                "--native-only",
+                "app.js",
+                "-o",
+                "app.swep",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let output = succeeded(cli().args(["run", "app.swep"]).output().unwrap());
+    let expected = concat!(
+        "5:42\n11:42\nTypeError\nproxy:get,get,rhs,proxy:set,set:42,proxy:get,get,rhs,rhs\n",
+        "run outcome: RunOutcome { backend_used: WasmAot, note: \"wasm-aot completion: undefined(undefined)\" }\n",
+    );
+    assert_eq!(String::from_utf8(output).unwrap(), expected);
+}
+
+#[test]
+fn size_optimizer_keeps_the_portable_program_and_rejects_invalid_native_input_before_publication() {
+    let dir =
+        Directory(std::env::temp_dir().join(format!("scriptw-size-policy-{}", std::process::id())));
+    fs::create_dir(&dir.0).unwrap();
+    fs::write(
+        dir.0.join("app.js"),
+        "const words = ['left', 'right']; print(words.join(':'));",
+    )
+    .unwrap();
+    let tool = dir.0.join("wasm-opt");
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+set -eu
+folder=$(dirname "$0")
+cat > "$folder/seen.wasm"
+case "$(cat "$folder/mode")" in
+    copy) cat "$folder/seen.wasm" ;;
+    bad) printf 'invalid Wasm' ;;
+    abi) printf '\000asm\001\000\000\000' ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        cmd.current_dir(&dir.0)
+            .env("SCRIPTW_CACHE_DIR", dir.0.join("cache"))
+            .args(["--jobs", "1"]);
+        cmd
+    };
+    let precompile = |dest: &str| {
+        cli()
+            .args(["precompile", "--size-optimizer"])
+            .arg(&tool)
+            .args(["app.js", "-o", dest])
+            .output()
+            .unwrap()
+    };
+
+    let raw_path = dir.0.join("canonical.wasm");
+    succeeded(
+        cli()
+            .env("SCRIPTW_WASM_DUMP", &raw_path)
+            .args(["build", "wasm", "app.js"])
+            .output()
+            .unwrap(),
+    );
+    let canonical = fs::read(raw_path).unwrap();
+    let relocations = b"scriptw.native_program.literal_operands";
+    assert!(canonical
+        .windows(relocations.len())
+        .any(|s| s == relocations));
+
+    fs::write(dir.0.join("mode"), "copy").unwrap();
+    succeeded(precompile("app.swep"));
+    let seen = fs::read(dir.0.join("seen.wasm")).unwrap();
+    assert!(seen.starts_with(b"\0asm"));
+    assert!(!seen.windows(relocations.len()).any(|s| s == relocations));
+    assert_ne!(seen, canonical);
+    let path = dir.0.join("app.swep");
+    let published = fs::read(&path).unwrap();
+    // SAFETY: the test owns the producer and optimizer, whose successful mode
+    // copies the native compiler input unchanged.
+    let image = unsafe { PrecompiledEmbeddedProgram::from_bytes(&published) }.unwrap();
+    assert_eq!(image.program_wasm(), canonical);
+    let executed = succeeded(cli().args(["run", "app.swep"]).output().unwrap());
+    assert_eq!(executed, b"left:right\nrun outcome: RunOutcome { backend_used: WasmAot, note: \"wasm-aot completion: undefined(undefined)\" }\n");
+
+    // The second output is a valid empty Wasm module with a different interface.
+    for (mode, dest, reason) in [
+        ("bad", "new.swep", "invalid optimized Wasm"),
+        (
+            "abi",
+            "app.swep",
+            "changed the public Wasm export interface",
+        ),
+    ] {
+        fs::write(dir.0.join("mode"), mode).unwrap();
+        let rejected = precompile(dest);
+        assert!(
+            !rejected.status.success(),
+            "accepted optimizer result: {mode}"
+        );
+        let stderr = String::from_utf8_lossy(&rejected.stderr);
+        assert!(stderr.contains(reason), "{mode}: {stderr}");
+    }
+    assert!(!dir.0.join("new.swep").exists());
+    assert_eq!(fs::read(&path).unwrap(), published);
+}

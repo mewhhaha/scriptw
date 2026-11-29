@@ -79,7 +79,7 @@ pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
     EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignCompleter,
     ForeignValue, JsCompletion, JsPromiseState, JsValue, JsValueKind, NativeCompilationPolicy,
-    PrecompiledEmbeddedProgram, WasmStoreState,
+    PrecompiledEmbeddedProgram, PrecompiledProgramFormat, WasmStoreState,
 };
 pub use pooled_stores::{
     PooledStoreReset, PooledStores, MAX_POOLED_KEEP_RESIDENT_BYTES, MAX_POOLED_STORES,
@@ -2086,6 +2086,11 @@ pub struct CompilationUnit {
     execution_profile: ResolvedExecutionProfile,
 }
 
+enum WasmEmission {
+    Ordinary,
+    Compact,
+}
+
 fn require_default_intl_profile(
     profile: &IntlCompilationProfile,
     backend: &str,
@@ -3482,6 +3487,20 @@ impl Engine {
         run_on_sized_stack(|| self.emit_wasm_on_current_thread(unit))
     }
 
+    /// Emit Portable Wasm for a size-sensitive deployment. Static property sites
+    /// delegate their generic cache paths to the program-independent runtime.
+    pub fn emit_wasm_compact(&self, unit: &CompilationUnit) -> Result<Artifact, EngineError> {
+        run_on_sized_stack(|| {
+            let cache = program_wasm_cache();
+            self.emit_wasm_with_policy_on_current_thread(
+                unit,
+                cache.as_deref(),
+                scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,
+                WasmEmission::Compact,
+            )
+        })
+    }
+
     /// Emits a `NativeHost` Wasm artifact capable of runtime `eval` / `Function`
     /// native compilation when admitted via [`EmbeddedRuntime::compile_native_host`].
     #[cfg(feature = "native-source-compiler")]
@@ -3558,8 +3577,27 @@ impl Engine {
         cache: Option<&cache::FunctionCache>,
         source_compilation_profile: scriptw_aot_wasm::RuntimeSourceCompilationProfile,
     ) -> Result<Artifact, EngineError> {
+        self.emit_wasm_with_policy_on_current_thread(
+            unit,
+            cache,
+            source_compilation_profile,
+            WasmEmission::Ordinary,
+        )
+    }
+
+    fn emit_wasm_with_policy_on_current_thread(
+        &self,
+        unit: &CompilationUnit,
+        cache: Option<&cache::FunctionCache>,
+        source_compilation_profile: scriptw_aot_wasm::RuntimeSourceCompilationProfile,
+        emission: WasmEmission,
+    ) -> Result<Artifact, EngineError> {
         let runtime_cache = cache.map(wasm_runtime_link::RuntimeWasmCache::new);
-        match scriptw_aot_wasm::emit_with_intl_profile_and_runtime_inputs(
+        let emit = match emission {
+            WasmEmission::Ordinary => scriptw_aot_wasm::emit_with_intl_profile_and_runtime_inputs,
+            WasmEmission::Compact => scriptw_aot_wasm::emit_compact_program_with_runtime_inputs,
+        };
+        match emit(
             &unit.ir,
             unit.promise_rejection_policy,
             &unit.intl_profile,

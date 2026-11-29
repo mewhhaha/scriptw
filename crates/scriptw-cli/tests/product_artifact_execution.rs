@@ -303,33 +303,33 @@ fn cli_run_executes_precompiled_script_and_module_swep_images() {
         "export const answer = 6 * 7;\nprint(`module:${answer}`);\n",
     )
     .expect("module fixture should be written");
-    let precompiled = run_scriptw_cli(
-        &[
-            "--jobs",
-            "1",
-            "precompile",
-            "--policy",
-            "fast",
-            "--module",
+    let [full_size, native_size] = [false, true].map(|native_only| {
+        let mut args = vec!["--jobs", "1", "precompile", "--policy", "fast", "--module"];
+        if native_only {
+            args.push("--native-only");
+        }
+        args.extend([
             module_src.to_str().unwrap(),
             "-o",
             module_img.to_str().unwrap(),
-        ],
-        &cache,
-    );
-    assert!(
-        precompiled.status.success(),
-        "precompile module failed: {}",
-        String::from_utf8_lossy(&precompiled.stderr)
-    );
-    let executed = run_scriptw_cli(&["run", module_img.to_str().unwrap()], &cache);
-    let stdout = String::from_utf8_lossy(&executed.stdout);
-    let stderr = String::from_utf8_lossy(&executed.stderr);
-    assert!(
-        executed.status.success(),
-        "scriptw run mod_goal.swep failed\nstdout: {stdout}\nstderr: {stderr}"
-    );
-    assert_eq!(stdout, format!("module:42\n{WASM_COMPLETION}"));
+        ]);
+        let precompiled = run_scriptw_cli(&args, &cache);
+        assert!(
+            precompiled.status.success(),
+            "precompile {args:?} failed: {}",
+            String::from_utf8_lossy(&precompiled.stderr)
+        );
+        let executed = run_scriptw_cli(&["run", module_img.to_str().unwrap()], &cache);
+        let stdout = String::from_utf8_lossy(&executed.stdout);
+        let stderr = String::from_utf8_lossy(&executed.stderr);
+        assert!(
+            executed.status.success(),
+            "scriptw run mod_goal.swep failed\nstdout: {stdout}\nstderr: {stderr}"
+        );
+        assert_eq!(stdout, format!("module:42\n{WASM_COMPLETION}"));
+        fs::metadata(&module_img).unwrap().len()
+    });
+    assert!(native_size < full_size, "{native_size} >= {full_size}");
 
     // 3. Incompatible options are rejected clearly on .swep without running
     for (args, expected_fragment) in [

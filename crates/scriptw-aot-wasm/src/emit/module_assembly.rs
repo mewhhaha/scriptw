@@ -34,6 +34,7 @@ fn emit_script_module_with_factory(
     factory: Option<NativeProgramFactory<'_>>,
     validated_runtime: Option<&crate::ValidatedRuntimeArtifact>,
     profile: crate::profile::ProfileUse,
+    property_access: ProgramPropertyAccess,
 ) -> Result<EmittedModule, EmitError> {
     // R is shared and profile-independent: only a program module's P is
     // specialised.
@@ -387,9 +388,10 @@ fn emit_script_module_with_factory(
     .with_module_import_bindings(script.declares_module_import_bindings())
     .with_cached_executable_code_globals(factory.is_none())
     .with_foreign_imports(foreign_imports)
-    .with_profile(
+    .with_program_codegen(
         profile,
         crate::profile::collect::ProfileMemory::after(program_memories),
+        property_access,
     );
     let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas)?;
     let pool_started = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());

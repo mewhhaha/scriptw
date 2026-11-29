@@ -148,7 +148,8 @@ pub use emit::emit_with_intl_profile;
 pub use emit::emit_with_promise_rejection_policy;
 pub use emit::emit_with_rooted_snapshot;
 pub use emit::{
-    emit_with_intl_profile_and_runtime_cache, emit_with_intl_profile_and_runtime_inputs,
+    emit_compact_program_with_runtime_inputs, emit_with_intl_profile_and_runtime_cache,
+    emit_with_intl_profile_and_runtime_inputs,
 };
 pub use emit::{
     emit_with_rooted_snapshot_and_runtime_cache, emit_with_rooted_snapshot_and_runtime_inputs,
@@ -212,6 +213,8 @@ mod tests;
 
 mod native_program_contexts;
 mod native_program_template;
+mod native_size;
+pub use native_size::{optimize_native_program_for_size, NativeSizeOptimizedProgram};
 mod program_imports;
 mod program_literal_operands;
 pub use native_program_template::{

@@ -67,15 +67,35 @@ an eager-constructor allocation helper; foreign call signatures follow ABI v2.
 ## Precompiled execution
 
 `EmbeddedRuntime::precompile` prepares an opaque `PrecompiledEmbeddedProgram`
-from actual Portable P compiled by Wasmtime. It retains the small raw P needed
-for requirements admission, its serialized native program and the exact optional
-Cargo Minimal Portable R key. Loading requires no JavaScript source files or
-source compiler. Linked custom profiles and NativeHost programs are rejected.
+from Portable P compiled by wtime. It retains the raw Wasm for inspection, the
+serialized native program, and the optional Cargo Minimal Portable R key.
+`EmbeddedRuntime::precompile_native_only` performs the same producer checks and
+omits raw Wasm from the persisted image. Its `program_wasm()` accessor returns an
+empty slice. Both formats load without a source compiler. Both require the same
+compiler build, runtime identity, and CPU features as their producer.
+Linked custom profiles and NativeHost programs are rejected.
+
+`precompile --policy size` emits compact Portable Wasm using the shared ECMAScript
+runtime for generic static property access paths outside loops. Loop accesses and
+profile-guided read specializations can still use inline fast paths. Worker source
+and its JavaScript dependencies compile together as one program. The size policy
+uses the normal speed-oriented native compiler and can also use build-time
+`wasm-opt`. Embedders can request the same emission with `Engine::emit_wasm_compact`.
+
+`precompile --size-optimizer PATH` opts in to Binaryen's build-time Wasm size
+passes. Use a trusted Binaryen `wasm-opt` executable with the Wasm GC and
+exception handling features. The current benchmark uses Binaryen 133. Scriptw
+validates the optimizer's output and checks its typed exports, surviving imports,
+and deployment metadata before compiling it. The separate compiler input omits
+sections keyed to the original instruction layout. A full precompiled image
+retains the canonical portable Wasm and its literal relocations for inspection
+or template extraction. `--native-only` omits that portable view.
 
 Persist `PrecompiledEmbeddedProgram::as_bytes()` only with a trusted native-image
 producer. `PrecompiledEmbeddedProgram::from_bytes` is unsafe: the native payload
-must be unchanged Wasmtime serialization of the accompanying P, with matching
-compiler/runtime identity. Bounded framing, source fingerprints and checksums
+must be the unchanged native serialization produced from the validated canonical P
+or its checked size-optimized view, with matching compiler/runtime identity.
+Bounded framing, source fingerprints and checksums
 detect damage; they do not establish native-code provenance.
 
 The CLI reads a trusted image into one owned allocation. The native module
@@ -83,6 +103,15 @@ shares that allocation with `PrecompiledEmbeddedProgram::from_vec` for its
 lifetime, including the raw P and envelope. File-backed embedders can use
 `from_file` on an immutable deployed inode. The wtime Store ABI 3 calling
 convention requires rebuilding native images produced with Store ABI 2.
+
+For deployments that authenticate images before starting workers, Linux embedders
+can also use `PrecompiledEmbeddedProgram::from_fs_verity`. The deployment
+authority enables SHA-256 fs-verity, verifies the exact sealed file as trusted
+producer output, and publishes its fs-verity digest in authenticated deployment
+metadata. The worker passes that digest and the open file. Scriptw checks the
+digest on the retained descriptor and applies its normal framing and compatibility
+checks. Linux verifies file pages when they are read. This avoids a full-file
+BLAKE3 scan in each worker process. [Linux fs-verity documentation](https://docs.kernel.org/filesystems/fsverity.html)
 
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
@@ -93,7 +122,8 @@ precompiled image moves both to deployment. Produce the image once with the
 same Scriptw build the server links:
 
 ```sh
-scriptw [--jobs N] precompile [--policy speed|fast] [--module] app.mjs -o app.swep
+scriptw [--jobs N] precompile [--policy speed|fast|size] [--native-only] [--module] \
+  [--size-optimizer PATH] app.mjs -o app.swep
 scriptw run app.swep
 ```
 

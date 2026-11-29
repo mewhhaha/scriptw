@@ -13,6 +13,7 @@ pub(crate) fn emit_script_module(
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &IntlDataSelection,
     profile: crate::profile::ProfileUse,
+    property_access: ProgramPropertyAccess,
 ) -> Result<EmittedModule, EmitError> {
     emit_script_module_with_factory(
         script,
@@ -22,6 +23,7 @@ pub(crate) fn emit_script_module(
         None,
         None,
         profile,
+        property_access,
     )
 }
 
@@ -39,6 +41,7 @@ pub(crate) fn emit_runtime_function_module(
         Some(NativeProgramFactory::Function(program)),
         Some(validated),
         crate::profile::ProfileUse::None,
+        ProgramPropertyAccess::Inline,
     )
 }
 

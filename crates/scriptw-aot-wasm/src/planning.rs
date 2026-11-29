@@ -3846,7 +3846,14 @@ impl ModuleUnitGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgramPropertyAccess {
+    Inline,
+    SharedOutsideLoops,
+}
+
 pub(crate) struct FunctionMetaRegistry {
+    pub(crate) property_access: ProgramPropertyAccess,
     /// Immutable birth layouts share a slot across source bodies in this P.
     /// Values and prototypes never enter this compile-time identity.
     compact_shape_sites: std::cell::RefCell<BTreeMap<(Vec<String>, u32), u32>>,
@@ -3964,11 +3971,13 @@ impl FunctionMetaRegistry {
 
     /// Specialises this module's P by `profile`, or instruments it to
     /// collect one in the profile memory `memory`.
-    pub(crate) fn with_profile(
+    pub(crate) fn with_program_codegen(
         mut self,
         profile: crate::profile::ProfileUse,
         memory: crate::profile::collect::ProfileMemory,
+        property_access: ProgramPropertyAccess,
     ) -> Self {
+        self.property_access = property_access;
         self.profile_collector = match &profile {
             crate::profile::ProfileUse::Collect(identity) => Some(std::cell::RefCell::new(
                 crate::profile::collect::Collector::new(identity.clone(), memory),
@@ -4105,6 +4114,7 @@ impl FunctionMetaRegistry {
         module_graph: Option<ModuleGraphPlan>,
     ) -> Self {
         Self {
+            property_access: ProgramPropertyAccess::Inline,
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),
             next_own_data_read_site: std::cell::Cell::new(0),
             site_records: std::cell::RefCell::new(Vec::new()),

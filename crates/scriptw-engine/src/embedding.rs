@@ -23,7 +23,9 @@ mod values;
 use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
 pub use foreign_host::ForeignValue;
-pub use precompiled::{configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram};
+pub use precompiled::{
+    configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
+};
 use values::{embedded_error, retained_completion};
 pub use values::{EmbeddedEvaluation, JsCompletion, JsPromiseState, JsValue, JsValueKind};
 
@@ -190,7 +192,7 @@ impl EmbeddedRuntime {
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
     /// resolving source files or installing a Rust foreign-closure registry.
     pub fn compile(engine: &wasmtime::Engine, artifact: &Artifact) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, false)
+        Self::compile_with_profile(engine, artifact, false, None)
     }
 
     /// Like [`Self::compile`], but admits a `NativeHost` artifact emitted by
@@ -201,7 +203,7 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
     ) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, true)
+        Self::compile_with_profile(engine, artifact, true, None)
     }
 
     /// Compiles a `NativeHost` artifact into serialized native program bytes
@@ -295,6 +297,7 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
         allow_native_host: bool,
+        size_optimizer: Option<&std::path::Path>,
     ) -> Result<Self, EngineError> {
         run_on_sized_stack(|| {
             let foreign = artifact.foreign_modules()?;
@@ -366,8 +369,17 @@ impl EmbeddedRuntime {
                 }
             }
             let profile_sites = profile_sites.finish();
-            let program = artifact.program();
+            let mut program = artifact.program();
             let intl = wasm_runtime_link::intl_kernel_for(program)?;
+            // Program requirements and compiler metadata belong to the canonical
+            // Wasm. Only the AOT compiler and its cache see the derived view.
+            let optimized = size_optimizer
+                .map(|tool| scriptw_aot_wasm::optimize_native_program_for_size(program.bytes, tool))
+                .transpose()
+                .map_err(EngineError::new)?;
+            if let Some(optimized) = &optimized {
+                program.bytes = optimized.as_bytes();
+            }
             let modules = wasm_runtime_link::compile_modules(
                 engine,
                 program,

@@ -364,8 +364,17 @@ mod tests {
     const PROBE: &str = "function probe(o) { return o.x; } probe({ x: 1 });";
 
     fn emit(mode: ProfileMode<'_>) -> WasmArtifact {
-        let parsed = scriptw_front::parse(PROBE, scriptw_front::ParseOptions::script()).unwrap();
-        crate::emit_with_intl_profile_and_runtime_inputs(
+        emit_program(PROBE, mode, false)
+    }
+
+    fn emit_program(source: &str, mode: ProfileMode<'_>, compact: bool) -> WasmArtifact {
+        let parsed = scriptw_front::parse(source, scriptw_front::ParseOptions::script()).unwrap();
+        let emitter = if compact {
+            crate::emit_compact_program_with_runtime_inputs
+        } else {
+            crate::emit_with_intl_profile_and_runtime_inputs
+        };
+        emitter(
             &scriptw_ir::lower(&parsed),
             PromiseRejectionPolicy::default(),
             &scriptw_intl::IntlCompilationProfile::default(),
@@ -540,6 +549,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_property_access_preserves_loop_probes_and_applies_hot_read_guards() {
+        let ordinary = emit(ProfileMode::None);
+        let compact = emit_program(PROBE, ProfileMode::None, true);
+        assert_eq!(compact.site_map(), ordinary.site_map());
+        assert!(compact.bytes.len() < ordinary.bytes.len());
+        let reads = ordinary.site_map().read_sites().count();
+        assert!(reads > 0);
+        for kind in [
+            ReadSpecialisation::OwnCompact(CompactStorageLayout::Inline),
+            ReadSpecialisation::AbsentClosedTail(CompactStorageLayout::Inline),
+        ] {
+            let profile = marking_every_read(&ordinary, kind);
+            let (artifact, steps) =
+                capture(|| emit_program(PROBE, ProfileMode::Apply(&profile), true));
+            assert_eq!(artifact.site_map(), ordinary.site_map());
+            assert_eq!(guards(&steps), vec![expected(kind); reads]);
+        }
+
+        // The do/while condition is outside the body's continue target, yet
+        // it runs on every iteration, along with the two forms of static write.
+        let source =
+            "function loop(o) { do { o.x = o.y; o.y += 1; } while (o.y < 8); } loop({x:0,y:0});";
+        let normal_loop = emit_program(source, ProfileMode::None, false);
+        let compact_loop = emit_program(source, ProfileMode::None, true);
+        assert!(normal_loop.site_map().read_sites().next().is_some());
+        assert_eq!(compact_loop.bytes, normal_loop.bytes);
     }
 
     /// Every specialisation compiles to a valid P, and only the profiled

@@ -34,6 +34,10 @@ For fast starts, compile ahead of time and run the image:
 ```
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
+For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
+Add `--policy size` to use the shared ECMAScript runtime for generic property access paths.
+Pass `--size-optimizer /path/to/wasm-opt` to optimize the code before native compilation.
+The optimizer runs during precompilation. [Deployment details](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)
 
 Going further:
 
