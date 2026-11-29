@@ -80,7 +80,9 @@ fn shared_layouts_keep_physical_instance_roots_and_live_object_reads() {
     assert!(!READ.contains("OwnDataReadCacheSchema"));
     // The site reads only the record's cached metadata fields; R fills records.
     assert!(!SITE.contains(".write(record"));
-    assert!(SITE.contains("crate::runtime_helpers::CachedPropertyRecordArguments::new(&name)"));
+    assert!(SITE.contains("CachedProgramPropertyRecordArguments::new("));
+    assert!(SITE.contains("CachedRuntimePropertyRecordArguments::new("));
+    assert!(SITE.contains("CachedPropertyRecordArguments::new(&name)"));
     assert!(CACHE.contains(".field(OrdinaryObjectSchema::PROPERTIES)"));
     assert!(HIT.contains(".field(CompactDataStorageSchema::SHAPE)"));
     assert!(HIT.contains(".field(OwnDataReadCacheSchema::KEY)"));
