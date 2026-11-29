@@ -165,8 +165,7 @@ impl FunctionBuilder<'_> {
         let slot = crate::module::standard_builtin_function_realm_slot(builtin);
         if slot.is_some_and(|slot| {
             slot.is_date() || slot.is_regexp() || crate::heap::is_demand_intrinsic_slot(slot)
-        })
-        {
+        }) {
             // The demand gate either publishes the canonical callable or
             // traps; no independent, incomplete family fallback exists.
             self.emit_load_non_array_realm_intrinsic(

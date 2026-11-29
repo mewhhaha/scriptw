@@ -13,7 +13,8 @@ use crate::vm::{
     SendSyncPtr, StoreGcHostAllocTypes, TraceInfo, VMGcRef,
 };
 use crate::{
-    ExnRef, GcHeapOutOfMemory, Result, Rooted, Store, StoreContextMut, ThrownException, bail,
+    ExnRef, GcHeapOutOfMemory, Result, Rooted, Store, StoreContext, StoreContextMut,
+    ThrownException, bail,
 };
 use core::fmt;
 use core::mem::ManuallyDrop;
@@ -100,6 +101,14 @@ impl<T> Store<T> {
         self.inner.gc_heap_capacity()
     }
 
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store, or 0 if the GC heap has not been initialized
+    /// yet.
+    #[inline]
+    pub fn gc_weak_retire_count(&self) -> u64 {
+        self.inner.gc_weak_retire_count()
+    }
+
     /// Set an exception as the currently pending exception, and
     /// return an error that propagates the throw.
     ///
@@ -156,7 +165,25 @@ impl<T> Store<T> {
     }
 }
 
+impl<'a, T> StoreContext<'a, T> {
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store, or 0 if the GC heap has not been initialized
+    /// yet.
+    #[inline]
+    pub fn gc_weak_retire_count(&self) -> u64 {
+        self.0.gc_weak_retire_count()
+    }
+}
+
 impl<'a, T> StoreContextMut<'a, T> {
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store, or 0 if the GC heap has not been initialized
+    /// yet.
+    #[inline]
+    pub fn gc_weak_retire_count(&self) -> u64 {
+        self.0.gc_weak_retire_count()
+    }
+
     /// Perform garbage collection.
     ///
     /// Same as [`Store::gc`].
@@ -627,6 +654,17 @@ impl StoreOpaque {
     pub(crate) fn gc_heap_capacity(&self) -> usize {
         match self.gc_store.as_ref() {
             Some(gc_store) => gc_store.gc_heap_capacity(),
+            None => 0,
+        }
+    }
+
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store, or 0 if the GC heap has not been initialized
+    /// yet.
+    #[inline]
+    pub(crate) fn gc_weak_retire_count(&self) -> u64 {
+        match self.gc_store.as_ref() {
+            Some(gc_store) => gc_store.weak_retire_count(),
             None => 0,
         }
     }

@@ -88,8 +88,7 @@ fn native_bootstrap_uses_complete_constructor_layouts_and_compact_remaining_nati
         "constructor allocation belongs to demand initialization"
     );
     assert_eq!(
-        inline_callables,
-        1,
+        inline_callables, 1,
         "Function.prototype is the only callable allocated at Realm birth"
     );
     assert_eq!(

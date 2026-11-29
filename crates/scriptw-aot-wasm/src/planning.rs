@@ -3951,7 +3951,9 @@ impl FunctionMetaRegistry {
             return Ok(position);
         }
         let position = self.next_site_record(crate::gc_types::SiteRecordKind::ExecutableCode)?;
-        self.executable_code_sites.borrow_mut().insert(key, position);
+        self.executable_code_sites
+            .borrow_mut()
+            .insert(key, position);
         Ok(position)
     }
 

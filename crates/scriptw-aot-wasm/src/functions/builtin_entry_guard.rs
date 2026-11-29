@@ -43,17 +43,203 @@ use crate::environments::environment_reference::EnvironmentIdentifierRead;
 use crate::environments::GlobalDeclarativeNames;
 use crate::function_entry::PlannedBodyEntry;
 use crate::gc_types::{
-    BuiltinEntryProof, BuiltinEntryProofSchema, Environment, EnvironmentSchema, ExecutableCodeKind,
-    ExecutableCodeSchema, FunctionContextSchema, FunctionObject, FunctionObjectSchema,
-    GcI32Constant, GcLocal, GcOperand, GlobalReadSiteRecord, GlobalReadSiteRecordSchema,
-    IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable,
-    NonNullable, Nullable, ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema,
-    PropertyEntry, PropertyEntrySchema, RealmRecord, RealmRecordSchema, RuntimeSchema,
-    SiteRecordGlobal, StoredValue, StoredValueSchema, StringValue, ValueLocals,
+    BuiltinEntryProof, BuiltinEntryProofSchema, CompactDataStorage, Environment, EnvironmentSchema,
+    ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObject,
+    FunctionObjectSchema, GcFieldNullability, GcI32Constant, GcLocal, GcOperand,
+    GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage,
+    IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable, NonNullable, Nullable,
+    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
+    OrdinaryPropertyStorageSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, RealmRecord,
+    RealmRecordSchema, RuntimeSchema, SiteRecordGlobal, StoredValue, StoredValueSchema,
+    StringValue, ValueLocals,
 };
+use crate::heap::{DemandConstructor, ErrorIntrinsicConstructor};
 use crate::intrinsics::IntrinsicPropertyLayoutId;
 use crate::objects::ProtectedPrototypeRows;
 use scriptw_ir::{BuiltinEntryFactIr, BuiltinNamespaceIr};
+
+#[derive(Clone, Copy)]
+enum GuardedConstructorParent {
+    FunctionPrototype,
+    ErrorConstructor,
+    TypedArrayConstructor,
+}
+
+#[derive(Clone, Copy)]
+enum GuardedPrototypeParent {
+    ObjectPrototype,
+    EventTargetPrototype,
+    ErrorPrototype,
+    TypedArrayPrototype,
+}
+
+#[derive(Clone, Copy)]
+enum GuardedLayoutPrototype {
+    None,
+    ProtectedObject,
+    ProtectedFunction,
+    ProtectedArray,
+    ProtectedString,
+    Layout {
+        slot: NonArrayRealmIntrinsicSlot,
+        layout: IntrinsicPropertyLayoutId,
+        parent: GuardedPrototypeParent,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum GuardedBuiltinPlan {
+    /// Non-constructor global native function (`parseInt`, `isNaN`, `encodeURI`,
+    /// host globals, etc.): keeps its initial `length`/`name` in a non-writable
+    /// `CompactDataStorage` until the first own-property mutation promotes it.
+    NonConstructorNative,
+    /// Constructor allocated with a complete `IntrinsicPropertyLayoutId`.
+    LayoutConstructor {
+        layout: IntrinsicPropertyLayoutId,
+        prototype: GuardedLayoutPrototype,
+    },
+    /// Demand-family constructor whose own and prototype properties live in
+    /// watched `OrdinaryPropertyStorage` dictionaries.
+    WatchedDictionaryConstructor {
+        parent_constructor: GuardedConstructorParent,
+        prototype_slot: NonArrayRealmIntrinsicSlot,
+        parent_prototype: GuardedPrototypeParent,
+    },
+    /// Any builtin whose mutable own/prototype state cannot be proved here.
+    Unprovable,
+}
+
+fn guarded_builtin_plan(meta: &WasmFunctionMeta) -> Result<GuardedBuiltinPlan, EmitError> {
+    if meta.host_builtin.is_some() && meta.standard_builtin.is_none() {
+        return Ok(
+            if IntrinsicPropertyLayoutId::for_constructor(meta)?.is_none() {
+                GuardedBuiltinPlan::NonConstructorNative
+            } else {
+                GuardedBuiltinPlan::Unprovable
+            },
+        );
+    }
+    let Some(standard) = meta.standard_builtin else {
+        return Ok(GuardedBuiltinPlan::Unprovable);
+    };
+    if meta.host_builtin.is_some() {
+        return Ok(GuardedBuiltinPlan::Unprovable);
+    }
+    if let Some(demand) = DemandConstructor::from_builtin(standard) {
+        let Some(layout) = IntrinsicPropertyLayoutId::for_constructor(meta)? else {
+            return Ok(GuardedBuiltinPlan::Unprovable);
+        };
+        let prototype = match demand {
+            DemandConstructor::Object => GuardedLayoutPrototype::ProtectedObject,
+            DemandConstructor::Function => GuardedLayoutPrototype::ProtectedFunction,
+            DemandConstructor::Array => GuardedLayoutPrototype::ProtectedArray,
+            DemandConstructor::String => GuardedLayoutPrototype::ProtectedString,
+            DemandConstructor::Proxy => GuardedLayoutPrototype::None,
+            DemandConstructor::AbortSignal => GuardedLayoutPrototype::Layout {
+                slot: NonArrayRealmIntrinsicSlot::AbortSignalPrototype,
+                layout: IntrinsicPropertyLayoutId::AbortSignalPrototype,
+                parent: GuardedPrototypeParent::EventTargetPrototype,
+            },
+            other => {
+                let Some(slot) = other.prototype_slot() else {
+                    return Ok(GuardedBuiltinPlan::Unprovable);
+                };
+                let Some(proto_layout) = IntrinsicPropertyLayoutId::for_prototype(slot) else {
+                    return Ok(GuardedBuiltinPlan::Unprovable);
+                };
+                GuardedLayoutPrototype::Layout {
+                    slot,
+                    layout: proto_layout,
+                    parent: GuardedPrototypeParent::ObjectPrototype,
+                }
+            }
+        };
+        return Ok(GuardedBuiltinPlan::LayoutConstructor { layout, prototype });
+    }
+    if standard == StandardBuiltinId::DOMExceptionConstructor {
+        let Some(layout) = IntrinsicPropertyLayoutId::for_constructor(meta)? else {
+            return Ok(GuardedBuiltinPlan::Unprovable);
+        };
+        return Ok(GuardedBuiltinPlan::LayoutConstructor {
+            layout,
+            prototype: GuardedLayoutPrototype::Layout {
+                slot: NonArrayRealmIntrinsicSlot::DOMExceptionPrototype,
+                layout: IntrinsicPropertyLayoutId::DOMExceptionPrototype,
+                parent: GuardedPrototypeParent::ErrorPrototype,
+            },
+        });
+    }
+    if let Some(error) = ErrorIntrinsicConstructor::from_builtin(standard) {
+        let parent_constructor = if error == ErrorIntrinsicConstructor::Error {
+            GuardedConstructorParent::FunctionPrototype
+        } else {
+            GuardedConstructorParent::ErrorConstructor
+        };
+        let parent_prototype = if error == ErrorIntrinsicConstructor::Error {
+            GuardedPrototypeParent::ObjectPrototype
+        } else {
+            GuardedPrototypeParent::ErrorPrototype
+        };
+        return Ok(GuardedBuiltinPlan::WatchedDictionaryConstructor {
+            parent_constructor,
+            prototype_slot: error.prototype_slot(),
+            parent_prototype,
+        });
+    }
+    if let Some(kind) = crate::module::TypedArrayElementKind::from_constructor(standard) {
+        return Ok(GuardedBuiltinPlan::WatchedDictionaryConstructor {
+            parent_constructor: GuardedConstructorParent::TypedArrayConstructor,
+            prototype_slot: NonArrayRealmIntrinsicSlot::prototype_identity(kind),
+            parent_prototype: GuardedPrototypeParent::TypedArrayPrototype,
+        });
+    }
+    Ok(match standard {
+        StandardBuiltinId::DateConstructor => GuardedBuiltinPlan::WatchedDictionaryConstructor {
+            parent_constructor: GuardedConstructorParent::FunctionPrototype,
+            prototype_slot: NonArrayRealmIntrinsicSlot::DatePrototype,
+            parent_prototype: GuardedPrototypeParent::ObjectPrototype,
+        },
+        StandardBuiltinId::RegExpConstructor => GuardedBuiltinPlan::WatchedDictionaryConstructor {
+            parent_constructor: GuardedConstructorParent::FunctionPrototype,
+            prototype_slot: NonArrayRealmIntrinsicSlot::RegExpPrototype,
+            parent_prototype: GuardedPrototypeParent::ObjectPrototype,
+        },
+        StandardBuiltinId::ArrayBufferConstructor => {
+            GuardedBuiltinPlan::WatchedDictionaryConstructor {
+                parent_constructor: GuardedConstructorParent::FunctionPrototype,
+                prototype_slot: NonArrayRealmIntrinsicSlot::ArrayBufferPrototype,
+                parent_prototype: GuardedPrototypeParent::ObjectPrototype,
+            }
+        }
+        StandardBuiltinId::SharedArrayBufferConstructor => {
+            GuardedBuiltinPlan::WatchedDictionaryConstructor {
+                parent_constructor: GuardedConstructorParent::FunctionPrototype,
+                prototype_slot: NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype,
+                parent_prototype: GuardedPrototypeParent::ObjectPrototype,
+            }
+        }
+        StandardBuiltinId::DataViewConstructor => {
+            GuardedBuiltinPlan::WatchedDictionaryConstructor {
+                parent_constructor: GuardedConstructorParent::FunctionPrototype,
+                prototype_slot: NonArrayRealmIntrinsicSlot::DataViewPrototype,
+                parent_prototype: GuardedPrototypeParent::ObjectPrototype,
+            }
+        }
+        StandardBuiltinId::EvalFunction
+        | StandardBuiltinId::GlobalIsFinite
+        | StandardBuiltinId::GlobalIsNaN
+        | StandardBuiltinId::Escape
+        | StandardBuiltinId::Unescape
+        | StandardBuiltinId::EncodeUri
+        | StandardBuiltinId::EncodeUriComponent
+        | StandardBuiltinId::DecodeUri
+        | StandardBuiltinId::DecodeUriComponent
+        | StandardBuiltinId::QueueMicrotask
+        | StandardBuiltinId::SetTimeout
+        | StandardBuiltinId::ClearTimeout => GuardedBuiltinPlan::NonConstructorNative,
+        _ => GuardedBuiltinPlan::Unprovable,
+    })
+}
 
 /// The guard of the body a builder compiles.
 #[derive(Clone, Copy)]
@@ -264,27 +450,20 @@ impl FunctionBuilder<'_> {
                 BuiltinEntryFactIr::Function {
                     function: builtin, ..
                 } => {
-                    self.emit_realm_builtin_function_or_branch(
-                        &value,
-                        builtin,
-                        &realm,
-                        &mut protected,
-                        miss,
-                        function,
+                    self.emit_realm_builtin_function_identity_or_branch(
+                        &value, builtin, &realm, miss, function,
                     )?;
                 }
                 BuiltinEntryFactIr::Namespace(namespace) => {
                     let layout = namespace_layout(*namespace);
                     let header = schema
-                        .reserve_gc_local::<OrdinaryObject, Nullable>(function)
+                        .reserve_gc_local::<OrdinaryObject, NonNullable>(function)
                         .initialize(
-                            value
-                                .sealed_reference_or_branch::<OrdinaryObject>(
-                                    schema,
-                                    self.local_branch_label(miss),
-                                    function,
-                                )
-                                .nullable(),
+                            value.sealed_reference_or_branch::<OrdinaryObject>(
+                                schema,
+                                self.local_branch_label(miss),
+                                function,
+                            ),
                             function,
                         );
                     self.emit_realm_intrinsic_rows_or_branch(
@@ -348,62 +527,17 @@ impl FunctionBuilder<'_> {
             stored.clear(function);
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
-            // Live on every entry: the intrinsic's own rows.
-            let header = match fact {
-                BuiltinEntryFactIr::Function {
-                    function: builtin, ..
-                } if self.builtin_constructor_keeps_intrinsic_rows(builtin)? => Some(
-                    schema
-                        .reserve_gc_local::<OrdinaryObject, Nullable>(function)
-                        .initialize(
-                            {
-                                let callable = value.sealed_reference_or_branch::<FunctionObject>(
-                                    schema,
-                                    self.local_branch_label(miss),
-                                    function,
-                                );
-                                schema
-                                    .field(FunctionObjectSchema::OBJECT)
-                                    .read_top(callable, function)
-                                    .reference()
-                                    .nullable()
-                            },
-                            function,
-                        ),
-                ),
-                BuiltinEntryFactIr::Namespace(_) => Some(
-                    schema
-                        .reserve_gc_local::<OrdinaryObject, Nullable>(function)
-                        .initialize(
-                            value
-                                .sealed_reference_or_branch::<OrdinaryObject>(
-                                    schema,
-                                    self.local_branch_label(miss),
-                                    function,
-                                )
-                                .nullable(),
-                            function,
-                        ),
-                ),
-                BuiltinEntryFactIr::Function { .. } | BuiltinEntryFactIr::GlobalThis => None,
-            };
-            if let Some(header) = header {
-                let storage = schema
-                    .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
-                    .initialize(
-                        schema
-                            .field(OrdinaryObjectSchema::PROPERTIES)
-                            .read(&header, schema, function)
-                            .reference()
-                            .nullable(),
-                        function,
-                    );
-                header.clear(function);
-                storage.is_subtype::<IntrinsicPropertyStorage>(schema, function);
-                function.instruction(&Instruction::I32Eqz);
-                self.emit_branch_if_to_target(miss, function);
-                storage.clear(function);
-            }
+            // Live on every re-proof (first entry and after any epoch advance):
+            // verify the intrinsic's mutable own properties, [[Prototype]] link,
+            // and prototype chain (without materializing dormant prototype slots).
+            self.emit_fact_mutable_state_or_branch(
+                fact,
+                &value,
+                &realm,
+                &mut protected,
+                miss,
+                function,
+            )?;
         }
         value.clear(function);
         self.emit_protected_prototype_rows_unchanged_or_branch(protected, miss, function);
@@ -617,32 +751,13 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// Whether the builtin function `builtin` is a constructor the Realm
-    /// allocates with a complete layout, so that its static properties stay
-    /// in intrinsic rows until the first edit.
-    fn builtin_constructor_keeps_intrinsic_rows(&self, builtin: &str) -> Result<bool, EmitError> {
-        let Some(meta) = self.functions.get(builtin) else {
-            return Ok(false);
-        };
-        if meta.standard_builtin.is_none() {
-            return Ok(false);
-        }
-        match IntrinsicPropertyLayoutId::for_constructor(meta)? {
-            Some(layout) => self.strings.has_intrinsic_property_layout(layout),
-            None => Ok(false),
-        }
-    }
-
     /// Falls through when `value` is the function object the current Realm
-    /// created for the builtin `builtin`, with every intrinsic object its
-    /// fact reads through unedited; `protected` collects the prototypes the
-    /// caller checks once.
-    fn emit_realm_builtin_function_or_branch(
+    /// created for `builtin` (an immutable identity check cached per cell).
+    fn emit_realm_builtin_function_identity_or_branch(
         &mut self,
         value: &ValueLocals,
         builtin: &str,
         realm: &GcLocal<RealmRecord>,
-        protected: &mut ProtectedPrototypeRows,
         miss: ControlTarget,
         function: &mut Function,
     ) -> Result<(), EmitError> {
@@ -651,38 +766,13 @@ impl FunctionBuilder<'_> {
         let meta = functions.get(builtin).ok_or_else(|| {
             EmitError::unsupported("compiler invariant: builtin entry fact names no builtin")
         })?;
-        let (kind, field, code) = match (meta.standard_builtin, meta.host_builtin) {
-            (Some(standard), None) => (
-                ExecutableCodeKind::StandardBuiltin,
-                schema.field(ExecutableCodeSchema::STANDARD_BUILTIN),
-                standard.encode(),
-            ),
-            (None, Some(host)) => {
-                let field = schema.field(ExecutableCodeSchema::HOST_BUILTIN);
-                let code = host.encode();
-                let kind = ExecutableCodeKind::HostBuiltin;
-                let callable = self.emit_native_code_identity_or_branch(
-                    value,
-                    realm,
-                    miss,
-                    function,
-                    |code_local, schema, function| {
-                        schema
-                            .field(ExecutableCodeSchema::KIND)
-                            .read(code_local, schema, function);
-                        function.instruction(&Instruction::I32Const(kind.encode()));
-                        function.instruction(&Instruction::I32Ne);
-                        field.read(code_local, schema, function);
-                        function.instruction(&Instruction::I32Const(code));
-                        function.instruction(&Instruction::I32Ne);
-                        function.instruction(&Instruction::I32Or);
-                    },
-                )?;
-                callable.clear(function);
-                protected.object = true;
-                protected.function = true;
-                return Ok(());
-            }
+        enum NativeBuiltinKey {
+            Standard(scriptw_ir::StandardBuiltinId),
+            Host(scriptw_ir::HostBuiltinId),
+        }
+        let native_key = match (meta.standard_builtin, meta.host_builtin) {
+            (Some(standard), None) => NativeBuiltinKey::Standard(standard),
+            (None, Some(host)) => NativeBuiltinKey::Host(host),
             _ => {
                 return Err(EmitError::unsupported(
                     "compiler invariant: builtin entry fact names no native builtin",
@@ -695,45 +785,608 @@ impl FunctionBuilder<'_> {
             miss,
             function,
             |code_local, schema, function| {
+                let (kind, code) = match native_key {
+                    NativeBuiltinKey::Standard(standard) => {
+                        schema
+                            .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+                            .read(code_local, schema, function);
+                        (ExecutableCodeKind::StandardBuiltin, standard.encode())
+                    }
+                    NativeBuiltinKey::Host(host) => {
+                        schema
+                            .field(ExecutableCodeSchema::HOST_BUILTIN)
+                            .read(code_local, schema, function);
+                        (ExecutableCodeKind::HostBuiltin, host.encode())
+                    }
+                };
+                function.instruction(&Instruction::I32Const(code));
+                function.instruction(&Instruction::I32Ne);
                 schema
                     .field(ExecutableCodeSchema::KIND)
                     .read(code_local, schema, function);
                 function.instruction(&Instruction::I32Const(kind.encode()));
                 function.instruction(&Instruction::I32Ne);
-                field.read(code_local, schema, function);
-                function.instruction(&Instruction::I32Const(code));
-                function.instruction(&Instruction::I32Ne);
                 function.instruction(&Instruction::I32Or);
             },
         )?;
-        // A constructor allocated with a complete layout keeps its static
-        // properties in intrinsic rows.
-        let layout = IntrinsicPropertyLayoutId::for_constructor(meta)?;
-        if let Some(layout) = layout {
-            if self.strings.has_intrinsic_property_layout(layout)? {
+        callable.clear(function);
+        Ok(())
+    }
+
+    /// Live mutable-state verification for a fact whose binding identity in
+    /// `value` (note: only `value.reference()` is guaranteed populated) is
+    /// already proved for `realm`.
+    fn emit_fact_mutable_state_or_branch(
+        &mut self,
+        fact: &BuiltinEntryFactIr,
+        value: &ValueLocals,
+        realm: &GcLocal<RealmRecord>,
+        protected: &mut ProtectedPrototypeRows,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        match fact {
+            BuiltinEntryFactIr::GlobalThis => Ok(()),
+            BuiltinEntryFactIr::Namespace(namespace) => {
+                let layout = namespace_layout(*namespace);
                 let header = schema
-                    .reserve_gc_local::<OrdinaryObject, Nullable>(function)
+                    .reserve_gc_local::<OrdinaryObject, NonNullable>(function)
+                    .initialize(
+                        value.sealed_reference_or_branch::<OrdinaryObject>(
+                            schema,
+                            self.local_branch_label(miss),
+                            function,
+                        ),
+                        function,
+                    );
+                self.emit_realm_intrinsic_rows_or_branch(
+                    &header,
+                    Some(layout),
+                    realm,
+                    miss,
+                    function,
+                )?;
+                self.emit_header_prototype_is_slot_or_branch(
+                    &header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    miss,
+                    function,
+                );
+                header.clear(function);
+                protected.object = true;
+                Ok(())
+            }
+            BuiltinEntryFactIr::Function {
+                function: builtin, ..
+            } => {
+                let meta = self.functions.get(builtin.as_str()).ok_or_else(|| {
+                    EmitError::unsupported(
+                        "compiler invariant: builtin entry fact names no builtin",
+                    )
+                })?;
+                let plan = guarded_builtin_plan(meta)?;
+                protected.object = true;
+                protected.function = true;
+                let callable = value.sealed_reference_or_branch::<FunctionObject>(
+                    schema,
+                    self.local_branch_label(miss),
+                    function,
+                );
+                let header = schema
+                    .reserve_gc_local::<OrdinaryObject, NonNullable>(function)
                     .initialize(
                         schema
                             .field(FunctionObjectSchema::OBJECT)
-                            .read(&callable, schema, function)
-                            .reference()
-                            .nullable(),
+                            .read_top(callable, function)
+                            .reference(),
                         function,
                     );
-                self.emit_realm_intrinsic_rows_or_branch(&header, None, realm, miss, function)?;
+                match plan {
+                    GuardedBuiltinPlan::NonConstructorNative => {
+                        let storage = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(OrdinaryObjectSchema::PROPERTIES)
+                                .read(&header, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        storage.is_subtype::<CompactDataStorage>(schema, function);
+                        storage.clear(function);
+                        function.instruction(&Instruction::I32Eqz);
+                        self.emit_branch_if_to_target(miss, function);
+                        self.emit_header_prototype_is_slot_or_branch(
+                            &header,
+                            realm,
+                            NonArrayRealmIntrinsicSlot::FunctionPrototype,
+                            miss,
+                            function,
+                        );
+                    }
+                    GuardedBuiltinPlan::LayoutConstructor { layout, prototype } => {
+                        self.emit_realm_intrinsic_rows_or_branch(
+                            &header,
+                            Some(layout),
+                            realm,
+                            miss,
+                            function,
+                        )?;
+                        self.emit_header_prototype_is_slot_or_branch(
+                            &header,
+                            realm,
+                            NonArrayRealmIntrinsicSlot::FunctionPrototype,
+                            miss,
+                            function,
+                        );
+                        match prototype {
+                            GuardedLayoutPrototype::None
+                            | GuardedLayoutPrototype::ProtectedObject
+                            | GuardedLayoutPrototype::ProtectedFunction => {}
+                            GuardedLayoutPrototype::ProtectedArray => protected.array = true,
+                            GuardedLayoutPrototype::ProtectedString => protected.string = true,
+                            GuardedLayoutPrototype::Layout {
+                                slot,
+                                layout: proto_layout,
+                                parent,
+                            } => {
+                                self.emit_raw_slot_layout_prototype_or_branch(
+                                    slot,
+                                    proto_layout,
+                                    parent,
+                                    realm,
+                                    miss,
+                                    function,
+                                )?;
+                            }
+                        }
+                    }
+                    GuardedBuiltinPlan::WatchedDictionaryConstructor {
+                        parent_constructor,
+                        prototype_slot,
+                        parent_prototype,
+                    } => {
+                        self.emit_watched_dictionary_unchanged_or_branch(&header, miss, function);
+                        self.emit_constructor_parent_or_branch(
+                            &header,
+                            parent_constructor,
+                            realm,
+                            miss,
+                            function,
+                        );
+                        self.emit_raw_slot_watched_prototype_or_branch(
+                            prototype_slot,
+                            parent_prototype,
+                            realm,
+                            miss,
+                            function,
+                        )?;
+                    }
+                    GuardedBuiltinPlan::Unprovable => {
+                        self.emit_branch_to_target(miss, function);
+                    }
+                }
                 header.clear(function);
+                Ok(())
             }
         }
-        callable.clear(function);
-        protected.object = true;
-        protected.function = true;
-        match meta.standard_builtin {
-            Some(StandardBuiltinId::StringConstructor) => protected.string = true,
-            Some(StandardBuiltinId::ArrayConstructor) => protected.array = true,
-            _ => {}
+    }
+
+    /// Falls through while `header.PROTOTYPE` is the already-materialized
+    /// Realm intrinsic at `expected_slot`.
+    fn emit_header_prototype_is_slot_or_branch<N: GcFieldNullability>(
+        &mut self,
+        header: &GcLocal<OrdinaryObject, N>,
+        realm: &GcLocal<RealmRecord>,
+        expected_slot: NonArrayRealmIntrinsicSlot,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let expected = schema.reserve_value_local(function);
+        self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+            realm,
+            expected_slot,
+            &expected,
+            miss,
+            function,
+        );
+        schema
+            .field(OrdinaryObjectSchema::PROTOTYPE)
+            .read(header, schema, function);
+        expected.reference().load(function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        expected.clear(function);
+        self.emit_branch_if_to_target(miss, function);
+    }
+
+    /// Checks a layout-backed prototype slot WITHOUT materializing it: if the
+    /// raw slot still holds `Undefined`, it was never observed or mutated
+    /// (though any non-`Object.prototype` parent is still checked raw if
+    /// already materialized); if materialized, verifies its intrinsic rows for
+    /// `realm` and its `[[Prototype]]` chain.
+    fn emit_raw_slot_layout_prototype_or_branch(
+        &mut self,
+        slot: NonArrayRealmIntrinsicSlot,
+        layout: IntrinsicPropertyLayoutId,
+        parent: GuardedPrototypeParent,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        if !self.strings.has_intrinsic_property_layout(layout)? {
+            self.emit_branch_to_target(miss, function);
+            return Ok(());
         }
+        let schema = self.runtime_schema();
+        let proto_val = schema.reserve_value_local(function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let not_materialized = self.open_frame(ControlFrameKind::Block, function);
+        self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+            realm,
+            slot,
+            &proto_val,
+            not_materialized,
+            function,
+        );
+        let proto_header = schema.reserve_gc_local(function).initialize(
+            self.emit_object_header_projection(&proto_val, function),
+            function,
+        );
+        self.emit_realm_intrinsic_rows_or_branch(
+            &proto_header,
+            Some(layout),
+            realm,
+            miss,
+            function,
+        )?;
+        self.emit_prototype_parent_or_branch(&proto_header, parent, realm, miss, function)?;
+        proto_header.clear(function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.emit_raw_parent_prototype_if_materialized_or_branch(parent, realm, miss, function)?;
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        proto_val.clear(function);
         Ok(())
+    }
+
+    /// Checks a watched-dictionary prototype slot WITHOUT materializing it:
+    /// passes if still `Undefined` (while still checking any non-`Object.prototype`
+    /// parent raw if already materialized); if materialized, verifies every
+    /// entry in its dictionary is live and `WATCHED` and its `[[Prototype]]`
+    /// chain is unchanged.
+    fn emit_raw_slot_watched_prototype_or_branch(
+        &mut self,
+        slot: NonArrayRealmIntrinsicSlot,
+        parent: GuardedPrototypeParent,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let proto_val = schema.reserve_value_local(function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let not_materialized = self.open_frame(ControlFrameKind::Block, function);
+        self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+            realm,
+            slot,
+            &proto_val,
+            not_materialized,
+            function,
+        );
+        let proto_header = schema.reserve_gc_local(function).initialize(
+            self.emit_object_header_projection(&proto_val, function),
+            function,
+        );
+        self.emit_watched_dictionary_unchanged_or_branch(&proto_header, miss, function);
+        self.emit_prototype_parent_or_branch(&proto_header, parent, realm, miss, function)?;
+        proto_header.clear(function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.emit_raw_parent_prototype_if_materialized_or_branch(parent, realm, miss, function)?;
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        proto_val.clear(function);
+        Ok(())
+    }
+
+    /// When a derived prototype slot is still unmaterialized, its parent
+    /// (`EventTarget.prototype`, `Error.prototype`, or `%TypedArray%.prototype`)
+    /// may already have been materialized and mutated before the child is built.
+    fn emit_raw_parent_prototype_if_materialized_or_branch(
+        &mut self,
+        parent: GuardedPrototypeParent,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        match parent {
+            GuardedPrototypeParent::ObjectPrototype => Ok(()),
+            GuardedPrototypeParent::EventTargetPrototype => self
+                .emit_raw_slot_layout_prototype_or_branch(
+                    NonArrayRealmIntrinsicSlot::EventTargetPrototype,
+                    IntrinsicPropertyLayoutId::EventTargetPrototype,
+                    GuardedPrototypeParent::ObjectPrototype,
+                    realm,
+                    miss,
+                    function,
+                ),
+            GuardedPrototypeParent::ErrorPrototype => self
+                .emit_raw_slot_watched_prototype_or_branch(
+                    NonArrayRealmIntrinsicSlot::ErrorPrototype,
+                    GuardedPrototypeParent::ObjectPrototype,
+                    realm,
+                    miss,
+                    function,
+                ),
+            GuardedPrototypeParent::TypedArrayPrototype => self
+                .emit_raw_slot_watched_prototype_or_branch(
+                    NonArrayRealmIntrinsicSlot::TypedArrayPrototype,
+                    GuardedPrototypeParent::ObjectPrototype,
+                    realm,
+                    miss,
+                    function,
+                ),
+        }
+    }
+
+    fn emit_constructor_parent_or_branch<N: GcFieldNullability>(
+        &mut self,
+        header: &GcLocal<OrdinaryObject, N>,
+        parent: GuardedConstructorParent,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        match parent {
+            GuardedConstructorParent::FunctionPrototype => {
+                self.emit_header_prototype_is_slot_or_branch(
+                    header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::FunctionPrototype,
+                    miss,
+                    function,
+                );
+            }
+            GuardedConstructorParent::ErrorConstructor
+            | GuardedConstructorParent::TypedArrayConstructor => {
+                let parent_slot = match parent {
+                    GuardedConstructorParent::ErrorConstructor => {
+                        NonArrayRealmIntrinsicSlot::ErrorConstructor
+                    }
+                    GuardedConstructorParent::TypedArrayConstructor => {
+                        NonArrayRealmIntrinsicSlot::TypedArrayConstructor
+                    }
+                    GuardedConstructorParent::FunctionPrototype => unreachable!(),
+                };
+                let parent_val = schema.reserve_value_local(function);
+                self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+                    realm,
+                    parent_slot,
+                    &parent_val,
+                    miss,
+                    function,
+                );
+                schema
+                    .field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(header, schema, function);
+                parent_val.reference().load(function);
+                function.instruction(&Instruction::RefEq);
+                function.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(miss, function);
+                let parent_header = schema.reserve_gc_local(function).initialize(
+                    self.emit_object_header_projection(&parent_val, function),
+                    function,
+                );
+                parent_val.clear(function);
+                self.emit_watched_dictionary_unchanged_or_branch(&parent_header, miss, function);
+                self.emit_header_prototype_is_slot_or_branch(
+                    &parent_header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::FunctionPrototype,
+                    miss,
+                    function,
+                );
+                parent_header.clear(function);
+            }
+        }
+    }
+
+    fn emit_prototype_parent_or_branch<N: GcFieldNullability>(
+        &mut self,
+        header: &GcLocal<OrdinaryObject, N>,
+        parent: GuardedPrototypeParent,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        match parent {
+            GuardedPrototypeParent::ObjectPrototype => {
+                self.emit_header_prototype_is_slot_or_branch(
+                    header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    miss,
+                    function,
+                );
+                Ok(())
+            }
+            GuardedPrototypeParent::EventTargetPrototype => {
+                let parent_val = schema.reserve_value_local(function);
+                self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+                    realm,
+                    NonArrayRealmIntrinsicSlot::EventTargetPrototype,
+                    &parent_val,
+                    miss,
+                    function,
+                );
+                schema
+                    .field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(header, schema, function);
+                parent_val.reference().load(function);
+                function.instruction(&Instruction::RefEq);
+                function.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(miss, function);
+                let parent_header = schema.reserve_gc_local(function).initialize(
+                    self.emit_object_header_projection(&parent_val, function),
+                    function,
+                );
+                parent_val.clear(function);
+                self.emit_realm_intrinsic_rows_or_branch(
+                    &parent_header,
+                    Some(IntrinsicPropertyLayoutId::EventTargetPrototype),
+                    realm,
+                    miss,
+                    function,
+                )?;
+                self.emit_header_prototype_is_slot_or_branch(
+                    &parent_header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    miss,
+                    function,
+                );
+                parent_header.clear(function);
+                Ok(())
+            }
+            GuardedPrototypeParent::ErrorPrototype
+            | GuardedPrototypeParent::TypedArrayPrototype => {
+                let parent_slot = match parent {
+                    GuardedPrototypeParent::ErrorPrototype => {
+                        NonArrayRealmIntrinsicSlot::ErrorPrototype
+                    }
+                    GuardedPrototypeParent::TypedArrayPrototype => {
+                        NonArrayRealmIntrinsicSlot::TypedArrayPrototype
+                    }
+                    GuardedPrototypeParent::ObjectPrototype
+                    | GuardedPrototypeParent::EventTargetPrototype => unreachable!(),
+                };
+                let parent_val = schema.reserve_value_local(function);
+                self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+                    realm,
+                    parent_slot,
+                    &parent_val,
+                    miss,
+                    function,
+                );
+                schema
+                    .field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(header, schema, function);
+                parent_val.reference().load(function);
+                function.instruction(&Instruction::RefEq);
+                function.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(miss, function);
+                let parent_header = schema.reserve_gc_local(function).initialize(
+                    self.emit_object_header_projection(&parent_val, function),
+                    function,
+                );
+                parent_val.clear(function);
+                self.emit_watched_dictionary_unchanged_or_branch(&parent_header, miss, function);
+                self.emit_header_prototype_is_slot_or_branch(
+                    &parent_header,
+                    realm,
+                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    miss,
+                    function,
+                );
+                parent_header.clear(function);
+                Ok(())
+            }
+        }
+    }
+
+    /// Falls through while `header` still holds a non-empty dictionary whose
+    /// entries in `0..LENGTH` are all non-null and `WATCHED`: every initial
+    /// bootstrap entry of a demand-family intrinsic is marked `WATCHED`, and
+    /// any write, redefinition, deletion, or new property addition either
+    /// clears `WATCHED`, leaves a null tombstone, or appends an unwatched entry.
+    fn emit_watched_dictionary_unchanged_or_branch<N: GcFieldNullability>(
+        &mut self,
+        header: &GcLocal<OrdinaryObject, N>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let base = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(OrdinaryObjectSchema::PROPERTIES)
+                .read(header, schema, function)
+                .reference(),
+            function,
+        );
+        let dict = schema.reserve_gc_local(function).initialize(
+            base.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
+                schema,
+                self.local_branch_label(miss),
+                function,
+            ),
+            function,
+        );
+        base.clear(function);
+        let length = schema.reserve_i32_local(function);
+        schema
+            .field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dict, schema, function)
+            .store(length, function);
+        length.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, function);
+        let entries = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(OrdinaryPropertyStorageSchema::ENTRIES)
+                .read(&dict, schema, function)
+                .reference(),
+            function,
+        );
+        dict.clear(function);
+        let index = schema.reserve_i32_local(function);
+        index.set_constant(0, function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let repeat = self.open_frame(ControlFrameKind::Loop, function);
+        index.load(function);
+        length.load(function);
+        function.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, function);
+        let maybe = schema
+            .reserve_gc_local::<PropertyEntry, Nullable>(function)
+            .initialize(
+                schema
+                    .array_type::<PropertyTable>()
+                    .read(&entries, index, schema, function)
+                    .reference(),
+                function,
+            );
+        maybe.load(schema, function).is_null(function);
+        self.emit_branch_if_to_target(miss, function);
+        let entry = schema.reserve_gc_local(function).initialize(
+            maybe.load(schema, function).require_non_null(function),
+            function,
+        );
+        maybe.clear(function);
+        schema
+            .field(PropertyEntrySchema::WATCHED)
+            .read(&entry, schema, function);
+        entry.clear(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, function);
+        index.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        index.store(function);
+        self.emit_branch_to_target(repeat, function);
+        self.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(index, function);
+        entries.clear(function);
+        schema.release_i32_local(length, function);
     }
 
     /// The function object `value` is, after branching to `miss` unless it
@@ -788,9 +1441,9 @@ impl FunctionBuilder<'_> {
     /// `realm`, of `layout` when the header's identity is not already known.
     /// An intrinsic header never regains rows it lost, and no other header
     /// is allocated with a Realm's rows of that layout.
-    fn emit_realm_intrinsic_rows_or_branch(
+    fn emit_realm_intrinsic_rows_or_branch<N: GcFieldNullability>(
         &mut self,
-        header: &GcLocal<OrdinaryObject, Nullable>,
+        header: &GcLocal<OrdinaryObject, N>,
         layout: Option<IntrinsicPropertyLayoutId>,
         realm: &GcLocal<RealmRecord>,
         miss: ControlTarget,

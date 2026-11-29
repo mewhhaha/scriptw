@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::gc_types::{
-    ArgumentsObject, ArgumentsObjectSchema, ArrayObject, CodeUnitArray, I32Local, I64Local,
-    GlobalBuiltinBacking, GlobalBuiltinBackingSchema, IndexedTable, IntrinsicPropertyStorage,
+    ArgumentsObject, ArgumentsObjectSchema, ArrayObject, CodeUnitArray, GlobalBuiltinBacking,
+    GlobalBuiltinBackingSchema, I32Local, I64Local, IndexedTable, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, ModuleNamespaceObject, PrimitiveBox, PrimitiveBoxSchema,
     PropertyKeyConstruction, PropertyKeyTable, StringValue, StringValueSchema, TypedArrayObject,
 };
@@ -1136,7 +1136,11 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::BrIf(1));
         let key = target_keys.read_key(index, self, function)?;
         self.emit_own_property_configurability(
-            slots.target(), &key, found, configurable, function,
+            slots.target(),
+            &key,
+            found,
+            configurable,
+            function,
         )?;
         found.load(function);
         configurable.load(function);

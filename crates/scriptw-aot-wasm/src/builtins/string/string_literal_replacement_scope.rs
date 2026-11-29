@@ -1776,8 +1776,12 @@ impl FunctionBuilder<'_> {
         total.load(&mut f);
         f.instruction(&Instruction::I32WrapI64);
         span.store(&mut f);
-        let construction =
-            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(&mut f), span, &mut f);
+        let construction = crate::gc_types::StringConstruction::allocate(
+            s,
+            s.reserve_gc_local(&mut f),
+            span,
+            &mut f,
+        );
         dest.set_constant(0, &mut f);
         cursor.set_constant(0, &mut f);
         first_pos.load(&mut f);

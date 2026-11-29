@@ -47,3 +47,10 @@ The spec-exec control is
 `crates/scriptw-spec-exec/src/lib.rs`. It is a selected check, not upstream
 Boa or Test262 acceptance. The `flowgraph` feature is not built here and its
 opcode table was edited without compiling it.
+
+# Boxed function expression AST variants
+
+`src/bytecompiler/expression/mod.rs` dereferences the boxed function expression
+variants (`function.deref().into()`, matching `Expression::ClassExpression`)
+following the compact `boa_ast` node layout patch documented in
+[Boa AST notes](../boa_ast-0.21.1/PATCHES.md).

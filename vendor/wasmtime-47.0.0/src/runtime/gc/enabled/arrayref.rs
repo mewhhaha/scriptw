@@ -260,6 +260,48 @@ impl ExactSizeIterator for RepeatN<'_> {
     }
 }
 
+#[inline]
+fn copy_u16_slice_to_le_bytes(src: &[u16], dst: &mut [u8]) {
+    assert_eq!(dst.len(), src.len() * 2);
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `src` is a valid initialized `&[u16]` with no padding bytes,
+        // `u8` has alignment 1 <= align_of::<u16>(), `dst.len() == src.len() * 2`
+        // fits in `isize::MAX`, and the target byte order matches Wasm GC's
+        // little-endian storage layout.
+        let src_bytes = unsafe { core::slice::from_raw_parts(src.as_ptr().cast::<u8>(), dst.len()) };
+        dst.copy_from_slice(src_bytes);
+    }
+    #[cfg(target_endian = "big")]
+    {
+        for (chunk, &unit) in dst.chunks_exact_mut(2).zip(src) {
+            chunk.copy_from_slice(&unit.to_le_bytes());
+        }
+    }
+}
+
+#[inline]
+fn copy_le_bytes_to_u16_slice(src: &[u8], dst: &mut [u16]) {
+    assert_eq!(src.len(), dst.len() * 2);
+    #[cfg(target_endian = "little")]
+    {
+        // SAFETY: `dst` is a valid, exclusively borrowed `&mut [u16]`, every
+        // 16-bit pattern is a valid `u16` with no padding bytes, `u8` has
+        // alignment 1 <= align_of::<u16>(), `src.len() == dst.len() * 2` fits
+        // in `isize::MAX`, and the target byte order matches Wasm GC's
+        // little-endian storage layout.
+        let dst_bytes =
+            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr().cast::<u8>(), src.len()) };
+        dst_bytes.copy_from_slice(src);
+    }
+    #[cfg(target_endian = "big")]
+    {
+        for (out, chunk) in dst.iter_mut().zip(src.chunks_exact(2)) {
+            *out = u16::from_le_bytes([chunk[0], chunk[1]]);
+        }
+    }
+}
+
 impl ArrayRef {
     /// Allocate a new `array` of the given length, with every element
     /// initialized to `elem`.
@@ -839,6 +881,220 @@ impl ArrayRef {
             .gc_object_data(arrayref.as_gc_ref())?;
         let bytes = data.slice(offset, count)?;
         dst.copy_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Synchronously allocate a new `i16` array initialized from the given
+    /// 16-bit code units.
+    ///
+    /// Unlike [`ArrayRef::new_fixed`], which initializes the array one [`Val`]
+    /// at a time, the element body is written directly in Wasm GC little-endian
+    /// layout (a single `memcpy` on little-endian targets). The units are
+    /// passed as `u16`; their signedness is only observed at read time (e.g.
+    /// `array.get_s` vs `array.get_u`).
+    ///
+    /// # Automatic Garbage Collection
+    ///
+    /// If the GC heap is at capacity, and there isn't room for allocating this
+    /// new array, then this method will automatically trigger a synchronous
+    /// collection in an attempt to free up space in the GC heap.
+    ///
+    /// # Errors
+    ///
+    /// If the `allocator`'s array type does not have `i16` elements, an error
+    /// is returned.
+    ///
+    /// If the allocation cannot be satisfied because the GC heap is currently
+    /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
+    /// error is returned. The allocation might succeed on a second attempt if
+    /// you drop some rooted GC references and try again.
+    ///
+    /// If `store` is configured with a
+    /// [`ResourceLimiterAsync`](crate::ResourceLimiterAsync) then an error will
+    /// be returned because [`ArrayRef::new_from_i16_slice_async`] should be
+    /// used instead.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the allocator is not associated with the given store.
+    pub fn new_from_i16_slice(
+        mut store: impl AsContextMut,
+        allocator: &ArrayRefPre,
+        elems: &[u16],
+    ) -> Result<Rooted<ArrayRef>> {
+        let (mut limiter, store) = store
+            .as_context_mut()
+            .0
+            .validate_sync_resource_limiter_and_store_opaque()?;
+        vm::assert_ready(Self::_new_from_i16_slice_async(
+            store,
+            limiter.as_mut(),
+            allocator,
+            elems,
+            Asyncness::No,
+        ))
+    }
+
+    /// Asynchronously allocate a new `i16` array initialized from the given
+    /// 16-bit code units.
+    ///
+    /// This is the `async` equivalent of [`ArrayRef::new_from_i16_slice`]; see
+    /// that method for details. If your engine is not configured for async, use
+    /// [`ArrayRef::new_from_i16_slice`] to perform synchronous allocation.
+    ///
+    /// # Automatic Garbage Collection
+    ///
+    /// If the GC heap is at capacity, and there isn't room for allocating this
+    /// new array, then this method will automatically trigger an asynchronous
+    /// collection in an attempt to free up space in the GC heap.
+    ///
+    /// # Errors
+    ///
+    /// If the `allocator`'s array type does not have `i16` elements, an error
+    /// is returned.
+    ///
+    /// If the allocation cannot be satisfied because the GC heap is currently
+    /// out of memory, then a [`GcHeapOutOfMemory<()>`][crate::GcHeapOutOfMemory]
+    /// error is returned. The allocation might succeed on a second attempt if
+    /// you drop some rooted GC references and try again.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the `store` is not configured for async; use
+    /// [`ArrayRef::new_from_i16_slice`] to perform synchronous allocation
+    /// instead.
+    ///
+    /// Panics if the allocator is not associated with the given store.
+    #[cfg(feature = "async")]
+    pub async fn new_from_i16_slice_async(
+        mut store: impl AsContextMut,
+        allocator: &ArrayRefPre,
+        elems: &[u16],
+    ) -> Result<Rooted<ArrayRef>> {
+        let (mut limiter, store) = store.as_context_mut().0.resource_limiter_and_store_opaque();
+        Self::_new_from_i16_slice_async(store, limiter.as_mut(), allocator, elems, Asyncness::Yes)
+            .await
+    }
+
+    pub(crate) async fn _new_from_i16_slice_async(
+        store: &mut StoreOpaque,
+        limiter: Option<&mut StoreResourceLimiter<'_>>,
+        allocator: &ArrayRefPre,
+        elems: &[u16],
+        asyncness: Asyncness,
+    ) -> Result<Rooted<ArrayRef>> {
+        store
+            .retry_after_gc_async(limiter, (), asyncness, |store, ()| {
+                Self::new_from_i16_slice_inner(store, allocator, elems)
+            })
+            .await
+    }
+
+    /// Allocate a new array initialized from a slice of `i16` code units.
+    ///
+    /// Does not attempt a GC on OOM; leaves that to callers.
+    fn new_from_i16_slice_inner(
+        store: &mut StoreOpaque,
+        allocator: &ArrayRefPre,
+        elems: &[u16],
+    ) -> Result<Rooted<ArrayRef>> {
+        assert_eq!(
+            store.id(),
+            allocator.store_id,
+            "attempted to use a `ArrayRefPre` with the wrong store"
+        );
+
+        let elem_ty = allocator.ty.element_type();
+        ensure!(
+            elem_ty.is_i16(),
+            "element type mismatch: cannot initialize an array of `{elem_ty}` elements from a slice of `i16`s"
+        );
+
+        let len = u32::try_from(elems.len())?;
+        let byte_len = len
+            .checked_mul(2)
+            .ok_or_else(|| crate::Trap::AllocationTooLarge)?;
+        let layout = allocator.layout();
+        debug_assert_eq!(layout.elem_size, 2);
+
+        let arrayref = store
+            .require_gc_store_mut()?
+            .alloc_uninit_array(allocator.type_index(), len, layout)
+            .context("unrecoverable error when allocating new `arrayref`")?
+            .map_err(|n| GcHeapOutOfMemory::new((), n))?;
+
+        let mut store = AutoAssertNoGc::new(store);
+        let copied = store
+            .require_gc_store_mut()?
+            .gc_object_data(arrayref.as_gc_ref())
+            .and_then(|data| data.slice_mut(layout.base_size, byte_len))
+            .map(|dst| copy_u16_slice_to_le_bytes(elems, dst));
+
+        // If the copy failed then the array is not fully initialized, so we
+        // must eagerly deallocate it before the next GC.
+        match copied {
+            Ok(()) => Ok(Rooted::new(&mut store, arrayref.into())),
+            Err(e) => {
+                store
+                    .require_gc_store_mut()?
+                    .dealloc_uninit_array(arrayref)?;
+                Err(e)
+            }
+        }
+    }
+
+    /// Copy this `i16` array's elements into the given `u16` slice.
+    ///
+    /// Unlike [`ArrayRef::get`], which decodes each element through a [`Val`],
+    /// the whole element body is copied into `dst` directly from Wasm GC
+    /// little-endian layout (a single `memcpy` on little-endian targets). The
+    /// `i16` elements are read out as raw `u16` code units.
+    ///
+    /// # Errors
+    ///
+    /// If this array does not have `i16` elements, an error is returned.
+    ///
+    /// If `dst`'s length does not equal this array's length, an error is
+    /// returned.
+    ///
+    /// Returns an error if this reference has been unrooted.
+    ///
+    /// # Panics
+    ///
+    /// Panics if this reference is associated with a different store.
+    pub fn copy_to_i16_slice(&self, mut store: impl AsContextMut, dst: &mut [u16]) -> Result<()> {
+        let mut store = AutoAssertNoGc::new(store.as_context_mut().0);
+        assert!(
+            self.comes_from_same_store(&store),
+            "attempted to use an array with the wrong store",
+        );
+
+        let field_ty = self.field_ty(&store)?;
+        let elem_ty = field_ty.element_type();
+        ensure!(
+            elem_ty.is_i16(),
+            "element type mismatch: cannot read an array of `{elem_ty}` elements into a slice of `i16`s"
+        );
+
+        let layout = self.layout(&store)?;
+        debug_assert_eq!(layout.elem_size, 2);
+        let arrayref = self.arrayref(&store)?.unchecked_copy();
+        let len = arrayref.len(&store)?;
+
+        let dst_len = u32::try_from(dst.len())?;
+        ensure!(
+            dst_len == len,
+            "destination slice length is {dst_len} but the array length is {len}",
+        );
+
+        let byte_len = len
+            .checked_mul(2)
+            .ok_or_else(|| format_err!("array byte length overflow"))?;
+        let data = store
+            .require_gc_store_mut()?
+            .gc_object_data(arrayref.as_gc_ref())?;
+        let bytes = data.slice(layout.base_size, byte_len)?;
+        copy_le_bytes_to_u16_slice(bytes, dst);
         Ok(())
     }
 

@@ -80,24 +80,24 @@
     "profile_sha256": "fcb074bd730a2c73a58a3c11a040a46efb959b35dc8e4a0457d955a7d9d722fe",
     "sources": [
       {
-        "bytes": 93069,
+        "bytes": 85241,
         "path": "Cargo.lock",
-        "sha256": "a2172cc14cdeb47c0c13f4ed3b3df38fa7ec3f0f95f12d1af803d486dfb64a60"
+        "sha256": "23fb0fb6c5cf990cdd14249630aa10bd43baa6198214411d05958081e8acd9c4"
       },
       {
-        "bytes": 6633,
+        "bytes": 6675,
         "path": "Cargo.toml",
-        "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+        "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
       },
       {
-        "bytes": 97400,
+        "bytes": 106403,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+        "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
       },
       {
-        "bytes": 93139,
+        "bytes": 100437,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+        "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
       },
       {
         "bytes": 33961,
@@ -110,14 +110,14 @@
         "sha256": "4a27ece8ffe7ccc0037df16e882150fdf61ae1c8caf6764ee782eebd9d99abf5"
       },
       {
-        "bytes": 21112,
+        "bytes": 21617,
         "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-        "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+        "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
       },
       {
-        "bytes": 3393,
+        "bytes": 3474,
         "path": "crates/scriptw-intl/Cargo.toml",
-        "sha256": "cbd9d4f4dfd7713b4b354e4c15deac329480969da673c4c9cc0b4076ff6b8e10"
+        "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
       },
       {
         "bytes": 2790,
@@ -275,9 +275,9 @@
         "sha256": "71a427fdc899544cb7ff29bc84c0c0f1fb5c29cbd80a35336ace332004235ff7"
       },
       {
-        "bytes": 32127,
+        "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "4cbe6cf06906f154caad3790b126caa2b41a2257613c5b8ccb55273bc18d1df9"
+        "sha256": "440937d68e94d81262d392082dd43143671b53280a765e5154f646c120c978e2"
       },
       {
         "bytes": 4610,
@@ -295,9 +295,9 @@
         "sha256": "bd10c0094e5542508260bb02480f202203cc106252b692e8260070c5cec8436a"
       },
       {
-        "bytes": 21805,
+        "bytes": 21807,
         "path": "crates/scriptw-intl/data/iana-tzdb-2026a/manifest.json",
-        "sha256": "b4ab3ba095633cefbbbd954e96daf3aa431378c2de67e5bcbc5d9ab5e79685b0"
+        "sha256": "e1aaa644549f48efd3476d25e45b3b49e76eff5df24b0a132e2195d41d68ac40"
       },
       {
         "bytes": 51680,
@@ -405,9 +405,9 @@
         "sha256": "8de93320ef8c48beae3e16c53cbe8d2748bd84249f27ccf310aafdce7c519f56"
       },
       {
-        "bytes": 1367,
+        "bytes": 1176,
         "path": "crates/scriptw-intl/src/image_build/calendar.rs",
-        "sha256": "608b356c15c168141156b16db1a5876265515420671c43d879f490be34b6afaa"
+        "sha256": "b229420af241daf54d2a026473d9480a86e6d3d2503d82a6f87288a49ad840b4"
       },
       {
         "bytes": 1366,
@@ -415,9 +415,9 @@
         "sha256": "dbc80fd6505d7deef7b16ebd2b2550ac9428a5f091471c23c1008dcb00f87056"
       },
       {
-        "bytes": 1473,
+        "bytes": 1645,
         "path": "crates/scriptw-intl/src/image_build/locale.rs",
-        "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
+        "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
       },
       {
         "bytes": 2305,
@@ -512,7 +512,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "ae3d62592b42d84a453dac7df687cfd27b36da57a33c61aba7e751be31580aaf"
+        "sha256": "d4be22d761b053a53034000236b1221ba67ef9b277e44e129d5e2e5de0feafae"
       },
       {
         "bytes": 8582,
@@ -722,7 +722,7 @@
       {
         "bytes": 565,
         "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-        "sha256": "b52198c49ed593d551b6bdc057a9e3f02ea83c3cb4dc433797f78e8e6bafd570"
+        "sha256": "2d6a185d4b59d2fa05ca7b9545f7b850873d7a5a2bf6aafb1311fcb3e45ed165"
       },
       {
         "bytes": 5089,
@@ -780,9 +780,9 @@
         "sha256": "a810a5fe0ad9ba67a77c860fbfe38adb84da36ec9a1b019a8eb177d04e6858eb"
       },
       {
-        "bytes": 9057,
+        "bytes": 8382,
         "path": "scripts/generate-intl-datetime-identity.py",
-        "sha256": "7a1ab158dcd94abf7969f02a0c27b10ef7790f4bbb9dd52244f282b203b62c63"
+        "sha256": "3f568506791dbe5e174643fadb39e35b9323485af4ab355a9c798eee07dae921"
       },
       {
         "bytes": 18121,
@@ -848,185 +848,10 @@
         "bytes": 8279,
         "path": "scripts/intl_rbnf_fields.py",
         "sha256": "79da8713445249f480cf2c64b92b82dc9fc312d13ee240b1d0213cf5ed111978"
-      },
-      {
-        "bytes": 3266,
-        "path": "vendor/icu_calendar-2.0.6/Cargo.toml",
-        "sha256": "133164f2c7c66053988a55b15ca4364f8ae03ae52836f2094630cde3eaf9351c"
-      },
-      {
-        "bytes": 70604,
-        "path": "vendor/icu_calendar-2.0.6/src/any_calendar.rs",
-        "sha256": "cc32d3d9f37d603b2d091d6991d9e9b9860cf0dd9de4bfb800bb21380a6e5421"
-      },
-      {
-        "bytes": 13336,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/buddhist.rs",
-        "sha256": "eac3e9ad36e24fdfc96b90775f7ef0e0ab3453f0c1ca4eb15559432910f275cf"
-      },
-      {
-        "bytes": 35659,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/chinese.rs",
-        "sha256": "34ea430df803d09634272c4f92bb337d488ef3951f7ffb4f09e0c7161cf20121"
-      },
-      {
-        "bytes": 15867,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/chinese_based.rs",
-        "sha256": "30e5b9f4ecba3c383932f1da226387ec492524aef1d288a933b57471246a634b"
-      },
-      {
-        "bytes": 6530,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/chinese_based/construction.rs",
-        "sha256": "39427b322421a06558c718ac41bd4049d015ab121c7e8ebc070bcc95ee2f376b"
-      },
-      {
-        "bytes": 8821,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/chinese_based/proleptic.rs",
-        "sha256": "df019d42f253fd509d2961db309b8c3689995da5c8c7fb5eda0c57d086b68c2a"
-      },
-      {
-        "bytes": 7274,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/coptic.rs",
-        "sha256": "2462e5f644e3dbeeef8f907f35cb4768ec629360783e327b584bbc1f34d6a5ff"
-      },
-      {
-        "bytes": 30892,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/dangi.rs",
-        "sha256": "861ff280e22a58d5093d4bab24cd1752b2ddba883e4dfca5576279fe0665bc25"
-      },
-      {
-        "bytes": 12933,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/ethiopian.rs",
-        "sha256": "34a9116c624c649909ff75dfe1920ea409d30b6d3ec7582ecce8f495abd66ed7"
-      },
-      {
-        "bytes": 13194,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/gregorian.rs",
-        "sha256": "0f17844e2e5e7b6e318f1ab45c0dea9115826a3234a137861f8ef3938bf7287a"
-      },
-      {
-        "bytes": 17580,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/hebrew.rs",
-        "sha256": "6d19e5219dd63e2ba7bac805653710b0cd84df758e7a85ab1944a8bef519e550"
-      },
-      {
-        "bytes": 63307,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/hijri.rs",
-        "sha256": "33d4eec9dc4f35e656ecf20c21491a683c8d46a75756bdcc8e92a0f0abc186c6"
-      },
-      {
-        "bytes": 29942,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/hijri/ummalqura_data.rs",
-        "sha256": "4a13aa6eba8a02ef150971007f4f10fc6e1f0ddad44a1baeac651edd10a82920"
-      },
-      {
-        "bytes": 15780,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/indian.rs",
-        "sha256": "3d93134cd78b1e49c264eb0d345038e6448bf9ced1d0e1d3067b9cb6c4d8550a"
-      },
-      {
-        "bytes": 19463,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/iso.rs",
-        "sha256": "101b81918a873cb58cdca2e98fa4349ca04c88b2cb6401c56244c7df44bebba9"
-      },
-      {
-        "bytes": 31935,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/japanese.rs",
-        "sha256": "80ae17bb05141e2d91065f49b2aa8a41d37f6ecafed676ed94fa6b047fc44bc2"
-      },
-      {
-        "bytes": 17054,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/julian.rs",
-        "sha256": "f5191def5442543bae6c1ae6a443ffd8ccd69c87361e21c035da52c190fac3d7"
-      },
-      {
-        "bytes": 1670,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/mod.rs",
-        "sha256": "77450c6949e36e8496350d3664bd35aead278f4898ba543acfd8b1ca90ce848d"
-      },
-      {
-        "bytes": 23407,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/persian.rs",
-        "sha256": "90b27551fe24de57d859c732ee034cc2cc4a60581472dc2ece174fa62f3deaef"
-      },
-      {
-        "bytes": 15402,
-        "path": "vendor/icu_calendar-2.0.6/src/cal/roc.rs",
-        "sha256": "c82aca51e24dd038cdc7a1b36d86b5c058f92753df20db8aac7282c057d6a079"
-      },
-      {
-        "bytes": 4500,
-        "path": "vendor/icu_calendar-2.0.6/src/calendar.rs",
-        "sha256": "976ef558a0574c717d214cb4d1464885ed79d0fc1f3668d775106f8eb66870be"
-      },
-      {
-        "bytes": 14348,
-        "path": "vendor/icu_calendar-2.0.6/src/calendar_arithmetic.rs",
-        "sha256": "f22cd14476b67e59c9b18d211c79bc2b9f0a5e9904d88add497cccd624c8d855"
-      },
-      {
-        "bytes": 16399,
-        "path": "vendor/icu_calendar-2.0.6/src/date.rs",
-        "sha256": "91a3b142b48783d6fd4e508bc9bf07026c668ec72f795c269379324507d230d3"
-      },
-      {
-        "bytes": 4871,
-        "path": "vendor/icu_calendar-2.0.6/src/duration.rs",
-        "sha256": "65bde57c0af6bd8b146b92bb45bb14f661c918defe6bd388b51569503ec8bd33"
-      },
-      {
-        "bytes": 2596,
-        "path": "vendor/icu_calendar-2.0.6/src/error.rs",
-        "sha256": "c01e5adebd4be2b6287173a02623a2ff20afa2269d9e2ba4ecc01b643c7189cf"
-      },
-      {
-        "bytes": 4381,
-        "path": "vendor/icu_calendar-2.0.6/src/ixdtf.rs",
-        "sha256": "691dd80767b1d9f4f5aa2202303b49df38f2cf6699c6976ba44d5aae74fa3073"
-      },
-      {
-        "bytes": 4938,
-        "path": "vendor/icu_calendar-2.0.6/src/lib.rs",
-        "sha256": "2a10cdd624c9dbce2d8490acaf7f115ce96219bf659dfcc0d6181c132968ed19"
-      },
-      {
-        "bytes": 12746,
-        "path": "vendor/icu_calendar-2.0.6/src/provider.rs",
-        "sha256": "a5765a93b221479ea39ba8d1d2476b4874d3ad25c53ad78d80948a49927f15f7"
-      },
-      {
-        "bytes": 12299,
-        "path": "vendor/icu_calendar-2.0.6/src/provider/chinese_based.rs",
-        "sha256": "a0d75b6f1a443f8c6d4bd388ebf766732cb53c5485673b064d771744077bd672"
-      },
-      {
-        "bytes": 7661,
-        "path": "vendor/icu_calendar-2.0.6/src/provider/hijri.rs",
-        "sha256": "693afc6b18b7dc6280deed3e3d3a386eeb3cd41d8ca3681a34d3e00ca6b390ed"
-      },
-      {
-        "bytes": 7877,
-        "path": "vendor/icu_calendar-2.0.6/src/tests/continuity_test.rs",
-        "sha256": "d3c97c72efc0b23d0cdf55e2911f4962fa0f55e8261019a929f2fc7d8c6a680b"
-      },
-      {
-        "bytes": 224,
-        "path": "vendor/icu_calendar-2.0.6/src/tests/mod.rs",
-        "sha256": "0925663ff594ebac9892d652d3576a9bc1ed938b2e4ee7a6d23a641899e8bf5a"
-      },
-      {
-        "bytes": 12665,
-        "path": "vendor/icu_calendar-2.0.6/src/types.rs",
-        "sha256": "fced40c1477ca7d66edbea8597c21bf233deb7d3fe0e72addbff03a6291862fc"
-      },
-      {
-        "bytes": 23399,
-        "path": "vendor/icu_calendar-2.0.6/src/week.rs",
-        "sha256": "803b68991584f3cee05bf051db601c0207f266b9139fa27731d0bc55b1cae88d"
       }
     ]
   },
-  "kernel_sha256": "14a8f6abc2c85d473b9f88efe4b00ff45fbce1b452a94a50d868cc8c337de115",
+  "kernel_sha256": "e3be21a6c9ccf272a742ab14da4c72b031ac312d8326bd2a82a8e963721614ee",
   "language_region_selector_count": 0,
   "normative_source": "https://tc39.es/ecma402/#sec-calendarsoflocale",
   "ordering": "calendar preference order; canonical BCP47 aliases; stable uniqueness; runtime filter against actual checked DateTime AvailableCalendars",

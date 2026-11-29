@@ -907,29 +907,91 @@ impl FunctionBuilder<'_> {
             exit,
             f,
         )?;
+        self.emit_native_regexp_get(&receiver, "source", &pending, f)?;
+        self.emit_native_string_abrupt_exit(&pending, &output, exit, f);
+        self.emit_value_to_string_payload(pending.value(), &converted, f)?;
+        self.emit_native_string_abrupt_exit(&converted, &output, exit, f);
+        let source = s
+            .reserve_gc_local(f)
+            .initialize(converted.value().cast_reference::<StringValue>(s, f), f);
+        self.emit_native_regexp_get(&receiver, "flags", &pending, f)?;
+        self.emit_native_string_abrupt_exit(&pending, &output, exit, f);
+        self.emit_value_to_string_payload(pending.value(), &converted, f)?;
+        self.emit_native_string_abrupt_exit(&converted, &output, exit, f);
+        let flags = s
+            .reserve_gc_local(f)
+            .initialize(converted.value().cast_reference::<StringValue>(s, f), f);
+        let source_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&source, s, f)
+                .reference(),
+            f,
+        );
+        let flags_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&flags, s, f)
+                .reference(),
+            f,
+        );
+        let source_len = s.reserve_i32_local(f);
+        let flags_len = s.reserve_i32_local(f);
+        let total = s.reserve_i32_local(f);
+        let pos = s.reserve_i32_local(f);
+        let slash = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&source_units, s, f);
+        source_len.store(f);
+        s.array_type::<CodeUnitArray>().length(&flags_units, s, f);
+        flags_len.store(f);
+        source_len.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        flags_len.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(2));
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+        f.instruction(&Instruction::I64GtU);
+        self.emit_native_string_error_if(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            NativeErrorKind::RangeError,
+            &output,
+            exit,
+            f,
+        )?;
+        source_len.load(f);
+        flags_len.load(f);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
+        total.store(f);
+        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), total, f);
+        pos.set_constant(0, f);
+        slash.set_constant(i32::from(b'/'), f);
+        construction.write(pos, slash, s, f);
+        pos.set_constant(1, f);
+        construction.copy_units_from(pos, &source_units, source_len, s, f);
+        source_len.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        pos.store(f);
+        construction.write(pos, slash, s, f);
+        source_len.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
+        pos.store(f);
+        construction.copy_units_from(pos, &flags_units, flags_len, s, f);
         let accumulated = s
             .reserve_gc_local(f)
-            .initialize(self.emit_native_string_static("/", f), f);
-        for name in ["source", "flags"] {
-            self.emit_native_regexp_get(&receiver, name, &pending, f)?;
-            self.emit_native_string_abrupt_exit(&pending, &output, exit, f);
-            self.emit_value_to_string_payload(pending.value(), &converted, f)?;
-            self.emit_native_string_abrupt_exit(&converted, &output, exit, f);
-            let part = s
-                .reserve_gc_local(f)
-                .initialize(converted.value().cast_reference::<StringValue>(s, f), f);
-            accumulated.replace(self.emit_concat_gc_strings(&accumulated, &part, f), f);
-            part.clear(f);
-            if name == "source" {
-                let slash = s
-                    .reserve_gc_local(f)
-                    .initialize(self.emit_native_string_static("/", f), f);
-                accumulated.replace(self.emit_concat_gc_strings(&accumulated, &slash, f), f);
-                slash.clear(f);
-            }
-        }
+            .initialize(construction.publish(s, f), f);
         self.emit_native_string_normal_reference(&accumulated, &output, f);
         accumulated.clear(f);
+        for local in [slash, pos, total, flags_len, source_len] {
+            s.release_i32_local(local, f);
+        }
+        flags_units.clear(f);
+        source_units.clear(f);
+        flags.clear(f);
+        source.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.completion().copy_from(&output, f);

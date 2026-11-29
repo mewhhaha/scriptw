@@ -201,8 +201,8 @@ pub(crate) fn append_generator_region_suspensions(
                 }
             }
             if let Statement::Switch(source) = statement.as_ref() {
-                if contains(source, ContainsSymbol::YieldExpression)
-                    || contains_ordinary_generator_phase_owner(source)
+                if contains(&**source, ContainsSymbol::YieldExpression)
+                    || contains_ordinary_generator_phase_owner(&**source)
                 {
                     append_generator_switch_suspensions(source, current_state, suspension_points)?;
                     continue;

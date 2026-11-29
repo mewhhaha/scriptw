@@ -16,9 +16,10 @@
 //! the kernel cannot reset or report that peak.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use scriptw_front::{parse, ParseOptions};
-use scriptw_ir::lower;
+use scriptw_ir::{lower, ExprIr, SpecOperationIr, StatementIr, TypedExpr};
 
 static MEASUREMENT: Mutex<()> = Mutex::new(());
 
@@ -75,10 +76,43 @@ fn peak_resident_growth<T>(work: impl FnOnce() -> T) -> Option<(T, usize)> {
 
 #[test]
 #[cfg(target_pointer_width = "64")]
-fn an_empty_block_statement_is_a_224_byte_node() {
+fn an_empty_block_statement_is_a_compact_node() {
     // The parser boxes every statement of a list, so `{}` costs a whole
-    // `Statement`: 464 bytes with the for-in/of loops inline.
-    assert!(std::mem::size_of::<boa_ast::statement::Statement>() <= 224);
+    // `Statement`: 464 bytes with the for-in/of loops inline, 224 bytes with
+    // function expressions / switch / try inline, and <= 96 bytes once boxed.
+    assert!(
+        std::mem::size_of::<boa_ast::statement::Statement>() <= 96,
+        "Statement grew to {} bytes",
+        std::mem::size_of::<boa_ast::statement::Statement>()
+    );
+    assert!(
+        std::mem::size_of::<boa_ast::expression::Expression>() <= 64,
+        "Expression grew to {} bytes",
+        std::mem::size_of::<boa_ast::expression::Expression>()
+    );
+}
+
+#[test]
+fn sixty_five_thousand_parameters_parse_in_linear_time() {
+    // 65,535 is `boa_parser::parser::MAX_FORMAL_PARAMETERS`. Linear scope
+    // lookups and `Vec::contains` conflict checks previously took several
+    // seconds here.
+    let params = (0..65_535usize)
+        .map(|index| format!("p{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let valid_source =
+        format!("function f({params}) {{ let bodyLocal = p65534; return bodyLocal; }}");
+    assert!(parse(&valid_source, ParseOptions::script()).is_ok());
+
+    let conflict_source = format!("function g({params}) {{ let p65534 = 1; }}");
+    let err = parse(&conflict_source, ParseOptions::script())
+        .expect_err("parameter conflicting with lexical body binding must fail");
+    assert!(
+        err.message().contains("p65534"),
+        "expected conflict diagnostic naming p65534, got: {}",
+        err.message()
+    );
 }
 
 const METHODS: usize = 200;
@@ -148,5 +182,143 @@ fn invalidating_aliases_copies_only_the_shapes_it_changes() {
     assert!(
         peak <= 64 << 20,
         "lowering {ALIASES} aliases of a shape and a delete peaked {peak} bytes above the start"
+    );
+}
+
+fn expr_contains_spec_operation(expr: &TypedExpr, target: SpecOperationIr) -> bool {
+    match &expr.expr {
+        ExprIr::SpecOperation {
+            operation,
+            operands,
+        } => {
+            *operation == target
+                || operands
+                    .iter()
+                    .any(|operand| expr_contains_spec_operation(operand, target))
+        }
+        ExprIr::StringConcat { lhs, rhs }
+        | ExprIr::CoerciveAdd { lhs, rhs }
+        | ExprIr::Comma { lhs, rhs } => {
+            expr_contains_spec_operation(lhs, target) || expr_contains_spec_operation(rhs, target)
+        }
+        ExprIr::MaterializeBinding { value, body, .. } => {
+            expr_contains_spec_operation(value, target)
+                || expr_contains_spec_operation(body, target)
+        }
+        _ => false,
+    }
+}
+
+#[test]
+fn thousand_globals_and_logical_or_chain_lowers_linearly() {
+    // Warm up lazily initialized builtin catalogs outside the timing budget.
+    let warm = lower(&parse("var warm = 1;", ParseOptions::script()).unwrap());
+    assert!(warm.is_wasm_supported(), "{:?}", warm.diagnostics);
+
+    const GLOBALS: usize = 1_000;
+    let mut source = String::from("var seed = 0;\n");
+    for index in 0..GLOBALS {
+        source.push_str(&format!("var g{index} = {{ a: {index} }};\n"));
+    }
+    source.push_str("var out = seed");
+    for index in 0..GLOBALS {
+        source.push_str(&format!(" || g{index}"));
+    }
+    source.push_str(";\n");
+
+    let parsed = parse(source, ParseOptions::script()).unwrap();
+    let start = Instant::now();
+    let program = lower(&parsed);
+    let elapsed = start.elapsed();
+
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "lowering {GLOBALS} object-valued globals and a {GLOBALS}-link `||` chain took {elapsed:?}"
+    );
+}
+
+#[test]
+fn nine_hundred_method_call_chain_inside_function_lowers_linearly() {
+    // Debug builds give libtest worker threads a 2 MiB stack, which is too small
+    // for 900 recursive unoptimized `lower_call` frames; run with a generous stack
+    // so both debug and release test the full 900-link linear-time bound.
+    std::thread::Builder::new()
+        .name("method-chain-900".to_string())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            // Warm up lazily initialized builtin catalogs outside the timing budget.
+            let warm = lower(&parse("var warm = 1;", ParseOptions::script()).unwrap());
+            assert!(warm.is_wasm_supported(), "{:?}", warm.diagnostics);
+
+            const LINKS: usize = 900;
+            let mut source = String::from("function chain(o) { return o");
+            for _ in 0..LINKS {
+                source.push_str(".m()");
+            }
+            source.push_str("; }\n");
+
+            let parsed = parse(source, ParseOptions::script()).unwrap();
+            let start = Instant::now();
+            let program = lower(&parsed);
+            let elapsed = start.elapsed();
+
+            assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+            assert!(
+                elapsed < Duration::from_secs(2),
+                "lowering a {LINKS}-link method call chain inside a function took {elapsed:?}"
+            );
+        })
+        .expect("spawn thread")
+        .join()
+        .expect("900-link method call chain thread");
+}
+
+#[test]
+fn pure_string_template_literal_omits_redundant_to_string() {
+    let string_parsed = parse(
+        "const s = 'hello'; `prefix ${s} suffix`;",
+        ParseOptions::script(),
+    )
+    .unwrap();
+    let string_program = lower(&string_parsed);
+    assert!(
+        string_program.is_wasm_supported(),
+        "{:?}",
+        string_program.diagnostics
+    );
+    let string_script = string_program.script.as_ref().expect("script IR");
+    let StatementIr::Expression(string_template) = string_script
+        .body
+        .statements
+        .last()
+        .expect("template literal expression statement")
+    else {
+        panic!("expected expression statement for template literal");
+    };
+    assert!(
+        !expr_contains_spec_operation(string_template, SpecOperationIr::ToString),
+        "pure String template substitution should omit redundant SpecOperationIr::ToString: {string_template:?}"
+    );
+
+    let number_parsed = parse("let n = 1; `prefix ${n} suffix`;", ParseOptions::script()).unwrap();
+    let number_program = lower(&number_parsed);
+    assert!(
+        number_program.is_wasm_supported(),
+        "{:?}",
+        number_program.diagnostics
+    );
+    let number_script = number_program.script.as_ref().expect("script IR");
+    let StatementIr::Expression(number_template) = number_script
+        .body
+        .statements
+        .last()
+        .expect("template literal expression statement")
+    else {
+        panic!("expected expression statement for template literal");
+    };
+    assert!(
+        expr_contains_spec_operation(number_template, SpecOperationIr::ToString),
+        "non-String template substitution must retain SpecOperationIr::ToString"
     );
 }

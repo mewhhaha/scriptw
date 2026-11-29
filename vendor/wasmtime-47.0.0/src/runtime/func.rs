@@ -2159,6 +2159,16 @@ impl<T> Caller<'_, T> {
         self.store.0.gc_heap_capacity()
     }
 
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store.
+    ///
+    /// Same as [`Store::gc_weak_retire_count`](crate::Store::gc_weak_retire_count).
+    #[cfg(feature = "gc")]
+    #[inline]
+    pub fn gc_weak_retire_count(&self) -> u64 {
+        self.store.0.gc_weak_retire_count()
+    }
+
     /// Perform garbage collection asynchronously.
     ///
     /// Same as [`Store::gc_async`](crate::Store::gc_async).

@@ -216,10 +216,12 @@ impl FunctionBuilder<'_> {
                     // Direct fused String + Number helper avoids allocating an
                     // intermediate decimal StringValue and checking bounds twice.
                     left.tag().load(function);
-                    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+                    function
+                        .instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
                     function.instruction(&Instruction::I32Eq);
                     right.tag().load(function);
-                    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
+                    function
+                        .instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
                     function.instruction(&Instruction::I32Eq);
                     function.instruction(&Instruction::I32And);
                     self.open_frame(ControlFrameKind::If, function);
@@ -828,6 +830,216 @@ impl FunctionBuilder<'_> {
         p.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))
+    }
+
+    /// Concatenation of two Strings with `MAX_STRING_LENGTH` check and RangeError
+    /// from the caller's execution Realm.
+    pub(crate) fn compile_string_concat_checked_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::StringConcatChecked);
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::StringConcatCheckedParameters>(
+                &mut function,
+            );
+        self.push_scope();
+        self.completion().initialize(&mut function);
+        let schema = self.runtime_schema();
+        let left_len = schema.reserve_i64_local(&mut function);
+        let right_len = schema.reserve_i64_local(&mut function);
+        self.emit_native_gc_string_length(&parameters.left, left_len, &mut function);
+        self.emit_native_gc_string_length(&parameters.right, right_len, &mut function);
+        left_len.load(&mut function);
+        right_len.load(&mut function);
+        function.instruction(&Instruction::I64Add);
+        function.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+        function.instruction(&Instruction::I64GtU);
+        schema.release_i64_local(right_len, &mut function);
+        schema.release_i64_local(left_len, &mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let pending = schema.reserve_completion(&mut function);
+        pending.initialize(&mut function);
+        self.emit_throw_runtime_error(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            &pending,
+            &mut function,
+        )?;
+        self.completion().copy_from(&pending, &mut function);
+        pending.clear(&mut function);
+        function.instruction(&Instruction::Else);
+        let output = schema.reserve_value_local(&mut function);
+        let combined = schema.reserve_gc_local(&mut function).initialize(
+            self.emit_concat_gc_strings(&parameters.left, &parameters.right, &mut function),
+            &mut function,
+        );
+        output.set_reference(&combined, schema, &mut function);
+        self.completion().set_normal(&output, &mut function);
+        combined.clear(&mut function);
+        output.clear(&mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_scope();
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        self.completion().emit(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// Appends `ToString(right)` to a `StringValue` prefix with a fused Number
+    /// fast path (`StringConcatStringNumber`) and `MAX_STRING_LENGTH` check.
+    pub(crate) fn compile_string_append_value_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::StringAppendValue);
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::StringAppendValueParameters>(
+                &mut function,
+            );
+        self.push_scope();
+        self.completion().initialize(&mut function);
+        let schema = self.runtime_schema();
+        let helper_base = self.runtime_helper_base()?;
+        let right_string = schema
+            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let pending = schema.reserve_completion(&mut function);
+        pending.initialize(&mut function);
+
+        let done = self.open_frame(ControlFrameKind::Block, &mut function);
+        parameters.right.tag().load(&mut function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        right_string.replace(
+            parameters
+                .right
+                .cast_reference::<StringValue>(schema, &mut function)
+                .nullable(),
+            &mut function,
+        );
+        function.instruction(&Instruction::Else);
+        parameters.right.tag().load(&mut function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let fused = schema
+            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(&mut function)
+            .initialize(
+                schema.helper_reference_on_stack(schema.call_helper(
+                    crate::runtime_helpers::StringConcatStringNumberArguments::new(
+                        &parameters.left,
+                        parameters.right.scalar(),
+                    ),
+                    helper_base,
+                    &mut function,
+                )),
+                &mut function,
+            );
+        fused.load(schema, &mut function).is_null(&mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_throw_runtime_error(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            &pending,
+            &mut function,
+        )?;
+        self.completion().copy_from(&pending, &mut function);
+        function.instruction(&Instruction::Else);
+        let non_null = schema.reserve_gc_local(&mut function).initialize(
+            fused
+                .load(schema, &mut function)
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        let output = schema.reserve_value_local(&mut function);
+        output.set_reference(&non_null, schema, &mut function);
+        self.completion().set_normal(&output, &mut function);
+        output.clear(&mut function);
+        non_null.clear(&mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        fused.clear(&mut function);
+        self.emit_branch_to_target(done, &mut function);
+        function.instruction(&Instruction::Else);
+        schema
+            .call_helper(
+                crate::runtime_helpers::ValueToStringArguments::new(
+                    &parameters.right,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                helper_base,
+                &mut function,
+            )
+            .store(&pending, &mut function);
+        pending.kind().load(&mut function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.completion().copy_from(&pending, &mut function);
+        self.emit_branch_to_target(done, &mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        right_string.replace(
+            pending
+                .value()
+                .cast_reference::<StringValue>(schema, &mut function)
+                .nullable(),
+            &mut function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        let right_non_null = schema.reserve_gc_local(&mut function).initialize(
+            right_string
+                .load(schema, &mut function)
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        let left_len = schema.reserve_i64_local(&mut function);
+        let right_len = schema.reserve_i64_local(&mut function);
+        self.emit_native_gc_string_length(&parameters.left, left_len, &mut function);
+        self.emit_native_gc_string_length(&right_non_null, right_len, &mut function);
+        left_len.load(&mut function);
+        right_len.load(&mut function);
+        function.instruction(&Instruction::I64Add);
+        function.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+        function.instruction(&Instruction::I64GtU);
+        schema.release_i64_local(right_len, &mut function);
+        schema.release_i64_local(left_len, &mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_throw_runtime_error(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            &pending,
+            &mut function,
+        )?;
+        self.completion().copy_from(&pending, &mut function);
+        function.instruction(&Instruction::Else);
+        let output = schema.reserve_value_local(&mut function);
+        let combined = schema.reserve_gc_local(&mut function).initialize(
+            self.emit_concat_gc_strings(&parameters.left, &right_non_null, &mut function),
+            &mut function,
+        );
+        output.set_reference(&combined, schema, &mut function);
+        self.completion().set_normal(&output, &mut function);
+        combined.clear(&mut function);
+        output.clear(&mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        right_non_null.clear(&mut function);
+
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        pending.clear(&mut function);
+        right_string.clear(&mut function);
+        self.pop_scope();
+        self.clear_helper_execution_realm(&mut function);
+        self.clear_entry_program(&mut function);
+        parameters.release(&mut function);
+        self.completion().emit(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     pub(crate) fn finish_coercive_add_completion(

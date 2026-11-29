@@ -826,10 +826,16 @@ impl FunctionBuilder<'_> {
             f,
         )?;
         count.load(f);
-        f.instruction(&Instruction::I64Const(i32::MAX as i64));
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64GtU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::Unreachable);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_throw_current_function_realm_range_error(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            &output,
+            f,
+        )?;
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         count.load(f);
         f.instruction(&Instruction::I32WrapI64);

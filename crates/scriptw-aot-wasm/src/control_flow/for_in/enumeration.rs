@@ -7,21 +7,44 @@ use crate::runtime_helpers::{
     ForInAdvanceArguments, ForInAdvanceParameters, HelperParameters, RuntimeHelperId,
 };
 
+enum LocalForInRecord {
+    /// Eager non-resumable loop: `StoredValue` and `ForInEnumerationRecord`
+    /// are allocated lazily only if execution leaves the compact fast path.
+    Deferred {
+        current: ValueLocals,
+        record: GcLocal<ForInEnumerationRecord, Nullable>,
+    },
+    /// Resumable body: publishes its `ForInEnumerationRecord` into an
+    /// invocation cell before its first advance.
+    Eager(GcLocal<ForInEnumerationRecord>),
+}
+
 /// An eager loop owns the cursor locals for its entire lifetime. Resumable
 /// consumers publish the record before their first advance and later pass
 /// that retained record back directly.
 pub(crate) struct LocalForInEnumerator<'schema> {
     schema: &'schema RuntimeSchema,
-    record: GcLocal<ForInEnumerationRecord>,
+    state: LocalForInRecord,
     compact: Option<LocalCompactForInCursor>,
 }
 
 impl LocalForInEnumerator<'_> {
     pub(crate) fn clear(self, function: &mut Function) {
-        if let Some(compact) = self.compact {
-            compact.clear(self.schema, function);
+        match self.state {
+            LocalForInRecord::Deferred { current, record } => {
+                record.clear(function);
+                if let Some(compact) = self.compact {
+                    compact.clear(self.schema, function);
+                }
+                current.clear(function);
+            }
+            LocalForInRecord::Eager(record) => {
+                if let Some(compact) = self.compact {
+                    compact.clear(self.schema, function);
+                }
+                record.clear(function);
+            }
         }
-        self.record.clear(function);
     }
 }
 
@@ -29,7 +52,12 @@ impl std::ops::Deref for LocalForInEnumerator<'_> {
     type Target = GcLocal<ForInEnumerationRecord>;
 
     fn deref(&self) -> &Self::Target {
-        &self.record
+        match &self.state {
+            LocalForInRecord::Eager(record) => record,
+            LocalForInRecord::Deferred { .. } => {
+                unreachable!("only resumable for-in publishes a retained record before advance")
+            }
+        }
     }
 }
 
@@ -104,6 +132,36 @@ impl ForInVisitedKeys {
 }
 
 impl<'schema> FunctionBuilder<'schema> {
+    fn emit_allocate_for_in_record(
+        &self,
+        current: &ValueLocals,
+        function: &mut Function,
+    ) -> GcLocal<ForInEnumerationRecord> {
+        let schema = self.runtime_schema();
+        let stored = schema.reserve_gc_local(function).initialize(
+            schema
+                .struct_type::<StoredValue>()
+                .from_value(current, function),
+            function,
+        );
+        let record = schema.reserve_gc_local(function).initialize(
+            schema.struct_type::<ForInEnumerationRecord>().construct(
+                (
+                    GcOperand::reference(&stored, schema),
+                    GcOperand::null(schema),
+                    GcOperand::i32(0),
+                    GcOperand::null(schema),
+                    GcOperand::null(schema),
+                    GcOperand::i64(0),
+                ),
+                function,
+            ),
+            function,
+        );
+        stored.clear(function);
+        record
+    }
+
     /// Box a nonnull source once; nullish sources publish a completed cursor.
     /// No prototype-level OwnPropertyKeys observation occurs during creation.
     pub(crate) fn emit_create_for_in_enumerator(
@@ -125,32 +183,26 @@ impl<'schema> FunctionBuilder<'schema> {
         self.emit_propagate_current_throw_if_needed(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        let stored = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&current, function),
-            function,
-        );
-        let record = schema.reserve_gc_local(function).initialize(
-            schema.struct_type::<ForInEnumerationRecord>().construct(
-                (
-                    GcOperand::reference(&stored, schema),
-                    GcOperand::null(schema),
-                    GcOperand::i32(0),
-                    GcOperand::null(schema),
-                    GcOperand::null(schema),
-                    GcOperand::i64(0),
-                ),
-                function,
-            ),
-            function,
-        );
+        if self
+            .body_entry_locals()
+            .and_then(|entry| entry.resume_frame())
+            .is_some()
+        {
+            let record = self.emit_allocate_for_in_record(&current, function);
+            current.clear(function);
+            return Ok(LocalForInEnumerator {
+                schema,
+                state: LocalForInRecord::Eager(record),
+                compact: None,
+            });
+        }
         let compact = self.emit_prepare_local_compact_for_in(&current, function)?;
-        stored.clear(function);
-        current.clear(function);
+        let record = schema
+            .reserve_gc_local::<ForInEnumerationRecord, Nullable>(function)
+            .initialize_null(schema, function);
         Ok(LocalForInEnumerator {
             schema,
-            record,
+            state: LocalForInRecord::Deferred { current, record },
             compact,
         })
     }
@@ -167,23 +219,47 @@ impl<'schema> FunctionBuilder<'schema> {
         'schema: 'a,
     {
         let schema = self.runtime_schema();
-        let (record, local_done) = match cursor.into() {
-            ForInEnumeratorRef::Local(cursor) => {
-                let done = cursor.compact.as_ref().map(|compact| {
+        let (retained_record, owned_record, local_done) = match cursor.into() {
+            ForInEnumeratorRef::Local(cursor) => match &cursor.state {
+                LocalForInRecord::Deferred { current, record } => {
                     let done = self.open_frame(ControlFrameKind::Block, function);
-                    self.emit_advance_local_compact_for_in(
-                        &cursor.record,
-                        compact,
-                        output,
-                        done,
+                    if let Some(compact) = &cursor.compact {
+                        self.emit_advance_local_compact_for_in(
+                            current, record, compact, output, done, function,
+                        );
+                    }
+                    record.load(schema, function).is_null(function);
+                    self.open_frame(ControlFrameKind::If, function);
+                    current.tag().load(function);
+                    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
+                    function.instruction(&Instruction::I32Eq);
+                    self.open_frame(ControlFrameKind::If, function);
+                    output.initialize(function);
+                    self.emit_branch_to_target(done, function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    let allocated = self.emit_allocate_for_in_record(current, function);
+                    record.replace(allocated.load(schema, function).nullable(), function);
+                    allocated.clear(function);
+                    current.set_undefined(function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    let non_null = schema.reserve_gc_local(function).initialize(
+                        record.load(schema, function).require_non_null(function),
                         function,
                     );
-                    done
-                });
-                (&cursor.record, done)
-            }
-            ForInEnumeratorRef::Retained(record) => (record, None),
+                    (None, Some(non_null), Some(done))
+                }
+                LocalForInRecord::Eager(record) => {
+                    debug_assert!(cursor.compact.is_none());
+                    (Some(record), None, None)
+                }
+            },
+            ForInEnumeratorRef::Retained(record) => (Some(record), None, None),
         };
+        let record = retained_record
+            .or(owned_record.as_ref())
+            .expect("for-in advance owns a non-null record");
         let realm = self.emit_execution_realm(function);
         schema
             .call_helper(
@@ -198,6 +274,9 @@ impl<'schema> FunctionBuilder<'schema> {
             )
             .store(output, function);
         realm.clear(function);
+        if let Some(owned) = owned_record {
+            owned.clear(function);
+        }
         output.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
         function.instruction(&Instruction::I32Eq);

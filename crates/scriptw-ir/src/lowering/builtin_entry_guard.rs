@@ -43,9 +43,11 @@ impl<'a> ScriptLowerer<'a> {
         if module_activation
             || function.protocol.execution_kind() != FunctionExecutionKind::Ordinary
         {
+            let generated_floor = self.generated_functions.len();
             let body = self.lower_function_from(
                 DormantBuiltinFacts::ProofFree,
                 false,
+                generated_floor,
                 function,
                 output_id,
                 context_key_override,
@@ -55,9 +57,11 @@ impl<'a> ScriptLowerer<'a> {
         }
         let id = output_id.clone().unwrap_or_else(|| function.id.clone());
         let entry_signature = self.function_signatures.get(&function.id).cloned();
+        let generated_floor = self.generated_functions.len();
         let mut guarded = self.lower_function_from(
             DormantBuiltinFacts::Guarded,
             false,
+            generated_floor,
             function,
             output_id.clone(),
             context_key_override.clone(),
@@ -77,6 +81,7 @@ impl<'a> ScriptLowerer<'a> {
         let mut fallback = self.lower_function_from(
             DormantBuiltinFacts::ProofFree,
             true,
+            generated_floor,
             function,
             Some(fallback_id.clone()),
             context_key_override.clone(),
@@ -107,6 +112,7 @@ impl<'a> ScriptLowerer<'a> {
             let body = self.lower_function_from(
                 DormantBuiltinFacts::ProofFree,
                 true,
+                generated_floor,
                 function,
                 output_id,
                 context_key_override,
@@ -138,6 +144,40 @@ impl<'a> ScriptLowerer<'a> {
         functions.push(fallback);
     }
 
+    fn sync_generated_function_index(&mut self, upto: usize) {
+        if self.synced_generated_functions_len > upto {
+            self.generated_function_positions.clear();
+            self.synced_generated_functions_len = 0;
+        }
+        for index in self.synced_generated_functions_len..upto {
+            self.generated_function_positions
+                .entry(self.generated_functions[index].id.clone())
+                .or_insert(index);
+        }
+        self.synced_generated_functions_len = upto;
+    }
+
+    fn sync_diagnostics_index(&mut self, upto: usize) {
+        if self.synced_diagnostics_len > upto {
+            self.diagnostics_by_message.clear();
+            self.synced_diagnostics_len = 0;
+        }
+        for index in self.synced_diagnostics_len..upto {
+            let diagnostic = &self.diagnostics[index];
+            let bucket = self
+                .diagnostics_by_message
+                .entry(diagnostic.message.clone())
+                .or_default();
+            if !bucket
+                .iter()
+                .any(|&existing| self.diagnostics[existing] == *diagnostic)
+            {
+                bucket.push(index);
+            }
+        }
+        self.synced_diagnostics_len = upto;
+    }
+
     /// One emitted lowering of `function` from `facts`. A source function is
     /// lowered more than once, so the records a lowering leaves behind are
     /// kept once: the functions it generates under an identity an earlier
@@ -148,38 +188,83 @@ impl<'a> ScriptLowerer<'a> {
         &mut self,
         facts: DormantBuiltinFacts,
         repeated: bool,
+        generated_floor: usize,
         function: &FunctionPlan<'a>,
         output_id: Option<FunctionId>,
         context_key_override: Option<ExactCallbackContextKey>,
     ) -> FunctionIr {
         let generated_before = self.generated_functions.len();
         let diagnostics_before = self.diagnostics.len();
+        self.sync_generated_function_index(generated_before);
+        self.sync_diagnostics_index(diagnostics_before);
         let counters = (self.host_builtin_calls, self.top_level_this_uses);
         let previous = std::mem::replace(&mut self.dormant_builtin_facts, facts);
         let body = self.lower_function(function, output_id, context_key_override);
         self.dormant_builtin_facts = previous;
-        let later: BTreeSet<FunctionId> = self.generated_functions[generated_before..]
-            .iter()
-            .map(|generated| generated.id.clone())
-            .collect();
-        if !later.is_empty() {
-            let mut index = 0;
-            self.generated_functions.retain(|generated| {
-                let earlier = index < generated_before;
-                index += 1;
-                !(earlier && later.contains(&generated.id))
-            });
+        if self.generated_functions.len() > generated_before {
+            let later: std::collections::HashSet<FunctionId> = self.generated_functions
+                [generated_before..]
+                .iter()
+                .map(|generated| generated.id.clone())
+                .collect();
+            let mut min_collision = None;
+            for id in &later {
+                if let Some(&pos) = self.generated_function_positions.get(id) {
+                    if pos < generated_before {
+                        min_collision = Some(min_collision.map_or(pos, |cur: usize| cur.min(pos)));
+                    }
+                }
+            }
+            if let Some(first_collision) = min_collision {
+                let compact_start = first_collision.min(generated_floor).min(generated_before);
+                let tail = self.generated_functions.split_off(compact_start);
+                let split_offset = generated_before - compact_start;
+                for (offset, generated) in tail.into_iter().enumerate() {
+                    if offset < split_offset && later.contains(&generated.id) {
+                        continue;
+                    }
+                    self.generated_functions.push(generated);
+                }
+                if first_collision < generated_floor {
+                    self.generated_function_positions.clear();
+                    self.synced_generated_functions_len = 0;
+                    self.sync_generated_function_index(self.generated_functions.len());
+                } else {
+                    for index in compact_start..self.generated_functions.len() {
+                        self.generated_function_positions
+                            .insert(self.generated_functions[index].id.clone(), index);
+                    }
+                    self.synced_generated_functions_len = self.generated_functions.len();
+                }
+            } else {
+                self.sync_generated_function_index(self.generated_functions.len());
+            }
         }
         if repeated {
             (self.host_builtin_calls, self.top_level_this_uses) = counters;
-            let mut index = 0;
-            let earlier = self.diagnostics[..diagnostics_before].to_vec();
-            self.diagnostics.retain(|diagnostic| {
-                let repeated = index >= diagnostics_before && earlier.contains(diagnostic);
-                index += 1;
-                !repeated
-            });
+            if self.diagnostics.len() > diagnostics_before {
+                let mut write = diagnostics_before;
+                for read in diagnostics_before..self.diagnostics.len() {
+                    let is_repeated = self
+                        .diagnostics_by_message
+                        .get(&self.diagnostics[read].message)
+                        .is_some_and(|bucket| {
+                            bucket.iter().any(|&existing| {
+                                existing < diagnostics_before
+                                    && self.diagnostics[existing] == self.diagnostics[read]
+                            })
+                        });
+                    if !is_repeated {
+                        if write != read {
+                            self.diagnostics.swap(write, read);
+                        }
+                        write += 1;
+                    }
+                }
+                self.diagnostics.truncate(write);
+            }
         }
+        self.sync_diagnostics_index(self.diagnostics.len());
         body
     }
 

@@ -106,7 +106,8 @@ impl<'a> UnobservedSloppyArguments<'a> {
             _ => None,
         };
         if let Some(plan) = deferred {
-            arguments.0 = FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
+            arguments.0 =
+                FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
         }
         UserFunctionActivationPlan::retaining_storage(self.0, arguments)
     }

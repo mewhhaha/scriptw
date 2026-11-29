@@ -110,8 +110,7 @@ impl ScriptLowerer<'_> {
         // The same eager head body is consumed by the whole continuation owner.
         // Unknown enumeration traps invalidate source facts before either path.
         self.invalidate_unknown_user_code_effects();
-        let before_vars = self.var_bindings.clone();
-        let before_globals = self.global_properties.clone();
+        let before = self.capture_conditional_flow_facts();
         self.push_scope();
         let Some(mut initialization) = self.lower_for_in_iteration_initialization(&head, None)
         else {
@@ -131,10 +130,8 @@ impl ScriptLowerer<'_> {
             });
         }
         self.pop_scope();
-        let after_vars = self.var_bindings.clone();
-        let after_globals = self.global_properties.clone();
-        self.var_bindings = self.merge_var_bindings(&before_vars, &after_vars);
-        self.global_properties = self.merge_global_properties(&before_globals, &after_globals);
+        let after = self.capture_conditional_flow_facts();
+        self.merge_conditional_flow_facts(before, after);
         let mode = head.mode();
         let name = head.storage_name().to_string();
         let statement = if is_dynamic_target {

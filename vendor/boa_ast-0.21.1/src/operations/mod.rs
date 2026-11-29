@@ -889,9 +889,9 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
             Statement::ForLoop(node) => self.visit(node),
             Statement::ForInLoop(node) => self.visit(&**node),
             Statement::ForOfLoop(node) => self.visit(&**node),
-            Statement::Switch(node) => self.visit(node),
+            Statement::Switch(node) => self.visit(&**node),
             Statement::Labelled(node) => self.visit(node),
-            Statement::Try(node) => self.visit(node),
+            Statement::Try(node) => self.visit(&**node),
             Statement::With(node) => self.visit(node),
         }
     }
@@ -2119,9 +2119,9 @@ impl<'ast> Visitor<'ast> for VarScopedDeclarationsVisitor<'_> {
             Statement::ForLoop(s) => self.visit(s),
             Statement::ForInLoop(s) => self.visit(&**s),
             Statement::ForOfLoop(s) => self.visit(&**s),
-            Statement::Switch(s) => self.visit(s),
+            Statement::Switch(s) => self.visit(&**s),
             Statement::Labelled(s) => self.visit(s),
-            Statement::Try(s) => self.visit(s),
+            Statement::Try(s) => self.visit(&**s),
             Statement::With(s) => self.visit(s),
             Statement::Empty
             | Statement::Debugger
@@ -2396,9 +2396,9 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationsVisitor<'ast, '_> {
             Statement::ForLoop(node) => self.visit(node),
             Statement::ForInLoop(node) => self.visit(&**node),
             Statement::ForOfLoop(node) => self.visit(&**node),
-            Statement::Switch(node) => self.visit(node),
+            Statement::Switch(node) => self.visit(&**node),
             Statement::Labelled(node) => self.visit(node),
-            Statement::Try(node) => self.visit(node),
+            Statement::Try(node) => self.visit(&**node),
             Statement::With(node) => self.visit(node),
             _ => ControlFlow::Continue(()),
         }

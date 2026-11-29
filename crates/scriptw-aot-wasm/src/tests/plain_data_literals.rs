@@ -138,7 +138,10 @@ fn bounded_static_data_literals_reach_the_compact_allocator() {
     assert_eq!(literal_definition_calls("({input})", control), (0, 0, 0));
     assert_eq!(literal_definition_calls("({})", control), (0, 0, 0));
     assert_eq!(
-        literal_definition_calls("({a: input, b: input, c: input, d: input, e: input})", control),
+        literal_definition_calls(
+            "({a: input, b: input, c: input, d: input, e: input})",
+            control
+        ),
         (0, 0, 0)
     );
     let sixteen = (0..16)

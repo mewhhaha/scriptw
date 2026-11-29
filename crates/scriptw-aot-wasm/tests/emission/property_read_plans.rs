@@ -220,7 +220,7 @@ fn assert_numeric_probe_before_conversion(
     let conversion = conversion_calls[0];
     let cast = body[..conversion]
         .iter()
-        .position(|op| matches!(op, Operator::I64TruncF64U))
+        .position(|op| matches!(op, Operator::I64TruncSatF64S))
         .expect("the admitted numeric key becomes an integer before conversion");
     let candidates = body[..cast].windows(4).enumerate().filter_map(|(start, ops)| {
         if !matches!(ops,
@@ -239,19 +239,15 @@ fn assert_numeric_probe_before_conversion(
     let array = module.witness_type(GcSnapshotLayout::Array);
     assert!(body[start + 4..cast].windows(2).any(|ops| matches!(ops,
         [Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }, Operator::If { .. }]
-            if *index == array)), "the Number arm tests the actual concrete Array before the trapping cast");
-    let guard = &body[start..cast];
+            if *index == array)), "the Number arm tests the actual concrete Array before the index cast");
+    let guard = &body[cast..end];
     assert!(
-        guard.iter().any(|op| matches!(op, Operator::F64Ge))
-            && guard.iter().any(|op| matches!(op, Operator::F64Lt))
-            && guard
-                .iter()
-                .any(|op| matches!(op, Operator::I64TruncSatF64S))
+        guard.iter().any(|op| matches!(op, Operator::I64LtU))
             && guard
                 .iter()
                 .any(|op| matches!(op, Operator::F64ConvertI64S))
             && guard.iter().any(|op| matches!(op, Operator::F64Eq)),
-        "finite integral index guards precede the trapping cast"
+        "unsigned range and finite integral round-trip guards follow the saturating cast"
     );
     let [Operator::LocalGet { .. }, Operator::BrIf { relative_depth }, ..] = &body[end + 1..]
     else {
@@ -553,6 +549,17 @@ function repeatedRead(record, count, callback) {
             let program_cache_type = own_data_cache_type(&program, program_storage);
             assert_eq!(program.function_type(cache), runtime.function_type(cached_definition),
                 "P calls the actual typed R cache signature with the shared GC prefix");
+            let next_field_index = match &program.types[program_cache_type as usize].composite_type.inner {
+                CompositeInnerType::Struct(fields) => fields
+                    .fields
+                    .iter()
+                    .position(|field| {
+                        matches!(field.element_type, StorageType::Val(ValType::Ref(r))
+                            if r.is_nullable() && r.heap_type() == HeapType::Concrete(UnpackedIndex::Module(program_cache_type)))
+                    })
+                    .expect("cache record owns its nullable NEXT link") as u32,
+                _ => unreachable!("own_data_cache_type returns a struct"),
+            };
             for source in ["js::ownCandidate#", "js::absentCandidate#", "js::unresolvedRead#", "js::repeatedRead#"] {
                 let (_, body) = program.named(source);
                 assert_eq!(count(body, |op| matches!(op,
@@ -565,8 +572,10 @@ function repeatedRead(record, count, callback) {
                     "P writes no record field and allocates no record; R owns registration");
                 assert!(body.iter().all(|op| !matches!(op,
                     Operator::StructGet { struct_type_index, field_index }
-                        if *struct_type_index == program_cache_type && !matches!(field_index, 1 | 2))),
-                    "P reads only a record's shape and slot");
+                        if *struct_type_index == program_cache_type
+                            && !matches!(*field_index, 1 | 2)
+                            && *field_index != next_field_index)),
+                    "P reads only a record's shape, slot, and secondary NEXT link");
                 assert!(body.iter().any(|op| matches!(op,
                     Operator::GlobalGet { .. })) && body.iter().any(|op| matches!(op,
                     Operator::Call { function_index } if *function_index == record_maker)),
@@ -727,21 +736,20 @@ function repeatedRead(record, count, callback) {
             let call = program.imported_runtime_function(&runtime, call);
             assert!(calls(&repeated[loop_start..cache_call], call),
                 "the guarded read remains after the observable callback");
-            for (name, read) in [("numeric index", indexed), ("array length", length)] {
-                assert!(
-                    !read.iter().any(|operator| matches!(
-                        operator,
-                        Operator::I64TruncSatF64U | Operator::F64Eq
-                    )),
-                    "{name} keeps numeric index classification in R"
-                );
-            }
-            assert_eq!(
-                count(indexed, |op| matches!(op, Operator::RefTestNonNull { .. })),
-                count(array_control, |op| matches!(op, Operator::RefTestNonNull { .. })),
-                "a static numeric index retains its representation guard in R"
+            assert!(
+                !length.iter().any(|operator| matches!(
+                    operator,
+                    Operator::I64TruncSatF64U | Operator::F64Eq
+                )),
+                "array length keeps numeric index classification in R"
             );
             let array = runtime.witness_type(GcSnapshotLayout::Array);
+            assert!(
+                indexed.iter().any(|op| matches!(op,
+                    Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
+                        if *index == array)),
+                "numeric index probes the concrete Array inline before falling back to R"
+            );
             let live_length = length.iter().position(|op| matches!(op,
                 Operator::StructGet { struct_type_index, field_index }
                     if *struct_type_index == array && *field_index == GcSnapshotField::ArrayLength.index()))

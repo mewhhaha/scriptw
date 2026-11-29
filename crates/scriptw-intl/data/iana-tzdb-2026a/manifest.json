@@ -23,7 +23,7 @@
       "ianaCountry": "IS"
     }
   ],
-  "providerDataSha256": "2fd555a405ed7d3bf4f89a76fe46d2f612ce35c34f9d831dfc89bdd4e9adcc10",
+  "providerDataSha256": "9bf520174e4bdf6fe45443e45cb6fba492a23dcfc1552b6e71ccf3d0c635b547",
   "recipe": {
     "domain": "scriptw-intl-named-time-zones-v1",
     "iana": "2026a",
@@ -108,18 +108,18 @@
       },
       {
         "path": "Cargo.toml",
-        "bytes": 6633,
-        "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+        "bytes": 6675,
+        "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
       },
       {
         "path": "Cargo.lock",
-        "bytes": 93069,
-        "sha256": "a2172cc14cdeb47c0c13f4ed3b3df38fa7ec3f0f95f12d1af803d486dfb64a60"
+        "bytes": 85241,
+        "sha256": "23fb0fb6c5cf990cdd14249630aa10bd43baa6198214411d05958081e8acd9c4"
       },
       {
         "path": "crates/scriptw-intl/Cargo.toml",
-        "bytes": 3393,
-        "sha256": "cbd9d4f4dfd7713b4b354e4c15deac329480969da673c4c9cc0b4076ff6b8e10"
+        "bytes": 3474,
+        "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
       },
       {
         "path": "crates/scriptw-intl/build.rs",
@@ -188,8 +188,8 @@
       },
       {
         "path": "crates/scriptw-intl/src/image_build/locale.rs",
-        "bytes": 1473,
-        "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
+        "bytes": 1645,
+        "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
       },
       {
         "path": "crates/scriptw-intl/src/image_build/keyword.rs",
@@ -228,18 +228,18 @@
       },
       {
         "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-        "bytes": 21112,
-        "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+        "bytes": 21617,
+        "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "bytes": 97400,
-        "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+        "bytes": 106403,
+        "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "bytes": 93139,
-        "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+        "bytes": 100437,
+        "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
       },
       {
         "path": "crates/scriptw-intl/src/named_time_zone_image.rs",
@@ -566,7 +566,7 @@
     {
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
       "bytes": 565,
-      "sha256": "b52198c49ed593d551b6bdc057a9e3f02ea83c3cb4dc433797f78e8e6bafd570"
+      "sha256": "2d6a185d4b59d2fa05ca7b9545f7b850873d7a5a2bf6aafb1311fcb3e45ed165"
     }
   ]
 }

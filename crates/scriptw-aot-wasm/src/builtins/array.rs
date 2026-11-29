@@ -2398,12 +2398,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(finished, f);
         self.emit_array_native_has_and_get_index(
-            &receiver,
-            index,
-            &argument,
-            present,
-            &pending,
-            f,
+            &receiver, index, &argument, present, &pending, f,
         )?;
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
@@ -3893,9 +3888,10 @@ impl FunctionBuilder<'_> {
         let l = s
             .reserve_gc_local(f)
             .initialize(left.cast_reference::<crate::gc_types::StringValue>(s, f), f);
-        let r = s
-            .reserve_gc_local(f)
-            .initialize(right.cast_reference::<crate::gc_types::StringValue>(s, f), f);
+        let r = s.reserve_gc_local(f).initialize(
+            right.cast_reference::<crate::gc_types::StringValue>(s, f),
+            f,
+        );
         f.instruction(&Instruction::Else);
         self.emit_value_to_string_payload(&left, &comparison, f)?;
         self.emit_array_native_propagate(&comparison, f);

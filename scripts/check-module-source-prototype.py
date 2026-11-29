@@ -19,35 +19,34 @@ def check(root: Path, overrides=None):
     def compact(relative):
         return re.sub(r"\s+", "", re.sub(r"//[^\n]*", "", source(relative)))
     slots = compact(A + "functions.rs")
-    # Pinned to the current table (179 entries since 40ff4b4ba): a resize must
+    # Pinned to the current table (183 entries): a resize must
     # revisit slot 158's allocation and update this number.
     need("AbstractModuleSourcePrototype,ModuleSourcePrototype," in slots and
          "Self::ModuleSourcePrototype=>158," in slots and
-         "constTABLE_LENGTH:u32=179;" in slots,
+         "constTABLE_LENGTH:u32=183;" in slots,
          "closed host prototype slot has its own allocated entry")
     indexes = re.findall(r"Self::\w+=>158,", slots)
     need(indexes == ["Self::ModuleSourcePrototype=>158,"], "host prototype slot has no intrinsic alias")
     need("NonArrayRealmIntrinsicSlot::TABLE_LENGTH+intl_fallback_symbol::PRIVATE_REALM_INTRINSIC_COUNT" in slots and
          "NonArrayRealmIntrinsicSlot::TABLE_LENGTH" in compact(A + "functions/intl_fallback_symbol.rs"),
          "private Intl symbol remains after the enlarged object intrinsic table")
-    init = compact(A + "intrinsics/abstract_module_source.rs")
-    # e03f584d0 builds the abstract constructor on first read; its prototype is
-    # one complete eager layout whose accessor rows replace the explicit install.
-    steps = ["self.emit_alloc_intrinsic_layout_header(",
-             "IntrinsicPropertyLayoutId::AbstractModuleSourcePrototype,",
-             "NonArrayRealmIntrinsicSlot::AbstractModuleSourcePrototype,",
-             "letsource_prototype=",
-             "self.emit_alloc_plain_object_with_prototype(Some(&prototype),function)?",
-             "prototype.set_reference(&source_prototype,schema,function);",
-             "self.emit_store_non_array_realm_intrinsic(realm.realm(),NonArrayRealmIntrinsicSlot::ModuleSourcePrototype,&prototype,function,);"]
-    position = -1
-    for step in steps:
-        position = init.find(step, position + 1)
-        need(position >= 0, "Realm bootstrap publishes abstract intrinsic then its stable host child: " + step)
-        if position < 0:
-            break
-    need(init.count("NonArrayRealmIntrinsicSlot::ModuleSourcePrototype,") == 1,
-         "one defining-Realm bootstrap owner publishes the host prototype")
+    # Both prototypes are demand-materialized in their defining Realm through
+    # DemandPrototype: ModuleSource inherits AbstractModuleSourcePrototype,
+    # whose eager layout provides its constructor row and @@toStringTag getter.
+    heap = compact(A + "heap.rs")
+    need("Self::AbstractModuleSource=>S::AbstractModuleSourcePrototype," in heap and
+         "Self::ModuleSource=>S::ModuleSourcePrototype," in heap and
+         "Self::ModuleSource=>S::AbstractModuleSourcePrototype," in heap,
+         "Realm demand prototypes bind AbstractModuleSourcePrototype and its stable host child")
+    demand = compact(A + "builtins/bootstrap/demand_constructors.rs")
+    need("fordemandinDemandPrototype::ALL{" in demand and
+         "self.emit_load_non_array_realm_intrinsic(&parameters.realm,demand.parent_slot(),&parent,&mutfunction,);" in demand and
+         "self.emit_bootstrap_plain_prototype(&context,demand.slot(),&parent,&mutfunction)?;" in demand,
+         "one defining-Realm demand bootstrap owner publishes each demand prototype with its parent")
+    bootstrap = compact(A + "builtins/bootstrap.rs")
+    need("pub(super)fnemit_bootstrap_plain_prototype(" in bootstrap and
+         "self.emit_store_non_array_realm_intrinsic(realm.realm(),slot,&value,function);" in bootstrap,
+         "plain demand prototype bootstrap stores into its defining Realm slot")
     # The eager layout row is the accessor install the header allocation replaced.
     eager = compact(A + "intrinsics/property_layouts/eager.rs")
     need(eager.count("Layout::AbstractModuleSourcePrototype=>{plan.constructor(Slot::AbstractModuleSourceConstructor)?;"

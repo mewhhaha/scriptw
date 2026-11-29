@@ -8,13 +8,180 @@ impl FunctionBuilder<'_> {
         &mut self,
         accumulator: &GcLocal<StringAccumulator>,
         string: &GcLocal<StringValue>,
+        overflow: crate::LabelDepth,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let output = StringAccumulatorCursor::open(accumulator, s, f);
-        self.emit_json_quote_into_cursor(accumulator, &output, string, None, f);
+        self.emit_json_quote_into_cursor(accumulator, &output, string, None, overflow, f);
         output.close(accumulator, s, f);
         Ok(())
+    }
+
+    /// Appends an object member's separator, indentation, quoted key and colon
+    /// when `member` is nonzero (`1` = first member, `2` = subsequent member).
+    /// Deferred until after `toJSON` and `replacer` confirm the member is kept.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn emit_json_append_object_member_prefix(
+        &mut self,
+        key: &ValueLocals,
+        member: I32Local,
+        context: &GcLocal<JsonStringifyContext>,
+        accumulator: &GcLocal<StringAccumulator>,
+        indent: I64Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        member.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        let has_comma = s.reserve_i32_local(f);
+        member.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        has_comma.store(f);
+        let gap = s.reserve_gc_local(f).initialize(
+            s.struct_type::<JsonStringifyContext>()
+                .field(JsonStringifyContextSchema::GAP)
+                .read(context, s, f)
+                .reference(),
+            f,
+        );
+        let gap_length = s.reserve_i64_local(f);
+        self.emit_native_gc_string_length(&gap, gap_length, f);
+        let name = s
+            .reserve_gc_local(f)
+            .initialize(key.cast_reference::<StringValue>(s, f), f);
+        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        gap_length.load(f);
+        f.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_quote_into_cursor(accumulator, &output, &name, Some(has_comma), overflow, f);
+        f.instruction(&Instruction::Else);
+        has_comma.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        output.push_literal(accumulator, ",", overflow, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        output.push_literal(accumulator, "\n", overflow, s, f);
+        output.append_repeated_string(accumulator, &gap, indent, overflow, s, f);
+        self.emit_json_quote_into_cursor(accumulator, &output, &name, None, overflow, f);
+        output.push_literal(accumulator, ": ", overflow, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        output.close(accumulator, s, f);
+        name.clear(f);
+        s.release_i64_local(gap_length, f);
+        gap.clear(f);
+        s.release_i32_local(has_comma, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    /// Plain-context (empty-gap) member prefix: optional `,`, quoted key, `:`.
+    pub(super) fn emit_json_append_plain_member_prefix(
+        &mut self,
+        key: &ValueLocals,
+        member: I32Local,
+        accumulator: &GcLocal<StringAccumulator>,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        member.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        let has_comma = s.reserve_i32_local(f);
+        member.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        has_comma.store(f);
+        let name = s
+            .reserve_gc_local(f)
+            .initialize(key.cast_reference::<StringValue>(s, f), f);
+        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        self.emit_json_quote_into_cursor(accumulator, &output, &name, Some(has_comma), overflow, f);
+        output.close(accumulator, s, f);
+        name.clear(f);
+        s.release_i32_local(has_comma, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    pub(super) fn emit_json_append_small_decimal(
+        &mut self,
+        accumulator: &GcLocal<StringAccumulator>,
+        output: &StringAccumulatorCursor,
+        integer: I32Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(100));
+        f.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, f);
+        let unit = s.reserve_i32_local(f);
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(10));
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        unit.store(f);
+        output.reserve(accumulator, unit, overflow, s, f);
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(10));
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(10));
+        f.instruction(&Instruction::I32DivU);
+        f.instruction(&Instruction::I32Const(i32::from(b'0')));
+        f.instruction(&Instruction::I32Add);
+        unit.store(f);
+        output.push(unit, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(10));
+        f.instruction(&Instruction::I32RemU);
+        f.instruction(&Instruction::I32Const(i32::from(b'0')));
+        f.instruction(&Instruction::I32Add);
+        unit.store(f);
+        output.push(unit, s, f);
+        s.release_i32_local(unit, f);
+        f.instruction(&Instruction::Else);
+        output.push_decimal(accumulator, integer, overflow, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    pub(super) fn emit_json_append_literal(
+        &mut self,
+        accumulator: &GcLocal<StringAccumulator>,
+        text: &str,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        output.push_literal(accumulator, text, overflow, s, f);
+        output.close(accumulator, s, f);
+    }
+
+    /// "\n" followed by `depth` copies of the gap; only for a nonempty gap.
+    pub(super) fn emit_json_append_indent(
+        &mut self,
+        accumulator: &GcLocal<StringAccumulator>,
+        gap: &GcLocal<StringValue>,
+        depth: I64Local,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let output = StringAccumulatorCursor::open(accumulator, s, f);
+        output.push_literal(accumulator, "\n", overflow, s, f);
+        output.append_repeated_string(accumulator, gap, depth, overflow, s, f);
+        output.close(accumulator, s, f);
     }
 
     /// With a member separator, writes the optional comma and trailing colon
@@ -25,6 +192,7 @@ impl FunctionBuilder<'_> {
         output: &StringAccumulatorCursor,
         string: &GcLocal<StringValue>,
         member: Option<I32Local>,
+        overflow: crate::LabelDepth,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -47,13 +215,19 @@ impl FunctionBuilder<'_> {
         length.store(f);
         // Optional leading comma, both quotes, optional trailing colon, and one
         // output unit per remaining input unit.
-        let fixed_padding = 2 + 2 * i32::from(member.is_some());
+        let fixed_padding = 2 + i32::from(member.is_some());
         let trailing_padding = 1 + i32::from(member.is_some());
         length.load(f);
         f.instruction(&Instruction::I32Const(fixed_padding));
         f.instruction(&Instruction::I32Add);
+        if let Some(emitted) = member {
+            emitted.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32Ne);
+            f.instruction(&Instruction::I32Add);
+        }
         extra.store(f);
-        output.reserve(accumulator, extra, s, f);
+        output.reserve(accumulator, extra, overflow, s, f);
         if let Some(emitted) = member {
             emitted.load(f);
             self.open_frame(ControlFrameKind::If, f);
@@ -112,8 +286,25 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(trailing_padding + 17));
         f.instruction(&Instruction::I32Add);
         extra.store(f);
-        output.reserve(accumulator, extra, s, f);
         json_i32(spare, 15, f);
+        // Speculative batching must not trip MAX_STRING_LENGTH when the exact
+        // remaining requirement still fits within the limit.
+        output.length().load(f);
+        extra.load(f);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(
+            i32::try_from(MAX_STRING_LENGTH).expect("MAX_STRING_LENGTH fits the i32 domain"),
+        ));
+        f.instruction(&Instruction::I32GtU);
+        self.open_frame(ControlFrameKind::If, f);
+        extra.load(f);
+        f.instruction(&Instruction::I32Const(15));
+        f.instruction(&Instruction::I32Sub);
+        extra.store(f);
+        json_i32(spare, 0, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        output.reserve(accumulator, extra, overflow, s, f);
         f.instruction(&Instruction::Else);
         spare.load(f);
         f.instruction(&Instruction::I32Const(1));
@@ -200,7 +391,7 @@ impl FunctionBuilder<'_> {
         extra.load(f);
         f.instruction(&Instruction::I32Add);
         extra.store(f);
-        output.reserve(accumulator, extra, s, f);
+        output.reserve(accumulator, extra, overflow, s, f);
         json_i32(spare, 0, f);
         json_i32(hex, 92, f);
         output.push(hex, s, f);

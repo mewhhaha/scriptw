@@ -183,14 +183,42 @@ starts the AssignmentExpression. It now uses the same lookahead as the
 statement-level detector. Test: front
 `export_default_async_is_a_declaration_only_before_function_on_the_same_line`.
 
-## Boxed for-in and for-of statements
+## Boxed large statement and expression nodes
 
-`Statement::ForInLoop` and `Statement::ForOfLoop` (`src/statement/mod.rs`)
-now box their loops, as `Declaration::ClassDeclaration` already did. Inline,
-the two 456-byte loops made every `Statement` 464 bytes instead of 224, and
-the parser boxes each statement of a list, so Test262's
-`staging/sm/regress/regress-610026.js` (about four million `{}` blocks in one
-`eval`) peaked at 2.2 GB, nearly all of it empty blocks. Matches that only
-borrow the loop are unchanged; a raw pointer used as the loop's identity is
-taken from the boxed loop, `&**for_of`. Test: IR `compile_memory`
-`an_empty_block_statement_is_a_224_byte_node`.
+`Statement::ForInLoop`, `Statement::ForOfLoop`, `Statement::Switch`, and
+`Statement::Try` (`src/statement/mod.rs`), together with
+`Expression::FunctionExpression`, `Expression::ArrowFunction`,
+`Expression::AsyncArrowFunction`, `Expression::GeneratorExpression`,
+`Expression::AsyncFunctionExpression`, `Expression::AsyncGeneratorExpression`,
+and `Expression::TaggedTemplate` (`src/expression/mod.rs`), now box their
+payloads, as `Declaration::ClassDeclaration` and `Expression::ClassExpression`
+already did. Inline, the for-in/for-of loops made every `Statement` 464 bytes,
+and the inline function expressions, tagged templates, `Switch`, and `Try` kept
+it at 224 bytes; boxing them brings `Statement` down to <= 96 bytes (and
+`Expression` to <= 64 bytes). Because the parser boxes each statement of a
+list, Test262's `staging/sm/regress/regress-610026.js` (about four million `{}`
+blocks in one `eval`) drops proportionally. Matches that only borrow the node
+are unchanged; raw pointers used as AST node identities and generic
+`Into<NodeRef>` / `VisitWith` calls take `&**node`. `vendor/boa_parser-0.21.1`
+and `vendor/boa_engine-0.21.1` update the matching constructors and
+`.deref().into()` conversions. Test: IR `compile_memory`
+`an_empty_block_statement_is_a_compact_node`.
+
+## Linear-time scope indexing and parameter conflict checks
+
+`Scope` (`src/scope.rs`) previously stored bindings in `RefCell<Vec<Binding>>`
+and scanned linearly on every lookup and insertion, making functions with
+thousands of parameters or locals (up to `MAX_FORMAL_PARAMETERS = 65,535`)
+quadratic. `Bindings` now retains the ordered `Vec<Binding>` for deterministic
+indices, `Debug`, `PartialEq`, `reorder_binding_indices`, and `arguments` at
+slot 0, and lazily builds a `FxHashMap<JsString, usize>` index once a scope
+reaches 16 bindings. `src/scope_analyzer.rs` replaces quadratic `Vec::contains`
+membership checks in `function_declaration_instantiation`,
+`module_instantiation`, and `eval_declaration_instantiation_scope` with
+`FxHashSet` while preserving deterministic iteration order where bindings are
+emitted. In `vendor/boa_parser-0.21.1/src/parser/mod.rs`,
+`name_in_lexically_declared_names` switches to a `FxHashSet<Sym>` over the
+smaller slice when `bound_names.len() * lexical_names.len() > 64` while keeping
+the first conflicting `bound_names` entry in error diagnostics. Tests:
+`boa_ast` `tests/scope.rs` and IR `compile_memory`
+`sixty_five_thousand_parameters_parse_in_linear_time`.

@@ -102,6 +102,11 @@ impl FunctionBuilder<'_> {
             None,
             function,
         )?;
+        let constructor_value = schema.reserve_value_local(function);
+        constructor_value.set_reference(&constructor, schema, function);
+        self.emit_mark_intrinsic_dictionary_watched(&prototype, function);
+        self.emit_mark_intrinsic_dictionary_watched(&constructor_value, function);
+        constructor_value.clear(function);
         constructor.clear(function);
         prototype.clear(function);
         parent.clear(function);

@@ -1,6 +1,6 @@
 //! Private JSON records can publish compact storage in one write.
 use super::parse_frame_state::{
-    JSON_OBJECT_FIELDS, JSON_OBJECT_FRAME_STRIDE, JsonParseObjectScratch, JsonParseObjectWindow,
+    JsonParseObjectScratch, JsonParseObjectWindow, JSON_OBJECT_FIELDS, JSON_OBJECT_FRAME_STRIDE,
 };
 use super::*;
 

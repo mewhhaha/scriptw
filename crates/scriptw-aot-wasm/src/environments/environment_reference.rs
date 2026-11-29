@@ -2,9 +2,9 @@ use super::global_environment::GlobalBindingFailure;
 use super::named_environment::NamedEnvironmentKind;
 use super::*;
 use crate::gc_types::{
-    GcNullability, GlobalBuiltinBacking, GlobalBuiltinBackingSchema, JavaScriptObject, NamedBinding,
-    NamedBindingSchema, ObjectEnvironmentSchema, OrdinaryObject, OrdinaryObjectSchema,
-    OrdinaryPropertyStorage, RealmRecordSchema, StringValueSchema,
+    GcNullability, GlobalBuiltinBacking, GlobalBuiltinBackingSchema, JavaScriptObject,
+    NamedBinding, NamedBindingSchema, ObjectEnvironmentSchema, OrdinaryObject,
+    OrdinaryObjectSchema, OrdinaryPropertyStorage, RealmRecordSchema, StringValueSchema,
 };
 use crate::objects::OwnDataProbe;
 use crate::operations::PropertyKeyLocals;
@@ -470,12 +470,14 @@ impl FunctionBuilder<'_> {
         storage.is_subtype::<GlobalBuiltinBacking>(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         let backing = schema.reserve_gc_local(function).initialize(
-            storage.load(schema, function)
+            storage
+                .load(schema, function)
                 .cast_subtype::<GlobalBuiltinBacking>(schema, function),
             function,
         );
         append.replace(
-            schema.field(GlobalBuiltinBackingSchema::APPEND)
+            schema
+                .field(GlobalBuiltinBackingSchema::APPEND)
                 .read(&backing, schema, function)
                 .reference(),
             function,
@@ -485,7 +487,8 @@ impl FunctionBuilder<'_> {
         storage.is_subtype::<OrdinaryPropertyStorage>(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         append.replace(
-            storage.load(schema, function)
+            storage
+                .load(schema, function)
                 .cast_subtype::<OrdinaryPropertyStorage>(schema, function)
                 .nullable(),
             function,

@@ -21,7 +21,7 @@ impl ScriptLowerer<'_> {
             .iter()
             .map(|element| match element {
                 TemplateElement::String(symbol) => {
-                    vec![FiniteSourceValue::Text(
+                    vec![FiniteSourceValue::text_value(
                         self.interned_runtime_string(*symbol),
                     )]
                 }
@@ -40,7 +40,7 @@ impl ScriptLowerer<'_> {
         // mutation; the additional search never narrows an admitted product.
         expanded
             .into_iter()
-            .map(|parts| FiniteSourceValue::SupplementalText(parts.concat()))
+            .map(|parts| FiniteSourceValue::supplemental_text(parts.concat()))
             .collect()
     }
 
@@ -68,11 +68,7 @@ impl ScriptLowerer<'_> {
             return bounded_candidates(
                 self.function_source_value_candidates(argument)
                     .into_iter()
-                    .filter_map(|value| {
-                        value
-                            .text()
-                            .map(|text| FiniteSourceValue::SupplementalText(text.to_owned()))
-                    }),
+                    .filter_map(|value| value.text().map(FiniteSourceValue::supplemental_text)),
             );
         }
         let Expression::PropertyAccess(PropertyAccess::Simple(access)) =
@@ -92,7 +88,7 @@ impl ScriptLowerer<'_> {
                 .iter()
                 .cloned()
                 .flat_map(|value| match value {
-                    FiniteSourceValue::Array(elements) => elements,
+                    FiniteSourceValue::Array(elements) => elements.to_vec(),
                     FiniteSourceValue::Text(_)
                     | FiniteSourceValue::SupplementalText(_)
                     | FiniteSourceValue::ReturnedCallableSource(_)
@@ -109,6 +105,6 @@ impl ScriptLowerer<'_> {
         // result is evaluated here. An overwritten method, species constructor,
         // accessor, proxy or callback can produce other values; the original
         // Get/Call and the source dispatcher's exact live checks remain required.
-        vec![FiniteSourceValue::Array(elements)]
+        vec![FiniteSourceValue::array(elements)]
     }
 }

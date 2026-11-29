@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="602" viewBox="0 0 760 602" role="img" aria-labelledby="title desc">
-<title id="title">Runtime kernels: Scriptw ABI 98 vs Node 24 / V8</title>
-<desc id="desc">17 runtime kernels comparing Scriptw ABI 98 to 80-warmup V8: 17/17 faster, 5.66x geomean.</desc>
+<title id="title">Runtime kernels: Scriptw ABI 99 vs Node 24 / V8</title>
+<desc id="desc">17 runtime kernels comparing Scriptw ABI 99 to 80-warmup V8: 17/17 faster, 5.52x geomean.</desc>
 <rect x="0.5" y="0.5" width="759" height="601" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
 <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" fill="#24292f">
 <text x="28" y="34" font-size="18" font-weight="650" fill="#24292f">Runtime kernels — Scriptw speedup over Node 24 / V8 (80w)</text>
-<text x="28" y="54" font-size="12" fill="#57606a">Higher is faster (log scale, V8 ÷ Scriptw) · 17/17 faster · 5.66× geomean (vs V8 5w: 17/17 · 5.38×)</text>
+<text x="28" y="54" font-size="12" fill="#57606a">Higher is faster (log scale, V8 ÷ Scriptw) · 17/17 faster · 5.52× geomean (vs V8 5w: 17/17 · 5.36×)</text>
 <rect x="28.0" y="66" width="11" height="11" rx="2.5" fill="#0969da"/>
 <text x="44.0" y="75.5" font-size="11.5" fill="#57606a">Scriptw faster</text>
 <rect x="150.0" y="66" width="11" height="11" rx="2.5" fill="#d97724"/>
@@ -17,80 +17,80 @@
 <text x="255.4" y="554" text-anchor="middle" font-size="11" fill="#57606a">2×</text>
 <line x1="313.2" y1="94" x2="313.2" y2="538" stroke="#eaeef2" stroke-width="1"/>
 <text x="313.2" y="554" text-anchor="middle" font-size="11" fill="#57606a">5×</text>
-<line x1="356.9" y1="94" x2="356.9" y2="538" stroke="#eaeef2" stroke-width="1"/>
-<text x="356.9" y="554" text-anchor="middle" font-size="11" fill="#57606a">10×</text>
+<line x1="357.0" y1="94" x2="357.0" y2="538" stroke="#eaeef2" stroke-width="1"/>
+<text x="357.0" y="554" text-anchor="middle" font-size="11" fill="#57606a">10×</text>
 <line x1="458.5" y1="94" x2="458.5" y2="538" stroke="#eaeef2" stroke-width="1"/>
 <text x="458.5" y="554" text-anchor="middle" font-size="11" fill="#57606a">50×</text>
 <line x1="545.9" y1="94" x2="545.9" y2="538" stroke="#eaeef2" stroke-width="1"/>
 <text x="545.9" y="554" text-anchor="middle" font-size="11" fill="#57606a">200×</text>
 <text x="156" y="115" text-anchor="end" font-size="12" font-weight="500">integer</text>
-<rect x="211.7" y="104" width="330.6" height="15" rx="3" fill="#0969da"/>
-<text x="549.3" y="115" font-size="11.5" font-weight="650" fill="#0969da">189×</text>
-<text x="736" y="115" text-anchor="end" font-size="11" fill="#57606a">6.3 vs 1186 µs</text>
+<rect x="211.7" y="104" width="322.8" height="15" rx="3" fill="#0969da"/>
+<text x="541.5" y="115" font-size="11.5" font-weight="650" fill="#0969da">167×</text>
+<text x="736" y="115" text-anchor="end" font-size="11" fill="#57606a">7.0 vs 1175 µs</text>
 <text x="156" y="141" text-anchor="end" font-size="12" font-weight="500">numeric-loop-50000</text>
-<rect x="211.7" y="130" width="250.8" height="15" rx="3" fill="#0969da"/>
-<text x="469.5" y="141" font-size="11.5" font-weight="650" fill="#0969da">53.3×</text>
-<text x="736" y="141" text-anchor="end" font-size="11" fill="#57606a">5.2 vs 276 µs</text>
+<rect x="211.7" y="130" width="237.5" height="15" rx="3" fill="#0969da"/>
+<text x="456.2" y="141" font-size="11.5" font-weight="650" fill="#0969da">43.1×</text>
+<text x="736" y="141" text-anchor="end" font-size="11" fill="#57606a">6.7 vs 290 µs</text>
 <text x="156" y="167" text-anchor="end" font-size="12" font-weight="500">numeric-loop-10000</text>
-<rect x="211.7" y="156" width="196.0" height="15" rx="3" fill="#0969da"/>
-<text x="414.7" y="167" font-size="11.5" font-weight="650" fill="#0969da">22.4×</text>
-<text x="736" y="167" text-anchor="end" font-size="11" fill="#57606a">5.3 vs 119 µs</text>
+<rect x="211.7" y="156" width="196.6" height="15" rx="3" fill="#0969da"/>
+<text x="415.3" y="167" font-size="11.5" font-weight="650" fill="#0969da">22.6×</text>
+<text x="736" y="167" text-anchor="end" font-size="11" fill="#57606a">5.4 vs 122 µs</text>
 <text x="156" y="193" text-anchor="end" font-size="12" font-weight="500">join-small-1024</text>
-<rect x="211.7" y="182" width="184.5" height="15" rx="3" fill="#0969da"/>
-<text x="403.3" y="193" font-size="11.5" font-weight="650" fill="#0969da">18.6×</text>
-<text x="736" y="193" text-anchor="end" font-size="11" fill="#57606a">9.4 vs 176 µs</text>
+<rect x="211.7" y="182" width="185.8" height="15" rx="3" fill="#0969da"/>
+<text x="404.5" y="193" font-size="11.5" font-weight="650" fill="#0969da">19.0×</text>
+<text x="736" y="193" text-anchor="end" font-size="11" fill="#57606a">6.2 vs 119 µs</text>
 <text x="156" y="219" text-anchor="end" font-size="12" font-weight="500">join-singleton-1024</text>
-<rect x="211.7" y="208" width="141.1" height="15" rx="3" fill="#0969da"/>
-<text x="359.8" y="219" font-size="11.5" font-weight="650" fill="#0969da">9.36×</text>
-<text x="736" y="219" text-anchor="end" font-size="11" fill="#57606a">6.3 vs 59.0 µs</text>
+<rect x="211.7" y="208" width="149.1" height="15" rx="3" fill="#0969da"/>
+<text x="367.8" y="219" font-size="11.5" font-weight="650" fill="#0969da">10.6×</text>
+<text x="736" y="219" text-anchor="end" font-size="11" fill="#57606a">6.3 vs 67.2 µs</text>
 <text x="156" y="245" text-anchor="end" font-size="12" font-weight="500">join-empty-1024</text>
-<rect x="211.7" y="234" width="113.5" height="15" rx="3" fill="#0969da"/>
-<text x="332.2" y="245" font-size="11.5" font-weight="650" fill="#0969da">6.05×</text>
-<text x="736" y="245" text-anchor="end" font-size="11" fill="#57606a">6.3 vs 38.1 µs</text>
+<rect x="211.7" y="234" width="123.3" height="15" rx="3" fill="#0969da"/>
+<text x="342.1" y="245" font-size="11.5" font-weight="650" fill="#0969da">7.07×</text>
+<text x="736" y="245" text-anchor="end" font-size="11" fill="#57606a">6.2 vs 43.7 µs</text>
 <text x="156" y="271" text-anchor="end" font-size="12" font-weight="500">dynamic-string-4096</text>
-<rect x="211.7" y="260" width="96.6" height="15" rx="3" fill="#0969da"/>
-<text x="315.3" y="271" font-size="11.5" font-weight="650" fill="#0969da">4.62×</text>
-<text x="736" y="271" text-anchor="end" font-size="11" fill="#57606a">29.3 vs 136 µs</text>
-<text x="156" y="297" text-anchor="end" font-size="12" font-weight="500">sort-reverse-512</text>
-<rect x="211.7" y="286" width="80.5" height="15" rx="3" fill="#0969da"/>
-<text x="299.2" y="297" font-size="11.5" font-weight="650" fill="#0969da">3.58×</text>
-<text x="736" y="297" text-anchor="end" font-size="11" fill="#57606a">14.0 vs 50.3 µs</text>
-<text x="156" y="323" text-anchor="end" font-size="12" font-weight="500">sort-sorted-512</text>
-<rect x="211.7" y="312" width="80.5" height="15" rx="3" fill="#0969da"/>
-<text x="299.2" y="323" font-size="11.5" font-weight="650" fill="#0969da">3.58×</text>
-<text x="736" y="323" text-anchor="end" font-size="11" fill="#57606a">13.6 vs 48.8 µs</text>
+<rect x="211.7" y="260" width="86.0" height="15" rx="3" fill="#0969da"/>
+<text x="304.7" y="271" font-size="11.5" font-weight="650" fill="#0969da">3.91×</text>
+<text x="736" y="271" text-anchor="end" font-size="11" fill="#57606a">28.7 vs 112 µs</text>
+<text x="156" y="297" text-anchor="end" font-size="12" font-weight="500">sort-sorted-512</text>
+<rect x="211.7" y="286" width="83.2" height="15" rx="3" fill="#0969da"/>
+<text x="301.9" y="297" font-size="11.5" font-weight="650" fill="#0969da">3.74×</text>
+<text x="736" y="297" text-anchor="end" font-size="11" fill="#57606a">13.3 vs 49.6 µs</text>
+<text x="156" y="323" text-anchor="end" font-size="12" font-weight="500">sort-reverse-512</text>
+<rect x="211.7" y="312" width="78.2" height="15" rx="3" fill="#0969da"/>
+<text x="296.9" y="323" font-size="11.5" font-weight="650" fill="#0969da">3.46×</text>
+<text x="736" y="323" text-anchor="end" font-size="11" fill="#57606a">14.2 vs 48.9 µs</text>
 <text x="156" y="349" text-anchor="end" font-size="12" font-weight="500">folded-string-4096</text>
-<rect x="211.7" y="338" width="76.6" height="15" rx="3" fill="#0969da"/>
-<text x="295.3" y="349" font-size="11.5" font-weight="650" fill="#0969da">3.37×</text>
-<text x="736" y="349" text-anchor="end" font-size="11" fill="#57606a">25.3 vs 85.4 µs</text>
+<rect x="211.7" y="338" width="77.9" height="15" rx="3" fill="#0969da"/>
+<text x="296.7" y="349" font-size="11.5" font-weight="650" fill="#0969da">3.44×</text>
+<text x="736" y="349" text-anchor="end" font-size="11" fill="#57606a">24.7 vs 85.1 µs</text>
 <text x="156" y="375" text-anchor="end" font-size="12" font-weight="500">join-mixed-1024</text>
-<rect x="211.7" y="364" width="66.0" height="15" rx="3" fill="#0969da"/>
-<text x="284.7" y="375" font-size="11.5" font-weight="650" fill="#0969da">2.85×</text>
-<text x="736" y="375" text-anchor="end" font-size="11" fill="#57606a">22.1 vs 62.9 µs</text>
+<rect x="211.7" y="364" width="66.1" height="15" rx="3" fill="#0969da"/>
+<text x="284.9" y="375" font-size="11.5" font-weight="650" fill="#0969da">2.85×</text>
+<text x="736" y="375" text-anchor="end" font-size="11" fill="#57606a">22.7 vs 64.9 µs</text>
 <text x="156" y="401" text-anchor="end" font-size="12" font-weight="500">to-sorted-512</text>
-<rect x="211.7" y="390" width="65.7" height="15" rx="3" fill="#0969da"/>
-<text x="284.4" y="401" font-size="11.5" font-weight="650" fill="#0969da">2.83×</text>
-<text x="736" y="401" text-anchor="end" font-size="11" fill="#57606a">17.9 vs 50.8 µs</text>
+<rect x="211.7" y="390" width="64.6" height="15" rx="3" fill="#0969da"/>
+<text x="283.3" y="401" font-size="11.5" font-weight="650" fill="#0969da">2.78×</text>
+<text x="736" y="401" text-anchor="end" font-size="11" fill="#57606a">18.1 vs 50.5 µs</text>
 <text x="156" y="427" text-anchor="end" font-size="12" font-weight="500">join-4096</text>
-<rect x="211.7" y="416" width="58.4" height="15" rx="3" fill="#0969da"/>
-<text x="277.1" y="427" font-size="11.5" font-weight="650" fill="#0969da">2.52×</text>
-<text x="736" y="427" text-anchor="end" font-size="11" fill="#57606a">61.3 vs 155 µs</text>
+<rect x="211.7" y="416" width="45.4" height="15" rx="3" fill="#0969da"/>
+<text x="264.1" y="427" font-size="11.5" font-weight="650" fill="#0969da">2.05×</text>
+<text x="736" y="427" text-anchor="end" font-size="11" fill="#57606a">61.5 vs 126 µs</text>
 <text x="156" y="453" text-anchor="end" font-size="12" font-weight="500">objects</text>
-<rect x="211.7" y="442" width="37.3" height="15" rx="3" fill="#0969da"/>
-<text x="256.1" y="453" font-size="11.5" font-weight="650" fill="#0969da">1.81×</text>
-<text x="736" y="453" text-anchor="end" font-size="11" fill="#57606a">22.7 vs 41.0 µs</text>
+<rect x="211.7" y="442" width="39.1" height="15" rx="3" fill="#0969da"/>
+<text x="257.8" y="453" font-size="11.5" font-weight="650" fill="#0969da">1.86×</text>
+<text x="736" y="453" text-anchor="end" font-size="11" fill="#57606a">22.6 vs 42.0 µs</text>
 <text x="156" y="479" text-anchor="end" font-size="12" font-weight="500">sort-reverse-128</text>
-<rect x="211.7" y="468" width="33.0" height="15" rx="3" fill="#0969da"/>
-<text x="251.7" y="479" font-size="11.5" font-weight="650" fill="#0969da">1.69×</text>
-<text x="736" y="479" text-anchor="end" font-size="11" fill="#57606a">8.8 vs 14.9 µs</text>
+<rect x="211.7" y="468" width="33.3" height="15" rx="3" fill="#0969da"/>
+<text x="252.0" y="479" font-size="11.5" font-weight="650" fill="#0969da">1.69×</text>
+<text x="736" y="479" text-anchor="end" font-size="11" fill="#57606a">8.8 vs 15.0 µs</text>
 <text x="156" y="505" text-anchor="end" font-size="12" font-weight="500">join-1024</text>
-<rect x="211.7" y="494" width="29.4" height="15" rx="3" fill="#0969da"/>
-<text x="248.1" y="505" font-size="11.5" font-weight="650" fill="#0969da">1.59×</text>
-<text x="736" y="505" text-anchor="end" font-size="11" fill="#57606a">20.9 vs 33.2 µs</text>
+<rect x="211.7" y="494" width="27.7" height="15" rx="3" fill="#0969da"/>
+<text x="246.5" y="505" font-size="11.5" font-weight="650" fill="#0969da">1.55×</text>
+<text x="736" y="505" text-anchor="end" font-size="11" fill="#57606a">21.4 vs 33.1 µs</text>
 <text x="156" y="531" text-anchor="end" font-size="12" font-weight="500">retained-objects</text>
-<rect x="211.7" y="520" width="17.2" height="15" rx="3" fill="#0969da"/>
-<text x="236.0" y="531" font-size="11.5" font-weight="650" fill="#0969da">1.31×</text>
-<text x="736" y="531" text-anchor="end" font-size="11" fill="#57606a">693 vs 910 µs</text>
-<text x="28" y="586" font-size="11" fill="#57606a">2026-11-28 · ABI 98 (cdfac041d0de) · Ryzen 7 7800X3D (CPUs 6–7, 4 GiB) · medians of 5×21 precompiled fresh-Realm runs</text>
+<rect x="211.7" y="520" width="16.1" height="15" rx="3" fill="#0969da"/>
+<text x="234.8" y="531" font-size="11.5" font-weight="650" fill="#0969da">1.29×</text>
+<text x="736" y="531" text-anchor="end" font-size="11" fill="#57606a">722 vs 931 µs</text>
+<text x="28" y="586" font-size="11" fill="#57606a">2026-11-28 · ABI 99 (2abffb5596dc) · Ryzen 7 7800X3D (CPUs 6–7, 4 GiB) · medians of 5×21 precompiled fresh-Realm runs</text>
 </g>
 </svg>

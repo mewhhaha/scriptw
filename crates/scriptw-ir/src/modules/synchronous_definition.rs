@@ -202,7 +202,7 @@ impl ModuleExecutionDefinitions {
             else {
                 panic!("module owner is lexically transparent");
             };
-            owners.push(owner);
+            owners.push(&**owner);
         }
         let functions = owners
             .iter()
@@ -233,7 +233,7 @@ impl ModuleExecutionDefinitions {
                         else {
                             return None;
                         };
-                        Some(wrapper)
+                        Some(&**wrapper)
                     })
                     .collect::<Vec<_>>();
                 assert_eq!(

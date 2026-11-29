@@ -61,13 +61,14 @@ impl FunctionBuilder<'_> {
                 Some(default_species),
                 f,
             )?,
-            ArrayCallbackIterationKind::Filter => self.emit_array_species_create_with_default_flag(
-                &receiver,
-                target_index,
-                &target,
-                Some(default_species),
-                f,
-            )?,
+            ArrayCallbackIterationKind::Filter => self
+                .emit_array_species_create_with_default_flag(
+                    &receiver,
+                    target_index,
+                    &target,
+                    Some(default_species),
+                    f,
+                )?,
             ArrayCallbackIterationKind::Every | ArrayCallbackIterationKind::Some => {}
         }
         f.instruction(&Instruction::I64Const(0));

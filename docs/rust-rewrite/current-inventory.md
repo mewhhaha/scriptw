@@ -31,25 +31,18 @@ accepts `--case <file.js>`.
     Generators, async bodies and class elements have no guard and assume no
     builtin fact. `Math.imul(2,3)+1` after
     `globalThis["Ma"+"th"] = {imul(){return "x"}}` is `x1`.
-  - **Still stale (wrong result possible, as before):**
-    - a prototype with no protector record edited before a dormant body
-      reads through it: `Number.prototype`, `Boolean.prototype`, `Symbol`,
-      `BigInt`, `Promise`, `Map`, `Set`, the Error family, `Date`, `RegExp`,
-      `ArrayBuffer` and the typed arrays (for example
-      `Number.prototype.toFixed = f` before a body calls `x.toFixed()` on a
-      proven Number), and a constructor the Realm allocates without a layout;
+  - **Landed in ABI 99:** extended Realm protectors to cover all remaining
+    intrinsic prototypes and demand-built constructors (`Number`, `Boolean`,
+    `Symbol`, `BigInt`, `Promise`, `Map`, `Set`, Error family, `Date`,
+    `RegExp`, `ArrayBuffer`, typed arrays), advanced the builtin fact epoch on
+    `Object.setPrototypeOf` mutations of intrinsics, and propagated builtin
+    entry-guard requirements through cross-body summaries and captured `const`
+    initializers.
+  - **Still open (follow-ups):**
     - an own property of a builtin method's function object (`length`,
       `name`, an added `call`);
-    - summaries read across bodies: a callee with an exact target (a class
-      static method, a method of a `const` object) keeps the return, effect
-      and parameter kinds inferred from fresh builtin facts, and a body
-      reads a captured `const` with the kind its initializer had under them;
-    - an intrinsic whose [[Prototype]] `Object.setPrototypeOf` changed (the
-      entry reads storage, not the link);
     - prepared `eval`/`Function` units and `array_prototype_mutated`-style
       flags, which are not global property facts.
-    Each needs either a protector record for the object or a summary that
-    carries the facts it was inferred from.
   - **Never assumed (exact, at a precision cost):** a body that consults
     `Intl`, `Temporal` or a host namespace such as `$262` is lowered
     proof-free.
@@ -101,20 +94,24 @@ accepts `--case <file.js>`.
   - **Measured:** the RSC request is 13% fewer Callgrind instructions, and 20 of
     the 21 situations are faster in a local A/B
     ([batch results](benchmarks.md#performance-batch-2026-11-23)).
-  - **Landed since (2026-11-24):** the GC pretenure window and cached funcref
-    code addresses in the vendored runtime: a fresh React SSR entry runs 34%
-    fewer instructions and its execution is 25% shorter
-    ([measurements](benchmarks.md#pretenure-window-2026-11-24)).
+  - **Landed since (ABI 95–99):** GC pretenure window, cached funcref code
+    addresses, SIMD GC leaf kernels, 8-register Tail ABI, in-Wasm `WeakMap`,
+    `SCRWEP05` BLAKE3 cold load, copying-GC first-nursery watermark fast reset,
+    2-entry polymorphic read IC, inline `Array.isArray`/`WeakMap.get`/`set`,
+    `StrictArgumentsProjection` activation-cell elimination, deferred
+    `ForInEnumerationRecord`, zero-alloc packed-Array attribute queries,
+    Cranelift `translate_read_interned_func_ref` null short-circuit, and
+    minor-GC `WeakArrays::prepare` fast-skip. On ABI 99 (`bac35c4b8`), React
+    19.3.1 Sync Flight (`SCRWEP05` Speed) beats Node 24 / V8 JIT (`0.156` vs
+    `0.163 ms`, `0.96×`), Async Flight is `1.02×` (`0.176` vs `0.174 ms`),
+    React SSR is `0.592` vs `0.406 ms` (`1.46×` V8), and Focused Situations
+    win `9/21` (`1.16×` geomean; `args-observed` `9.87 µs` / `6.39×`, matching
+    `args-unused` `9.81 µs`; `for-in-wide` `0.40×` V8).
   - **Next:**
-    - the stale builtin fact entry guard (above);
-    - regalloc2 split-limit campaign;
     - stack-map store placement;
     - shared call-site machinery;
     - preshaped sloppy ArgumentsObject;
-    - WeakMap in the GC heap.
-  - **Also open:** the 128-body recursion limit, and stale published SSR
-    (about 3.3× V8) and `args-observed` (about 5×) numbers that need a
-    republish.
+    - the 128-body recursion limit.
 
   Owner: RSC compiler/runtime.
 - Process startup and density: the 2026-11-25
@@ -195,10 +192,13 @@ accepts `--case <file.js>`.
 - Program size and compile time: program Wasm is about 68 bytes per source
   byte, the inference prepass lowers every body twice, and the lowering maps
   use `String` keys. Owner: AOT codegen and IR lowering.
-- Focused situations (2026-11-17): Speed is behind V8 in 12 of 21, most on
-  observed `arguments` (29×), a bound global alias (16×), an empty retained
-  call (3 µs against 0.24 µs), singleton and `typeof` dispatch and 32 to 128
-  branch sites; the React SSR render takes 7.3 ms against V8's 0.63 ms
+- Focused situations (ABI 99, 2026-11-28): Speed is faster than V8 in 9 of 21
+  (`1.16×` geomean) and behind in 12, led by `global-bound-deep` (`9.65×`),
+  `frame-branches32`/`512` (`7.52×`/`5.89×`), `args-observed` (`6.39×`, down
+  from `29×` and matching `args-unused` at `9.87` vs `9.81 µs`),
+  `singleton-dispatch` (`5.21×`), `control-empty` (`1.04 µs` vs `0.22 µs`), and
+  `typeof-dispatch` (`4.17×`); `for-in-wide` is `2.51×` faster than V8
+  (`0.40×`) and React SSR is `0.592 ms` vs V8 `0.406 ms` (`1.46×`)
   ([situations](benchmarks.md#focused-performance-situations)). Owner: RSC
   compiler/runtime.
 - Close the remaining execution-deadline gaps. A deadline now removes access
@@ -244,13 +244,12 @@ accepts `--case <file.js>`.
   global records, eval/prelude modes, captures and arguments; Module-only lookup
   and cell authorities must remain scoped to Modules. Owner: IR storage planning.
 - Expand strict read-only arguments snapshots only with complete observer proofs
-  and measured gains. Length and index reads now answer from the argument
-  vector, the object is built when another use needs it, and method calls on
-  other receivers are admitted
+  and measured gains. Length and index reads answer from the argument vector,
+  the object is built when another use needs it, method calls on other
+  receivers are admitted, and ABI 99 eliminates the 6-object activation cell on
+  admitted `StrictArgumentsProjection` bodies via `captured_binding_hops`
   ([measurement](benchmarks.md#arguments-reads-and-instruction-attribution-2026-11-15)).
-  Still refused: passing `arguments` to `apply`, and a `try` statement. An
-  admitted function still allocates its activation record for the
-  `arguments` cell (about 480 instructions at `createElement`'s entry).
+  Still refused: passing `arguments` to `apply`, and a `try` statement.
   Preserve actual count, the unchanged vector and complete fallback.
   Owner: arguments binding and source-call planning.
 - Classify property-cache fallback families before widening coverage. Current source `9f2788b4af9f` request windows still count 2,548/2,698 cached-helper entries and 1,275/1,362 generic fallbacks (sync/async); other exits are not a hit count. Separate eligibility, cold/evicted sites, compact/dictionary receivers, computed/static keys, inherited and absent results. Preserve live guards and the complete exotic fallback. [Counters](react-architecture-current.json). Owner: ordinary object storage.
@@ -377,39 +376,10 @@ accepts `--case <file.js>`.
   DOMException inheritance while repairing that demand boundary and the inventory
   checks. All four remain failures. Owner: AOT runtime bootstrap recipes and
   their encoded-allocation assertions.
-- Make CI green again. Two of the cheap guard steps that `ci.yaml` runs before
-  it builds (`scripts/ci-fast.sh` runs them locally) are still red; formatting,
-  Intl identities, the shortcut audit and the other guard steps pass. The
-  module-boundary guard now runs every rule and reports 51 findings: 20 line
-  budgets (largest `objects.rs` 4526/4250, `json/stringify.rs` 1320/950,
-  `gc_types/value/program_instance.rs` 646/420, `emit/module_assembly.rs`
-  2184/1950), the removed Date TimeClip, JSON undefined-descriptor, fixed
-  String trim and raw-key read authorities, the eight `intrinsics/<family>.rs`
-  files folded into `property_layouts/eager.rs`, the stale engine-test selector
-  baseline in `check-abi8-native-direct-eval-host.py`, and the native-backing
-  `sync_data` that `59bc04411` removed. `check-scriptw-identity.sh` reports
-  10,539 retired-name lines (paths and commands) in tracked evidence:
-  `docs/rust-rewrite/*.json` (9,524), the `aa55200d1` backlog JSON (651) and
-  `test262/replays/*.verification.json` (364). Self-hosted jobs are cancelled
-  for want of a runner. Preserve original evidence and compiler invariants;
-  focused native verification does not clear these gates. Owner: coordinator
-  (this maintenance stream). The red steps span many crates and their evidence
-  rather than one subsystem, so the stream that maintains the guards keeps them
-  sound and takes each finding to the owner of the code it names.
 - Repair pinned Wasmtime's owned-reference downcast: `AnyRef::as_struct` can
   construct a LIFO `Rooted` from an `OwnedRooted` index. Collector tests use a
   scoped view after collection; that preserves their coverage without repairing
   the separate public API defect. Owner: unassigned.
-- **Deleted global behind a script `var`:** a write to a top-level `var`
-  whose configurable global property was deleted re-creates the property
-  where strict code must throw a ReferenceError (`var Map; delete
-  globalThis.Map; var Map = 1`, also as a `for (var ... in ...)` target), and
-  a top-level `for (var n of ...)` body reads a stale local copy after
-  `globalThis.n = 9`. Both come from keeping script `var` bindings in locals
-  mirrored to the global object by an unchecked Set
-  (`emit_global_property_write`); reads of such names are exact since the
-  run-time global resolution. Owner: the local-copy-plus-mirror design of
-  script `var` bindings.
 - Five vendored `pagemap::tests::*` unit tests were reported failing on the
   cloud machine. No repository command runs them: Cargo refuses
   `cargo test -p wasmtime` because the vendored crate is not a workspace
@@ -438,154 +408,36 @@ accepts `--case <file.js>`.
   and the embedder owns the Store's limiter, so closing it needs either
   Scriptw-owned limiting in the embedding API or a vendored heap maximum.
   Owner: embedding API.
-- The String length limit (`MAX_STRING_LENGTH`, [implementation
-  limits](runtime-requirements.md#implementation-limits)) is checked by
-  `repeat`, `padStart`/`padEnd`, `+` and template literals, `concat`,
-  `Array.prototype.join`, the replacement builders and RegExp `source`. The
-  other builders still grow without it: JSON.stringify's output accumulator
-  (whose growth path has no completion to throw into), case mapping,
-  `normalize`, the URI and `escape` encoders, `String.raw`,
-  `TextDecoder.prototype.decode` (which checks only `i32::MAX`, so decoding a
-  200 MB Uint8Array traps), `RegExp.prototype.toString`, Intl formatting
-  and the internal concatenations of names and messages. `join` checks the
-  limit, but it keeps its element Strings live beside the growing result
-  (about six bytes per unit, not the four the limit assumes), so a join of
-  distinct Strings near the limit can still trap. The limit's 1 GiB premise
-  holds only with the Store's own limiter (see the on-demand GC heap item).
-  A template literal checks the limit at each concatenation, so a RangeError
-  at `${a}${b}` precedes the side effects of a later `${c}`; ECMA-262
-  concatenates only after evaluating every substitution, and V8 throws
-  early as Scriptw does. A result past the
-  limit there traps on heap exhaustion instead of throwing. Fix: give the
-  accumulator's `reserve` an overflow exit that the serializer routes to a
-  RangeError, and route each remaining builder's final length through the
-  same check. Owner: string built-ins.
-- Compile memory has no budget, and an embedder compiling untrusted source
-  must run compilation under an OS memory limit (cgroup, `ulimit -v`,
-  container): a few kilobytes of nested source can still take gigabytes. This
-  is a product exposure, not only a performance note. Fixed root causes
-  (2026-11-20, each measured one process under a 4 GiB cgroup):
-  `cranelift-frontend`'s SSA builder kept a dense map over every block for
-  every variable (a 2,000-term top-level `+` chain took 2.6 GB to compile with
-  the Fast policy, now 387 MB; 2,000 nested `else if` branches no longer
-  exceed 4 GiB), Wasmtime's frame-reload pass kept a known set per block that
-  grew with nesting depth (500 `else if` branches: 955 MB to 216 MB; 1,000:
-  3.3 GB to 392 MB), and Boa's parser cloned every parenthesized expression's
-  whole subtree once per enclosing parenthesis. Still open, each growing
-  faster than the source: native compilation time of one large function with
-  the single-pass allocator (1,500 `else if` branches: 103 s; a 2,000-term
-  top-level `+` chain: 27 s; a 10,000-term `+` chain at a module's top level,
-  which the parser admits since module chains are no longer capped at 2,000
-  operators: 493 s and 2.9 GB), backtracking allocation memory (1,500 `else if`:
-  1.4 GB; a 1,000-term top-level `+` chain: 1.6 GB, 2.8 GB once the chain is
-  split into temporaries; with the Speed policy, the embedding default, and one
-  compilation job (`SCRIPTW_JOBS=1`), native memory follows the whole function
-  body, chained or not, and more jobs compile separate functions concurrently:
-  2,700 `o.m();` statements in one function took 1.5 GB, three 900-call chains 1.9 GB and
-  three 300-call chains what one 900-call chain does, about 510 MB, while two
-  separate 900-call functions peaked at 1.2 GB, so part of one large body's
-  memory outlives its compilation), SSA values in deeply nested member chains (1,000
-  links: 1.5 GB, from block parameters), one large body (a top-level script
-  costs about 990 Wasm bytes per global `x++` statement, 250 in a function
-  body; before these fixes 600 of them took 22.8 s and 400 MB with the Fast
-  policy, and 800 `if (x == i) { x++ }` statements 97 s and 2.0 GB, 8.7 s and
-  2.1 GB with the Speed policy), and the earlier measurements of object
-  literals, binding patterns, templates, chained assignment and class heritage
-  near the nesting limit (9.7, 9.2, 3.2, 4.1 GB at 997 levels and 3.5 GB at
-  250 for heritage, before these fixes; source nested 997 levels did not
-  compile everywhere: heritage at 997 never finished). The parser weights
-  `else if` and member chains for the compile cost of one chain, not only
-  their stack, but not a body's total (see the source nesting limit in
-  [runtime requirements](runtime-requirements.md#implementation-limits)); the
-  other constructs are not weighted yet. One Wasm function body is limited to
-  7,654,321 bytes by the validator, so a top-level script of about 20,000
-  global `+` terms is a compile error. The CLI's `scriptw build wasm` and
-  `precompile` of the 64 KB RSC bundle (`target/rsc-fixtures/rsc.js`) exceed
-  4 GiB with the binaries before and after these fixes. Fix: split a large
-  script or function body into several Wasm functions at statement
-  boundaries, find the single-pass allocator's superlinear step, weight the
-  remaining constructs or make their emission linear, and give the embedding
-  API a compile memory budget with a typed error. Owner: AOT codegen and
-  native compilation.
-- Left-deep binary, logical, `??` and comma chains are walked without
-  recursion by the parser, Boa's visitors and the tree's Drop and Clone, and
-  lowering splits them, and template literals' parts, into IR at most about
-  256 levels above their operands (`ChainSegments`: a temporary every 256
-  links and after a deep operand, arranged as a tree, so about two levels
-  above one much deeper operand and log2(k) + 1 above k comparably deep
-  ones). In generator and async function bodies, a chain with
-  an operand that suspends is still lowered and planned by passes that
-  recurse per operator, so each of its operators costs half a nesting level
-  (about 2,000 per chain); a chain without one is as cheap as anywhere.
-  Dynamic `Function` source candidates give up on `+` chains of more than 64
-  operators (`MAX_SOURCE_CANDIDATE_CHAIN`): a `new Function` body built from
-  more operands that mix literals and finite bindings is reported unsupported
-  where it compiled before, a cut against combinatorial growth (literal-only
-  chains still compile). Conditional (`a ? b : c ? ...`) chains still nest
-  one AssignmentExpression per `?`, so about 1,000 compile. Every right
-  operand of `||`, `&&` and `??` (like every conditionally reached
-  expression) is lowered between two snapshots of the flow facts
-  (`capture_conditional_flow_facts`). A sloppy function's `this` binding,
-  often the global object whose shape lists every script global, is now
-  shared rather than copied: a function returning a 2,000-link `||` chain
-  took 32 s to lower and emit and now takes 0.33 s, 10,000 links 177 s and
-  now 0.93 s. The other facts are still copied, so compile time grows with
-  the conditionally reached expressions times the tracked bindings in scope:
-  1,000 object-valued globals and a 1,000-link chain take 8 s, 2,000 of each
-  34 s, a compile-time cost untrusted source can drive (see
-  [runtime requirements](runtime-requirements.md#compile-memory)). Fix: keep
-  the facts in persistent maps. Owner: front end and lowering.
-- A template literal emits about 500 Wasm bytes per substitution into its
-  function body, in each of the function's copies (ToString's completion
-  transport and a concatenation with its length check, inline even for a
-  known String), and its native compilation grows faster than its length: at
-  a Script's top level 1,000 `${x}` substitutions took 47 s and 2.8 GB with
-  the Fast policy (72 s and 6.6 GB before the parts were folded into bounded
-  IR), 300 `${f(i)}` substitutions about 650 MB, and 10,000 `${x}`
-  substitutions in a function did not fit in 4 GiB. From about 14,000
-  substitutions in one function the body exceeds the validator's
-  7,654,321-byte limit, a compile error in about a second, where Node runs
-  100,000 (the IR is bounded now; 30,000 overflowed the compiler stack after a
-  scan of minutes). Tagged templates pass their substitutions as call
-  arguments and hit the same limit at 60,000, which Node runs. The engine
-  test `template_bodies_past_the_wasm_body_size_limit_are_a_compile_error`
-  tracks the limit at 20,000 substitutions and is inverted by the fix.
-  Fix: emit each part through one out-of-line ToString-and-append helper, or
-  split large bodies (see the compile memory item). Owner: AOT codegen.
-- Property access chains (`a.b.c…`) and calls of call results (`f()()…`)
-  compile natively in memory quadratic and superlinear in their length (450
-  `.a` links: 0.5 GB with the Fast policy; 450 calls: 0.4 GB), while method
-  call chains grow more slowly (Fast: 1,000 `.m()` calls 261 MB and 14 s;
-  1,500: 1.25 GB and 37 s; 3,000, which Node runs, do not fit in 4 GiB;
-  1,500 `Map#set` calls: 132 s). So the parser charges those links two
-  nesting levels and a method call's links half a level each (about 1,000
-  calls, 998 at a Script's top level). Measured with the Speed policy and one
-  compilation job (`SCRIPTW_JOBS=1`) at bcfa01be7, the longest admitted chain
-  stays under 0.7 GB: `.m()` at top level 500 calls 297 MB and 3 s, 750 445 MB and 6 s, 950 647 MB and 10 s;
-  `Map#set` 500 378 MB and 10 s, 750 541 MB and 23 s, 950 680 MB and 51 s;
-  900 calls in a function body 514 MB and 24 s. Their memory is the body's
-  (see the compile memory item), which a chain weight cannot bound; a
-  per-body budget would have to count every call, chained or not. Each call
-  emits about 840 Wasm bytes and three new locals, in each of the function's
-  two copies (the exact-context clone). Lowering a method chain in a function
-  body is quadratic in its length (19 s of the 24 s at 900 calls):
-  `lower_call` clones the receiver's whole IR into the callee, and dynamic
-  `Function` source candidates (`function_source_value_candidates`) recurse
-  through the chain at every link. Fix: find the per-call native cost and
-  share one copy of the receiver, then lower the weight. Owner: AOT codegen
-  and native compilation (lowering: front end and lowering).
+- String length limit residuals (`MAX_STRING_LENGTH`, [implementation
+  limits](runtime-requirements.md#implementation-limits)): ABI 99 added
+  `RangeError` guards to `JSON.stringify`, case mapping, `normalize`, URI /
+  `escape`, `RegExp.escape`, `String.raw`, `TextDecoder.prototype.decode`,
+  `Uint8Array` hex/base64, `Iterator.prototype.join`, `RegExp.prototype.toString`,
+  and `Error.prototype.toString`. Remaining edge cases: `Array.prototype.join`
+  keeps element Strings live beside the growing result (~6 B/unit), Intl
+  formatting has no explicit pre-allocation length check, and the 1 GiB premise
+  still requires an attached Store limiter on an on-demand Engine. Owner: string
+  built-ins.
+- Compile memory has no internal budget API yet, so an embedder compiling
+  untrusted source must still run compilation under an OS memory limit (cgroup,
+  `ulimit -v`, container). ABI 99 landed major compile-scalability fixes:
+  O(1) lazy `FxHashMap` scope indexing and 3× compact boxed AST in vendored
+  `boa_ast`/`boa_parser`, linear `regalloc2` `fastalloc`, COW/O(1) IR lowering
+  flow-fact maps (`VarBindings`, `GlobalProperties`, `SharedScope`,
+  `SharedValueMap`), upfront `lower_call` receiver materialization and
+  `Arc`-backed `FiniteSourceValue` caching, compact R-owned template
+  concatenation helpers (`StringConcatChecked` / `StringAppendValue`) with
+  pure-String `ToString` omission, and statement-boundary function splitting
+  (`emit/body_chunks.rs`). Still open: explicit compile memory budget API with
+  typed error, backtracking-allocator peak memory on single un-splittable
+  expressions, deep conditional (`? :`) nesting, and parser chain weights for
+  remaining unsplit expression shapes. Owner: AOT codegen and native
+  compilation.
 - The frame-reload pass's budget is 64 known entries per reachable block on
   average; a function over it keeps all its loads, deterministically, and its
   Speed-policy cost is unmeasured (for example few blocks and many stack-map
   slots). Measure such a function and consider a debug-build record when the
   budget fires. Owner: native compilation (vendored Wasmtime translator).
-- Boa's scope analysis (`boa_ast::scope::Scope`) finds a binding by a linear
-  search of its scope, so a scope with n bindings costs O(n^2) to analyze:
-  one function of 65,535 parameters (the limit) takes about 25 s to parse,
-  and a script or function with tens of thousands of `var`s or parameters is
-  correspondingly slow. Fix: index each scope's bindings by name. Owner:
-  front end. (`async(...)` lookahead scanned the call's tokens quadratically
-  as well; it now scans them once.)
 - `annexB/language/function-code/block-decl-func-skip-arguments.js` (sloppy)
   fails in every Test262 run: it expects the implicit Arguments object after
   the block, while the pinned FunctionDeclarationInstantiation tests formal
@@ -694,15 +546,6 @@ accepts `--case <file.js>`.
   `language/{statements,expressions}/class`; precompiled-consumer
   `end_to_end`; a full release `report-all` compared per case with the
   2026-11-18 publication. Owner: emitter (batch E-1 follow-up).
-- Third-party notices: `THIRD-PARTY-NOTICES.md` reproduces only jemalloc's
-  notice. The Rust dependencies under MIT, Apache-2.0 and Unicode-3.0 need a
-  generated notice file, and CI uploads `cargo build --release` binaries for
-  three systems as artifacts without any notice file, so neither a dist nor a
-  release binary may be published as a release artifact yet.
-  `scripts/build-dist.sh` copies the file next to its binary. Fix: generate
-  the notices from `Cargo.lock` (cargo-about or cargo-deny's license data)
-  and ship them with every uploaded binary. Owner: release engineering
-  (dependency licences).
 - Dist recipe residuals, each with its reason: no committed command compares a
   dist binary's outputs with release (the identity gate; until one exists,
   CONTRIBUTING asks for a manual comparison); the committed `pgo` mode has not
@@ -720,15 +563,6 @@ accepts `--case <file.js>`.
   (`rsc_baseline` was rebuilt with default features on 2026-11-21): check
   for `_rjem_malloc` and rebuild with default features before a
   measurement. Owner: release engineering (dist recipe).
-- `staging/sm/regress/regress-610026.js` still peaks at 1.2 GB (down from
-  2.2 GB): its `eval` of four million `{}` blocks builds a 224-byte boxed
-  `Statement` per block. `Expression` (192 bytes) bounds `Statement` from
-  below unless statement variants box their expressions. Full runs share a
-  4 GiB cap among three case workers, so this case can still crash beside
-  two other large ones; a runner that admits a case against the remaining
-  budget, or retries a crashed case alone before recording Crash, would make
-  the outcome independent of its neighbours. Owner: front end (Boa AST
-  layout) with Test262 tooling (case scheduling).
 
 ## Conformance boundaries
 

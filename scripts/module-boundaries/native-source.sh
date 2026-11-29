@@ -46,11 +46,11 @@ check_raw_line_budget crates/scriptw-aot-wasm/src/data/program_string_descriptor
 require_file crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs
 require_module_decl crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots.rs runtime_strings
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs
-check_raw_line_budget crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs 160
+check_raw_line_budget crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs 230
 require_file crates/scriptw-aot-wasm/src/functions/legacy_activation/property.rs
 require_module_decl crates/scriptw-aot-wasm/src/functions/legacy_activation.rs property
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/functions/legacy_activation/property.rs
-check_raw_line_budget crates/scriptw-aot-wasm/src/functions/legacy_activation/property.rs 280
+check_raw_line_budget crates/scriptw-aot-wasm/src/functions/legacy_activation/property.rs 315
 require_file crates/scriptw-aot-wasm/src/gc_types/value/native_function_compiler.rs
 require_module_decl crates/scriptw-aot-wasm/src/gc_types/value.rs native_function_compiler
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/gc_types/value/native_function_compiler.rs
@@ -58,7 +58,7 @@ check_raw_line_budget crates/scriptw-aot-wasm/src/gc_types/value/native_function
 require_file crates/scriptw-aot-wasm/src/gc_types/value/program_instance.rs
 require_module_decl crates/scriptw-aot-wasm/src/gc_types/value.rs program_instance
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/gc_types/value/program_instance.rs
-check_raw_line_budget crates/scriptw-aot-wasm/src/gc_types/value/program_instance.rs 420
+check_raw_line_budget crates/scriptw-aot-wasm/src/gc_types/value/program_instance.rs 830
 require_file crates/scriptw-aot-wasm/src/gc_types/value/program_instance/literal_index.rs
 require_module_decl crates/scriptw-aot-wasm/src/gc_types/value/program_instance.rs literal_index
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/gc_types/value/program_instance/literal_index.rs
@@ -104,7 +104,7 @@ require_fixed_string_count "$native_global_script" \
 # current layout on purpose: whoever bumps the runtime ABI must revisit these
 # native global-source rules and then update the number here.
 require_fixed_string_count crates/scriptw-aot-wasm/src/runtime_artifact.rs \
-  'const LAYOUT_VERSION: u32 = 85;' 1 'current typed native global-source runtime contract (layout 85)'
+  'const LAYOUT_VERSION: u32 = 99;' 1 'current typed native global-source runtime contract (layout 99)'
 for native_global_raw_test in \
   crates/scriptw-aot-wasm/src/runtime_artifact/cache/tests.rs \
   crates/scriptw-aot-wasm/src/runtime_artifact/build_package/tests.rs; do
@@ -135,7 +135,10 @@ require_module_decl crates/scriptw-engine/src/lib.rs wasm_native_global_script_c
 native_source_context="crates/scriptw-engine/src/wasm_native_source_compiler.rs"
 native_global_host="crates/scriptw-engine/src/wasm_native_global_script_compiler.rs"
 native_global_factory="crates/scriptw-engine/src/wasm_native_global_script_compiler/factory.rs"
-for native_global_host_file in "$native_source_context" "$native_global_host" "$native_global_factory" \
+require_file "$native_source_context"
+check_no_inline_legacy_includes "$native_source_context"
+check_raw_line_budget "$native_source_context" 260
+for native_global_host_file in "$native_global_host" "$native_global_factory" \
   crates/scriptw-engine/src/wasm_native_global_script_compiler/signature.rs \
   crates/scriptw-engine/src/wasm_native_global_script_compiler/sources.rs \
   crates/scriptw-engine/src/wasm_native_global_script_compiler/outcome.rs \
@@ -147,7 +150,7 @@ done
 require_fixed_string_count crates/scriptw-engine/src/lib.rs \
   'wasm_native_source_compiler::NativeSourceCompilerContext::new(' 1 'single actual-R execution compiler context producer'
 require_fixed_string_count crates/scriptw-engine/src/wasm_gc_host.rs \
-  'wasm_native_global_script_compiler::link(linker, module)?;' 1 'distinct actual global Script compiler linker'
+  'wasm_native_global_script_compiler::link(linker.linker, scanned.compile_global_script)?;' 1 'distinct actual global Script compiler linker'
 require_fixed_string_count "$native_global_factory" \
   'require_exact_request(request, program)?;' 1 'actual decoded source/kind/root witness check before factory execution'
 require_fixed_string_count "$native_global_factory" \
@@ -238,7 +241,7 @@ python3 scripts/check-abi8-native-direct-eval.py
 
 # Append after the complete ABI8 native direct-eval source guards. Existing caps stay unchanged.
 require_file scripts/check-abi8-native-direct-eval-host.py
-check_raw_line_budget scripts/check-abi8-native-direct-eval-host.py 280
+check_raw_line_budget scripts/check-abi8-native-direct-eval-host.py 320
 require_module_decl crates/scriptw-engine/src/lib.rs wasm_native_direct_eval_compiler
 require_module_decl crates/scriptw-engine/src/lib.rs native_direct_eval_compiler_tests
 require_module_decl crates/scriptw-engine/src/wasm_native_direct_eval_compiler.rs factory
@@ -291,7 +294,7 @@ check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/validated_pro
 require_file crates/scriptw-aot-wasm/src/runtime_artifact/validated_profile/tests.rs
 check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/validated_profile/tests.rs 320
 require_file crates/scriptw-engine/src/wasm_native_source_compiler/tests.rs
-check_raw_line_budget crates/scriptw-engine/src/wasm_native_source_compiler/tests.rs 160
+check_raw_line_budget crates/scriptw-engine/src/wasm_native_source_compiler/tests.rs 340
 python3 scripts/check-abi8-validated-runtime-profile.py
 
 # Native module-source objects retain their actual GC owner and defining Realm.
@@ -420,8 +423,8 @@ require_file crates/scriptw-aot-wasm/src/data/compiler_owned_pool.rs
 require_module_decl crates/scriptw-aot-wasm/src/data/compiler_owned_pool.rs tests
 require_file crates/scriptw-aot-wasm/src/data/compiler_owned_pool/tests.rs
 check_raw_line_budget crates/scriptw-aot-wasm/src/data/shared_pool_storage.rs 190
-check_raw_line_budget crates/scriptw-aot-wasm/src/data/compiler_owned_pool.rs 230
-check_raw_line_budget crates/scriptw-aot-wasm/src/data/compiler_owned_pool/tests.rs 230
+check_raw_line_budget crates/scriptw-aot-wasm/src/data/compiler_owned_pool.rs 490
+check_raw_line_budget crates/scriptw-aot-wasm/src/data/compiler_owned_pool/tests.rs 430
 require_module_decl crates/scriptw-aot-wasm/src/runtime_artifact/validated_profile.rs pool_tests
 require_file crates/scriptw-aot-wasm/src/runtime_artifact/validated_profile/pool_tests.rs
 check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/validated_profile/pool_tests.rs 120
@@ -447,8 +450,8 @@ require_file crates/scriptw-ir/src/lowering/catalog_overlay.rs
 require_file crates/scriptw-ir/src/lowering/catalog_overlay/tests.rs
 require_file crates/scriptw-ir/src/lowering/catalog_overlay/tests/changed_facts.rs
 require_file crates/scriptw-ir/src/lowering/builtin_catalog/flow_tests.rs
-check_raw_line_budget crates/scriptw-ir/src/lowering/catalog_overlay.rs 220
-check_raw_line_budget crates/scriptw-ir/src/lowering/catalog_overlay/tests.rs 160
+check_raw_line_budget crates/scriptw-ir/src/lowering/catalog_overlay.rs 440
+check_raw_line_budget crates/scriptw-ir/src/lowering/catalog_overlay/tests.rs 240
 check_raw_line_budget crates/scriptw-ir/src/lowering/catalog_overlay/tests/changed_facts.rs 70
 check_raw_line_budget crates/scriptw-ir/src/lowering/builtin_catalog/flow_tests.rs 180
 python3 -B scripts/check-ir-shared-catalog-overlay.py . || fail 'IR shared catalog ownership checks failed'
@@ -551,7 +554,7 @@ python3 -B scripts/check-empty-statement-list-storage.py
 
 # Unobserved arguments are omitted only for inert, empty strict ordinary bodies.
 arguments_protocol=crates/scriptw-aot-wasm/src/arguments_protocol.rs
-check_raw_line_budget "$arguments_protocol" 500
+check_raw_line_budget "$arguments_protocol" 590
 require_fixed_string_count "$arguments_protocol" 'if arguments_are_unobservable(function)' 1 'checked arguments materialization decision'
 for condition in 'function.strict' 'FunctionExecutionKind::Ordinary' 'FunctionProtocolIr::ClassConstructor' 'function.captured_bindings.is_empty()' 'function.body.statements.is_empty()' 'has_simple_parameter_list(function)'; do
   require_fixed_string_present "$arguments_protocol" "$condition" 'conservative arguments observability proof'

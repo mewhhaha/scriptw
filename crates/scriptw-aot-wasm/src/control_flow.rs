@@ -407,6 +407,10 @@ enum PreparedDestructuringTarget<'a> {
         mode: BindingMode,
         name: &'a str,
     },
+    ScriptGlobalVar {
+        name: &'a str,
+        reference: crate::environments::environment_reference::EnvironmentIdentifierReference,
+    },
     AssignmentIdentifier(PreparedIdentifierWrite<'a>),
     EnvironmentIdentifier(
         crate::environments::environment_reference::EnvironmentIdentifierReference,
@@ -1151,41 +1155,55 @@ impl<'a> FunctionBuilder<'a> {
         if self.try_compile_local_concat_length_return(block, function)? {
             return Ok(());
         }
+        self.compile_statement_slice(&block.statements, function)?;
+        self.emit_clear_private_argument_lists_in_scope(function)?;
+        if block.lexical_environment.is_some() {
+            self.emit_leave_lexical_environment(function);
+        }
+        Ok(())
+    }
+
+    /// Compiles a contiguous slice of statements in the active source
+    /// environment, sharing the same compact read/call/instanceof run passes as
+    /// `compile_block_contents_in_source_environment`.
+    pub(crate) fn compile_statement_slice(
+        &mut self,
+        statements: &[StatementIr],
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let execution = self
+            .current_function_meta()
+            .map(|meta| meta.protocol().execution_kind());
         // Ordinary source bodies keep their activation, locals and completion
         // while sharing one code row for long runs of inert numeric arguments.
         // Resumable and runtime-owned bodies retain their existing control path.
         let compact_calls = self.has_source_execution_environment()
             && matches!(execution, Some(FunctionExecutionKind::Ordinary) | None);
         let mut next = 0;
-        while next < block.statements.len() {
+        while next < statements.len() {
             if compact_calls {
-                if let Some(run) = repeated_identifier_reads::IdentifierReadRun::of_prefix(
-                    &block.statements[next..],
-                ) {
+                if let Some(run) =
+                    repeated_identifier_reads::IdentifierReadRun::of_prefix(&statements[next..])
+                {
                     self.compile_identifier_read_run(&run, function)?;
                     next += run.len();
                     continue;
                 }
-                if let Some(run) =
-                    crate::call_rows::NumericCallRun::of_prefix(&block.statements[next..])
+                if let Some(run) = crate::call_rows::NumericCallRun::of_prefix(&statements[next..])
                 {
                     self.compile_numeric_call_run(&run, function)?;
                     next += run.len();
                     continue;
                 }
                 if let Some(taken) =
-                    self.try_compile_instanceof_run(&block.statements[next..], function)?
+                    self.try_compile_instanceof_run(&statements[next..], function)?
                 {
                     next += taken;
                     continue;
                 }
             }
-            self.compile_statement(&block.statements[next], function)?;
+            self.compile_statement(&statements[next], function)?;
             next += 1;
-        }
-        self.emit_clear_private_argument_lists_in_scope(function)?;
-        if block.lexical_environment.is_some() {
-            self.emit_leave_lexical_environment(function);
         }
         Ok(())
     }
@@ -7639,22 +7657,55 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
+    fn is_unshadowed_script_global_var(&self, name: &str, storage: Option<BindingStorage>) -> bool {
+        self.is_script_global_binding(name)
+            && match storage {
+                None => true,
+                Some(storage) => {
+                    self.has_global_script_bindings()
+                        && self.lookup_owner_binding(name) == Some(storage)
+                }
+            }
+    }
+
     pub(crate) fn compile_var_declarators(
         &mut self,
         declarators: &[VarDeclaratorIr],
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let strictness = if self.is_current_function_strict() {
+            Strictness::Strict
+        } else {
+            Strictness::Sloppy
+        };
         for declarator in declarators {
             let Some(init) = &declarator.init else {
                 continue;
             };
             let storage = self.lookup_binding(&declarator.name);
-            if self.is_script_global_binding(&declarator.name) && storage.is_none() {
-                let value = self.runtime_schema().reserve_value_local(function);
+            if self.is_unshadowed_script_global_var(&declarator.name, storage) {
+                // ECMA-262 14.3.2.1: ResolveBinding runs before evaluating
+                // Initializer, and PutValue obeys the active strictness.
+                let saved = self.save_statement_list_value(function);
+                let key = schema
+                    .reserve_gc_local::<StringValue, NonNullable>(function)
+                    .initialize(
+                        self.emit_interned_string_reference(&declarator.name, function)?,
+                        function,
+                    );
+                let reference = self.emit_resolve_global_identifier(&key, strictness, function)?;
+                let value = schema.reserve_value_local(function);
                 self.compile_expr_to_value(init, &value, function)?;
                 self.emit_propagate_current_throw_if_needed(function);
-                self.emit_global_property_write(&declarator.name, &value, function)?;
+                self.emit_environment_identifier_put(&reference, &value, function)?;
+                if let Some(storage) = storage {
+                    self.write_binding_from_locals(storage, &value, function);
+                }
+                self.release_environment_identifier_reference(reference, function);
                 value.clear(function);
+                key.clear(function);
+                self.restore_statement_list_value(saved, function)?;
             } else {
                 let storage = storage.ok_or_else(|| {
                     EmitError::unsupported(format!(
@@ -8259,8 +8310,7 @@ impl<'a> FunctionBuilder<'a> {
         if mode != BindingMode::Var {
             self.initialize_binding_uninitialized(binding, function);
         }
-        self.write_binding_from_locals(binding, &value, function);
-        self.mirror_binding_to_global_object(name, binding, function)?;
+        self.write_for_in_of_binding_from_locals(mode, name, binding, &value, function)?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         plan.compile_body(self, function)?;
@@ -8786,9 +8836,10 @@ impl<'a> FunctionBuilder<'a> {
         fast_array.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
-        let arr = schema
-            .reserve_gc_local(function)
-            .initialize(fast_array.load(schema, function).require_non_null(function), function);
+        let arr = schema.reserve_gc_local(function).initialize(
+            fast_array.load(schema, function).require_non_null(function),
+            function,
+        );
         fast_index.load(function);
         schema
             .field(ArrayObjectSchema::LENGTH)
@@ -8872,8 +8923,7 @@ impl<'a> FunctionBuilder<'a> {
         self.completion().set_normal(&loop_value, function);
         match &lifecycle {
             SyncForOfIterationLifecycleLocals::Assignment(_) => {
-                self.write_binding_from_locals(binding, &value, function);
-                self.mirror_binding_to_global_object(name, binding, function)?;
+                self.write_for_in_of_binding_from_locals(mode, name, binding, &value, function)?;
             }
             SyncForOfIterationLifecycleLocals::SyncDisposable { acquired, .. } => {
                 self.initialize_binding_uninitialized(binding, function);
@@ -8948,9 +8998,10 @@ impl<'a> FunctionBuilder<'a> {
         // %IteratorPrototype%, or %Object.prototype% before an abrupt exit.
         // Materialize the live ArrayIteratorObject and run full IteratorClose.
         let arr_val = schema.reserve_value_local(function);
-        let arr_nn = schema
-            .reserve_gc_local(function)
-            .initialize(fast_array.load(schema, function).require_non_null(function), function);
+        let arr_nn = schema.reserve_gc_local(function).initialize(
+            fast_array.load(schema, function).require_non_null(function),
+            function,
+        );
         arr_val.set_reference(&arr_nn, schema, function);
         arr_nn.clear(function);
         let raw_iter = schema.reserve_gc_local(function).initialize(
@@ -8962,9 +9013,12 @@ impl<'a> FunctionBuilder<'a> {
             function,
         );
         arr_val.clear(function);
-        schema
-            .field(ArrayIteratorObjectSchema::NEXT_INDEX)
-            .write(&raw_iter, GcOperand::i64_local(fast_index), schema, function);
+        schema.field(ArrayIteratorObjectSchema::NEXT_INDEX).write(
+            &raw_iter,
+            GcOperand::i64_local(fast_index),
+            schema,
+            function,
+        );
         let iter_val = schema.reserve_value_local(function);
         iter_val.set_reference(&raw_iter, schema, function);
         raw_iter.clear(function);
@@ -9770,7 +9824,27 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         match target {
             DestructuringTargetIr::Binding { mode, name } => {
-                Ok(PreparedDestructuringTarget::Binding { mode: *mode, name })
+                let storage = self.lookup_binding(name);
+                if *mode == BindingMode::Var && self.is_unshadowed_script_global_var(name, storage)
+                {
+                    let strictness = if self.is_current_function_strict() {
+                        Strictness::Strict
+                    } else {
+                        Strictness::Sloppy
+                    };
+                    let key = schema
+                        .reserve_gc_local::<StringValue, NonNullable>(function)
+                        .initialize(
+                            self.emit_interned_string_reference(name, function)?,
+                            function,
+                        );
+                    let reference =
+                        self.emit_resolve_global_identifier(&key, strictness, function)?;
+                    key.clear(function);
+                    Ok(PreparedDestructuringTarget::ScriptGlobalVar { name, reference })
+                } else {
+                    Ok(PreparedDestructuringTarget::Binding { mode: *mode, name })
+                }
             }
             DestructuringTargetIr::ResolvedVarBinding { reference, .. }
             | DestructuringTargetIr::AssignmentIdentifier(reference) => {
@@ -9917,6 +9991,15 @@ impl<'a> FunctionBuilder<'a> {
                     });
                 self.write_binding_from_locals(storage, value, function);
                 self.mirror_binding_to_global_object(name, storage, function)?;
+            }
+            PreparedDestructuringTarget::ScriptGlobalVar { name, reference } => {
+                self.emit_environment_identifier_put(&reference, value, function)?;
+                if self.has_global_script_bindings() {
+                    if let Some(storage) = self.lookup_owner_binding(name) {
+                        self.write_binding_from_locals(storage, value, function);
+                    }
+                }
+                self.release_environment_identifier_reference(reference, function);
             }
             PreparedDestructuringTarget::EnvironmentIdentifier(reference) => {
                 self.emit_environment_identifier_put(&reference, value, function)?;

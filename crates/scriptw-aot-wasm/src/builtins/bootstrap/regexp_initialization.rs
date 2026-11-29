@@ -112,6 +112,8 @@ impl FunctionBuilder<'_> {
             building,
             function,
         )?;
+        self.emit_mark_intrinsic_dictionary_watched(&prototype, function);
+        self.emit_mark_intrinsic_dictionary_watched(&constructor_value, function);
         constructor_value.clear(function);
         constructor.clear(function);
         prototype.clear(function);

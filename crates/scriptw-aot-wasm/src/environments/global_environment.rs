@@ -180,7 +180,9 @@ impl FunctionBuilder<'_> {
             .require_non_null(function);
         environment.clear(function);
         function.instruction(&Instruction::End);
-        schema.reserve_gc_local(function).initialize(realm, function)
+        schema
+            .reserve_gc_local(function)
+            .initialize(realm, function)
     }
 
     fn emit_execution_realm_to_local(&mut self, function: &mut Function) -> GcLocal<RealmRecord> {

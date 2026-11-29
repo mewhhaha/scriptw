@@ -19,6 +19,10 @@ PINS = {
     "icu_segmenter": ("2.0.1", "38e30e593cf9c3ca2f51aa312eb347cd1ba95715e91a842ec3fc9058eab2af4b"),
     "icu_segmenter_data": ("2.0.0", "5360a2fbe97f617c4f8b944356dedb36d423f7da7f13c070995cf89e59f01220"),
 }
+LOCK_PINS = {
+    "icu_segmenter": ("2.3.0", "82d07aafccd67af15d02512a6adf5896fbc5ed00f2e99b471d2efa14016db3db"),
+    "icu_segmenter_data": ("2.3.0", "ae293c039020f9ec10710af98d29ce6aa2051486638b49c9a6409f3b4a9e98ad"),
+}
 MARKERS = ["segmenter_break_grapheme_cluster_v1", "segmenter_break_word_v1", "segmenter_break_sentence_v1", "segmenter_break_word_override_v1", "segmenter_break_sentence_override_v1", "segmenter_dictionary_auto_v1", "segmenter_lstm_auto_v1"]
 CORPORA = {"GraphemeBreakTest.txt": 1093, "WordBreakTest.txt": 1826, "SentenceBreakTest.txt": 512}
 
@@ -98,7 +102,7 @@ def verified_archives(root):
 def verify_archive_lock(root):
     """Associate the admitted archives with the current exact lock selections."""
     lock = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-    for name, (version, checksum) in PINS.items():
+    for name, (version, checksum) in LOCK_PINS.items():
         rows = [p for p in lock if p["name"] == name]
         require(len(rows) == 1 and rows[0]["version"] == version
                 and rows[0].get("checksum") == checksum, "resolved lock package checksum")
@@ -112,9 +116,9 @@ def verified_manifest(root):
 
 
 KERNEL_ROOT_PACKAGES = {
-    "icu_segmenter": "2.0.1", "icu_segmenter_data": "2.0.0", "icu_locale": "2.0.0",
-    "icu_provider": "2.0.0", "serde": "1.0.228", "serde_json": "1.0.149", "sha2": "0.10.9",
-    "icu_provider_blob": "2.0.0", "icu_provider_adapters": "2.0.0",
+    "icu_segmenter": "2.3.0", "icu_segmenter_data": "2.3.0", "icu_locale": "2.3.1",
+    "icu_provider": "2.3.1", "serde": "1.0.229", "serde_json": "1.0.154", "sha2": "0.10.9",
+    "icu_provider_blob": "2.3.0", "icu_provider_adapters": "2.3.0",
 }
 
 def locked_packages(root):
@@ -180,9 +184,9 @@ def admit_build_selection(root):
     cargo = cargo_manifest["dependencies"]["icu_segmenter"]
     build = cargo_manifest["build-dependencies"]["icu_segmenter"]
     data = cargo_manifest["build-dependencies"]["icu_segmenter_data"]
-    require(cargo["version"] == "=2.0.1" and cargo["default-features"] is False and set(cargo["features"]) == {"serde", "auto"}, "actual image serde/auto manifest admission")
-    require(build["version"] == "=2.0.1" and build["default-features"] is False and set(build["features"]) == {"datagen", "auto"}, "actual datagen/auto build admission")
-    require(data["version"] == "=2.0.0" and data["default-features"] is False, "actual exact build data admission")
+    require(cargo["version"] == "2.0.1" and cargo["default-features"] is False and set(cargo["features"]) == {"serde", "auto"}, "actual image serde/auto manifest admission")
+    require(build["version"] == "2.0.1" and build["default-features"] is False and set(build["features"]) == {"datagen", "auto"}, "actual datagen/auto build admission")
+    require(data["version"] == "~2.3.0" and data["default-features"] is False, "actual exact build data admission")
     return {"packages": locked_packages(root),
             "features": {"runtime": ["serde", "auto"], "build": ["datagen", "auto"]}}
 

@@ -635,7 +635,10 @@ impl FunctionBuilder<'_> {
         );
         let code = schema
             .reserve_gc_local::<ExecutableCode, NonNullable>(function)
-            .initialize(self.emit_function_executable_code(meta, function)?, function);
+            .initialize(
+                self.emit_function_executable_code(meta, function)?,
+                function,
+            );
         let stored_home = schema.reserve_gc_local(function).initialize(
             match executable_kind {
                 crate::gc_types::ExecutableCodeKind::JavaScript

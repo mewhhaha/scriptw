@@ -39,7 +39,7 @@ fn with_plan(
                 type BreakTy = ();
                 fn visit_statement(&mut self, source: &'ast Statement) -> ControlFlow<()> {
                     if let Statement::Switch(source) = source {
-                        self.0 = Some(source);
+                        self.0 = Some(&**source);
                         return ControlFlow::Break(());
                     }
                     source.visit_with(self)

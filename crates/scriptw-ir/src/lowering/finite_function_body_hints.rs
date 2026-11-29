@@ -190,7 +190,7 @@ impl ScriptLowerer<'_> {
         }
         let references = names
             .into_iter()
-            .map(FiniteSourceValue::SupplementalText)
+            .map(FiniteSourceValue::supplemental_text)
             .collect::<Vec<_>>();
         let mut slots = parameters
             .iter()

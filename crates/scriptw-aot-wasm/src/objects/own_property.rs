@@ -106,8 +106,11 @@ impl FunctionBuilder<'_> {
         )?;
         proxy.clear(function);
         function.instruction(&Instruction::Else);
-        let source = self.emit_non_proxy_own_descriptor(target, key, function)?;
-        self.emit_completed_descriptor_snapshot(source, &descriptor, function);
+        let source = self
+            .emit_non_proxy_own_descriptor(target, key, function)?
+            .into_descriptor();
+        descriptor.replace(source.load(schema, function), function);
+        source.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         pending.kind().load(function);

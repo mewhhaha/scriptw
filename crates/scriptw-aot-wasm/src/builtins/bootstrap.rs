@@ -830,10 +830,13 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let mut deleted = [0_u64; 2];
         if entry {
-            let plan = self.script_global_bindings.expect("main owns its global plan");
+            let plan = self
+                .script_global_bindings
+                .expect("main owns its global plan");
             for (index, row) in StringPool::global_builtin_catalog(true).iter().enumerate() {
                 let live = plan.get(&row.name).is_some_and(|binding| {
-                    self.runtime_bootstrap_plan.should_install_script_global_binding(&binding.initializer)
+                    self.runtime_bootstrap_plan
+                        .should_install_script_global_binding(&binding.initializer)
                 });
                 if !live {
                     deleted[index / 64] |= 1 << (index % 64);
@@ -843,7 +846,11 @@ impl<'a> FunctionBuilder<'a> {
         let span = self.strings.global_builtin_layout_span(entry)?;
         let object = schema.reserve_gc_local(function).initialize(
             self.emit_alloc_global_builtin_object(
-                &bootstrap.object_prototype, bootstrap.realm.realm(), span, deleted, function,
+                &bootstrap.object_prototype,
+                bootstrap.realm.realm(),
+                span,
+                deleted,
+                function,
             ),
             function,
         );
@@ -894,7 +901,10 @@ impl<'a> FunctionBuilder<'a> {
         eval.clear(function);
         if entry {
             self.emit_entry_global_initializer_overrides(
-                &object, &stored, &bootstrap.realm, function,
+                &object,
+                &stored,
+                &bootstrap.realm,
+                function,
             )?;
         }
         stored.clear(function);

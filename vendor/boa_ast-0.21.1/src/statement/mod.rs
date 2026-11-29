@@ -94,8 +94,8 @@ pub enum Statement {
     /// See [`ForOfLoop`].
     ForOfLoop(Box<ForOfLoop>),
 
-    /// See[`Switch`].
-    Switch(Switch),
+    /// See [`Switch`].
+    Switch(Box<Switch>),
 
     /// See [`Continue`].
     Continue(Continue),
@@ -113,7 +113,7 @@ pub enum Statement {
     Throw(Throw),
 
     /// See [`Try`].
-    Try(Try),
+    Try(Box<Try>),
 
     /// See [`With`].
     With(With),

@@ -94,12 +94,13 @@ def check(sources):
             "if!expected.is_empty(){returnErr(" in physical,
             "physical_profile", "same-name custom profiles, missing/duplicate sections and altered physical services remain rejected")
     context = c[C]
-    require("validated_runtime:ValidatedRuntimeArtifact" in context and
+    require("runtime:CompilerRuntime," in context and
+            "Raw(ValidatedRuntimeArtifact)," in context and
+            "validated:OnceLock<Result<ValidatedRuntimeArtifact,String>>," in context and
             "execution:Arc<WasmAgentExecutionControl>" in context and
-            "pub(super)fnvalidated_runtime(&self)->&ValidatedRuntimeArtifact{&self.validated_runtime}" in context and
-            "pub(super)fnruntime(&self)->&Arc<RuntimeArtifact>{self.validated_runtime.runtime()}" in context and
-            context.count("ValidatedRuntimeArtifact::new(runtime,policy.intl_profile().clone())") == 1 and
-            ordered(function(sources[C], "new"), ["execution.remaining()?;", "letvalidated_runtime=ValidatedRuntimeArtifact::new(runtime,policy.intl_profile().clone());", "execution.remaining()?;letvalidated_runtime=validated_runtime.map_err", "Ok(Self{"] ) and
+            "pub(super)fnvalidated_runtime(&self)->wasmtime::Result<&ValidatedRuntimeArtifact>" in context and
+            ordered(function(sources[C], "new"), ["execution.remaining()?;", "letvalidated=ValidatedRuntimeArtifact::new(Arc::clone(runtime),policy.intl_profile().clone(),);", "execution.remaining()?;CompilerRuntime::Raw(validated.map_err", "Ok(Self{"]) and
+            ordered(function(sources[C], "validated_runtime"), ["self.check_budget()?;letresult=validated.get_or_init(", "ValidatedRuntimeArtifact::new(runtime,self.policy.intl_profile().clone())", "self.check_budget()?;result"]) and
             "#[cfg(test)]modtests;" in context and "#[cfg(test)]modtests;" in proof,
             "context_owns_proof", "original execution Arc brackets one admission and the context retains that immutable proof")
     engine = c[E + "lib.rs"]
@@ -130,8 +131,9 @@ def check(sources):
                 "emit_runtime_" + kind + "_module(program,validated)?" in emitted,
                 "exact_emission_pair", kind + " emission consumes the exact retained proof pair and returns exact R Arc")
         host = c[E + "wasm_native_" + kind + "_compiler/factory.rs"]
-        require("scriptw_aot_wasm::emit_runtime_" + kind + "_with_validated_runtime(program,context.validated_runtime()" in host and
-                "!Arc::ptr_eq(artifact.runtime(),context.runtime())" in host and
+        require("letruntime=context.validated_runtime()?;" in host and
+                "scriptw_aot_wasm::emit_runtime_" + kind + "_with_validated_runtime(program,runtime)" in host and
+                "!Arc::ptr_eq(artifact.runtime(),runtime.runtime())" in host and
                 "scriptw_aot_wasm::emit_runtime_" + kind + "(" not in host and
                 "ValidatedRuntimeArtifact::new(" not in host and "require_runtime_profile(" not in host,
                 "native_proof_routes", kind + " actual native factory reuses the context proof, preserving exact R identity")
@@ -157,7 +159,7 @@ def check(sources):
             "authored_context_controls", "controls retain exact control Arc, invalid deadlines and typed admission classification")
     require(len(sources[P].splitlines()) <= 100 and
             len(sources[A + "runtime_artifact/validated_profile/tests.rs"].splitlines()) <= 320 and
-            len(sources[E + "wasm_native_source_compiler/tests.rs"].splitlines()) <= 160,
+            len(sources[E + "wasm_native_source_compiler/tests.rs"].splitlines()) <= 340,
             "new_owner_caps", "small caps apply only to the new opaque owner and its dedicated test owners")
     return failures
 

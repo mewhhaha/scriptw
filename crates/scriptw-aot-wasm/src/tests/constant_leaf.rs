@@ -177,7 +177,10 @@ fn bounded_source_substitution_has_a_depth_guard_and_ordinary_fallback() {
     );
     assert!(pure.depth_admissions > 0);
     assert!(pure.reference_equalities > 0);
-    assert!(pure.calls > 0, "the extra argument and guard miss still call");
+    assert!(
+        pure.calls > 0,
+        "the extra argument and guard miss still call"
+    );
 
     let strict = call_shape(
         "'use strict';

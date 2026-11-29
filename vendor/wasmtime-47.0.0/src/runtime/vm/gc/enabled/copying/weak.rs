@@ -52,6 +52,10 @@ pub(super) struct WeakArrays {
     ranges: Vec<WeakArray>,
     pub(super) entries: Vec<WeakArrayEntry>,
     kept: usize,
+    /// True when a minor collection skipped scanning `ranges` because every
+    /// registered weak array is old and there are no remembered slots,
+    /// overflow, or direct-old allocations; `table_arrays` stays unchanged.
+    preserve_table_arrays: bool,
 }
 
 impl WeakArrays {
@@ -59,6 +63,7 @@ impl WeakArrays {
         reset_buffer(&mut self.ranges);
         reset_buffer(&mut self.entries);
         self.kept = 0;
+        self.preserve_table_arrays = false;
     }
 
     fn original(&self, raw: u32) -> Option<WeakArray> {
@@ -97,7 +102,25 @@ impl WeakArrays {
     }
 
     fn prepare(&mut self, arrays: &[VMGcRef], evacuation: &Evacuation<'_>) -> Result<()> {
+        self.preserve_table_arrays = false;
         if arrays.is_empty() {
+            return Ok(());
+        }
+        let heap = &evacuation.heap;
+        // SAFETY: the mutator is stopped and preparation only reads the data.
+        let inner = unsafe { &*heap.vmctx_data.inner.get() };
+        let scan_old = !heap.collecting_minor || inner.remembered_overflow != 0;
+        if !scan_old
+            && inner.remembered_len == 0
+            && heap.direct_old.is_empty()
+            && !arrays.iter().any(|array| heap.is_young(array.as_raw_u32()))
+        {
+            // Minor GC never moves or collects old objects, and with no
+            // remembered slots, overflow, direct-old allocations, or young
+            // weak arrays, no old weak array can hold a young reference or
+            // change address. Skip allocating/sorting `ranges` and keep
+            // `table_arrays` intact during weak update.
+            self.preserve_table_arrays = true;
             return Ok(());
         }
         self.ranges.try_reserve_exact(arrays.len())?;
@@ -108,10 +131,6 @@ impl WeakArrays {
         self.ranges.sort_unstable_by_key(|array| array.raw);
         debug_assert!(self.ranges.windows(2).all(|pair| pair[0].end <= pair[1].raw));
 
-        let heap = &evacuation.heap;
-        // SAFETY: the mutator is stopped and preparation only reads the data.
-        let inner = unsafe { &*heap.vmctx_data.inner.get() };
-        let scan_old = !heap.collecting_minor || inner.remembered_overflow != 0;
         for index in 0..self.ranges.len() {
             let array = self.ranges[index];
             if scan_old || heap.is_young(array.raw) {
@@ -191,25 +210,25 @@ impl Evacuation<'_> {
         Ok(unsafe { pair.read_unaligned() }.map(u32::from_le))
     }
 
-    fn update_weak_pair(&mut self, slot: WeakArrayEntry) -> Result<()> {
+    fn update_weak_pair(&mut self, slot: WeakArrayEntry) -> Result<bool> {
         let Some(array) = self.forwarded(slot.array)? else {
-            return Ok(());
+            return Ok(false);
         };
         let [key, value] = self.read_weak_pair(array, slot.offset)?;
-        let pair = match self.forwarded(key)? {
+        let (pair, retired) = match self.forwarded(key)? {
             Some(key) if key != 0 => {
                 let Some(value) = self.forwarded(value)? else {
                     bail_bug!("conditional value was not marked for a live weak key");
                 };
-                [key, value]
+                ([key, value], false)
             }
             // A null key with a nonzero hash leaves a tombstone in Wasm.
-            _ => [0, 0],
+            _ => ([0, 0], key != 0),
         };
         let address = self.weak_pair_address(array, slot.offset)?;
         // SAFETY: this range was validated by weak_pair_address.
         unsafe { address.write_unaligned(pair.map(u32::to_le)) };
-        Ok(())
+        Ok(retired)
     }
 }
 
@@ -328,11 +347,15 @@ impl CopyingCollection<'_, '_> {
                 {
                     self.trace_state.weak_gc.table_arrays[arrays.kept] = array;
                     arrays.kept += 1;
+                } else {
+                    self.trace_state.weak_gc.record_retirement();
                 }
                 continue;
             }
             if cursor >= registry_slots {
-                evacuation.update_weak_pair(arrays.entries[cursor - registry_slots])?;
+                if evacuation.update_weak_pair(arrays.entries[cursor - registry_slots])? {
+                    self.trace_state.weak_gc.record_retirement();
+                }
                 continue;
             }
             let forwarded = |reference: &VMGcRef| -> Result<Option<VMGcRef>> {
@@ -352,17 +375,21 @@ impl CopyingCollection<'_, '_> {
                 WeakGcEdge::Target { owner, .. } | WeakGcEdge::Ephemeron { owner, .. } => owner,
             };
             let Some(owner_forwarded) = forwarded(owner)? else {
-                self.trace_state.weak_gc.retire(index);
+                self.trace_state.weak_gc.retire_from_gc(index);
                 continue;
             };
             *owner = owner_forwarded;
             match edge {
                 WeakGcEdge::Target { target, .. } => {
+                    let had_target = target.is_some();
                     *target = target
                         .as_ref()
                         .map(forwarded)
                         .transpose()?
                         .flatten();
+                    if had_target && target.is_none() {
+                        self.trace_state.weak_gc.record_retirement();
+                    }
                 }
                 WeakGcEdge::Ephemeron { key, value, .. } => {
                     *key = key
@@ -371,7 +398,7 @@ impl CopyingCollection<'_, '_> {
                         .transpose()?
                         .flatten();
                     if key.is_none() {
-                        self.trace_state.weak_gc.retire(index);
+                        self.trace_state.weak_gc.retire_from_gc(index);
                     } else {
                         *value = value
                             .as_ref()
@@ -384,7 +411,9 @@ impl CopyingCollection<'_, '_> {
         }
         drop(evacuation);
         if self.weak_cursor == total {
-            self.trace_state.weak_gc.table_arrays.truncate(arrays.kept);
+            if !arrays.preserve_table_arrays {
+                self.trace_state.weak_gc.table_arrays.truncate(arrays.kept);
+            }
             self.trace_state.weak_gc.clear_touched();
             self.phase = CopyingCollectionPhase::SweepExternRefs;
         }

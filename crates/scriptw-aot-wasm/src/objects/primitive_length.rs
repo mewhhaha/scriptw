@@ -1,6 +1,6 @@
 //! Exact static length consumers inspect actual Strings and Arrays before Get.
 use super::*;
-use crate::gc_types::{ArrayObject, ArrayObjectSchema, MAX_STRING_LENGTH, StringValue};
+use crate::gc_types::{ArrayObject, ArrayObjectSchema, StringValue, MAX_STRING_LENGTH};
 
 mod local_binding;
 

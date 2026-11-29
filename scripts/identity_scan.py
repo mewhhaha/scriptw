@@ -10,7 +10,13 @@ import subprocess
 import sys
 import tempfile
 
-from identity_provenance import audit_source, project_history_projection, readme_history_projection, HISTORY
+from identity_provenance import (
+    HISTORY,
+    audit_source,
+    frozen_history_files,
+    project_history_projection,
+    readme_history_projection,
+)
 
 PREVIOUS = 'li' + 'la'
 
@@ -26,18 +32,60 @@ EXCLUDED = (
     "scripts/tests/check-readme-status-artifacts.sh",
 )
 RETIRED = "por" + "ffor"
+RETIRED_CLI = RETIRED[:4]
 # The external compiler of the same name is a benchmark comparator. Only these
 # exact files may name it as a word; retired tokens and paths still fail in them.
 EXTERNAL_COMPARATOR_FILES = frozenset({
     f"scripts/benchmark-{RETIRED}.py",
     f"scripts/tests/test_benchmark_{RETIRED}.py",
+    f"scripts/render-{RETIRED}-comparison.py",
     "scripts/wasm_peer_node.cjs",
     "scripts/wasm_peer_wasmtime.py",
+    "scripts/wasm_peer_wtime/src/main.rs",
+    f"scripts/wasm_peer_wtime/src/{RETIRED}.rs",
     "docs/rust-rewrite/wasm-peer-current.json",
     "scripts/benchmark-density.py",
     "scripts/tests/test_benchmark_density.py",
     "docs/rust-rewrite/process-density-current.json",
+    "docs/rust-rewrite/assets/local-20261126/edge-kernels.svg",
+    f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg",
+    f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg",
+    "docs/rust-rewrite/assets/local-20261126/process-density.svg",
+    "docs/rust-rewrite/assets/local-20261126/wtime-runtimes.svg",
+    f"docs/rust-rewrite/assets/local-20261126/wtime-scriptw-vs-{RETIRED}.svg",
+    f"docs/rust-rewrite/assets/{RETIRED}-current/runtime.svg",
 })
+# Exact external-comparator chart paths whose filename/directory starts with
+# the comparator's name. All other transitional paths still fail.
+EXTERNAL_COMPARATOR_PATHS = frozenset({
+    f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg",
+    f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg",
+    f"docs/rust-rewrite/assets/{RETIRED}-current/runtime.svg",
+})
+# Exact bounded external-comparator paths, deterministic SVG salt, and CLI
+# comparison phrases allowed in specific benchmark/chart files. Retired product
+# tokens still fail anywhere else in these files.
+EXTERNAL_COMPARATOR_LITERALS = {
+    "CONTRIBUTING.md": (
+        (f"scripts/render-{RETIRED}-comparison.py".encode(), b"EXTERNAL_COMPARATOR_SCRIPT"),
+        (f"docs/rust-rewrite/assets/{RETIRED}-current/runtime.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
+    ),
+    "README.md": (
+        (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
+        (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
+    ),
+    "docs/rust-rewrite/benchmarks.md": (
+        (f"assets/{RETIRED}-current/runtime.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
+        (f"`scriptw build wasm` vs `{RETIRED_CLI} wasm`".encode(), b"`scriptw build wasm` vs `EXTERNAL_COMPARATOR_CLI wasm`"),
+    ),
+    f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg": (
+        (f"scriptw build wasm vs {RETIRED_CLI} wasm".encode(), b"scriptw build wasm vs EXTERNAL_COMPARATOR_CLI wasm"),
+    ),
+    f"scripts/render-{RETIRED}-comparison.py": (
+        (f"'svg.hashsalt': 'scriptw-{RETIRED}-comparison-v1'".encode(), b"'svg.hashsalt': 'EXTERNAL_COMPARATOR_SALT'"),
+        (f"docs/rust-rewrite/assets/{RETIRED}-current/runtime.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
+    ),
+}
 DOCTEST = (
     '^[0-9]+:[[:space:]]*"/workspace/' + RETIRED
     + '/crates/scriptw-[^"]+[.]rs - [^"]+ [(]line [0-9]+[)]"[,]?[[:space:]]*$'
@@ -96,8 +144,9 @@ def main(path_pattern, token_pattern, word_pattern):
         sys.stderr.buffer.write(os.fsencode("check-scriptw-identity: " + message) + b"\n")
         failures += 1
 
+    frozen_files = frozen_history_files()
     # Excluded historical maps/notes are immutable too, not blanket exemptions.
-    for historical, expected in HISTORY['files'].items():
+    for historical, expected in frozen_files.items():
         file = Path(historical)
         if file.is_file():
             with file.open('rb') as stream:
@@ -116,12 +165,17 @@ def main(path_pattern, token_pattern, word_pattern):
                 continue
             record = {"path": path, "audit": path, "errors": []}
             records.append(record)
-            if any(path_expression.search(line) for line in raw_path.split(b"\n")):
+            if path not in EXTERNAL_COMPARATOR_PATHS and any(path_expression.search(line) for line in raw_path.split(b"\n")):
                 record["errors"].append("transitional path remains: " + path)
             # Gitlinks are directories: grep previously found no file content.
             if os.path.isdir(path):
                 continue
-            if path in HISTORY['files'] or path.endswith('.md') or fnmatch.fnmatchcase(path, "docs/rust-rewrite/*.json"):
+            if (
+                path in frozen_files
+                or path.endswith('.md')
+                or (path.startswith("docs/rust-rewrite/") and path.endswith(".json"))
+                or path in EXTERNAL_COMPARATOR_LITERALS
+            ):
                 try:
                     raw = Path(path).read_bytes()
                     normalized = audit_source(Path(path), raw)
@@ -131,6 +185,8 @@ def main(path_pattern, token_pattern, word_pattern):
                             normalized = normalized.replace(historical.encode(), b'HISTORICAL_DOCUMENT')
                             if path.endswith('.md'):
                                 normalized = normalized.replace(Path(historical).name.encode(), b'HISTORICAL_DOCUMENT')
+                    for old_literal, placeholder in EXTERNAL_COMPARATOR_LITERALS.get(path, ()):
+                        normalized = normalized.replace(old_literal, placeholder)
                 except (OSError, UnicodeError, ValueError) as error:
                     record["errors"].append("identity-provenance: " + str(error))
                     record["errors"].append(path + " has invalid historical provenance context")

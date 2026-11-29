@@ -39,9 +39,9 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::gc_types::{
     GcOperand, GlobalAbsenceWitness, GlobalAbsenceWitnessSchema, GlobalBuiltinBacking,
-    GlobalBuiltinBackingSchema, GlobalReadSiteRecord,
-    GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject, ObjectPropertyStorage,
-    OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
+    GlobalBuiltinBackingSchema, GlobalReadSiteRecord, GlobalReadSiteRecordSchema,
+    IntrinsicPropertyStorage, JavaScriptObject, ObjectPropertyStorage, OrdinaryObject,
+    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
     PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
     PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema, SiteRecordGlobal,
     StoredValueSchema,
@@ -328,7 +328,8 @@ impl FunctionBuilder<'_> {
         let storage = schema
             .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
             .initialize(
-                schema.field(OrdinaryObjectSchema::PROPERTIES)
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&header, schema, function)
                     .reference()
                     .nullable(),
@@ -338,7 +339,11 @@ impl FunctionBuilder<'_> {
             self.emit_absence_dictionary_or_branch(&storage, false, unproved, function);
         storage.clear(function);
         self.emit_check_absence_dictionary_unchanged(
-            &dictionary, &witness, AbsenceDictionarySide::Global, unproved, function,
+            &dictionary,
+            &witness,
+            AbsenceDictionarySide::Global,
+            unproved,
+            function,
         );
         dictionary.clear(function);
         let _ = schema
@@ -352,7 +357,8 @@ impl FunctionBuilder<'_> {
         let parent_storage = schema
             .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
             .initialize(
-                schema.field(OrdinaryObjectSchema::PROPERTIES)
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&parent, schema, function)
                     .reference()
                     .nullable(),
@@ -379,7 +385,11 @@ impl FunctionBuilder<'_> {
             self.emit_absence_dictionary_or_branch(&parent_storage, true, unproved, function);
         parent_storage.clear(function);
         self.emit_check_absence_dictionary_unchanged(
-            &parent_dictionary, &witness, AbsenceDictionarySide::Parent, unproved, function,
+            &parent_dictionary,
+            &witness,
+            AbsenceDictionarySide::Parent,
+            unproved,
+            function,
         );
         parent_dictionary.clear(function);
         witness.clear(function);
@@ -419,12 +429,15 @@ impl FunctionBuilder<'_> {
         dictionary.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let _ = s.field(OrdinaryPropertyStorageSchema::ENTRIES)
-            .read(dictionary, s, f).reference();
+        let _ = s
+            .field(OrdinaryPropertyStorageSchema::ENTRIES)
+            .read(dictionary, s, f)
+            .reference();
         let _ = s.field(table_field).read(witness, s, f).reference();
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
-        s.field(OrdinaryPropertyStorageSchema::LENGTH).read(dictionary, s, f);
+        s.field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(dictionary, s, f);
         s.field(length_field).read(witness, s, f);
         f.instruction(&Instruction::I32Ne);
         f.instruction(&Instruction::I32Or);
@@ -450,7 +463,9 @@ impl FunctionBuilder<'_> {
         storage.is_subtype::<GlobalBuiltinBacking>(s, f);
         self.open_frame(ControlFrameKind::If, f);
         let backing = s.reserve_gc_local(f).initialize(
-            storage.load(s, f).cast_subtype::<GlobalBuiltinBacking>(s, f),
+            storage
+                .load(s, f)
+                .cast_subtype::<GlobalBuiltinBacking>(s, f),
             f,
         );
         dictionary.replace(
@@ -564,11 +579,16 @@ impl FunctionBuilder<'_> {
                 f,
             );
         let key = PropertyKeyLocals::from_string(s, &p.name, f);
-        let entry = s.reserve_gc_local::<PropertyEntry, Nullable>(f).initialize_null(s, f);
+        let entry = s
+            .reserve_gc_local::<PropertyEntry, Nullable>(f)
+            .initialize_null(s, f);
         storage.is_subtype::<GlobalBuiltinBacking>(s, f);
         self.open_frame(ControlFrameKind::If, f);
         let backing = s.reserve_gc_local(f).initialize(
-            storage.load(s, f).cast_subtype::<GlobalBuiltinBacking>(s, f), f,
+            storage
+                .load(s, f)
+                .cast_subtype::<GlobalBuiltinBacking>(s, f),
+            f,
         );
         let (observed, row) = self.emit_global_builtin_own_entry_or_row(&backing, &key, f)?;
         entry.replace(observed.load(s, f), f);
@@ -655,7 +675,8 @@ impl FunctionBuilder<'_> {
             );
         let parent_dictionary =
             self.emit_absence_dictionary_or_branch(&parent_storage, true, declined, f);
-        let (parent_table, parent_length) = self.emit_absence_dictionary_extent(&parent_dictionary, f);
+        let (parent_table, parent_length) =
+            self.emit_absence_dictionary_extent(&parent_dictionary, f);
         let witness = s
             .reserve_gc_local::<GlobalAbsenceWitness, Nullable>(f)
             .initialize(

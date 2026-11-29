@@ -27,13 +27,15 @@ pub struct CopyingCompiler {
 /// Read the `VMFuncRef` that a GC heap field's interned funcref id names.
 ///
 /// The runtime publishes the Store's interned funcref table in
-/// `VMCopyingHeapData` (`crate::copying_heap_data`). An id below its length
-/// reads the entry inline. A null entry is the null funcref; a non-null entry
-/// whose registered type equals the expected engine type (or any entry, when
-/// the field is an untyped `funcref`) is the result. Those are exactly the
-/// results `get_interned_func_ref` returns without a subtype query. Anything
-/// else, an id out of range or a type that differs, calls that libcall, which
-/// keeps its complete subtype check and its traps.
+/// `VMCopyingHeapData` (`crate::copying_heap_data`). Id zero is always the
+/// null funcref (`FuncRefTableId::NULL`), so zero returns null immediately
+/// without touching the table. Every nonzero id below `len` is guaranteed to
+/// hold a non-null `VMFuncRef` entry in `FuncRefTable`; for a typed field its
+/// registered type is checked directly against `expected_ty` (preserving CFI
+/// against GC heap corruption without an extra null branch on the loaded
+/// entry), and an untyped `funcref` returns the entry directly. Anything else
+/// — an id out of range or a differing type — falls back to
+/// `get_interned_func_ref`, which keeps its complete subtype check and traps.
 pub(super) fn translate_read_interned_func_ref(
     func_env: &mut FuncEnvironment<'_>,
     builder: &mut FunctionBuilder<'_>,
@@ -42,16 +44,28 @@ pub(super) fn translate_read_interned_func_ref(
     typed: bool,
 ) -> ir::Value {
     let pointer_type = func_env.pointer_type();
-    let heap_data = CopyingCompiler::load_vmcopying_heap_data_ptr(func_env, builder);
-    let len = func_env
-        .alias_regions
-        .vmcopying_heap_data_func_refs_len(&mut builder.cursor(), heap_data);
+    let null_ptr = builder.ins().iconst(pointer_type, 0);
 
+    let non_null_block = builder.create_block();
     let entry_block = builder.create_block();
     let slow_block = builder.create_block();
     let done_block = builder.create_block();
     let result = builder.append_block_param(done_block, pointer_type);
 
+    builder.ins().brif(
+        func_ref_id,
+        non_null_block,
+        &[],
+        done_block,
+        &[null_ptr.into()],
+    );
+
+    builder.switch_to_block(non_null_block);
+    builder.seal_block(non_null_block);
+    let heap_data = CopyingCompiler::load_vmcopying_heap_data_ptr(func_env, builder);
+    let len = func_env
+        .alias_regions
+        .vmcopying_heap_data_func_refs_len(&mut builder.cursor(), heap_data);
     let in_range = builder.ins().icmp(
         ir::condcodes::IntCC::UnsignedLessThan,
         func_ref_id,
@@ -77,12 +91,8 @@ pub(super) fn translate_read_interned_func_ref(
         .ins()
         .load(pointer_type, ir::MemFlagsData::trusted(), entry_addr, 0);
     if typed {
-        let check_block = builder.create_block();
-        builder
-            .ins()
-            .brif(entry, check_block, &[], done_block, &[entry.into()]);
-        builder.switch_to_block(check_block);
-        builder.seal_block(check_block);
+        // `func_ref_id` is nonzero and below `len`, and `FuncRefTable`
+        // reserves index 0 for the sole `None` entry, so `entry` is non-null.
         let actual_ty = func_env.alias_regions.vmfuncref_type_index(
             &mut builder.cursor(),
             ir::MemFlagsData::trusted().with_readonly(),

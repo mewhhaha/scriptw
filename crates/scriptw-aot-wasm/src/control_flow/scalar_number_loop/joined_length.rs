@@ -1,6 +1,6 @@
 //! A native join observed only through length needs no temporary String.
 use super::dense_array::ReadKey;
-use super::invariant_imul::{CachedRuntimeName, PureNativeMethod, emit_own_native_method_guard};
+use super::invariant_imul::{emit_own_native_method_guard, CachedRuntimeName, PureNativeMethod};
 use super::*;
 use crate::operations::PropertyKeyLocals;
 

@@ -192,7 +192,9 @@ def check(root, overrides=None):
             "public export is Portable while real execution explicitly opts into NativeHost")
     require("RuntimeSourceCompilationProfile::NativeHost" in c[E + "graph_observation.rs"] and
             "build_runtime_artifact_with_source_compilation_profile(&selection,&source,profile,)" in c[E + "embedded_runtime/build.rs"] and
-            "forprofilein[RuntimeSourceCompilationProfile::NativeHost,RuntimeSourceCompilationProfile::Portable,]" in c[E + "embedded_runtime/build.rs"],
+            'letnative_host_only=std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();' in c[E + "embedded_runtime/build.rs"] and
+            "ifnative_host_only{&[RuntimeSourceCompilationProfile::NativeHost]}else{&[RuntimeSourceCompilationProfile::NativeHost,RuntimeSourceCompilationProfile::Portable,]}" in c[E + "embedded_runtime/build.rs"] and
+            c[E + "embedded_runtime/build.rs"].count("for&profileinprofiles{") == 2,
             "graph observation and native image production explicitly retain native compilation")
     embedded = c[E + "embedded_runtime.rs"]
     require("Images::package_for_profile(source_compilation_profile)" in embedded and
@@ -230,7 +232,7 @@ def check(root, overrides=None):
             "pubfnportable_metadata()->&'static[u8]" in c[image + "metadata.rs"] and
             "returnunsafe{&SCRIPTW_RUNTIME_METADATA}" in c[image + "metadata.rs"] and
             "returnunsafe{&SCRIPTW_RUNTIME_PORTABLE_METADATA}" in c[image + "metadata.rs"] and
-            "constPARTS:[(&str,&str,Alignment);13]" in c["crates/scriptw-runtime-image/build/parts.rs"] and
+            "constPARTS:[(&str,&str,Alignment,bool);13]" in c["crates/scriptw-runtime-image/build/parts.rs"] and
             '"SCRIPTW_RUNTIME_METADATA","scriptw-runtime-metadata.bin",Alignment::Byte' in c["crates/scriptw-runtime-image/build/parts.rs"] and
             '"SCRIPTW_RUNTIME_PORTABLE_METADATA","scriptw-runtime-portable-metadata.bin",Alignment::Byte' in c["crates/scriptw-runtime-image/build/parts.rs"] and
             "pubfnexecution_metadata()->&'static[u8]" in c[image + "lib.rs"] and

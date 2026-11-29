@@ -25,7 +25,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(34));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
-        result.replace(cursor.slice_string(start, cursor.at, self, f)?.nullable(), f);
+        result.replace(
+            cursor.slice_string(start, cursor.at, self, f)?.nullable(),
+            f,
+        );
         cursor.advance(f);
         f.instruction(&Instruction::Else);
         let decoded = self.emit_json_escaped_string(cursor, start, unit, realm, message, f)?;

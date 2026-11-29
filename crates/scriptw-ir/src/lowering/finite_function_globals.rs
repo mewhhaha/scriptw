@@ -105,7 +105,7 @@ impl ScriptLowerer<'_> {
                 texts.extend(self.function_source_candidate(argument));
                 texts
                     .into_iter()
-                    .map(FiniteSourceValue::SupplementalText)
+                    .map(FiniteSourceValue::supplemental_text)
                     .collect()
             })
             .collect::<Vec<_>>();

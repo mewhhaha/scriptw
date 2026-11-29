@@ -22,7 +22,9 @@ impl FunctionBuilder<'_> {
             NonArrayRealmIntrinsicSlot::PromiseConstructor,
             function,
         );
-        schema.field(StoredValueSchema::REFERENCE).read(&canonical, schema, function);
+        schema
+            .field(StoredValueSchema::REFERENCE)
+            .read(&canonical, schema, function);
         receiver.reference().load(function);
         function.instruction(&Instruction::RefEq);
         canonical.clear(function);
@@ -192,8 +194,8 @@ impl FunctionBuilder<'_> {
         // The existing call owns its defining Realm and the observable
         // constructor/then Gets for custom Promises and other objects.
         let schema = self.runtime_schema();
-        let materialization = self
-            .emit_promise_internal_function_materialization_context_from_realm(realm, function);
+        let materialization =
+            self.emit_promise_internal_function_materialization_context_from_realm(realm, function);
         let operation =
             self.emit_promise_resolve_operation_in_context(&materialization, function)?;
         let constructor = schema.reserve_value_local(function);

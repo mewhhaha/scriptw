@@ -13,8 +13,8 @@ files, including the license's trailing blank line and the crate's own
 byte for byte.
 
 Cranelift uses this crate's backtracking allocator (`ion`) under Scriptw's
-Speed policy; the single-pass allocator (`fastalloc`) of the Fast policy is
-untouched. Two of `ion`'s scratch sets were hash tables that are cleared far
+Speed policy and its single-pass allocator (`fastalloc`) under the Fast policy.
+Two of `ion`'s scratch sets were hash tables that are cleared far
 more often than they are filled. `hashbrown`'s `clear` writes every control
 byte of the table's capacity, and a reused table keeps the capacity of its
 largest use:
@@ -66,3 +66,28 @@ Tests: the crate's own unit tests pass unchanged.
 `src/ion/data_structures.rs` lets backtracking try four splits per spill set
 before `split_and_requeue_bundle` falls back to minimal bundles. The limit
 only guards an increment of the spill set's `u8` counter.
+
+## Linear `fastalloc` block-entry reloads
+
+In `src/fastalloc/mod.rs`, `Env::reload_at_begin` previously iterated over all
+currently live virtual registers (`self.live_vregs.iter()`) twice per block,
+taking $O(B \cdot |V|)$ time on functions with many blocks and live values
+(such as unrolled or state-machine lowered JS functions):
+
+- `src/fastalloc/vregset.rs`: adds O(1) `VRegSet::contains(vreg)` backed by
+  the existing dense `items` vector.
+- `src/fastalloc/mod.rs` (`reload_at_begin` loop 1): every virtual register
+  already live across prior blocks has already been assigned a valid spillslot
+  with `vreg_allocs[v] == Allocation::stack(vreg_spillslots[v])`. `Env` now
+  records virtual registers assigned a physical register during the current
+  block in `block_reg_vregs` (in insertion order) and drains it in reverse
+  order at block entry (matching `VRegSet`'s LIFO iteration order), skipping
+  any register since freed or evicted. Spillslot allocation order, `vreg_allocs`,
+  `vreg_in_preg`, and emitted reload edits are identical.
+- `src/fastalloc/mod.rs` (`reload_at_begin` loop 2): inverts the predecessor
+  branch-definition check to iterate each `pred` in `block_preds(block)` and
+  each `OperandKind::Def` operand of `block_insns(pred).last()`, testing
+  membership via `self.live_vregs.contains(op.vreg())` (and skipping duplicate
+  `Def`s of the same `vreg` on one instruction) before delegating to
+  `move_if_def_pred_branch`. Blocks whose predecessor terminators define no
+  operands do zero `live_vregs` work.

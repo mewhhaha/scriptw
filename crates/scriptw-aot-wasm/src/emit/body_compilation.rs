@@ -216,6 +216,14 @@ impl<'a> FunctionBuilder<'a> {
         self.bind_parameters(&mut function)?;
         self.completion
             .set_kind(CompletionKind::Normal, &mut function);
+        let param_bound_names: std::collections::HashSet<&str> = if self.is_main() {
+            std::collections::HashSet::new()
+        } else {
+            self.params
+                .iter()
+                .flat_map(|param| param.bound_names().iter().map(String::as_str))
+                .collect()
+        };
         for name in self.source_frame_var_names() {
             // A main-frame write name always owns storage. In a function,
             // FunctionDeclarationInstantiation (10.2.11 step 27) creates a
@@ -224,7 +232,7 @@ impl<'a> FunctionBuilder<'a> {
             // the implicit `arguments` keep the binding and the value that
             // `bind_parameters` gave them.
             let reuses_function_binding = !self.is_main()
-                && (self.params.iter().any(|param| param.binds(&name))
+                && (param_bound_names.contains(name.as_str())
                     || (name == LEXICAL_ARGUMENTS_NAME
                         && self.function_arguments_protocol.present().is_some()));
             if reuses_function_binding {
@@ -232,6 +240,11 @@ impl<'a> FunctionBuilder<'a> {
             }
             let storage = if let Some(slot) = self.owned_env_slot(&name) {
                 BindingStorage::EnvSlot { slot, hops: 0 }
+            } else if self.body_chunk_plan.is_some() {
+                // Unpromoted vars are either chunk-local (initialized at entry
+                // to their single chunk) or script global properties already
+                // backed by the global object.
+                continue;
             } else {
                 self.allocate_initialized_var_binding(&mut function)
             };
@@ -400,7 +413,15 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(id) = self.script_entry_after_prelude_id {
             self.emit_script_entry_after_prelude(id, &mut function)?;
         }
-        self.compile_block_contents(self.body, &mut function)?;
+        if let Some(plan) = self.body_chunk_plan {
+            if plan.is_script {
+                self.emit_script_body_chunk_calls(plan, &mut function)?;
+            } else {
+                self.emit_function_body_chunk_calls(plan, &mut function)?;
+            }
+        } else {
+            self.compile_block_contents(self.body, &mut function)?;
+        }
         if let Some(target) = main_job_checkpoint {
             self.completion_exit.leave_main_job_checkpoint(target);
             self.pop_control(ControlFrameKind::Block);
@@ -500,7 +521,8 @@ impl<'a> FunctionBuilder<'a> {
             self.compile_standard_builtin(builtin, &mut function)?;
             if matches!(
                 builtin,
-                StandardBuiltinId::WeakRefConstructor | StandardBuiltinId::FinalizationRegistryConstructor
+                StandardBuiltinId::WeakRefConstructor
+                    | StandardBuiltinId::FinalizationRegistryConstructor
             ) {
                 self.emit_record_weak_activity(&mut function);
             }

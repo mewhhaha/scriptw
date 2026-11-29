@@ -160,6 +160,42 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    fn emit_iterator_join_append_checked(
+        &mut self,
+        text: &GcLocal<StringValue>,
+        part: &GcLocal<StringValue>,
+        record: &GcLocal<IteratorRecord>,
+        pending: &CompletionLocals,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let left_len = schema.reserve_i64_local(f);
+        let right_len = schema.reserve_i64_local(f);
+        self.emit_native_gc_string_length(text, left_len, f);
+        self.emit_native_gc_string_length(part, right_len, f);
+        left_len.load(f);
+        right_len.load(f);
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+        f.instruction(&Instruction::I64GtU);
+        schema.release_i64_local(right_len, f);
+        schema.release_i64_local(left_len, f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_throw_current_function_realm_range_error(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            pending,
+            f,
+        )?;
+        self.emit_helper_close_record(record, pending, output, f)?;
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        text.replace(self.emit_concat_gc_strings(text, part, f), f);
+        Ok(())
+    }
+
     fn emit_iterator_terminal_join(&mut self, f: &mut Function) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(f);
@@ -208,7 +244,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         first.store(f);
         f.instruction(&Instruction::Else);
-        text.replace(self.emit_concat_gc_strings(&text, &separator, f), f);
+        self.emit_iterator_join_append_checked(
+            &text, &separator, &record, &pending, &output, exit, f,
+        )?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         value.tag().load(f);
@@ -233,7 +271,7 @@ impl FunctionBuilder<'_> {
         let part = schema
             .reserve_gc_local(f)
             .initialize(pending.value().cast_reference::<StringValue>(schema, f), f);
-        text.replace(self.emit_concat_gc_strings(&text, &part, f), f);
+        self.emit_iterator_join_append_checked(&text, &part, &record, &pending, &output, exit, f)?;
         part.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

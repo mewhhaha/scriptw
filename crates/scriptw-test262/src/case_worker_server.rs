@@ -6,11 +6,15 @@ use std::process::{Command, Stdio};
 
 use serde::{Deserialize, Serialize};
 
-use super::case_process::{CaseDeadline, CaseProcess};
+use super::case_process::{CaseDeadline, CaseProcess, PipeExchangeError};
 use super::{ConformanceRunVerdict, RunConfig, SuiteConfig, TestExecutionId};
 
 pub(super) const CASE_LIMIT: u64 = 64;
 pub(super) const FRAME_LIMIT: usize = 16 * 1024;
+const DEFAULT_RSS_RETIREMENT_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const WORKER_RSS_LIMIT_ENV: &str = "SCRIPTW_TEST262_WORKER_RSS_LIMIT_BYTES";
+const POOL_WORKERS_ENV: &str = "SCRIPTW_TEST262_WORKER_POOL_WIDTH";
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +39,207 @@ struct Reply {
     sequence: u64,
     test_id: TestExecutionId,
     outcome: Outcome,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retire: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_status_rss_anon_bytes(status: &str) -> Option<u64> {
+    for line in status.lines() {
+        let Some(rest) = line.strip_prefix("RssAnon:") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let value = parts.next()?.parse::<u64>().ok()?;
+        let multiplier = match parts.next() {
+            Some("kB") | Some("KiB") => 1024u64,
+            Some("B") | None => 1u64,
+            Some("mB") | Some("MiB") => 1024 * 1024,
+            Some(_) => return None,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        return value.checked_mul(multiplier);
+    }
+    None
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_statm_rss_bytes(statm: &str, page_size: u64) -> Option<u64> {
+    let resident_pages = statm.split_whitespace().nth(1)?.parse::<u64>().ok()?;
+    resident_pages.checked_mul(page_size)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn process_rss_bytes_from_readers(
+    read_status: impl FnOnce() -> Option<String>,
+    read_statm: impl FnOnce() -> Option<(String, u64)>,
+) -> Option<u64> {
+    // Prefer anonymous RSS (`RssAnon:`) over total resident pages in
+    // `/proc/self/statm`, which includes shared file-backed mmap pages (such
+    // as precompiled Wasmtime/AOT images) and would otherwise retire fresh
+    // workers after every case.
+    if let Some(anon_rss) = read_status().and_then(|status| parse_status_rss_anon_bytes(&status)) {
+        return Some(anon_rss);
+    }
+    let (statm, page_size) = read_statm()?;
+    if page_size == 0 {
+        return None;
+    }
+    parse_statm_rss_bytes(&statm, page_size)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn rss_retirement_limit_bytes(cgroup_memory_max: Option<u64>, worker_count: usize) -> u64 {
+    let workers = worker_count.max(1) as u64;
+    match cgroup_memory_max {
+        Some(limit) if limit > 0 => {
+            let per_worker = limit / workers.saturating_mul(2);
+            DEFAULT_RSS_RETIREMENT_LIMIT_BYTES.min(per_worker.max(1))
+        }
+        _ => DEFAULT_RSS_RETIREMENT_LIMIT_BYTES,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn should_retire_for_rss(rss_bytes: Option<u64>, limit_bytes: u64) -> bool {
+    rss_bytes.is_some_and(|rss| rss > limit_bytes)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_cgroup_memory_limit(raw: &str) -> Option<u64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "max" {
+        return None;
+    }
+    let value = trimmed.parse::<u64>().ok()?;
+    if value == 0 || value >= (1u64 << 60) {
+        return None;
+    }
+    Some(value)
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_memory_max_bytes() -> Option<u64> {
+    let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let mut min_limit: Option<u64> = None;
+
+    if let Some(relative) = membership
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(|path| path.trim_start_matches('/'))
+    {
+        let root = Path::new("/sys/fs/cgroup");
+        let mut current = if relative.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(relative)
+        };
+        loop {
+            if !current.starts_with(root) {
+                break;
+            }
+            if let Ok(raw) = std::fs::read_to_string(current.join("memory.max")) {
+                if let Some(limit) = parse_cgroup_memory_limit(&raw) {
+                    min_limit = Some(min_limit.map_or(limit, |prev| prev.min(limit)));
+                }
+            }
+            if current == root {
+                break;
+            }
+            let Some(parent) = current.parent() else {
+                break;
+            };
+            current = parent.to_path_buf();
+        }
+    }
+
+    if min_limit.is_some() {
+        return min_limit;
+    }
+
+    for line in membership.lines() {
+        let mut parts = line.splitn(3, ':');
+        let _id = parts.next();
+        let controllers = parts.next().unwrap_or("");
+        let path = parts.next().unwrap_or("").trim_start_matches('/');
+        if controllers
+            .split(',')
+            .any(|controller| controller == "memory")
+        {
+            let root = Path::new("/sys/fs/cgroup/memory");
+            let mut current = if path.is_empty() {
+                root.to_path_buf()
+            } else {
+                root.join(path)
+            };
+            loop {
+                if !current.starts_with(root) {
+                    break;
+                }
+                if let Ok(raw) = std::fs::read_to_string(current.join("memory.limit_in_bytes")) {
+                    if let Some(limit) = parse_cgroup_memory_limit(&raw) {
+                        min_limit = Some(min_limit.map_or(limit, |prev| prev.min(limit)));
+                    }
+                }
+                if current == root {
+                    break;
+                }
+                let Some(parent) = current.parent() else {
+                    break;
+                };
+                current = parent.to_path_buf();
+            }
+        }
+    }
+
+    min_limit
+}
+
+#[cfg(target_os = "linux")]
+fn current_process_rss_bytes() -> Option<u64> {
+    process_rss_bytes_from_readers(
+        || std::fs::read_to_string("/proc/self/status").ok(),
+        || {
+            let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            let page_size = u64::try_from(page_size).ok().filter(|&size| size > 0)?;
+            let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+            Some((statm, page_size))
+        },
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn configured_rss_retirement_limit_bytes() -> u64 {
+    if let Some(explicit) = std::env::var(WORKER_RSS_LIMIT_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok())
+        .filter(|&limit| limit > 0)
+    {
+        return explicit;
+    }
+    let pool_workers = std::env::var(POOL_WORKERS_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<usize>().ok())
+        .filter(|&count| count > 0)
+        .unwrap_or(1);
+    rss_retirement_limit_bytes(cgroup_memory_max_bytes(), pool_workers)
+}
+
+#[cfg(target_os = "linux")]
+fn post_case_rss_exceeds_limit(limit_bytes: u64) -> bool {
+    should_retire_for_rss(current_process_rss_bytes(), limit_bytes)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn configured_rss_retirement_limit_bytes() -> u64 {
+    DEFAULT_RSS_RETIREMENT_LIMIT_BYTES
+}
+
+#[cfg(not(target_os = "linux"))]
+fn post_case_rss_exceeds_limit(_limit_bytes: u64) -> bool {
+    false
 }
 
 fn frame<T: Serialize>(value: &T) -> Result<Vec<u8>, String> {
@@ -77,6 +282,7 @@ pub(super) fn serve(config: SuiteConfig, run: RunConfig) -> Result<(), String> {
     // The suite/harness is immutable for this bounded session. Cache source
     // bytes, never its executed JS state: every request still gets a new Engine.
     let preludes = std::cell::OnceCell::new();
+    let rss_limit_bytes = configured_rss_retirement_limit_bytes();
     let mut input = std::io::stdin().lock();
     let mut output = std::io::stdout().lock();
     for sequence in 1..=CASE_LIMIT {
@@ -126,15 +332,18 @@ pub(super) fn serve(config: SuiteConfig, run: RunConfig) -> Result<(), String> {
             _ => return Err("case worker response requires exactly one completed case".into()),
         };
         let failed = outcome == Outcome::WorkerFailure;
+        let rss_exceeded = post_case_rss_exceeds_limit(rss_limit_bytes);
+        let retire = failed || rss_exceeded;
         output
             .write_all(&frame(&Reply {
                 sequence,
                 test_id: request.test_id,
                 outcome,
+                retire,
             })?)
             .and_then(|()| output.flush())
             .map_err(|error| error.to_string())?;
-        if failed {
+        if retire {
             return Ok(());
         }
     }
@@ -144,6 +353,7 @@ pub(super) fn serve(config: SuiteConfig, run: RunConfig) -> Result<(), String> {
 struct Session {
     process: CaseProcess,
     completed: u64,
+    retire_after_reply: bool,
 }
 
 /// The pool slot owns the live session and all reuse/retirement decisions.
@@ -163,6 +373,7 @@ pub(super) enum RequestCompletion {
     },
     Failed {
         primary: String,
+        abrupt_worker_crash: bool,
         retirement: Result<(), String>,
     },
 }
@@ -178,9 +389,12 @@ impl Worker {
         snapshot_name: &str,
         deadline: CaseDeadline,
     ) -> RequestCompletion {
-        let result = (|| {
+        let result = (|| -> Result<Option<Outcome>, PipeExchangeError> {
             if self.session.is_none() {
-                self.session = Some(Session::spawn(binary, config, run, deadline)?);
+                self.session = Some(
+                    Session::spawn(binary, config, run, deadline)
+                        .map_err(PipeExchangeError::Harness)?,
+                );
             }
             self.session
                 .as_mut()
@@ -188,8 +402,14 @@ impl Worker {
                 .request(test_id, snapshot_dir, snapshot_name, deadline)
         })();
         match result {
-            Err(primary) => RequestCompletion::Failed {
+            Err(PipeExchangeError::AbruptWorkerCrash(primary)) => RequestCompletion::Failed {
                 primary,
+                abrupt_worker_crash: true,
+                retirement: self.retire(),
+            },
+            Err(PipeExchangeError::Harness(primary)) => RequestCompletion::Failed {
+                primary,
+                abrupt_worker_crash: false,
                 retirement: self.retire(),
             },
             Ok(None) => RequestCompletion::TimedOut {
@@ -253,6 +473,7 @@ impl Session {
             .arg(config.timeout_ms.to_string())
             .arg("--execution-backend")
             .arg(run.execution_backend.as_str())
+            .env(POOL_WORKERS_ENV, config.worker_count.max(1).to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
@@ -261,6 +482,7 @@ impl Session {
         Ok(Self {
             process,
             completed: 0,
+            retire_after_reply: false,
         })
     }
 
@@ -270,9 +492,11 @@ impl Session {
         snapshot_dir: &Path,
         snapshot_name: &str,
         deadline: CaseDeadline,
-    ) -> Result<Option<Outcome>, String> {
+    ) -> Result<Option<Outcome>, PipeExchangeError> {
         if self.completed >= CASE_LIMIT {
-            return Err("case worker lifetime is exhausted".into());
+            return Err(PipeExchangeError::Harness(
+                "case worker lifetime is exhausted".into(),
+            ));
         }
         let sequence = self.completed + 1;
         let request = frame(&Request {
@@ -280,21 +504,26 @@ impl Session {
             test_id: test_id.clone(),
             snapshot_dir: snapshot_dir.to_owned(),
             snapshot_name: snapshot_name.to_owned(),
-        })?;
+        })
+        .map_err(PipeExchangeError::Harness)?;
         let Some(bytes) = self.process.exchange(&request, deadline, FRAME_LIMIT)? else {
             return Ok(None);
         };
-        let reply: Reply = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("invalid case worker response: {error}"))?;
+        let reply: Reply = serde_json::from_slice(&bytes).map_err(|error| {
+            PipeExchangeError::Harness(format!("invalid case worker response: {error}"))
+        })?;
         if reply.sequence != sequence || reply.test_id != *test_id {
-            return Err("case worker response does not match the admitted request".into());
+            return Err(PipeExchangeError::Harness(
+                "case worker response does not match the admitted request".into(),
+            ));
         }
         self.completed = sequence;
+        self.retire_after_reply = reply.retire;
         Ok(Some(reply.outcome))
     }
 
     pub(super) fn exhausted(&self) -> bool {
-        self.completed == CASE_LIMIT
+        self.completed == CASE_LIMIT || self.retire_after_reply
     }
 
     pub(super) fn retire(&mut self) -> Result<(), String> {
@@ -351,6 +580,7 @@ mod tests {
                 session: Some(Session {
                     process: CaseProcess::spawn(&mut command, deadline).unwrap(),
                     completed,
+                    retire_after_reply: false,
                 }),
             };
             let run = RunConfig::default();
@@ -363,8 +593,13 @@ mod tests {
                 "case",
                 deadline,
             ) {
-                RequestCompletion::Failed { retirement, .. } => {
+                RequestCompletion::Failed {
+                    abrupt_worker_crash,
+                    retirement,
+                    ..
+                } => {
                     assert_eq!(expected, "failure");
+                    assert!(!abrupt_worker_crash);
                     retirement.unwrap();
                 }
                 RequestCompletion::TimedOut { retirement } => {
@@ -403,9 +638,11 @@ mod tests {
             ) {
                 RequestCompletion::Failed {
                     primary,
+                    abrupt_worker_crash,
                     retirement,
                 } => {
                     assert!(!primary.is_empty());
+                    assert!(!abrupt_worker_crash);
                     retirement.unwrap();
                 }
                 _ => panic!("retired process was reused"),
@@ -433,12 +670,16 @@ mod tests {
             let mut session = Session {
                 process: CaseProcess::spawn(&mut command, deadline).unwrap(),
                 completed: 0,
+                retire_after_reply: false,
             };
             let id = TestExecutionId::parse_wire_key("raw-script:language/a.js").unwrap();
             let error = session
                 .request(&id, Path::new("snapshot"), "case", deadline)
                 .unwrap_err();
-            assert!(error.contains("does not match"), "{error}");
+            assert!(
+                matches!(&error, PipeExchangeError::Harness(msg) if msg.contains("does not match")),
+                "{error:?}"
+            );
             assert_eq!(session.completed, 0);
             session.retire().unwrap();
         }
@@ -457,13 +698,166 @@ mod tests {
         let mut session = Session {
             process: CaseProcess::spawn(&mut command, deadline).unwrap(),
             completed: 0,
+            retire_after_reply: false,
         };
         let id = TestExecutionId::parse_wire_key("raw-script:language/a.js").unwrap();
-        assert!(session
+        let error = session
             .request(&id, Path::new("snapshot"), "case", deadline)
-            .unwrap_err()
-            .contains("crashed"));
+            .unwrap_err();
+        assert!(
+            matches!(&error, PipeExchangeError::AbruptWorkerCrash(msg) if msg.contains("crashed")),
+            "{error:?}"
+        );
         assert_eq!(session.completed, 0);
         session.retire().unwrap();
+    }
+
+    #[test]
+    fn rss_threshold_parses_status_rss_anon_with_statm_fallback() {
+        let sample_status = "\
+Name:\tscriptw
+VmRSS:\t  524288 kB
+RssAnon:\t   24576 kB
+RssFile:\t  499712 kB
+RssShmem:\t       0 kB
+";
+        assert_eq!(
+            parse_status_rss_anon_bytes(sample_status),
+            Some(24576 * 1024)
+        );
+        assert_eq!(parse_status_rss_anon_bytes("RssAnon:\t0 kB\n"), Some(0));
+        assert_eq!(
+            parse_status_rss_anon_bytes("RssAnon: 1024 KiB\n"),
+            Some(1024 * 1024)
+        );
+        assert_eq!(
+            parse_status_rss_anon_bytes("RssAnon: 2 MiB\n"),
+            Some(2 * 1024 * 1024)
+        );
+        assert_eq!(parse_status_rss_anon_bytes("VmRSS: 524288 kB\n"), None);
+        assert_eq!(parse_status_rss_anon_bytes("RssAnon: nope kB\n"), None);
+        assert_eq!(parse_status_rss_anon_bytes("RssAnon: 100 bogus\n"), None);
+        assert_eq!(parse_status_rss_anon_bytes("RssAnon: 100 kB extra\n"), None);
+        assert_eq!(
+            parse_status_rss_anon_bytes(&format!("RssAnon: {} kB\n", u64::MAX)),
+            None
+        );
+
+        // Prefers RssAnon (ignoring huge file-backed statm resident pages).
+        assert_eq!(
+            process_rss_bytes_from_readers(
+                || Some(sample_status.to_string()),
+                || panic!("statm fallback must not run when RssAnon is present"),
+            ),
+            Some(24576 * 1024)
+        );
+        // Zero RssAnon is valid and does not fall back to statm.
+        assert_eq!(
+            process_rss_bytes_from_readers(
+                || Some("RssAnon:\t0 kB\n".to_string()),
+                || panic!("statm fallback must not run when RssAnon is zero"),
+            ),
+            Some(0)
+        );
+        // Falls back to statm when status is absent or omits RssAnon.
+        assert_eq!(
+            process_rss_bytes_from_readers(
+                || Some("VmRSS:\t524288 kB\n".to_string()),
+                || Some(("1000 256 64 10 0 128 0\n".to_string(), 4096)),
+            ),
+            Some(256 * 4096)
+        );
+        assert_eq!(
+            process_rss_bytes_from_readers(
+                || None,
+                || Some(("1000 256 64 10 0 128 0\n".to_string(), 4096)),
+            ),
+            Some(256 * 4096)
+        );
+    }
+
+    #[test]
+    fn rss_threshold_parses_statm_and_respects_cgroup_share() {
+        assert_eq!(
+            parse_statm_rss_bytes("1000 256 64 10 0 128 0\n", 4096),
+            Some(256 * 4096)
+        );
+        assert_eq!(parse_statm_rss_bytes("1000", 4096), None);
+        assert_eq!(parse_statm_rss_bytes("1000 not-a-number 0", 4096), None);
+
+        assert_eq!(parse_cgroup_memory_limit("max\n"), None);
+        assert_eq!(
+            parse_cgroup_memory_limit("4294967296\n"),
+            Some(4 * 1024 * 1024 * 1024)
+        );
+        assert_eq!(parse_cgroup_memory_limit("9223372036854771712\n"), None);
+
+        let mib = 1024 * 1024;
+        assert_eq!(rss_retirement_limit_bytes(None, 4), 512 * mib);
+        assert_eq!(
+            rss_retirement_limit_bytes(Some(4 * 1024 * mib), 1),
+            512 * mib
+        );
+        assert_eq!(
+            rss_retirement_limit_bytes(Some(4 * 1024 * mib), 4),
+            512 * mib
+        );
+        assert_eq!(
+            rss_retirement_limit_bytes(Some(2 * 1024 * mib), 4),
+            256 * mib
+        );
+        assert_eq!(
+            rss_retirement_limit_bytes(Some(4 * 1024 * mib), 8),
+            256 * mib
+        );
+        assert_eq!(rss_retirement_limit_bytes(Some(256 * mib), 0), 128 * mib);
+
+        assert!(!should_retire_for_rss(None, 512 * mib));
+        assert!(!should_retire_for_rss(Some(512 * mib), 512 * mib));
+        assert!(should_retire_for_rss(Some(512 * mib + 1), 512 * mib));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pool_retires_session_when_reply_requests_rss_retirement() {
+        let id = TestExecutionId::parse_wire_key("raw-script:language/a.js").unwrap();
+        let config = SuiteConfig::default();
+        let run = RunConfig::default();
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("read line; printf '{\"sequence\":1,\"test_id\":\"raw-script:language/a.js\",\"outcome\":\"passed\",\"retire\":true}\\n'")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        let deadline = CaseDeadline::new(500, scriptw_engine::ExecutionBackend::SpecExec).unwrap();
+        let mut worker = Worker {
+            session: Some(Session {
+                process: CaseProcess::spawn(&mut command, deadline).unwrap(),
+                completed: 0,
+                retire_after_reply: false,
+            }),
+        };
+        match worker.request(
+            Path::new("absent-worker"),
+            &config,
+            &run,
+            &id,
+            Path::new("snapshot"),
+            "case",
+            deadline,
+        ) {
+            RequestCompletion::Completed {
+                outcome,
+                retirement,
+            } => {
+                assert_eq!(outcome, Outcome::Passed);
+                retirement.unwrap();
+            }
+            _ => panic!("expected completed reply requesting retirement"),
+        }
+        assert!(
+            worker.session.is_none(),
+            "session with retire=true must be retired before reuse"
+        );
     }
 }

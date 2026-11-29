@@ -1,10 +1,11 @@
 use super::*;
 use crate::functions::FunctionNamePrefix;
 use crate::gc_types::{
-    CompletionLocals, GcLocal, GcOperand, GcStackReference, GlobalBuiltinBacking, I32Local, I64Local, Nullable,
-    OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyIndex, OrdinaryPropertyStorage,
-    OrdinaryPropertyStorageSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
-    PropertyEntrySchema, PropertyTable, ProxyObject, ScalarValue, StoredValue, ValueLocals,
+    CompletionLocals, GcLocal, GcOperand, GcStackReference, GlobalBuiltinBacking, I32Local,
+    I64Local, Nullable, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyIndex,
+    OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, PropertyDescriptor,
+    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, ProxyObject,
+    ScalarValue, StoredValue, ValueLocals,
 };
 use crate::operations::BigIntNumberPolicy;
 pub(crate) use crate::operations::PropertyKeyLocals;
@@ -3442,14 +3443,16 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         schema.release_i32_local(packed, function);
         let header = schema.reserve_gc_local(function).initialize(
-            self.emit_object_header_projection(object, function), function,
+            self.emit_object_header_projection(object, function),
+            function,
         );
         let backing = self.emit_global_builtin_backing(&header, function);
         backing.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
         let global = schema.reserve_gc_local(function).initialize(
-            backing.load(schema, function).require_non_null(function), function,
+            backing.load(schema, function).require_non_null(function),
+            function,
         );
         let index = self.emit_global_builtin_find(&global, key, function)?;
         index.load(function);
@@ -3458,7 +3461,9 @@ impl<'a> FunctionBuilder<'a> {
         self.open_frame(ControlFrameKind::If, function);
         let flags = self.emit_global_builtin_row_flags(&global, index, function);
         flags.load(function);
-        function.instruction(&Instruction::I32Const(DescriptorMask::CONFIGURABLE.as_i32()));
+        function.instruction(&Instruction::I32Const(
+            DescriptorMask::CONFIGURABLE.as_i32(),
+        ));
         function.instruction(&Instruction::I32And);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::I32Eqz);
@@ -3642,6 +3647,12 @@ impl<'a> FunctionBuilder<'a> {
             function,
         );
         self.emit_watched_entry_edit(entry, function);
+        schema.field(PropertyEntrySchema::WATCHED).write(
+            entry,
+            GcOperand::boolean(false),
+            schema,
+            function,
+        );
         dead.clear(function);
         absent.clear(function);
     }
@@ -4224,6 +4235,7 @@ impl<'a> FunctionBuilder<'a> {
                 schema,
                 function,
             );
+        schema.emit_advance_builtin_fact_epoch(function);
         stored.clear(function);
         function.instruction(&Instruction::I32Const(1));
         result.store(function);

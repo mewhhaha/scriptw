@@ -88,11 +88,17 @@ same Scriptw build the server links:
 
 ```sh
 scriptw [--jobs N] precompile [--policy speed|fast] [--module] app.mjs -o app.swep
+scriptw run app.swep
 ```
 
 It compiles the JavaScript to Portable Wasm and calls `EmbeddedRuntime::precompile`
 on an Engine from `configure_wasm_runtime` (default policy `speed`; `.mjs` or
-`--module` selects the module goal, as for `run`). It writes a synced temporary
+`--module` selects the module goal, as for `run`). `scriptw run app.swep` executes a
+trusted `.swep` image directly through the compiler-disabled Wasmtime path
+(`PrecompiledEmbeddedProgram::from_file`, `configure_precompiled_wasm_runtime`,
+`EmbeddedRuntime::from_precompiled`, with the 1 GiB Store memory limiter attached),
+rejecting compile-time options (`--execution-backend spec`, `--module`, `--intl-*`,
+and non-default `--host-surface`) that were baked at `scriptw precompile` time. It writes a synced temporary
 sibling (named with the process id and a random suffix, so one a killed run
 left never blocks a later run) without write bits, as readable as the umask
 allows (0444 under umask 022, 0400 under 077), and renames it over the output,

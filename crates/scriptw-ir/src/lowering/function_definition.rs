@@ -640,7 +640,7 @@ impl<'a> ScriptLowerer<'a> {
                     initialization: Initialization::Initialized,
                 },
             );
-            lowerer.current_param_names.push(name.clone());
+            lowerer.push_current_param_name(name.clone());
             if !parameter.is_rest_param() {
                 lowerer.install_function_parameter_source_candidates(
                     &function.id,

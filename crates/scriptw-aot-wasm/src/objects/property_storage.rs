@@ -118,6 +118,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::Else);
         self.emit_copy_complete_descriptor(&lookup.current, descriptor, function);
         self.emit_watched_entry_edit(&lookup.entry, function);
+        schema.field(PropertyEntrySchema::WATCHED).write(
+            &lookup.entry,
+            GcOperand::boolean(false),
+            schema,
+            function,
+        );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
     }
@@ -188,6 +194,12 @@ impl FunctionBuilder<'_> {
             function,
         );
         self.emit_watched_entry_edit(&present, function);
+        schema.field(PropertyEntrySchema::WATCHED).write(
+            &present,
+            GcOperand::boolean(false),
+            schema,
+            function,
+        );
         present.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
@@ -273,6 +285,36 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
+        // A watched demand-family intrinsic dictionary starts non-empty with
+        // every initial entry marked WATCHED. Any subsequent property insertion
+        // invalidates cached builtin entry proofs and appends an unwatched
+        // entry, so the guard observes the mutation both before and after warm
+        // caching.
+        length.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let first = schema
+            .reserve_gc_local::<PropertyEntry, Nullable>(function)
+            .initialize(
+                schema
+                    .array_type::<PropertyTable>()
+                    .read(
+                        &table,
+                        crate::gc_types::GcIndex::Constant(0),
+                        schema,
+                        function,
+                    )
+                    .reference(),
+                function,
+            );
+        first.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_watched_entry_edit(&first, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        first.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         let entries = schema.array_type::<PropertyTable>();
         length.load(function);
         entries.length(&table, schema, function);
@@ -627,5 +669,93 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(4));
         output.store(function);
         function.instruction(&Instruction::End);
+    }
+
+    /// Marks every initial dictionary entry of a demand-family intrinsic
+    /// object `WATCHED`, so any subsequent own-property write, redefinition,
+    /// deletion, or addition advances the builtin fact epoch and makes the
+    /// dictionary fail the all-entries-watched check in builtin entry guards.
+    pub(crate) fn emit_mark_intrinsic_dictionary_watched(
+        &mut self,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let header = schema.reserve_gc_local(function).initialize(
+            self.emit_object_header_projection(value, function),
+            function,
+        );
+        let base = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, schema, function)
+                .reference(),
+            function,
+        );
+        header.clear(function);
+        base.is_subtype::<OrdinaryPropertyStorage>(schema, function);
+        self.open_frame(ControlFrameKind::If, function);
+        let dict = schema.reserve_gc_local(function).initialize(
+            base.load(schema, function)
+                .cast_subtype::<OrdinaryPropertyStorage>(schema, function),
+            function,
+        );
+        let length = schema.reserve_i32_local(function);
+        schema
+            .field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dict, schema, function)
+            .store(length, function);
+        let entries = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(OrdinaryPropertyStorageSchema::ENTRIES)
+                .read(&dict, schema, function)
+                .reference(),
+            function,
+        );
+        dict.clear(function);
+        let index = schema.reserve_i32_local(function);
+        index.set_constant(0, function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let repeat = self.open_frame(ControlFrameKind::Loop, function);
+        index.load(function);
+        length.load(function);
+        function.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, function);
+        let entry = schema
+            .reserve_gc_local::<PropertyEntry, Nullable>(function)
+            .initialize(
+                schema
+                    .array_type::<PropertyTable>()
+                    .read(&entries, index, schema, function)
+                    .reference(),
+                function,
+            );
+        entry.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        schema.field(PropertyEntrySchema::WATCHED).write(
+            &entry,
+            GcOperand::boolean(true),
+            schema,
+            function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        entry.clear(function);
+        index.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        index.store(function);
+        self.emit_branch_to_target(repeat, function);
+        self.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(index, function);
+        entries.clear(function);
+        schema.release_i32_local(length, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        base.clear(function);
     }
 }

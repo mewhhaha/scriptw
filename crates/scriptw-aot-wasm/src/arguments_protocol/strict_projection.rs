@@ -12,6 +12,7 @@ use scriptw_ir::{
 pub(crate) struct StrictArgumentsProjection {
     source: scriptw_ir::FunctionId,
     named_own_binding: bool,
+    elides_activation_environment: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -101,9 +102,23 @@ impl StrictArgumentsProjection {
             }
             Some(_) => return None,
         };
+        // When no direct-eval metadata exists and `LEXICAL_ARGUMENTS_NAME` is
+        // the activation's sole owned environment slot, ReadOnlyUses below
+        // proves no nested closure, no lexical block environment, and no
+        // escaping `arguments` use exists: the binding can stay local and the
+        // activation Environment record can be elided entirely (shifting every
+        // captured binding 1 hop closer).
+        let elides_activation_environment = function.eval_environment.is_none()
+            && function.owned_env_bindings.len() == 1
+            && function.owned_env_bindings[0].name == LEXICAL_ARGUMENTS_NAME
+            && function
+                .captured_bindings
+                .iter()
+                .all(|binding| binding.hops >= 1);
         let proof = Self {
             source: function.id.clone(),
             named_own_binding,
+            elides_activation_environment,
         };
         let mut walk = ReadOnlyUses {
             proof: &proof,
@@ -114,6 +129,19 @@ impl StrictArgumentsProjection {
             return None;
         }
         Some(proof)
+    }
+
+    pub(crate) fn elides_activation_environment(&self) -> bool {
+        self.elides_activation_environment
+    }
+
+    pub(crate) fn can_elide_activation_storage(
+        &self,
+        owned_bindings: &[scriptw_ir::OwnedEnvBindingIr],
+    ) -> bool {
+        self.elides_activation_environment
+            && owned_bindings.len() == 1
+            && owned_bindings[0].name == LEXICAL_ARGUMENTS_NAME
     }
 
     pub(crate) fn require_source(&self, source: &scriptw_ir::FunctionId) {
@@ -743,5 +771,75 @@ mod tests {
         duplicate.name = "alias".into();
         alias.owned_env_bindings.push(duplicate);
         assert!(StrictArgumentsProjection::admit(&alias).is_none());
+    }
+
+    #[test]
+    fn activation_environment_elision_requires_sole_arguments_slot_and_positive_capture_hops() {
+        let base = function(
+            "(function() { var tick = 1; function make(a, b) { 'use strict'; tick = tick + 1; return arguments[0] + arguments.length + tick; } return make; })();",
+            ParseOptions::script(),
+        );
+        assert!(base.eval_environment.is_none());
+        assert!(base.owned_env_bindings.is_empty());
+        assert!(base
+            .captured_bindings
+            .iter()
+            .any(|binding| binding.source_name == "tick"));
+        let base_proof = StrictArgumentsProjection::admit(&base).unwrap();
+        assert!(
+            !base_proof.elides_activation_environment(),
+            "empty owned_env_bindings already has no activation environment to elide"
+        );
+
+        let mut sole_arguments = base.clone();
+        sole_arguments
+            .owned_env_bindings
+            .push(scriptw_ir::OwnedEnvBindingIr {
+                name: LEXICAL_ARGUMENTS_NAME.into(),
+                slot: 0,
+                mutability: EnvironmentBindingMutabilityIr::Mutable,
+            });
+        for binding in &mut sole_arguments.captured_bindings {
+            binding.hops += 1;
+        }
+        let sole_proof = StrictArgumentsProjection::admit(&sole_arguments).unwrap();
+        assert!(sole_proof.elides_activation_environment());
+        assert!(sole_proof.can_elide_activation_storage(&sole_arguments.owned_env_bindings));
+
+        let mut zero_hop = sole_arguments.clone();
+        zero_hop.captured_bindings[0].hops = 0;
+        assert!(
+            !StrictArgumentsProjection::admit(&zero_hop)
+                .unwrap()
+                .elides_activation_environment(),
+            "captured binding with hop 0 cannot shift closer"
+        );
+
+        let mut extra_slot = sole_arguments.clone();
+        extra_slot
+            .owned_env_bindings
+            .push(scriptw_ir::OwnedEnvBindingIr {
+                name: "other".into(),
+                slot: 1,
+                mutability: EnvironmentBindingMutabilityIr::Mutable,
+            });
+        assert!(
+            !StrictArgumentsProjection::admit(&extra_slot)
+                .unwrap()
+                .elides_activation_environment(),
+            "extra owned environment slots keep the activation environment"
+        );
+
+        let eval_visible = function(
+            "function make(a) { 'use strict'; return arguments[0] + arguments.length; } function named() { eval(''); }",
+            ParseOptions::script(),
+        );
+        assert!(eval_visible.eval_environment.is_some());
+        assert!(
+            !StrictArgumentsProjection::admit(&eval_visible)
+                .unwrap()
+                .elides_activation_environment(),
+            "eval-visible activations keep their named environment record"
+        );
     }
 }
