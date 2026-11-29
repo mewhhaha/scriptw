@@ -82,6 +82,31 @@ pub(super) fn compile_program_helper_bodies(
         body
     };
     helper_bodies.insert(RuntimeHelperId::CompactArrayLiteral, compact_array_body);
+    let array_prototype_read = if function_metas.property_access
+        == ProgramPropertyAccess::SharedOutsideLoops
+        && string_pool.has_intrinsic_property_layout(
+            crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
+        )? {
+        let mut builder = FunctionBuilder::new_runtime_operation_helper(
+            schema,
+            RuntimeHelperId::ArrayPrototypeDataRead,
+            string_pool,
+            function_metas,
+            uses_heap,
+            runtime_bootstrap_plan.clone(),
+            runtime_helper_base,
+        );
+        builder.compile_array_prototype_data_read_helper()?
+    } else {
+        let mut body = Function::new(LocalDeclarations::from_types([]));
+        body.instruction(&Instruction::Unreachable);
+        body.instruction(&Instruction::End);
+        body
+    };
+    helper_bodies.insert(
+        RuntimeHelperId::ArrayPrototypeDataRead,
+        array_prototype_read,
+    );
     for operation in crate::modules::ModuleRuntimeOperation::ALL {
         let body = if function_metas.module_graph().is_some() {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -151,5 +176,25 @@ pub(super) fn compile_program_helper_bodies(
         RuntimeHelperId::NativeDirectEvalFactory,
         factory.compile_native_direct_eval_factory()?,
     );
+    for helper in FunctionBuilder::VALUE_ARRAY_FACTORIES {
+        let body = if function_metas.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                schema,
+                helper,
+                string_pool,
+                function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            );
+            builder.compile_value_array_factory(helper)
+        } else {
+            let mut body = Function::new(LocalDeclarations::from_types([]));
+            body.instruction(&Instruction::Unreachable);
+            body.instruction(&Instruction::End);
+            body
+        };
+        helper_bodies.insert(helper, body);
+    }
     Ok(())
 }

@@ -39,11 +39,35 @@ fn projection_retains_deployment_authority_and_discards_body_coordinates() {
         sections.push((name, &[9]));
     }
     let canonical = module_with_sections(&sections);
-    let (input, metadata) = native_input(&canonical).unwrap();
+    let (input, metadata, preserve_factories) = native_input(&canonical).unwrap();
     assert_eq!(input, module_with_sections(&stable));
+    assert!(!preserve_factories);
     assert_eq!(metadata, stable.into_iter().collect());
     assert!(native_input_sections(&canonical, None).is_err());
-    assert_eq!(native_input_sections(&input, None).unwrap(), metadata);
+    assert_eq!(native_input_sections(&input, None).unwrap().0, metadata);
+}
+
+#[test]
+fn optimizer_input_retains_only_argument_factory_function_names() {
+    let mut names = NameSection::new();
+    let mut functions = NameMap::new();
+    functions.append(0, "helper::value_array_1");
+    functions.append(1, "js::consumer");
+    functions.append(2, "helper::value_array_7");
+    names.functions(&functions);
+    let mut canonical = Module::new();
+    canonical.section(&names);
+    let canonical = canonical.finish();
+
+    let (input, metadata, preserve_factories) = native_input(&canonical).unwrap();
+    assert!(preserve_factories && metadata.is_empty());
+    let mut names = NameSection::new();
+    let mut functions = NameMap::new();
+    functions.append(0, "helper::value_array_1");
+    names.functions(&functions);
+    let mut expected = Module::new();
+    expected.section(&names);
+    assert_eq!(input, expected.finish());
 }
 
 fn interface(module_name: &str, param: ValType, unused: bool) -> Vec<u8> {

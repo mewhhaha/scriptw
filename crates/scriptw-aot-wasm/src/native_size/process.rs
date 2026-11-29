@@ -21,10 +21,18 @@ const FEATURES: &[&str] = &[
 const MAX_WASM_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_DIAGNOSTIC_BYTES: u64 = 16 * 1024;
 
-pub(super) fn optimize(tool: &Path, input: &[u8]) -> Result<Vec<u8>, String> {
-    let mut child = Command::new(tool)
-        .arg("-")
-        .args(FEATURES)
+pub(super) fn optimize(
+    tool: &Path,
+    input: &[u8],
+    preserve_factories: bool,
+) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(tool);
+    command.arg("-").args(FEATURES);
+    if preserve_factories {
+        command.args(["--no-inline", "--pass-arg"]);
+        command.arg(format!("no-inline@{}*", super::VALUE_ARRAY_HELPER_PREFIX));
+    }
+    let mut child = command
         .args(["-Oz", "-o", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

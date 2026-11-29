@@ -1,10 +1,11 @@
 use scriptw_engine::{
-    CompileOptions, Engine, ExecutionBackend, HostOutputEvent, HostSurfacePolicy,
-    ObservedCompletion, RealmBuilder, RunOptions,
+    configure_compilation_jobs, configure_wasm_runtime, CompileOptions, EmbeddedRuntime, Engine,
+    ExecutionBackend, HostOutputEvent, HostSurfacePolicy, NativeCompilationPolicy,
+    ObservedCompletion, ObservedRunOutcome, RealmBuilder, RunOptions,
 };
 
 fn check(source: &str) {
-    scriptw_engine::configure_compilation_jobs(1).expect("one compiler worker");
+    configure_compilation_jobs(1).expect("one compiler worker");
     let outcome = Engine::new(RealmBuilder::new().build())
         .observe_script(
             source,
@@ -19,6 +20,36 @@ fn check(source: &str) {
             },
         )
         .expect("intrinsic Array reads execute through Wasm AOT");
+    check_outcome(source, outcome);
+}
+
+fn check_compact(source: &str) {
+    let jobs = configure_compilation_jobs(1).expect("one compiler worker");
+    let compiler = Engine::new(RealmBuilder::new().build());
+    let unit = compiler
+        .compile_script(
+            source,
+            CompileOptions {
+                host_surface_policy: HostSurfacePolicy::Test262,
+                ..CompileOptions::default()
+            },
+        )
+        .expect("valid Array fixture");
+    let artifact = compiler.emit_wasm_compact(&unit).expect("compact Wasm");
+    let mut config = wasmtime::Config::new();
+    configure_wasm_runtime(&mut config, NativeCompilationPolicy::Speed, jobs);
+    let engine = wasmtime::Engine::new(&config).expect("Wasm engine");
+    let runtime = EmbeddedRuntime::compile(&engine, &artifact).expect("compact AOT runtime");
+    let state = runtime.new_state(RealmBuilder::new().build(), ()).unwrap();
+    let mut store = wasmtime::Store::new(&engine, state);
+    store.limiter(|state| state.limits_mut());
+    let mut linker = wasmtime::Linker::new(&engine);
+    runtime.register(&mut store, &mut linker).unwrap();
+    let instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    check_outcome(source, instance.evaluate(&mut store).unwrap());
+}
+
+fn check_outcome(source: &str, outcome: ObservedRunOutcome) {
     assert_eq!(outcome.backend_used, ExecutionBackend::WasmAot);
     assert!(
         matches!(outcome.completion, ObservedCompletion::Normal(_)),
@@ -53,8 +84,7 @@ print('ok');
 
 #[test]
 fn own_properties_and_argument_effects_preserve_callee_selection_order() {
-    check(
-        r#"
+    let source = r#"
 function assert(value, message) { if (!value) throw new Error(message); }
 function readPush(value) { return value.push; }
 var array = [];
@@ -83,8 +113,9 @@ assert(array.push((Object.defineProperty(Array.prototype, 'push', {
 assert(array.push(5) === 15 && replacementReads === 1, 'next call sees prototype accessor');
 assert(original !== replacement, 'original identity remains distinct');
 print('ok');
-"#,
-    );
+"#;
+    check(source);
+    check_compact(source);
 }
 
 #[test]
@@ -226,8 +257,7 @@ print('ok');
 
 #[test]
 fn foreign_array_cache_identity_and_local_mutations_survive_gc() {
-    check(
-        r#"
+    let source = r#"
 function assert(value, message) { if (!value) throw new Error(message); }
 function readPush(value) { return value.push; }
 var local = [];
@@ -254,6 +284,7 @@ assert(array.values === foreignPrototype[Symbol.iterator] && array.values !== lo
 gc();
 assert(readPush(array) === foreignPush && readPush(local) === replacement, 'repeated collection retains live read identities');
 print('ok');
-"#,
-    );
+"#;
+    check(source);
+    check_compact(source);
 }

@@ -4,10 +4,12 @@
 use crate::{inspect_linked_program_metadata, runtime_artifact, RuntimeSourceCompilationProfile};
 use std::collections::BTreeMap;
 use std::path::Path;
-use wasm_encoder::{Module, RawSection};
-use wasmparser::{Encoding, Parser, Payload, Validator};
+use wasm_encoder::{Module, NameMap, NameSection, RawSection};
+use wasmparser::{CustomSectionReader, Encoding, KnownCustom, Name, Parser, Payload, Validator};
 
 mod process;
+
+const VALUE_ARRAY_HELPER_PREFIX: &str = "helper::value_array_";
 
 /// Fully validated executable input for native code generation. Keep canonical
 /// producer Wasm for template extraction and any public raw-Wasm accessor.
@@ -35,15 +37,15 @@ pub fn optimize_native_program_for_size(
     if profile != RuntimeSourceCompilationProfile::Portable {
         return Err("size optimization requires a Portable program".into());
     }
-    let (input, metadata) = native_input(canonical)?;
-    let output = process::optimize(wasm_opt, &input)?;
+    let (input, metadata, preserve_factories) = native_input(canonical)?;
+    let output = process::optimize(wasm_opt, &input, preserve_factories)?;
     // reset retains canonical recursive type identities across both modules.
     validator.reset();
     let new_types = validator
         .validate_all(&output)
         .map_err(|e| format!("invalid optimized Wasm: {e}"))?;
     check_interface(&original_types, &new_types)?;
-    let new_metadata = native_input_sections(&output, None)?;
+    let (new_metadata, _) = native_input_sections(&output, None)?;
     if metadata != new_metadata {
         return Err("wasm-opt changed Scriptw deployment metadata".into());
     }
@@ -57,10 +59,10 @@ pub fn optimize_native_program_for_size(
 
 type Metadata<'a> = BTreeMap<&'a str, &'a [u8]>;
 
-fn native_input(bytes: &[u8]) -> Result<(Vec<u8>, Metadata<'_>), String> {
+fn native_input(bytes: &[u8]) -> Result<(Vec<u8>, Metadata<'_>, bool), String> {
     let mut module = Module::new();
-    let metadata = native_input_sections(bytes, Some(&mut module))?;
-    Ok((module.finish(), metadata))
+    let (metadata, preserve_factories) = native_input_sections(bytes, Some(&mut module))?;
+    Ok((module.finish(), metadata, preserve_factories))
 }
 
 /// The native input omits coordinates into the original body/operator layout.
@@ -69,8 +71,9 @@ fn native_input(bytes: &[u8]) -> Result<(Vec<u8>, Metadata<'_>), String> {
 fn native_input_sections<'a>(
     bytes: &'a [u8],
     mut module: Option<&mut Module>,
-) -> Result<Metadata<'a>, String> {
+) -> Result<(Metadata<'a>, bool), String> {
     let mut metadata = BTreeMap::new();
+    let mut preserve_factories = false;
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| e.to_string())?;
         match &payload {
@@ -83,6 +86,10 @@ fn native_input_sections<'a>(
                 );
             }
             Payload::CustomSection(s) => match s.name() {
+                "name" if module.is_some() => {
+                    preserve_factories |= retain_factory_names(s, module.as_deref_mut().unwrap());
+                    continue;
+                }
                 "name"
                 | crate::branch_hints::SECTION_NAME
                 | crate::native_program_contexts::SECTION_NAME
@@ -128,7 +135,35 @@ fn native_input_sections<'a>(
             });
         }
     }
-    Ok(metadata)
+    Ok((metadata, preserve_factories))
+}
+
+/// Only named fixed-arity factories participate in the optimizer's inlining
+/// controls. Debug names and layout coordinates never reach native compilation.
+fn retain_factory_names(section: &CustomSectionReader<'_>, module: &mut Module) -> bool {
+    let KnownCustom::Name(subsections) = section.as_known() else {
+        return false;
+    };
+    let mut factories = NameMap::new();
+    for subsection in subsections.flatten() {
+        if let Name::Function(names) = subsection {
+            for function in names.into_iter().flatten() {
+                if matches!(
+                    function.name.strip_prefix(VALUE_ARRAY_HELPER_PREFIX),
+                    Some("1" | "2" | "3" | "4" | "5" | "6")
+                ) {
+                    factories.append(function.index, function.name);
+                }
+            }
+        }
+    }
+    if factories.is_empty() {
+        return false;
+    }
+    let mut names = NameSection::new();
+    names.functions(&factories);
+    module.section(&names);
+    true
 }
 
 fn check_interface(

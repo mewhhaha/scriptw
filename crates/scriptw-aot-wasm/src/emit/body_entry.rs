@@ -71,6 +71,7 @@ impl<'a> FunctionBuilder<'a> {
             // kernels are pure.
             RuntimeHelperId::OrdinaryPropertyStorageEnsure
             | RuntimeHelperId::OrdinaryOwnDescriptor
+            | RuntimeHelperId::ArrayPrototypeDataRead
             | RuntimeHelperId::IntrinsicPropertyFind
             | RuntimeHelperId::IntrinsicPropertyValue
             | RuntimeHelperId::CompactLiteralAllocate
@@ -88,6 +89,12 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::DeferredIntrinsicInstallRun
             | RuntimeHelperId::NativeFunctionAllocate
             | RuntimeHelperId::NativeConstructorHeaderAllocate
+            | RuntimeHelperId::ValueArray1
+            | RuntimeHelperId::ValueArray2
+            | RuntimeHelperId::ValueArray3
+            | RuntimeHelperId::ValueArray4
+            | RuntimeHelperId::ValueArray5
+            | RuntimeHelperId::ValueArray6
             | RuntimeHelperId::ArgumentListAppend
             | RuntimeHelperId::CachedPropertyRead
             | RuntimeHelperId::CachedPropertyReadMiss
