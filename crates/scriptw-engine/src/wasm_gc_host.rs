@@ -231,6 +231,7 @@ pub(super) fn link_scanned(
                     let resource = resource(&caller, reference)?;
                     let value = match operation {
                         SharedResourceScalar::Base => resource.base(),
+                        SharedResourceScalar::Length if resource.is_detached() => return Ok(-1),
                         SharedResourceScalar::Length => resource.length(),
                         SharedResourceScalar::Maximum => resource.maximum(),
                     };
@@ -240,6 +241,21 @@ pub(super) fn link_scanned(
             )
             .map_err(bind_error)?;
     }
+    let import = GcHostImport::SharedBufferSameBacking;
+    linker
+        .func_wrap(
+            import.module(),
+            import.name(),
+            |caller: WasmtimeCaller<'_, WasmHostState>,
+             first: Rooted<ExternRef>,
+             second: Rooted<ExternRef>|
+             -> wasmtime::Result<i32> {
+                let first = resource(&caller, first)?;
+                let second = resource(&caller, second)?;
+                Ok(i32::from(first.same_backing(&second)))
+            },
+        )
+        .map_err(bind_error)?;
     let import = GcHostImport::SharedBufferGrowable;
     linker
         .func_wrap(

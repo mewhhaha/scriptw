@@ -512,6 +512,7 @@ gc_host_imports! {
     CollectGc => ("collect_gc", HostCollectGc),
     ByteArrayAllocate => ("byte_array_allocate", HostByteArrayAllocate),
     SharedBufferAllocate => ("shared_buffer_allocate", HostSharedBufferAllocate),
+    SharedBufferSameBacking => ("shared_buffer_same_backing", HostSharedBufferSameBacking),
     SharedBufferBase => ("shared_buffer_base", HostSharedBufferBase),
     SharedBufferLength => ("shared_buffer_length", HostSharedBufferLength),
     SharedBufferMaximum => ("shared_buffer_maximum", HostSharedBufferMaximum),
@@ -612,6 +613,7 @@ impl GcHostImports {
                     source_compilation_profile == crate::RuntimeSourceCompilationProfile::NativeHost
                 }
                 GcHostImport::SharedBufferAllocate
+                | GcHostImport::SharedBufferSameBacking
                 | GcHostImport::SharedBufferBase
                 | GcHostImport::SharedBufferLength
                 | GcHostImport::SharedBufferMaximum

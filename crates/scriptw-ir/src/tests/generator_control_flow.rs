@@ -467,3 +467,20 @@ fn lowers_a_loop_body_lexical_declaration_across_a_suspension() {
         .expect("generator should be registered");
     assert!(function.generator_plan.is_some());
 }
+
+#[test]
+fn generator_class_method_plans_simple_conditional_inside_lexical_block() {
+    let program = lower_script(
+        "class Validator {
+            *validate(value) {
+                yield 0;
+                {
+                    const { enabled } = value;
+                    if (enabled) { const item = value.item; yield item; }
+                }
+                yield 2;
+            }
+        }",
+    );
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+}

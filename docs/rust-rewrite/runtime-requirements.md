@@ -197,7 +197,7 @@ enabled), and adds inline `Array.isArray` and 1-probe `WeakMap.get`/`set`,
 2-entry inline polymorphic read ICs, `NEXT`-loop and direct-store compact
 transitions/computed writes, inline `PropertyRead(ArrayIndex)` + dense OOB
 `undefined`, `GetV` compact closed-tail absence, dead statement-list completion
-elimination, and `try`/`catch` cold hints. `LAYOUT_VERSION` in
+elimination, and `try`/`catch` cold hints. ABI 99 extends the synchronous foreign interface with native Wasm memory views and checks shared backing identity across growth. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

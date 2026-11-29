@@ -3,7 +3,7 @@ use crate::gc_types::{
     ArrayBufferSchema, BigIntConstruction, BigIntLimbArray, BigIntValue, BigIntValueSchema,
     BufferOwner, BufferOwnerKind, BufferOwnerSchema, BufferView, BufferViewSchema, ByteArray,
     GcHostImport, GcI32Constant, HostResource, HostResourceSchema, I64Local, RuntimeSchema,
-    SharedArrayBufferSchema, TypedArrayObject, TypedArrayObjectSchema,
+    TypedArrayObject, TypedArrayObjectSchema,
 };
 
 /// A view is acquired after observable conversion and owns the exact backing
@@ -17,14 +17,14 @@ struct ElementAccess {
     length: I64Local,
     width: I64Local,
     kind: I32Local,
-    shared: I32Local,
+    linear: I32Local,
     in_bounds: I32Local,
 }
 
 impl ElementAccess {
     fn clear(self, schema: &RuntimeSchema, function: &mut Function) {
         schema.release_i32_local(self.in_bounds, function);
-        schema.release_i32_local(self.shared, function);
+        schema.release_i32_local(self.linear, function);
         schema.release_i32_local(self.kind, function);
         schema.release_i64_local(self.width, function);
         schema.release_i64_local(self.length, function);
@@ -412,22 +412,12 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let bytes = schema
-            .reserve_gc_local(function)
-            .initialize_null(schema, function);
-        let resource = schema
-            .reserve_gc_local(function)
-            .initialize_null(schema, function);
         let offset = schema.reserve_i64_local(function);
         let length = schema.reserve_i64_local(function);
         let width = schema.reserve_i64_local(function);
         let kind = schema.reserve_i32_local(function);
-        let shared = schema.reserve_i32_local(function);
-        let in_bounds = schema.reserve_i32_local(function);
-        let current_length = schema.reserve_i64_local(function);
         let fixed_length = schema.reserve_i64_local(function);
         let tracking = schema.reserve_i32_local(function);
-        let buffer_kind = schema.reserve_i32_local(function);
         schema
             .field(BufferViewSchema::BYTE_OFFSET)
             .read(&view, schema, function)
@@ -458,90 +448,16 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        function.instruction(&Instruction::I32Const(0));
-        shared.store(function);
-        function.instruction(&Instruction::I32Const(0));
-        in_bounds.store(function);
         function.instruction(&Instruction::I64Const(0));
         length.store(function);
-        function.instruction(&Instruction::I64Const(0));
-        current_length.store(function);
-        schema
-            .field(BufferOwnerSchema::KIND)
-            .read(&buffer, schema, function)
-            .store(buffer_kind, function);
-        buffer_kind.load(function);
-        function.instruction(&Instruction::I32Const(
-            BufferOwnerKind::ArrayBuffer.encode(),
-        ));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let array_buffer = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(BufferOwnerSchema::ARRAY_BUFFER)
-                .read(&buffer, schema, function)
-                .reference()
-                .require_non_null(function),
-            function,
-        );
-        bytes.replace(
-            schema
-                .field(ArrayBufferSchema::BYTES)
-                .read(&array_buffer, schema, function)
-                .reference(),
-            function,
-        );
-        bytes.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        schema
-            .field(ArrayBufferSchema::BYTE_LENGTH)
-            .read(&array_buffer, schema, function)
-            .store_i64(current_length, function);
-        function.instruction(&Instruction::I32Const(1));
-        in_bounds.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        array_buffer.clear(function);
-        function.instruction(&Instruction::Else);
-        // The finalized import plan admits every SAB/Agent producer. If the
-        // resource imports are absent, this closed backing kind is unreachable.
-        if let Some(length_import) = self
-            .functions
-            .gc_host_imports()
-            .get(GcHostImport::SharedBufferLength)
-        {
-            let shared_buffer = schema.reserve_gc_local(function).initialize(
-                schema
-                    .field(BufferOwnerSchema::SHARED_ARRAY_BUFFER)
-                    .read(&buffer, schema, function)
-                    .reference()
-                    .require_non_null(function),
-                function,
-            );
-            resource.replace(
-                schema
-                    .field(SharedArrayBufferSchema::BACKING_RESOURCE)
-                    .read(&shared_buffer, schema, function)
-                    .reference()
-                    .nullable(),
-                function,
-            );
-            let _ = schema
-                .field(HostResourceSchema::RESOURCE)
-                .read(&resource, schema, function);
-            length_import.emit_call_instruction(function);
-            current_length.store(function);
-            function.instruction(&Instruction::I32Const(1));
-            shared.store(function);
-            function.instruction(&Instruction::I32Const(1));
-            in_bounds.store(function);
-            shared_buffer.clear(function);
-        } else {
-            function.instruction(&Instruction::Unreachable);
-        }
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        let backing = self.emit_binary_buffer_access(&buffer, function);
+        buffer.clear(function);
+        let buffer = backing.owner;
+        let bytes = backing.bytes;
+        let resource = backing.resource;
+        let current_length = backing.length;
+        let in_bounds = backing.valid;
+        let linear = backing.linear;
         in_bounds.load(function);
         self.open_frame(ControlFrameKind::If, function);
         offset.load(function);
@@ -581,7 +497,6 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(buffer_kind, function);
         schema.release_i32_local(tracking, function);
         schema.release_i64_local(fixed_length, function);
         schema.release_i64_local(current_length, function);
@@ -594,7 +509,7 @@ impl FunctionBuilder<'_> {
             length,
             width,
             kind,
-            shared,
+            linear,
             in_bounds,
         }
     }
@@ -649,7 +564,7 @@ impl FunctionBuilder<'_> {
         access.in_bounds.load(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
-        access.shared.load(function);
+        access.linear.load(function);
         function.instruction(&Instruction::I32Eqz);
         access.bytes.load(schema, function).is_null(function);
         function.instruction(&Instruction::I32And);
@@ -711,7 +626,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64Mul);
         function.instruction(&Instruction::I64Add);
         address.store(function);
-        access.shared.load(function);
+        access.linear.load(function);
         self.open_frame(ControlFrameKind::If, function);
         if let Some(base_import) = self
             .functions
@@ -831,7 +746,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64Mul);
         function.instruction(&Instruction::I64Add);
         address.store(function);
-        access.shared.load(function);
+        access.linear.load(function);
         self.open_frame(ControlFrameKind::If, function);
         if let Some(base_import) = self
             .functions

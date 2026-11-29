@@ -3,7 +3,7 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::num::NonZeroI64;
-use std::sync::atomic::{AtomicU32, AtomicU64};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
 use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
@@ -11,6 +11,7 @@ pub(super) struct WasmSharedMemoryBacking {
     pub(super) memory: WasmtimeSharedMemory,
     allocations: Mutex<SharedByteAllocations>,
     async_waiters: Mutex<SharedWaiters>,
+    pub(super) live_external_views: AtomicUsize,
 }
 
 struct SharedByteAllocations {
@@ -19,6 +20,11 @@ struct SharedByteAllocations {
 }
 
 /// Only the backing allocator can construct a disjoint, bounded resource.
+pub(crate) enum NativeMemoryBuffer {
+    Shared(WasmtimeSharedMemory),
+    Private(wasmtime::PrivateMemoryView),
+}
+
 pub(super) struct WasmSharedBufferResource {
     backing: Arc<WasmSharedMemoryBacking>,
     base: u64,
@@ -27,6 +33,8 @@ pub(super) struct WasmSharedBufferResource {
     length: AtomicU64,
     growable: bool,
     growth: Mutex<()>,
+    reusable: bool,
+    external: Option<(NativeMemoryBuffer, wasmtime::SharedMemoryView)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,17 +84,30 @@ impl AsyncWaitRegistration {
     }
 }
 
+const WAIT_PENDING: u8 = 0;
+const WAIT_NOTIFIED: u8 = 1;
+const WAIT_CANCELLED: u8 = 2;
+
+/// The local registry owns every waiter; externally mapped memories additionally
+/// enroll it on the guest's queue while comparing the expected word.
+enum WaitEnrollment {
+    NotEqual,
+    Registered(Option<wasmtime::SharedWaitRegistration>),
+}
+
 struct SharedWaiter {
     id: SharedWaiterId,
     address: SharedWaiterAddress,
     // A pending wait retains its native resource until settlement/cancellation.
     _resource: Arc<WasmSharedBufferResource>,
-    notified: bool,
+    state: Arc<AtomicU8>,
     notification: WaitNotification,
+    registration: Option<wasmtime::SharedWaitRegistration>,
 }
 
 /// A finite deadline retains its registering clock domain. Notifications from
 /// another Store must not compare it with that Store's independently based clock.
+#[derive(Clone)]
 pub(super) enum AsyncWaitDeadline {
     Infinite,
     Finite {
@@ -123,6 +144,7 @@ impl AsyncWaitDeadline {
     }
 }
 
+#[derive(Clone)]
 enum WaitNotification {
     Async(AsyncWaitDeadline),
     Sync(Arc<SyncWaitSignal>),
@@ -183,6 +205,7 @@ impl WasmSharedMemoryBacking {
                 end: 8,
                 free: BTreeMap::new(),
             }),
+            live_external_views: AtomicUsize::new(0),
             async_waiters: Mutex::new(SharedWaiters {
                 next_id: NonZeroI64::new(1),
                 waiters: VecDeque::new(),
@@ -196,6 +219,48 @@ impl WasmSharedMemoryBacking {
         maximum: u64,
         growable: bool,
     ) -> wasmtime::Result<Option<Arc<WasmSharedBufferResource>>> {
+        self.allocate_aligned(length, maximum, growable, 8)
+    }
+
+    pub(super) fn fixed_wasm_view(
+        self: &Arc<Self>,
+        memory: NativeMemoryBuffer,
+    ) -> wasmtime::Result<Arc<WasmSharedBufferResource>> {
+        let length = match &memory {
+            NativeMemoryBuffer::Shared(m) => m.data_size(),
+            NativeMemoryBuffer::Private(m) => m
+                .byte_length()
+                .ok_or_else(|| wasmtime::Error::msg("private memory view is detached"))?,
+        };
+        let mut view = self
+            .allocate_aligned(length as u64, length as u64, false, 65536)?
+            .ok_or_else(|| wasmtime::Error::msg("memory view exceeds the isolate backing limit"))?;
+        let resource = Arc::get_mut(&mut view).expect("fresh unshared resource");
+        // The allocator grants a disjoint, page-aligned extent and the JS object
+        // does not exist yet. Drop restores these pages before returning the range.
+        // Quarantine the reservation if installation fails and the OS cannot restore it.
+        resource.reusable = false;
+        let alias = match &memory {
+            NativeMemoryBuffer::Shared(m) => unsafe {
+                m.map_fixed_view(&self.memory, resource.base as usize, length)?
+            },
+            NativeMemoryBuffer::Private(m) => unsafe {
+                m.map_into(&self.memory, resource.base as usize)?
+            },
+        };
+        resource.reusable = true;
+        self.live_external_views.fetch_add(1, Ordering::Relaxed);
+        resource.external = Some((memory, alias));
+        Ok(view)
+    }
+
+    fn allocate_aligned(
+        self: &Arc<Self>,
+        length: u64,
+        maximum: u64,
+        growable: bool,
+        alignment: u64,
+    ) -> wasmtime::Result<Option<Arc<WasmSharedBufferResource>>> {
         if length > maximum || (!growable && length != maximum) {
             return Err(wasmtime::Error::msg(
                 "invalid compiled shared-buffer size contract",
@@ -208,11 +273,17 @@ impl WasmSharedMemoryBacking {
             .allocations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let reusable = allocations
-            .free
-            .iter()
-            .find_map(|(&base, &size)| (size >= reserved).then_some((base, size)));
-        let base = reusable.map_or(allocations.end, |(base, _)| base);
+        let reusable = allocations.free.iter().find_map(|(&start, &size)| {
+            let aligned = start.next_multiple_of(alignment);
+            aligned
+                .checked_add(reserved)
+                .filter(|end| *end <= start + size)
+                .map(|_| (start, size, aligned))
+        });
+        let base = reusable.map_or_else(
+            || allocations.end.next_multiple_of(alignment),
+            |(_, _, base)| base,
+        );
         let Some(end) = base.checked_add(reserved) else {
             return Ok(None);
         };
@@ -227,13 +298,22 @@ impl WasmSharedMemoryBacking {
             return Ok(None);
         }
         match reusable {
-            Some((base, size)) => {
-                allocations.free.remove(&base);
-                if size > reserved {
-                    allocations.free.insert(end, size - reserved);
+            Some((start, size, _)) => {
+                allocations.free.remove(&start);
+                if start < base {
+                    allocations.free.insert(start, base - start);
+                }
+                if start + size > end {
+                    allocations.free.insert(end, start + size - end);
                 }
             }
-            None => allocations.end = end,
+            None => {
+                let old_end = allocations.end;
+                if old_end < base {
+                    allocations.free.insert(old_end, base - old_end);
+                }
+                allocations.end = end;
+            }
         }
         drop(allocations);
         Ok(Some(Arc::new(WasmSharedBufferResource {
@@ -244,6 +324,8 @@ impl WasmSharedMemoryBacking {
             length: AtomicU64::new(length),
             growable,
             growth: Mutex::new(()),
+            reusable: true,
+            external: None,
         })))
     }
 
@@ -272,6 +354,12 @@ impl WasmSharedMemoryBacking {
         if count < 0 {
             return Err(wasmtime::Error::msg("compiled notify count is negative"));
         }
+        if let Some((NativeMemoryBuffer::Shared(memory), _)) = &resource.external {
+            return Ok(i64::from(memory.atomic_notify(
+                relative_offset as u64,
+                u32::try_from(count).unwrap_or(u32::MAX),
+            )?));
+        }
         let mut registry = self
             .async_waiters
             .lock()
@@ -281,10 +369,21 @@ impl WasmSharedMemoryBacking {
             if notified >= count {
                 break;
             }
-            if waiter.address != address || waiter.notified || waiter.notification.is_expired() {
+            if waiter.address != address || waiter.notification.is_expired() {
                 continue;
             }
-            waiter.notified = true;
+            if waiter
+                .state
+                .compare_exchange(
+                    WAIT_PENDING,
+                    WAIT_NOTIFIED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                continue;
+            }
             if let WaitNotification::Sync(signal) = &waiter.notification {
                 *signal
                     .state
@@ -305,7 +404,7 @@ impl WasmSharedMemoryBacking {
         let Some(position) = registry.waiters.iter().position(|waiter| waiter.id == id) else {
             return -1;
         };
-        if !registry.waiters[position].notified {
+        if registry.waiters[position].state.load(Ordering::Acquire) != WAIT_NOTIFIED {
             return 0;
         }
         registry.waiters.remove(position);
@@ -320,9 +419,10 @@ impl WasmSharedMemoryBacking {
         let Some(position) = registry.waiters.iter().position(|waiter| waiter.id == id) else {
             return -1;
         };
-        let notified = registry.waiters[position].notified;
-        registry.waiters.remove(position);
-        i64::from(notified)
+        let waiter = registry.waiters.remove(position).expect("matched waiter");
+        let was_notified = waiter.state.swap(WAIT_CANCELLED, Ordering::AcqRel) == WAIT_NOTIFIED;
+        drop(waiter.registration);
+        i64::from(was_notified)
     }
 
     pub(super) fn cancel_all_waiters(&self) {
@@ -331,6 +431,9 @@ impl WasmSharedMemoryBacking {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         for waiter in &registry.waiters {
+            if waiter.state.swap(WAIT_CANCELLED, Ordering::AcqRel) == WAIT_NOTIFIED {
+                continue;
+            }
             if let WaitNotification::Sync(signal) = &waiter.notification {
                 *signal
                     .state
@@ -362,12 +465,14 @@ impl WasmSharedMemoryBacking {
         }
     }
 
-    fn release(&self, base: u64, reserved: u64) {
+    fn release(&self, base: u64, reserved: u64, already_zero: bool) {
         let mut allocations = self
             .allocations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        self.zero(base, reserved);
+        if !already_zero {
+            self.zero(base, reserved);
+        }
         let mut start = base;
         let mut size = reserved;
         if let Some((&previous, &previous_size)) = allocations.free.range(..base).next_back() {
@@ -396,6 +501,19 @@ impl WasmSharedMemoryBacking {
 }
 
 impl WasmSharedBufferResource {
+    pub(super) fn same_backing(&self, other: &Self) -> bool {
+        match (&self.external, &other.external) {
+            (
+                Some((NativeMemoryBuffer::Shared(a), _)),
+                Some((NativeMemoryBuffer::Shared(b), _)),
+            ) => a == b,
+            _ => std::ptr::eq(self, other),
+        }
+    }
+    pub(super) fn is_detached(&self) -> bool {
+        matches!(&self.external, Some((NativeMemoryBuffer::Private(view), _)) if view.byte_length().is_none())
+    }
+
     pub(super) const fn base(&self) -> u64 {
         self.base
     }
@@ -424,6 +542,58 @@ impl WasmSharedBufferResource {
         true
     }
 
+    fn subscribe_if_equal(
+        &self,
+        address: SharedWaiterAddress,
+        width: SharedWaiterWidth,
+        expected: i64,
+        notification: &WaitNotification,
+        state: &Arc<AtomicU8>,
+    ) -> wasmtime::Result<WaitEnrollment> {
+        let Some((NativeMemoryBuffer::Shared(memory), _view)) = &self.external else {
+            return Ok(if self.backing.wait_word_equals(address, width, expected) {
+                WaitEnrollment::Registered(None)
+            } else {
+                WaitEnrollment::NotEqual
+            });
+        };
+        let offset = address.0 - self.base;
+        let notification = notification.clone();
+        let state = Arc::clone(state);
+        let wake = move || {
+            if notification.is_expired() {
+                return false;
+            }
+            if state
+                .compare_exchange(
+                    WAIT_PENDING,
+                    WAIT_NOTIFIED,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_err()
+            {
+                return false;
+            }
+            if let WaitNotification::Sync(signal) = &notification {
+                let mut state = signal.state.lock().unwrap_or_else(|e| e.into_inner());
+                if matches!(*state, SyncWaitState::Cancelled) {
+                    return false;
+                }
+                *state = SyncWaitState::Notified;
+                signal.changed.notify_one();
+            }
+            true
+        };
+        Ok(match width {
+            SharedWaiterWidth::Int32 => memory.subscribe_wait32(offset, expected as i32, wake)?,
+            SharedWaiterWidth::BigInt64 => memory.subscribe_wait64(offset, expected, wake)?,
+        }
+        .map_or(WaitEnrollment::NotEqual, |registration| {
+            WaitEnrollment::Registered(Some(registration))
+        }))
+    }
+
     fn waiter_address(
         &self,
         relative: i64,
@@ -447,7 +617,19 @@ impl WasmSharedBufferResource {
 
 impl Drop for WasmSharedBufferResource {
     fn drop(&mut self) {
-        self.backing.release(self.base, self.reserved);
+        let external = self.external.is_some();
+        if let Some((_memory, alias)) = self.external.take() {
+            self.backing
+                .live_external_views
+                .fetch_sub(1, Ordering::Relaxed);
+            if alias.restore().is_err() {
+                // Keep this range out of the free list if the OS cannot restore it.
+                return;
+            }
+        }
+        if self.reusable {
+            self.backing.release(self.base, self.reserved, external);
+        }
     }
 }
 
@@ -482,11 +664,18 @@ impl WasmStoreAsyncWaiters {
         // This is the same critical section used by notify. The shared typed
         // width/range proof precedes a no-tear load, so no notification can fall
         // between comparison and publication of the waiting record.
-        let equal =
-            backing.wait_word_equals(address, SharedWaiterWidth::from_wire(width)?, expected_word);
-        if !equal {
+        let notification = WaitNotification::Async(deadline);
+        let state = Arc::new(AtomicU8::new(WAIT_PENDING));
+        let WaitEnrollment::Registered(registration) = resource.subscribe_if_equal(
+            address,
+            SharedWaiterWidth::from_wire(width)?,
+            expected_word,
+            &notification,
+            &state,
+        )?
+        else {
             return Ok(AsyncWaitRegistration(AsyncWaitRegistrationKind::NotEqual));
-        }
+        };
         let id = SharedWaiterId(
             registry
                 .next_id
@@ -497,8 +686,9 @@ impl WasmStoreAsyncWaiters {
             id,
             address,
             _resource: resource,
-            notified: false,
-            notification: WaitNotification::Async(deadline),
+            state,
+            notification,
+            registration,
         });
         ids.push(id);
         Ok(AsyncWaitRegistration(
@@ -530,12 +720,20 @@ impl WasmStoreAsyncWaiters {
                 .async_waiters
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if !backing.wait_word_equals(address, width, expected) {
-                return Ok(NativeSyncWaitResult::NotEqual);
-            }
             if timeout_nanos == 0 {
-                return Ok(NativeSyncWaitResult::TimedOut);
+                return Ok(if backing.wait_word_equals(address, width, expected) {
+                    NativeSyncWaitResult::TimedOut
+                } else {
+                    NativeSyncWaitResult::NotEqual
+                });
             }
+            let notification = WaitNotification::Sync(Arc::clone(&signal));
+            let state = Arc::new(AtomicU8::new(WAIT_PENDING));
+            let WaitEnrollment::Registered(registration) =
+                resource.subscribe_if_equal(address, width, expected, &notification, &state)?
+            else {
+                return Ok(NativeSyncWaitResult::NotEqual);
+            };
             let id = SharedWaiterId(
                 registry
                     .next_id
@@ -546,8 +744,9 @@ impl WasmStoreAsyncWaiters {
                 id,
                 address,
                 _resource: resource,
-                notified: false,
-                notification: WaitNotification::Sync(Arc::clone(&signal)),
+                state,
+                notification,
+                registration,
             });
             id
         };

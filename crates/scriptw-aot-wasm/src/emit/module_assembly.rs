@@ -105,6 +105,13 @@ fn emit_script_module_with_factory(
         Vec::new()
     };
     let uses_shared_memory = uses_agent_host
+        || script.foreign_modules.functions().any(|(_, decl)| {
+            matches!(
+                decl.result(),
+                scriptw_ir::foreign::ForeignResultType::MemoryBuffer
+                    | scriptw_ir::foreign::ForeignResultType::SharedBuffer
+            )
+        })
         || compiled_standard_builtins.contains(&StandardBuiltinId::SetTimeout)
         || script_references_memory_atomics(script)
         || compiled_standard_builtins.iter().copied().any(|builtin| {

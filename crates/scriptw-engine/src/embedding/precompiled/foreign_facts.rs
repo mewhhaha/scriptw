@@ -82,6 +82,8 @@ pub(super) fn encode(registry: &ForeignModuleRegistry) -> Option<Vec<u8>> {
                 ForeignResultType::StringUtf16 => 1,
                 ForeignResultType::Bytes => 2,
                 ForeignResultType::Void => 3,
+                ForeignResultType::SharedBuffer => 4,
+                ForeignResultType::MemoryBuffer => 5,
             });
         }
     }
@@ -168,6 +170,8 @@ pub(super) fn decode(bytes: &[u8]) -> Option<ForeignModuleRegistry> {
                 1 => ForeignResultType::StringUtf16,
                 2 => ForeignResultType::Bytes,
                 3 => ForeignResultType::Void,
+                4 => ForeignResultType::SharedBuffer,
+                5 => ForeignResultType::MemoryBuffer,
                 _ => return None,
             };
             let mut parameters = Vec::with_capacity(tags.len());

@@ -327,13 +327,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         same.store(f);
         f.instruction(&Instruction::Else);
-        if let Some(base) = self
+        if let Some(same_backing) = self
             .functions
             .gc_host_imports()
-            .get(GcHostImport::SharedBufferBase)
+            .get(GcHostImport::SharedBufferSameBacking)
         {
-            let first = s.reserve_i64_local(f);
-            for (buffer, save) in [(&target_buffer, true), (&source_buffer, false)] {
+            for buffer in [&target_buffer, &source_buffer] {
                 let shared = s.reserve_gc_local(f).initialize(
                     s.field(BufferOwnerSchema::SHARED_ARRAY_BUFFER)
                         .read(buffer, s, f)
@@ -348,18 +347,11 @@ impl FunctionBuilder<'_> {
                     f,
                 );
                 let _ = s.field(HostResourceSchema::RESOURCE).read(&resource, s, f);
-                base.emit_call_instruction(f);
-                if save {
-                    first.store(f);
-                } else {
-                    first.load(f);
-                    f.instruction(&Instruction::I64Eq);
-                    same.store(f);
-                }
                 resource.clear(f);
                 shared.clear(f);
             }
-            s.release_i64_local(first, f);
+            same_backing.emit_call_instruction(f);
+            same.store(f);
         } else {
             f.instruction(&Instruction::Unreachable);
         }

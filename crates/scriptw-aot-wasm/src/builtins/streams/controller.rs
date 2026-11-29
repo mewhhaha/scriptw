@@ -499,7 +499,8 @@ impl FunctionBuilder<'_> {
         length.store(f);
         valid.load(f);
         f.instruction(&Instruction::I32Eqz);
-        access.shared.load(f);
+        // Both shared buffers and private WebAssembly memory buffers prohibit transfer.
+        access.linear.load(f);
         f.instruction(&Instruction::I32Or);
         length.load(f);
         f.instruction(&Instruction::I64Eqz);

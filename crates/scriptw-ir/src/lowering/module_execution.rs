@@ -115,7 +115,9 @@ impl ScriptLowerer<'_> {
                 crate::foreign::ForeignFunctionMode::Synchronous => match declaration.result() {
                     crate::foreign::ForeignResultType::Number => ValueKind::Number,
                     crate::foreign::ForeignResultType::StringUtf16 => ValueKind::String,
-                    crate::foreign::ForeignResultType::Bytes => ValueKind::Object,
+                    crate::foreign::ForeignResultType::Bytes
+                    | crate::foreign::ForeignResultType::SharedBuffer
+                    | crate::foreign::ForeignResultType::MemoryBuffer => ValueKind::Object,
                     crate::foreign::ForeignResultType::Void => ValueKind::Undefined,
                 },
             };

@@ -24,6 +24,7 @@ without a compiler on the same Scriptw build and CPU features
 Optional fat-LTO + jemalloc + PGO builds are available via `scripts/build-dist.sh pgo`
 ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md));
 CI releases and Test262 publication use `--release`.
+Synchronous host functions can return live ArrayBuffer and SharedArrayBuffer views of native Wasm memory on Linux.
 
 ## Benchmarks
 
@@ -154,7 +155,7 @@ affected Rust suites and pinned Test262 subtrees ([current work](docs/rust-rewri
   itself has no internal memory limit or deadline — compile untrusted input under
   an OS memory cap and timeout
   ([limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
-- **Runtime ABI 98:** Rebuild Portable bundles and native images built under an
+- **Runtime ABI 99:** Rebuild Portable bundles and native images built under an
   earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 
 [Development and verification](CONTRIBUTING.md) ·

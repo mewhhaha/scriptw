@@ -56,6 +56,48 @@ impl ForeignArgument {
 }
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn wrap_native_shared_buffer(
+        &mut self,
+        native: crate::gc_types::NativeSharedBufferResult,
+        f: &mut Function,
+    ) -> Result<GcLocal<crate::gc_types::SharedArrayBuffer>, EmitError> {
+        use crate::functions::NonArrayRealmIntrinsicSlot;
+        use crate::gc_types::SharedArrayBuffer;
+        let schema = self.runtime_schema();
+        let resource = schema
+            .reserve_gc_local(f)
+            .initialize(native.into_resource(schema, f), f);
+        let realm = schema
+            .reserve_gc_local(f)
+            .initialize(self.emit_current_function_realm(f), f);
+        let prototype = schema.reserve_value_local(f);
+        self.emit_load_non_array_realm_intrinsic(
+            &realm,
+            NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype,
+            &prototype,
+            f,
+        );
+        let header = schema.reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
+            f,
+        );
+        let buffer = schema.reserve_gc_local(f).initialize(
+            schema.struct_type::<SharedArrayBuffer>().construct(
+                (
+                    GcOperand::reference(&header, schema),
+                    GcOperand::reference(&resource, schema),
+                ),
+                f,
+            ),
+            f,
+        );
+        header.clear(f);
+        prototype.clear(f);
+        realm.clear(f);
+        resource.clear(f);
+        Ok(buffer)
+    }
+
     pub(super) fn emit_foreign_call(
         &mut self,
         call: &ForeignCallIr,
@@ -158,6 +200,20 @@ impl FunctionBuilder<'_> {
                         .initialize(planned.call_bytes(function)?, function);
                     self.emit_foreign_bytes_result(&bytes, output, function)?;
                     bytes.clear(function);
+                }
+                ForeignResultType::MemoryBuffer => {
+                    planned.index.emit_call(function);
+                    let native = crate::gc_types::NativeSharedBufferResult::bind(function);
+                    let buffer = self.wrap_native_memory_buffer(native, function)?;
+                    output.set_reference(&buffer, schema, function);
+                    buffer.clear(function);
+                }
+                ForeignResultType::SharedBuffer => {
+                    planned.index.emit_call(function);
+                    let native = crate::gc_types::NativeSharedBufferResult::bind(function);
+                    let buffer = self.wrap_native_shared_buffer(native, function)?;
+                    output.set_reference(&buffer, schema, function);
+                    buffer.clear(function);
                 }
                 ForeignResultType::Void => {
                     planned.index.emit_call(function);

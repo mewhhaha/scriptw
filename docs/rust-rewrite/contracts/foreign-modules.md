@@ -44,7 +44,7 @@ and non-Numbers throw `TypeError`; no `ToNumber`, `valueOf` or `toString` runs.
 Extra JavaScript arguments retain their normal evaluation and abrupt effects,
 then are ignored by the declared native signature. The receiver is ignored.
 `NaN`, infinities and negative zero remain Numbers rather than sentinel values.
-Results are Number, StringUtf16, Bytes or `ForeignResultType::Void` (`undefined`).
+Results may be Number, StringUtf16, Bytes, or `ForeignResultType::Void` (`undefined`). Synchronous functions can also return a `SharedBuffer` backed by a native shared Wasm memory, or a `MemoryBuffer` backed by a private Wasm memory view. JavaScript and Wasm see each other's writes. On successful growth a private view detaches, while a shared view retains its original byte length. Native views require the wtime host on Linux.
 String and byte arguments follow the strict contracts below.
 
 Registry construction rejects duplicate module specifiers, duplicate export

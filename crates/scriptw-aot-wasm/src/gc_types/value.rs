@@ -90,7 +90,7 @@ pub(crate) struct NativeSharedBufferResult {
     index: u32,
 }
 impl NativeSharedBufferResult {
-    fn bind(function: &mut Function) -> Self {
+    pub(crate) fn bind(function: &mut Function) -> Self {
         let index = function.reserve_typed_local(ValType::Ref(wasm_encoder::RefType::EXTERNREF));
         function.instruction(&Instruction::LocalSet(index));
         Self { index }

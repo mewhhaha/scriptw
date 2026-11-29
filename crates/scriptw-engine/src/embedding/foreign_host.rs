@@ -1,16 +1,22 @@
 //! Owned values at the foreign ABI. GC arrays never escape a callback.
 use super::*;
+use crate::wasm_shared_resource::NativeMemoryBuffer;
 use scriptw_ir::foreign::{
     ForeignFunctionDeclaration, ForeignFunctionMode, ForeignResultType, ForeignValueType,
 };
 use wasmtime::{ArrayRef, ArrayRefPre, ArrayType, Caller, ExternType, FuncType, Val};
 
-/// A copied foreign value. UTF-16 preserves lone surrogates and embedded NULs.
+/// A foreign ABI value. Strings and bytes transfer by value. Memory views share
+/// native pages with their source.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForeignValue {
     Number(f64),
     StringUtf16(Vec<u16>),
     Bytes(Vec<u8>),
+    SharedBuffer(wasmtime::SharedMemory),
+    /// A thread-confined, live ArrayBuffer. The unsafe native view creation
+    /// contract applies to every clone and every receiving runtime.
+    MemoryBuffer(wasmtime::PrivateMemoryView),
     Void,
 }
 
@@ -21,6 +27,8 @@ impl ForeignValue {
             (Self::Number(_), ForeignResultType::Number)
                 | (Self::StringUtf16(_), ForeignResultType::StringUtf16)
                 | (Self::Bytes(_), ForeignResultType::Bytes)
+                | (Self::MemoryBuffer(_), ForeignResultType::MemoryBuffer)
+                | (Self::SharedBuffer(_), ForeignResultType::SharedBuffer)
                 | (Self::Void, ForeignResultType::Void)
         )
     }
@@ -70,11 +78,31 @@ pub(super) fn allocate_array(
             u32::try_from(bytes.len())?;
             ArrayRef::new_from_i8_slice(&mut *store, &allocator, bytes)?
         }
-        ForeignValue::Number(_) | ForeignValue::Void => {
+        ForeignValue::Number(_)
+        | ForeignValue::Void
+        | ForeignValue::SharedBuffer(_)
+        | ForeignValue::MemoryBuffer(_) => {
             return Err(wasmtime::Error::msg("foreign scalar is not an array"));
         }
     };
     Ok(Val::AnyRef(Some(array.to_anyref())))
+}
+
+fn native_buffer_result(
+    caller: &mut Caller<'_, WasmStoreState>,
+    memory: NativeMemoryBuffer,
+) -> wasmtime::Result<Val> {
+    let backing = caller
+        .data()
+        .shared_memory_backing
+        .as_ref()
+        .ok_or_else(|| {
+            wasmtime::Error::msg("native memory view requires an imported shared memory arena")
+        })?;
+    let view = backing.fixed_wasm_view(memory)?;
+    Ok(Val::ExternRef(Some(wasmtime::ExternRef::new(
+        caller, view,
+    )?)))
 }
 
 fn arguments(
@@ -188,6 +216,18 @@ impl EmbeddedRuntime {
                                 })?,
                                 &value,
                             )?
+                        }
+                        ForeignValue::MemoryBuffer(memory) => {
+                            outputs[0] = native_buffer_result(
+                                &mut caller,
+                                NativeMemoryBuffer::Private(memory),
+                            )?;
+                        }
+                        ForeignValue::SharedBuffer(memory) => {
+                            outputs[0] = native_buffer_result(
+                                &mut caller,
+                                NativeMemoryBuffer::Shared(memory),
+                            )?;
                         }
                         ForeignValue::Void => {}
                     }

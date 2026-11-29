@@ -171,12 +171,10 @@ impl<'a> ScriptLowerer<'a> {
                         MethodDefinitionKind::Set => {
                             (ClassMethodKindIr::Setter, FunctionExecutionKind::Ordinary)
                         }
-                        MethodDefinitionKind::Generator
-                            if generator_function_is_aot_supported(
-                                method.body(),
-                                method.parameters(),
-                            ) =>
-                        {
+                        MethodDefinitionKind::Generator => {
+                            if let Err(reason) = linear_generator_plan_with_reason(method.body()) {
+                                return self.unsupported_expr(reason.message());
+                            }
                             (ClassMethodKindIr::Method, FunctionExecutionKind::Generator)
                         }
                         MethodDefinitionKind::Async => {
@@ -186,9 +184,6 @@ impl<'a> ScriptLowerer<'a> {
                             ClassMethodKindIr::Method,
                             FunctionExecutionKind::AsyncGenerator,
                         ),
-                        MethodDefinitionKind::Generator => {
-                            return self.unsupported_expr("async or generator class element");
-                        }
                     };
                     let placement = if method.is_static() {
                         ClassMethodPlacementIr::Static

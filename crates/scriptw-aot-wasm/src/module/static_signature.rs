@@ -104,6 +104,7 @@ static_signature_domain! {
     HostMathUnary => ([F64], [F64]),
     HostCollectGc => ([], []),
     HostSharedBufferAllocate => ([I64, I64, I32], [ExternRef(Nullable)]),
+    HostSharedBufferSameBacking => ([ExternRef(NonNullable), ExternRef(NonNullable)], [I32]),
     HostSharedBufferBase => ([ExternRef(NonNullable)], [I64]),
     HostSharedBufferLength => ([ExternRef(NonNullable)], [I64]),
     HostSharedBufferMaximum => ([ExternRef(NonNullable)], [I64]),

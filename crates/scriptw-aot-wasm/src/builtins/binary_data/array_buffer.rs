@@ -5,6 +5,77 @@ use super::*;
 const MAX_ARRAY_BUFFER_BACKING_LENGTH: i64 = (u32::MAX as i64) - 7;
 
 impl FunctionBuilder<'_> {
+    /// The private key retains the aliased byte extent and prevents ordinary
+    /// ArrayBuffer transfer. Only the genuine ArrayBuffer escapes the wrapper.
+    pub(crate) fn wrap_native_memory_buffer(
+        &mut self,
+        native: crate::gc_types::NativeSharedBufferResult,
+        f: &mut Function,
+    ) -> Result<GcLocal<ArrayBuffer>, EmitError> {
+        let s = self.runtime_schema();
+        let view = self.wrap_native_shared_buffer(native, f)?;
+        let key_value = s.reserve_value_local(f);
+        key_value.set_reference(&view, s, f);
+        let key = s
+            .reserve_gc_local(f)
+            .initialize(s.struct_type::<StoredValue>().from_value(&key_value, f), f);
+        let resource = s.reserve_gc_local(f).initialize(
+            s.field(SharedArrayBufferSchema::BACKING_RESOURCE)
+                .read(&view, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i64_local(f);
+        let import = self
+            .functions
+            .gc_host_imports()
+            .get(GcHostImport::SharedBufferLength)
+            .ok_or_else(|| {
+                EmitError::unsupported("native memory buffer requires its byte resource")
+            })?;
+        let _ = s.field(HostResourceSchema::RESOURCE).read(&resource, s, f);
+        import.emit_call_instruction(f);
+        length.store(f);
+        let realm = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_current_function_realm(f), f);
+        let prototype = s.reserve_value_local(f);
+        self.emit_load_non_array_realm_intrinsic(
+            &realm,
+            NonArrayRealmIntrinsicSlot::ArrayBufferPrototype,
+            &prototype,
+            f,
+        );
+        let object = s.reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
+            f,
+        );
+        let buffer = s.reserve_gc_local(f).initialize(
+            s.struct_type::<ArrayBuffer>().construct(
+                (
+                    GcOperand::reference(&object, s),
+                    GcOperand::null(s),
+                    GcOperand::i64_local(length),
+                    GcOperand::reference(&key, s),
+                    GcOperand::boolean(false),
+                    GcOperand::boolean(false),
+                    GcOperand::i64_local(length),
+                ),
+                f,
+            ),
+            f,
+        );
+        object.clear(f);
+        prototype.clear(f);
+        realm.clear(f);
+        resource.clear(f);
+        key.clear(f);
+        key_value.clear(f);
+        view.clear(f);
+        s.release_i64_local(length, f);
+        Ok(buffer)
+    }
+
     /// Allocation limits belong after prototype selection. The logical maximum
     /// remains an I64; both extents must fit the same GC ByteArray representation.
     pub(in crate::builtins) fn emit_binary_allocate_array_buffer(
@@ -314,9 +385,21 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
+        let length = s.reserve_i64_local(f);
+        let resource = s.reserve_gc_local(f).initialize_null(s, f);
+        if matches!(
+            kind,
+            ArrayBufferAccessor::ByteLength
+                | ArrayBufferAccessor::MaxByteLength
+                | ArrayBufferAccessor::Detached
+        ) {
+            self.emit_private_array_buffer_length(&buffer, &bytes, &resource, length, f);
+        }
         match kind {
             ArrayBufferAccessor::Detached => {
-                bytes.load(s, f).is_null(f);
+                length.load(f);
+                f.instruction(&Instruction::I64Const(0));
+                f.instruction(&Instruction::I64LtS);
                 flag.store(f);
                 output.value().set_boolean(flag, f);
             }
@@ -335,14 +418,14 @@ impl FunctionBuilder<'_> {
             ArrayBufferAccessor::ByteLength | ArrayBufferAccessor::MaxByteLength => {
                 f.instruction(&Instruction::I64Const(0));
                 number.store(f);
-                bytes.load(s, f).is_null(f);
-                f.instruction(&Instruction::I32Eqz);
+                length.load(f);
+                f.instruction(&Instruction::I64Const(0));
+                f.instruction(&Instruction::I64GeS);
                 self.open_frame(ControlFrameKind::If, f);
                 match kind {
                     ArrayBufferAccessor::ByteLength => {
-                        s.field(ArrayBufferSchema::BYTE_LENGTH)
-                            .read(&buffer, s, f)
-                            .store_i64(number, f);
+                        length.load(f);
+                        number.store(f);
                     }
                     ArrayBufferAccessor::MaxByteLength => {
                         s.field(ArrayBufferSchema::MAX_BYTE_LENGTH)
@@ -364,6 +447,8 @@ impl FunctionBuilder<'_> {
                 output.value().set_number(number, f);
             }
         }
+        resource.clear(f);
+        s.release_i64_local(length, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         bytes.clear(f);
@@ -1033,28 +1118,22 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         if shared {
-            let base = self
+            let same_backing = self
                 .functions
                 .gc_host_imports()
-                .get(GcHostImport::SharedBufferBase)
-                .ok_or_else(|| EmitError::unsupported("shared slice base import"))?;
-            let source_base = s.reserve_i64_local(f);
+                .get(GcHostImport::SharedBufferSameBacking)
+                .ok_or_else(|| EmitError::unsupported("shared slice identity import"))?;
             let _ = s
                 .field(HostResourceSchema::RESOURCE)
                 .read(&entry.resource, s, f);
-            base.emit_call_instruction(f);
-            source_base.store(f);
             let _ = s
                 .field(HostResourceSchema::RESOURCE)
                 .read(&target.resource, s, f);
-            base.emit_call_instruction(f);
-            source_base.load(f);
-            f.instruction(&Instruction::I64Eq);
+            same_backing.emit_call_instruction(f);
             self.open_frame(ControlFrameKind::If, f);
             self.emit_binary_type_error(RuntimeErrorMessage::SHAREDARRAYBUFFER_SPECIES_CONSTRUCTOR_RETURNED_INVALID_SHAREDARRAYBUFFER,&output,exit,f)?;
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            s.release_i64_local(source_base, f);
         }
         let source = self.emit_binary_buffer_access(&source_owner, f);
         source.valid.load(f);

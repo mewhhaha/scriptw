@@ -1,7 +1,6 @@
 //! Agent text crosses a bounded byte wire; shared buffers cross as native resources.
 use super::*;
 use crate::builtins::intl_provider_wire::{IntlByteArrayBuilder, IntlByteArrayReader};
-use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::runtime_helpers::TransientByteAllocArguments;
 use scriptw_runtime::AgentHostOperation;
 
@@ -294,33 +293,7 @@ impl FunctionBuilder<'_> {
             f,
         )?;
         f.instruction(&Instruction::Else);
-        let resource = schema
-            .reserve_gc_local(f)
-            .initialize(native.into_resource(schema, f), f);
-        let realm = schema
-            .reserve_gc_local(f)
-            .initialize(self.emit_current_function_realm(f), f);
-        let prototype = schema.reserve_value_local(f);
-        self.emit_load_non_array_realm_intrinsic(
-            &realm,
-            NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype,
-            &prototype,
-            f,
-        );
-        let header = schema.reserve_gc_local(f).initialize(
-            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
-            f,
-        );
-        let buffer = schema.reserve_gc_local(f).initialize(
-            schema.struct_type::<SharedArrayBuffer>().construct(
-                (
-                    GcOperand::reference(&header, schema),
-                    GcOperand::reference(&resource, schema),
-                ),
-                f,
-            ),
-            f,
-        );
+        let buffer = self.wrap_native_shared_buffer(native, f)?;
         let buffer_value = schema.reserve_value_local(f);
         let id_value = schema.reserve_value_local(f);
         buffer_value.set_reference(&buffer, schema, f);
@@ -359,10 +332,7 @@ impl FunctionBuilder<'_> {
         id_value.clear(f);
         buffer_value.clear(f);
         buffer.clear(f);
-        header.clear(f);
-        prototype.clear(f);
-        realm.clear(f);
-        resource.clear(f);
+
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.completion().copy_from(&output, f);

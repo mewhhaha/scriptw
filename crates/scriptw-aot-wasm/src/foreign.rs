@@ -170,7 +170,13 @@ pub fn foreign_registry_from_module(bytes: &[u8]) -> Result<ForeignModuleRegistr
 /// type section only when foreign imports or tags are actually present.
 pub fn inspect_linked_program_metadata(
     bytes: &[u8],
-) -> Result<(crate::RuntimeSourceCompilationProfile, ForeignModuleRegistry), EmitError> {
+) -> Result<
+    (
+        crate::RuntimeSourceCompilationProfile,
+        ForeignModuleRegistry,
+    ),
+    EmitError,
+> {
     let (profile, registry) = parse_program_module_metadata(bytes, true)?;
     Ok((
         profile.expect("profile admission is requested and validated"),
@@ -181,15 +187,21 @@ pub fn inspect_linked_program_metadata(
 fn parse_program_module_metadata(
     bytes: &[u8],
     require_profile: bool,
-) -> Result<(Option<crate::RuntimeSourceCompilationProfile>, ForeignModuleRegistry), EmitError> {
+) -> Result<
+    (
+        Option<crate::RuntimeSourceCompilationProfile>,
+        ForeignModuleRegistry,
+    ),
+    EmitError,
+> {
     use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
     let mut metadata = None;
     let mut type_sections = Vec::new();
     let mut functions = Vec::new();
     let mut tags = Vec::new();
     let mut reached_foreign_functions = false;
-    let mut profile_admission = require_profile
-        .then(crate::runtime_artifact::SourceCompilationProfileAdmission::default);
+    let mut profile_admission =
+        require_profile.then(crate::runtime_artifact::SourceCompilationProfileAdmission::default);
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(foreign_error)? {
             Payload::Version {
@@ -259,7 +271,9 @@ fn parse_program_module_metadata(
             _ => {}
         }
     }
-    let profile = profile_admission.map(|admission| admission.finish()).transpose()?;
+    let profile = profile_admission
+        .map(|admission| admission.finish())
+        .transpose()?;
     let registry = match metadata {
         Some(wire) => {
             let registry =
@@ -359,6 +373,9 @@ pub(crate) fn foreign_result_abi_type(
             Some(foreign_value_abi_type(ForeignValueType::StringUtf16))
         }
         ForeignResultType::Bytes => Some(foreign_value_abi_type(ForeignValueType::Bytes)),
+        ForeignResultType::MemoryBuffer | ForeignResultType::SharedBuffer => Some(
+            crate::gc_types::AbiType::ExternRef(crate::gc_types::GcNullability::NonNullable),
+        ),
         ForeignResultType::Void => None,
     }
 }
@@ -372,6 +389,10 @@ fn require_foreign_signature(
     // rather than any structurally similar array in an unrelated type group.
     let parser_type = |value: AbiType| match value {
         AbiType::F64 => wasmparser::ValType::F64,
+        AbiType::ExternRef(nullable) => wasmparser::ValType::Ref(
+            wasmparser::RefType::new(nullable.is_nullable(), wasmparser::HeapType::EXTERN)
+                .expect("abstract externref"),
+        ),
         AbiType::Gc(layout, nullable) => {
             let layouts = RuntimeModuleTypes::canonical_layouts();
             let wasm_encoder::HeapType::Concrete(index) =
@@ -387,7 +408,7 @@ fn require_foreign_signature(
                 .expect("the emitted canonical type index fits Wasm"),
             )
         }
-        AbiType::I32 | AbiType::I64 | AbiType::EqRef | AbiType::ExternRef(_) => {
+        AbiType::I32 | AbiType::I64 | AbiType::EqRef => {
             unreachable!("foreign transfer types have only numeric or canonical array storage")
         }
     };

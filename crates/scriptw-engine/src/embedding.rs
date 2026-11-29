@@ -62,6 +62,16 @@ pub struct WasmStoreState {
 }
 
 impl WasmStoreState {
+    /// Whether this agent's JS heap owns native Wasm memory views.
+    pub fn has_external_memory_views(&self) -> bool {
+        self.shared_memory_backing.as_ref().is_some_and(|backing| {
+            backing
+                .live_external_views
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 0
+        })
+    }
+
     /// Retrieve only this Store's application data, with checked Rust typing.
     pub fn user_data<T: Any>(&self) -> Option<&T> {
         self.user_data.as_ref()?.downcast_ref()

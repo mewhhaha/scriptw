@@ -256,3 +256,68 @@ print('initialized');
         [HostOutputEvent::PrintLine("initialized".into())]
     );
 }
+
+#[test]
+fn private_memory_buffer_validity_is_shared_by_streams_and_element_access() {
+    let declarations = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "memory:host",
+        vec![ForeignFunctionDeclaration::new(
+            "view",
+            "memory",
+            "view",
+            vec![],
+            ForeignResultType::MemoryBuffer,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let artifact = artifact(
+        r#"
+import {view} from 'memory:host';
+const buffer = view(), bytes = new Uint8Array(buffer), data = new DataView(buffer);
+let controller;
+new ReadableStream({type: 'bytes', start(c) { controller = c; }});
+try { controller.enqueue(bytes); throw 'transferred memory'; }
+catch (e) { if (!(e instanceof TypeError)) throw e; }
+data.setUint16(2, 0x1234);
+const copy = buffer.slice(2, 4);
+controller.enqueue(new Uint8Array(copy));
+if (!copy.detached || buffer.detached || bytes[2] !== 0x12) throw 'stream transfer';
+export function afterGrow() {
+  if (!buffer.detached || buffer.byteLength || buffer.maxByteLength ||
+      bytes.length || bytes[2] !== undefined || data.buffer !== buffer) return false;
+  try { data.getUint8(2); } catch (e) { return e instanceof TypeError; }
+  return false;
+}
+"#,
+        declarations,
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &artifact).unwrap();
+    let mut config = WasmtimeConfig::new();
+    config.wasm_memory_views(true);
+    let guest_engine = WasmtimeEngine::new(&config).unwrap();
+    let mut guest = WasmtimeStore::new(&guest_engine, ());
+    let memory = WasmtimeMemory::new(&mut guest, wasmtime::MemoryType::new(1, Some(2))).unwrap();
+    // SAFETY: a single JS agent uses the view. The test uses the source Store
+    // only while that agent is idle, with no memory borrow crossing a JS call.
+    let view = unsafe { memory.private_buffer_view(&mut guest) }.unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign(&mut linker, "memory", "view", move |_, _| {
+            Ok(ForeignValue::MemoryBuffer(view.clone()))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    assert_eq!(&memory.data(&guest)[2..4], &[0x12, 0x34]);
+    memory.grow(&mut guest, 0).unwrap();
+    let after_grow = normal(instance.get_export(&mut store, "afterGrow").unwrap());
+    let result = normal(instance.call(&mut store, &after_grow, None, &[]).unwrap());
+    assert_eq!(result.as_boolean(), Some(true));
+}

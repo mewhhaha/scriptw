@@ -266,6 +266,7 @@ fn wasm_backend_characterization_matrix_locks_public_surface_and_outcomes() {
                 "scriptw_host::shared_buffer_growable",
                 "scriptw_host::shared_buffer_length",
                 "scriptw_host::shared_buffer_maximum",
+                "scriptw_host::shared_buffer_same_backing",
                 "scriptw_host::shared_buffer_wait",
                 "scriptw_host::shared_memory",
                 "scriptw_host::sleep_nanos",

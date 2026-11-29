@@ -505,6 +505,9 @@ impl EmbeddedInstance {
                 number.to_bits() as i64,
                 None,
             ),
+            ForeignValue::SharedBuffer(_) | ForeignValue::MemoryBuffer(_) => Err(EngineError::new(
+                "shared buffers can only be returned by synchronous foreign functions",
+            )),
             ForeignValue::Void => retained_value(store, JsValueKind::Undefined.tag(), 0, None),
             ForeignValue::StringUtf16(units) => self.string_from_utf16(store, &units),
             ForeignValue::Bytes(bytes) => {
