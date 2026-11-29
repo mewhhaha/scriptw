@@ -5,6 +5,115 @@ separate recorded compiler builds and timing boundaries. Reproduction commands
 live in [CONTRIBUTING](../../CONTRIBUTING.md#benchmark-charts);
 older implementation notes live in the [README archive](benchmark-history.md).
 
+## Native cold start and edge (2026-11-29)
+
+On an AMD Ryzen 7 7800X3D, Scriptw ran all six edge programs faster than Node 24 from process launch. The geometric mean speedup was **4.67× over Node** and **1.64× over the original Scriptw release**. With both programs loaded, Scriptw won 5/6 including creation of a fresh Store or V8 context and 1/6 on execution alone. [Measurement data, hashes and process samples](assets/local-20261129/measurements.json.xz)
+
+![Six edge workloads from process launch and with code loaded](assets/local-20261129/edge-latency.svg)
+
+### Process launch and loaded code
+
+The original build was Scriptw `6f8de4cab5c9` on wtime `8a330974d4ee`. The updated release was `3602c7fdbf51`, wtime `0ba716aef330`, built with the ordinary locked release profile. Both compiled fixtures to Speed native images before timing. Node 24.19.0 (V8 13.6.233.17-node.51) ran the same JavaScript with a print adapter and its on-disk compilation cache disabled. The launcher rotated and reversed engine order, captured stdout through process exit, and checked output bytes. Each cell is the median of 27 new processes following four warmups per engine. The OS file cache was warm. Processes shared a heavily loaded machine, were bound to CPU 6, and ran under the one-core, 4 GiB, zero-swap wrapper. All 16 logical CPUs were busy during the release campaign. Compare interleaved actors within each panel.
+
+| Fresh process · ms | Original Scriptw | Updated Scriptw | Node 24 | Porffor native |
+| --- | --- | --- | --- | --- |
+| startup | 5.454 | 5.428 | 75.276 | 1.911 |
+| numeric-loop-50000 | 11.781 | 8.799 | 54.408 | 2.277 |
+| dynamic-string-4096 | 11.672 | 6.089 | 41.056 | 1.841 |
+| html | 14.045 | 8.739 | 41.411 | compile failed |
+| json-api | 11.534 | 7.322 | 34.738 | compile failed |
+| middleware | 11.679 | 7.007 | 32.822 | compile failed |
+| nested-result | 12.323 | 7.829 | 34.429 | compile failed |
+| query | 12.202 | 7.059 | 34.847 | compile failed |
+| router | 18.549 | 10.933 | 49.675 | compile failed |
+
+Porffor 0.61.13 produced native binaries with matching output for all three smaller programs. Its native compiler failed on each edge program. A separate print-only check on CPU 4 used 240 rotated launch groups and verified every output. Medians were 4.164 ms original, 4.257 ms updated and 1.611 ms Porffor. The paired change was +44 µs (95% bootstrap interval −95 to +192 µs). This high-load run did not resolve a print-only wall-time improvement.
+
+For the table below, both engines kept code loaded. Each value is the median of seven process medians in microseconds. Each process timed 21 fresh tenants after five Scriptw or 80 V8 warmups. Scriptw timed new state, Store, registration, instantiation and evaluation. V8 timed context creation and script execution. Execution columns start at evaluation. Both harnesses captured the guest output and checked it outside the clock.
+
+| Edge workload | Original fresh Store | Updated fresh Store | V8 fresh context | Original execution | Updated execution | V8 execution |
+| --- | --- | --- | --- | --- | --- | --- |
+| html | 3,279.05 | 1,200.75 | 1,411.04 | 2,468.99 | 788.67 | 1,017.80 |
+| json-api | 778.08 | 584.63 | 1,249.57 | 438.05 | 413.21 | 388.47 |
+| middleware | 438.67 | 394.42 | 610.88 | 261.22 | 231.76 | 157.51 |
+| nested-result | 2,151.92 | 1,502.31 | 799.05 | 1,185.74 | 1,191.41 | 409.08 |
+| query | 1,912.53 | 979.87 | 1,111.45 | 1,163.22 | 775.26 | 671.49 |
+| router | 432.05 | 412.78 | 680.60 | 264.68 | 257.10 | 215.02 |
+
+### Porffor native kernels
+
+The full 17-kernel manifest ran in a separate cohort on CPU 7. All 17 Scriptw outputs matched Node. Porffor native matched seven, produced different output on eight and failed at runtime on two. Scriptw won **1/7** matched kernel timings. The print-only startup control is outside the 17. Each cell is the median of 30 fresh processes after 4 warmups per actor and workload.
+
+| Qualified kernel · fresh process, ms | Scriptw | Porffor native | Node 24 |
+| --- | --- | --- | --- |
+| sort-sorted-512 | 12.325 | 3.798 | 66.925 |
+| join-mixed-1024 | 11.139 | 4.034 | 65.030 |
+| numeric-loop-10000 | 11.473 | 3.298 | 67.624 |
+| numeric-loop-50000 | 11.053 | 3.765 | 76.250 |
+| folded-string-4096 | 10.448 | 3.353 | 69.934 |
+| dynamic-string-4096 | 10.815 | 3.784 | 65.766 |
+| join-empty-1024 | 10.660 | 20.281 | 63.863 |
+
+![Fresh-process medians on all seven kernels with matching native Porffor output](assets/local-20261129/porffor-native.svg)
+
+### Native loading and package size
+
+On the numeric loop, attaching the runtime and program to a new Engine with an immutable file took **2.93 → 1.65 ms**. With a caller-owned byte buffer it took **4.65 → 2.23 ms**. The following independent instrumented measurements break down the inner native loader, with 21 processes per side. The runtime loads before the program in the same Engine.
+
+| Numeric loop · µs | Metadata decode | Canonical types | Trampolines and imports | Eager export map | Eager fingerprint |
+| --- | --- | --- | --- | --- | --- |
+| Original runtime | 313 | 765 | 50 | 358 | 375 |
+| Original program | 133 | 245 | 29 | 2 | 276 |
+| Updated runtime | 315 | 670 | 44 | — | — |
+| Updated program | 185 | 114 | 26 | — | — |
+
+Precompilation writes an export ordinal directory, which the loader validates during metadata decoding. Snapshot module identity is computed on demand. Program attachment reuses canonical types already registered by the runtime. The CLI retains the validated native-image bytes through module load.
+
+The two logical runtime packages now share **22,216,704 bytes** of file-backed Intl pages on Linux. A linked-image test checks both complete package digests and that both views of the shared pages use identical file offsets. The process measurements below cover the entire batch. Each RSS and fault cell is the median from 16 matched processes, with zero major faults observed.
+
+| Release file or process metric | Original | Updated |
+| --- | --- | --- |
+| CLI (bytes) | 238,946,976 | 216,998,824 |
+| CLI with gzip -6 (bytes) | 61,061,220 | 56,789,112 |
+| Linked runtime archive (bytes) | 140,053,222 | 118,033,126 |
+| ELF LOAD file bytes | 227,041,100 | 205,053,808 |
+| startup peak RSS (KiB) | 15,426 | 12,482 |
+| startup minor faults | 188 | 192 |
+| edge-nested-result peak RSS (KiB) | 27,722 | 21,994 |
+| edge-nested-result minor faults | 1,498 | 1,180 |
+
+### Nested JSON, React SSR and retained Flight
+
+An isolated output-encoding experiment on the original backend alternated 13 blocks of 85 output-checked requests per side. The full nested-result handler fell from **414 to 388 µs** wall time and **394 to 372 µs** worker CPU. Four ASCII code units now take one packed write in the UTF-8 output encoder. The equivalent serialize-and-print workload went from 134 to 115 µs. A separate bulk-copy change cut host extraction of the 16,487-unit returned JS string from 85.1 to 0.9 µs. An experimental string-quoting loop showed no further gain and was removed.
+
+| Production React SSR · ms | Ordinary Scriptw | Instantiate then restore | Direct restore | Node 26 |
+| --- | --- | --- | --- | --- |
+| Fresh process to complete HTML | 43.458 | 33.394 | 35.360 | 70.755 |
+| After image admission, including persisted asset decode | 18.330 | 10.920 | 12.380 | 6.735 |
+| Resident code, fresh tenant to complete HTML | 14.861 | 4.725 | 4.394 | 2.577 |
+
+The SSR comparison used the production React bundle, 12 interleaved fresh process measurements per mode on CPU 7 and byte-for-byte verification of all 1,703 HTML bytes. The resident-code row used 24 fresh tenants per mode in each of 12 processes. Each fresh Node 26.13.1 process loaded persisted V8 code cache. The serialized Scriptw snapshot used 1,094,615 bytes for 742,768 live heap bytes. Direct restore improved the resident tenant median. Instantiate-then-restore had the lowest Scriptw fresh-process median.
+
+| Retained Flight · µs | Original median / p99 | Updated median / p99 | V8 median / p99 |
+| --- | --- | --- | --- |
+| sync | 402.6 / 2,965.8 | 405.1 / 3,699.5 | 282.5 / 8,169.9 |
+| async | 433.1 / 3,951.4 | 441.1 / 3,757.6 | 303.4 / 9,417.2 |
+
+Flight used 16 processes per actor and workload on CPU 6, with 125 warmups and 151 measured requests per process. Median and p99 columns summarize the 16 within-process percentiles. The full sync and async Flight streams matched the reference. V8 helper threads shared the one CPU with its main thread. These p99s describe this local run.
+
+### Direct calls and GC spill slots
+
+An experimental compiler pass proved whether a local direct callee and its transitive callees could allocate or call unknown code. A probe counted executed register moves to and from allocator spill slots on the same React program. The table uses the median of five output-checked requests after 15 warmups. Both native images were generated from matching Wasm hashes.
+
+| GP moves per request | Sync before | Sync with proof | Async before | Async with proof |
+| --- | ---: | ---: | ---: | ---: |
+| Reloads | 216,190 | 214,513 | 230,684 | 228,084 |
+| Stores | 142,701 | 142,231 | 150,556 | 149,997 |
+
+The proof removed 0.60% of these moves on sync and 0.83% on async. Runtime text shrank 5,920 bytes from 27,279,637 bytes. The 11,132,492-byte program text was identical. Timing used separate, uninstrumented runtime and program images. A first run of 12 process pairs × 201 requests gave mixed results. A second run used 20 pairs × 301 requests and recorded thread CPU beside wall time. The median paired wall-time change was 0.45% slower sync and 0.93% slower async. The paired p99 changes were about 1% in opposite directions. Median paired thread CPU rose 0.19% and 0.22%. This fell short of the 5% request-time target. The release keeps conservative call safepoints. The spill reduction is an experimental result.
+
+Store ABI 3 supports growing-arity proper tail calls across module instances. The strict JavaScript regression and deep mutual recursion completed at 100,000 calls, including a moving collection and a thrown-object identity check. Native verification passed 138 compiler tests, 25 x64 host tests and 21 selected AArch64 host tests under QEMU. Two asset-dependent compiler tests were ignored. Existing native images must be regenerated. The pinned Test262 campaign was not rerun.
+
 ## React Server Components
 
 Measured **2026-11-17**, React **19.3.1**, source `d2948d619` (fingerprint `697c47c22eb0`), Node **24.22.1** with V8 **13.6.233.17-node.58**. Scriptw Speed takes about **1.6× V8 request time**, sync and async; Fast takes about **4.2×**. The 2026-11-16 source, measured in the same campaign under Fast, takes 0.713 and 0.811 ms. The machine ran this campaign a few percent slower than the 2026-11-16 one: Node took 0.166 and 0.178 ms against 0.153 and 0.171 ms then, and the 2026-11-16 Scriptw host under Speed measured 0.266 to 0.304 ms in a calibration probe against its published 0.270 ms. Compare engines within one campaign, not across them.

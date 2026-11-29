@@ -32,6 +32,12 @@ CI releases and Test262 publication use `--release`.
 Compare engines within one cohort only. Full numbers, methods and limits live in
 [benchmark details](docs/rust-rewrite/benchmarks.md).
 
+### Native cold start and edge (2026-11-29)
+
+Across six edge programs, precompiled Scriptw was **1.64× faster than the previous Scriptw build** and **4.67× faster than Node 24** from process launch on a Ryzen 7 7800X3D with a warm filesystem. With both programs loaded, Scriptw won **5/6** including fresh Store or V8 context creation and **1/6** on execution alone. In a second panel of 17 kernels, Porffor native matched the reference output on seven. Scriptw led on 1 of those seven. [Methods, React results and Porffor coverage](docs/rust-rewrite/benchmarks.md#native-cold-start-and-edge-2026-11-29)
+
+![Cold and loaded-program latency for six edge workloads](docs/rust-rewrite/assets/local-20261129/edge-latency.svg)
+
 ### Cold start & edge workloads (2026-11-28, Runtime ABI 99)
 
 Local `--release` build (`2abffb5596dc`, `bac35c4b8`, `SCRWEP05`) vs **Node 24.19.0** (`V8 13.6.233.17-node.51`)
