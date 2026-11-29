@@ -24,6 +24,74 @@ fn boolean(completion: JsCompletion) -> bool {
 }
 
 #[test]
+fn direct_snapshot_restore_rebinds_weak_entries_roots_and_host_hooks_per_store() {
+    struct PrintLog(Arc<Mutex<Vec<String>>>);
+    impl HostHooks for PrintLog {
+        fn print_line(&self, line: &str) {
+            self.0.lock().unwrap().push(line.to_owned());
+        }
+    }
+    fn realm(log: &Arc<Mutex<Vec<String>>>) -> Realm {
+        RealmBuilder::new()
+            .with_host_hooks(Box::new(PrintLog(Arc::clone(log))))
+            .build()
+    }
+    let app = artifact(
+        r#"
+        print("initialize");
+        const key = {};
+        const counts = new WeakMap();
+        counts.set(key, 40);
+        export function render() {
+            print("render");
+            const next = counts.get(key) + 1;
+            counts.set(key, next);
+            return next;
+        }
+        "#,
+        ForeignModuleRegistry::default(),
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &app).unwrap();
+    let init_log = Arc::new(Mutex::new(Vec::new()));
+    let snapshot = {
+        let state = runtime.new_state(realm(&init_log), ()).unwrap();
+        let mut store = WasmtimeStore::new(&runtime.engine, state);
+        let mut linker = WasmtimeLinker::new(&runtime.engine);
+        runtime.register(&mut store, &mut linker).unwrap();
+        let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+        assert!(matches!(
+            instance.initialize(&mut store).unwrap(),
+            EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+        ));
+        let render = export(&instance, &mut store, "render");
+        instance.capture_snapshot(&mut store, &[&render]).unwrap()
+    };
+    let log_a = Arc::new(Mutex::new(Vec::new()));
+    let log_b = Arc::new(Mutex::new(Vec::new()));
+    let (mut a, app_a, roots_a) = runtime
+        .instantiate_from_snapshot(realm(&log_a), 1u8, &snapshot)
+        .unwrap();
+    let (mut b, app_b, roots_b) = runtime
+        .instantiate_from_snapshot(realm(&log_b), 2u8, &snapshot)
+        .unwrap();
+    assert_eq!(a.data().user_data::<u8>(), Some(&1));
+    assert_eq!(b.data().user_data::<u8>(), Some(&2));
+    assert!(app_b.call(&mut b, &roots_a[0], None, &[]).is_err());
+    for expected in [41.0, 42.0] {
+        a.gc(None).unwrap();
+        let result = normal(app_a.call(&mut a, &roots_a[0], None, &[]).unwrap());
+        assert_eq!(result.as_number(), Some(expected));
+    }
+    drop(a);
+    b.gc(None).unwrap();
+    let result = normal(app_b.call(&mut b, &roots_b[0], None, &[]).unwrap());
+    assert_eq!(result.as_number(), Some(41.0));
+    assert_eq!(&*init_log.lock().unwrap(), &["initialize"]);
+    assert_eq!(&*log_a.lock().unwrap(), &["render", "render"]);
+    assert_eq!(&*log_b.lock().unwrap(), &["render"]);
+}
+
+#[test]
 fn retained_entry_context_and_typed_call_stay_exact_across_calls_and_gc() {
     let artifact = artifact(
         r#"

@@ -4,8 +4,8 @@ mod benchmark_thread_cpu;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{fs, time::Instant};
-use wasmtime::{Config, Engine, Linker, Module, Store};
 use wasmtime_wasi::{p1, p1::WasiP1Ctx, p2::pipe::MemoryOutputPipe, I32Exit, WasiCtxBuilder};
+use wasmtime_wasi_engine::{Config, Engine, Linker, Module, OptLevel, RegallocAlgorithm, Store};
 
 fn rss() -> Result<u64, String> {
     let status = fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
@@ -35,11 +35,10 @@ fn run() -> Result<(), String> {
     let bytes = fs::read(&args[0]).map_err(|e| e.to_string())?;
     let expected = fs::read(&args[1]).map_err(|e| e.to_string())?;
     let mut config = Config::new();
-    scriptw_engine::configure_wasm_runtime(
-        &mut config,
-        scriptw_engine::NativeCompilationPolicy::Fast,
-        scriptw_engine::CompilationJobs::current(),
-    );
+    config.cranelift_opt_level(OptLevel::None);
+    config.cranelift_regalloc_algorithm(RegallocAlgorithm::SinglePass);
+    config.max_wasm_stack(32 * 1024 * 1024);
+    config.async_stack_size(64 * 1024 * 1024);
     let engine = Engine::new(&config).map_err(|e| e.to_string())?;
     let begin = Instant::now();
     let module = Module::new(&engine, &bytes).map_err(|e| e.to_string())?;

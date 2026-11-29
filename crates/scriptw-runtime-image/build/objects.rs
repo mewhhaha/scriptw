@@ -12,6 +12,7 @@ use std::process::Command;
 
 pub(super) fn embed(out: &Path, target: &str) {
     println!("cargo:rustc-check-cfg=cfg(scriptw_runtime_image)");
+    println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
     let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
     let active_parts: Vec<_> = PARTS
         .into_iter()
@@ -42,7 +43,12 @@ pub(super) fn embed(out: &Path, target: &str) {
     };
     let mut definitions = format!("#![no_std]\n{}", wrapper("pub "));
     let mut declarations = format!("{}unsafe extern \"C\" {{\n", wrapper(""));
+    let shared = super::shared_package::prepare(out, native_host_only);
     for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
+        let (name, alignment, length) = match &shared {
+            Some(layout) => layout.object_input(symbol, name, alignment, length),
+            None => (name, alignment, length),
+        };
         let path = out.join(name);
         match alignment {
             Alignment::Byte => {
@@ -64,6 +70,9 @@ pub(super) fn embed(out: &Path, target: &str) {
         }
     }
     declarations.push_str("}\n");
+    if let Some(layout) = shared {
+        layout.append_bindings(&mut declarations);
+    }
     let source = out.join("image_data.rs");
     let object = out.join("image_data.o");
     output::write(&source, definitions).expect("image data definitions write completely");

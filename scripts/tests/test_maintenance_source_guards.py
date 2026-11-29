@@ -110,7 +110,7 @@ class MaintenanceSourceGuards(unittest.TestCase):
             with self.subTest(before=before):
                 self.assertEqual(source.count(before), 1)
                 self.assertIn(invariant, pool.check(ROOT, {path: source.replace(before, after)}))
-        freeze = "prefix.0.bytes.freeze();"
+        freeze = "Ok(prefix.freeze())"
         boundary = "runtime.layout().require_pool(&prefix.0)?;"
         changed = source.replace(freeze, "").replace(boundary, freeze + boundary)
         self.assertIn(invariant, pool.check(ROOT, {path: changed}))
@@ -331,7 +331,7 @@ class ImmutableReceiptGuards(unittest.TestCase):
                       "returnunsafe{&SCRIPTW_RUNTIME_PORTABLE_METADATA}",
                       "returnunsafe{&SCRIPTW_RUNTIME_METADATA}", invariant)
         self.rejected("crates/scriptw-runtime-image/build/parts.rs",
-                      "constPARTS:[(&str,&str,Alignment);13]", "constPARTS:[(&str,&str,Alignment);11]", invariant)
+                      "constPARTS:[(&str,&str,Alignment,bool);13]", "constPARTS:[(&str,&str,Alignment,bool);11]", invariant)
         self.rejected("crates/scriptw-runtime-image/src/lib.rs",
                       "returnunsafe{&SCRIPTW_RUNTIME_PORTABLE_EXECUTION}",
                       "returnunsafe{&SCRIPTW_RUNTIME_EXECUTION}", invariant)

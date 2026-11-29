@@ -671,6 +671,16 @@ impl EmbeddedRuntime {
             )?;
             store.data_mut().native_source_compiler = Some(Arc::new(context));
         }
+        self.bind_instance(store, program, roots, base_instance_count)
+    }
+
+    fn bind_instance(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        program: Instance,
+        roots: Instance,
+        base_instance_count: usize,
+    ) -> Result<EmbeddedInstance, EngineError> {
         let main = match self
             .modules
             .program_main_export()
@@ -700,6 +710,83 @@ impl EmbeddedRuntime {
             bridges,
             entry: None,
             profile_sites: self.profile_sites.clone(),
+        })
+    }
+}
+
+impl EmbeddedRuntime {
+    /// Create a fresh Portable Store from an application-selected initialization
+    /// snapshot. The Realm supplies fresh host hooks and clock services; guest
+    /// globals, including any values computed during initialization, are restored.
+    /// All returned values belong to this new Store.
+    ///
+    /// This constructor uses the runtime's ordinary Store limits and checked host
+    /// imports. Embedders with custom linker bindings or dynamic modules can use
+    /// [`EmbeddedInstance::restore_snapshot`] on their own initialized linkage.
+    pub fn instantiate_from_snapshot<T: Any + Send>(
+        &self,
+        realm: Realm,
+        user_data: T,
+        snapshot: &EmbeddedSnapshot,
+    ) -> Result<
+        (
+            WasmtimeStore<WasmStoreState>,
+            EmbeddedInstance,
+            Vec<JsValue>,
+        ),
+        EngineError,
+    > {
+        if !self.foreign.is_empty()
+            || self.foreign.error_tag().is_some()
+            || !snapshot.dynamic_modules.is_empty()
+        {
+            return Err(EngineError::new(
+                "direct snapshot restore requires Portable modules with standard host bindings",
+            ));
+        }
+        #[cfg(feature = "native-source-compiler")]
+        if self.native_source.is_some() {
+            return Err(EngineError::new(
+                "direct snapshot restore requires a Portable runtime",
+            ));
+        }
+        run_on_execution_stack(|| {
+            let base = self.cached_host_linker()?;
+            let linkage = self
+                .prepared_linkage
+                .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules));
+            let (host, program) = linkage.snapshot_plans(self.modules.runtime.is_some())?;
+            let count = 1 + usize::from(program.is_some());
+            if snapshot.base_instance_count != count {
+                return Err(EngineError::new(
+                    "snapshot instance count differs from this runtime",
+                ));
+            }
+            let state = self.new_state(realm, user_data)?;
+            let shared = state
+                .shared_memory_backing
+                .as_ref()
+                .map(|m| m.memory.clone());
+            let mut store = WasmtimeStore::try_new(&self.engine, state).map_err(embedded_error)?;
+            store.limiter(|state| state.limits_mut());
+            // SAFETY: this Store, its host bindings and its zeroed memories were just
+            // allocated here and are exclusively owned. The backend checks the
+            // captured modules, resource layouts and host function signatures.
+            let restored = unsafe {
+                snapshot.store_snapshot.instantiate_prepared(
+                    store,
+                    host,
+                    program,
+                    shared.as_ref(),
+                    wasm_gc_weak_host::decode_weak_extern,
+                )
+            }
+            .map_err(embedded_error)?;
+            let mut store = restored.store;
+            let mut instance =
+                self.bind_instance(&mut store, restored.last, restored.first, count)?;
+            let values = instance.bind_restored_snapshot(&mut store, snapshot, &restored.roots)?;
+            Ok((store, instance, values))
         })
     }
 }
@@ -1016,6 +1103,15 @@ impl EmbeddedInstance {
                 wasm_gc_weak_host::decode_weak_extern,
             )
             .map_err(embedded_error)?;
+        self.bind_restored_snapshot(store, snapshot, &restored_roots)
+    }
+
+    fn bind_restored_snapshot(
+        &mut self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        snapshot: &EmbeddedSnapshot,
+        restored_roots: &[wasmtime::OwnedRooted<wasmtime::EqRef>],
+    ) -> Result<Vec<JsValue>, EngineError> {
         let rebind_eph = {
             let store_ref: &WasmtimeStore<WasmStoreState> = &*store;
             snapshot.weak_snapshot.clone_rebound(

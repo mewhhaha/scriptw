@@ -30,7 +30,7 @@ use crate::{
     visitor::{NodeRef, NodeRefMut, VisitWith, VisitorMut},
 };
 use boa_interner::{Interner, Sym};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::ops::ControlFlow;
 
 /// Collect bindings and fill the scopes with them.
@@ -1953,7 +1953,7 @@ fn function_declaration_instantiation(
     let lexical_names = lexically_declared_names(body);
 
     // 12. Let functionNames be a new empty List.
-    let mut function_names = Vec::new();
+    let mut function_names = FxHashSet::default();
 
     // 13. Let functionsToInitialize be a new empty List.
     // let mut functions_to_initialize = Vec::new();
@@ -1972,13 +1972,9 @@ fn function_declaration_instantiation(
         };
 
         // a.iii. If functionNames does not contain fn, then
-        if !function_names.contains(&name.sym()) {
-            // 1. Insert fn as the first element of functionNames.
-            function_names.push(name.sym());
-        }
+        // 1. Insert fn as the first element of functionNames.
+        function_names.insert(name.sym());
     }
-
-    function_names.reverse();
 
     // 15. Let argumentsObjectNeeded be true.
     let mut arguments_object_needed = true;
@@ -2099,15 +2095,12 @@ fn function_declaration_instantiation(
         // c. Set the VariableEnvironment of calleeContext to varEnv.
 
         // d. Let instantiatedVarNames be a new empty List.
-        let mut instantiated_var_names = Vec::new();
+        let mut instantiated_var_names = FxHashSet::default();
 
         // e. For each element n of varNames, do
         for n in var_names {
             // i. If instantiatedVarNames does not contain n, then
-            if !instantiated_var_names.contains(&n) {
-                // 1. Append n to instantiatedVarNames.
-                instantiated_var_names.push(n);
-
+            if instantiated_var_names.insert(n) {
                 let n_string = n.to_js_string(interner);
 
                 // 2. Perform ! varEnv.CreateMutableBinding(n, false).
@@ -2119,15 +2112,12 @@ fn function_declaration_instantiation(
     } else {
         // a. NOTE: Only a single Environment Record is needed for the parameters and top-level vars.
         // b. Let instantiatedVarNames be a copy of the List parameterBindings.
-        let mut instantiated_var_names = parameter_bindings;
+        let mut instantiated_var_names: FxHashSet<Sym> = parameter_bindings.into_iter().collect();
 
         // c. For each element n of varNames, do
         for n in var_names {
             // i. If instantiatedVarNames does not contain n, then
-            if !instantiated_var_names.contains(&n) {
-                // 1. Append n to instantiatedVarNames.
-                instantiated_var_names.push(n);
-
+            if instantiated_var_names.insert(n) {
                 let n = n.to_js_string(interner);
 
                 // 2. Perform ! env.CreateMutableBinding(n, false).
@@ -2146,25 +2136,28 @@ fn function_declaration_instantiation(
     if !strict {
         // a. For each FunctionDeclaration f that is directly contained in the StatementList
         //    of a Block, CaseClause, or DefaultClause, do
-        for f in annex_b_function_declarations_names(body) {
-            // i. Let F be StringValue of the BindingIdentifier of f.
-            // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
-            //     as a BindingIdentifier would not produce any Early Errors
-            //     for func and parameterNames does not contain F, then
-            if !lexical_names.contains(&f) && !parameter_names.contains(&f) {
+        let annex_b_names = annex_b_function_declarations_names(body);
+        if !annex_b_names.is_empty() {
+            let lexical_name_set: FxHashSet<Sym> = lexical_names.iter().copied().collect();
+            let parameter_name_set: FxHashSet<Sym> = parameter_names.iter().copied().collect();
+            for f in annex_b_names {
+                // i. Let F be StringValue of the BindingIdentifier of f.
+                // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
+                //     as a BindingIdentifier would not produce any Early Errors
+                //     for func and parameterNames does not contain F, then
                 // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                 //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
-
                 // 2. If initializedBindings does not contain F and F is not "arguments", then
-                if !instantiated_var_names.contains(&f) && f != arguments {
+                if !lexical_name_set.contains(&f)
+                    && !parameter_name_set.contains(&f)
+                    && f != arguments
+                    && instantiated_var_names.insert(f)
+                {
                     let f_string = f.to_js_string(interner);
 
                     // a. Perform ! varEnv.CreateMutableBinding(F, false).
                     // b. Perform ! varEnv.InitializeBinding(F, undefined).
                     drop(var_env.create_mutable_binding(f_string, false));
-
-                    // c. Append F to instantiatedVarNames.
-                    instantiated_var_names.push(f);
                 }
             }
         }
@@ -2249,13 +2242,12 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &Interner) {
         env.create_immutable_binding(local_name, true);
     }
     let var_declarations = var_scoped_declarations(module);
-    let mut declared_var_names = Vec::new();
+    let mut declared_var_names = FxHashSet::default();
     for var in var_declarations {
         for name in var.bound_names() {
-            let name = name.to_js_string(interner);
-            if !declared_var_names.contains(&name) {
-                drop(env.create_mutable_binding(name.clone(), false));
-                declared_var_names.push(name);
+            if declared_var_names.insert(name) {
+                let name = name.to_js_string(interner);
+                drop(env.create_mutable_binding(name, false));
             }
         }
     }
@@ -2426,7 +2418,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     let mut functions_to_initialize = Vec::new();
 
     // 9. Let declaredFunctionNames be a new empty List.
-    let mut declared_function_names = Vec::new();
+    let mut declared_function_names = FxHashSet::default();
 
     // 10. For each element d of varDeclarations, in reverse List order, do
     for declaration in var_declarations.iter().rev() {
@@ -2442,11 +2434,9 @@ pub(crate) fn eval_declaration_instantiation_scope(
             VarScopedDeclaration::VariableDeclaration(_) => continue,
         };
         // a.iv. If declaredFunctionNames does not contain fn, then
-        if !declared_function_names.contains(&name.sym()) {
+        if declared_function_names.insert(name.sym()) {
             // 1. If varEnv is a Global Environment Record, then
             // 2. Append fn to declaredFunctionNames.
-            declared_function_names.push(name.sym());
-
             // 3. Insert d as the first element of functionsToInitialize.
             functions_to_initialize.push(declaration.clone());
         }
@@ -2483,6 +2473,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
 
     // 12. Let declaredVarNames be a new empty List.
     let mut declared_var_names = Vec::new();
+    let mut declared_var_name_set = FxHashSet::default();
 
     // 13. For each element d of varDeclarations, do
     for declaration in var_declarations {
@@ -2494,13 +2485,11 @@ pub(crate) fn eval_declaration_instantiation_scope(
         // a.i. For each String vn of the BoundNames of d, do
         for name in bound_names(&declaration) {
             // 1. If declaredFunctionNames does not contain vn, then
-            if !declared_function_names.contains(&name) {
-                // a. If varEnv is a Global Environment Record, then
-                // b. If declaredVarNames does not contain vn, then
-                if !declared_var_names.contains(&name) {
-                    // i. Append vn to declaredVarNames.
-                    declared_var_names.push(name);
-                }
+            // a. If varEnv is a Global Environment Record, then
+            // b. If declaredVarNames does not contain vn, then
+            if !declared_function_names.contains(&name) && declared_var_name_set.insert(name) {
+                // i. Append vn to declaredVarNames.
+                declared_var_names.push(name);
             }
         }
     }

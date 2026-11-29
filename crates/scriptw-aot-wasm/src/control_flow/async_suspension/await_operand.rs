@@ -20,14 +20,21 @@ enum AwaitedMethod<'a> {
 impl<'a> AwaitedCall<'a> {
     fn of(operand: &'a TypedExpr) -> Option<(Self, AwaitedMethod<'a>)> {
         let (name, args, method) = match &operand.expr {
-            ExprIr::CallMethod { receiver, key, args } => {
+            ExprIr::CallMethod {
+                receiver,
+                key,
+                args,
+            } => {
                 let PropertyKeyIr::StaticString(name) = key else {
                     return None;
                 };
                 (
                     name.as_str(),
                     args,
-                    AwaitedMethod::Direct { base: receiver, key },
+                    AwaitedMethod::Direct {
+                        base: receiver,
+                        key,
+                    },
                 )
             }
             ExprIr::MaterializeBinding { name, value, body } => {
@@ -41,9 +48,8 @@ impl<'a> AwaitedCall<'a> {
                 else {
                     return None;
                 };
-                let is_receiver = |expr: &TypedExpr| {
-                    matches!(&expr.expr, ExprIr::Identifier(id) if id == name)
-                };
+                let is_receiver =
+                    |expr: &TypedExpr| matches!(&expr.expr, ExprIr::Identifier(id) if id == name);
                 if !is_receiver(this) {
                     return None;
                 }
@@ -56,8 +62,10 @@ impl<'a> AwaitedCall<'a> {
                         operation: SpecOperationIr::GetV,
                         operands,
                     } => match operands.as_slice() {
-                        [target, TypedExpr { expr: ExprIr::String(key), .. }]
-                            if is_receiver(target) => key,
+                        [target, TypedExpr {
+                            expr: ExprIr::String(key),
+                            ..
+                        }] if is_receiver(target) => key,
                         _ => return None,
                     },
                     _ => return None,
@@ -65,7 +73,11 @@ impl<'a> AwaitedCall<'a> {
                 (
                     key.as_str(),
                     args,
-                    AwaitedMethod::Materialized { name, base: value, callee },
+                    AwaitedMethod::Materialized {
+                        name,
+                        base: value,
+                        callee,
+                    },
                 )
             }
             _ => return None,
@@ -76,7 +88,10 @@ impl<'a> AwaitedCall<'a> {
         let call = match (name, args.as_slice()) {
             ("resolve", []) => Self::Resolve(None),
             ("resolve", [arg])
-                if !matches!(arg.expr, ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)) =>
+                if !matches!(
+                    arg.expr,
+                    ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+                ) =>
             {
                 Self::Resolve(Some(arg))
             }
@@ -152,7 +167,11 @@ impl FunctionBuilder<'_> {
         let receiver = schema.reserve_value_local(function);
         let callee = schema.reserve_value_local(function);
         let binding = match method {
-            AwaitedMethod::Materialized { name, base, callee: source } => {
+            AwaitedMethod::Materialized {
+                name,
+                base,
+                callee: source,
+            } => {
                 self.compile_expr_to_value(base, &receiver, function)?;
                 self.emit_propagate_current_throw_if_needed(function);
                 self.push_scope();
@@ -198,9 +217,8 @@ impl FunctionBuilder<'_> {
                     function,
                     |builder, function| {
                         let realm = builder.load_current_realm(function);
-                        builder.emit_is_intrinsic_promise_constructor_i32(
-                            &realm, &receiver, function,
-                        );
+                        builder
+                            .emit_is_intrinsic_promise_constructor_i32(&realm, &receiver, function);
                         function.instruction(&Instruction::I32Eqz);
                         builder.emit_branch_if_to_target(slow, function);
                         builder.emit_intrinsic_fresh_promise_prototype_or_branch(

@@ -123,7 +123,8 @@ impl FunctionBuilder<'_> {
         base.is_subtype::<crate::gc_types::GlobalBuiltinBacking>(schema, &mut f);
         self.open_frame(ControlFrameKind::If, &mut f);
         let backing = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f).cast_subtype::<crate::gc_types::GlobalBuiltinBacking>(schema, &mut f),
+            base.load(schema, &mut f)
+                .cast_subtype::<crate::gc_types::GlobalBuiltinBacking>(schema, &mut f),
             &mut f,
         );
         let append = self.emit_ensure_global_builtin_append(&backing, &mut f);
@@ -213,6 +214,18 @@ impl FunctionBuilder<'_> {
             schema,
             &mut f,
         );
+        // Non-constructor native functions keep their initial `length`/`name`
+        // properties in a non-writable compact shape until the first own
+        // mutation promotes them here; ending the epoch invalidates any cached
+        // builtin entry proof that assumed their own properties were untouched.
+        attributes.load(&mut f);
+        f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        schema.emit_advance_builtin_fact_epoch(&mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         result.replace(dictionary.load(schema, &mut f).nullable(), &mut f);
         attributes.clear(schema, &mut f);
         value.clear(&mut f);
@@ -1612,7 +1625,12 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         self.emit_ordinary_own_property_attribute(
-            object, key, DescriptorMask::ENUMERABLE, found, enumerable, f,
+            object,
+            key,
+            DescriptorMask::ENUMERABLE,
+            found,
+            enumerable,
+            f,
         )
     }
 
@@ -1909,6 +1927,12 @@ impl FunctionBuilder<'_> {
             f,
         );
         self.emit_watched_entry_edit(&entry, f);
+        schema.field(PropertyEntrySchema::WATCHED).write(
+            &entry,
+            GcOperand::boolean(false),
+            schema,
+            f,
+        );
         stored.clear(f);
         handled.set_constant(1, f);
         self.pop_control(ControlFrameKind::If);

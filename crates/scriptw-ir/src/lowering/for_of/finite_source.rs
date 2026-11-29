@@ -6,7 +6,7 @@ use boa_ast::pattern::ArrayPatternElement;
 
 fn array_member_candidates(candidates: &[FiniteSourceValue]) -> Vec<FiniteSourceValue> {
     bounded_candidates(candidates.iter().flat_map(|candidate| match candidate {
-        FiniteSourceValue::Array(elements) => elements.clone(),
+        FiniteSourceValue::Array(elements) => elements.to_vec(),
         FiniteSourceValue::Text(_)
         | FiniteSourceValue::SupplementalText(_)
         | FiniteSourceValue::Function(_)
@@ -80,14 +80,14 @@ impl ScriptLowerer<'_> {
                         let name = self.interner.resolve_expect(ident.sym()).to_string();
                         self.merge_for_of_pattern_binding_source_candidates(
                             &name,
-                            vec![FiniteSourceValue::Array(members.clone())],
+                            vec![FiniteSourceValue::array(members.clone())],
                         );
                     }
                 }
                 ArrayPatternElement::PatternRest { pattern } => {
                     self.project_for_of_array_pattern_source_candidates(
                         pattern,
-                        &[FiniteSourceValue::Array(members.clone())],
+                        &[FiniteSourceValue::array(members.clone())],
                     );
                 }
                 ArrayPatternElement::Elision

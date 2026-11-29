@@ -164,6 +164,8 @@ impl UnicodeSink<'_> {
 impl FunctionBuilder<'_> {
     fn emit_unicode_publish_string(
         &mut self,
+        output: &CompletionLocals,
+        exit: ControlTarget,
         f: &mut Function,
         mut traverse: impl FnMut(&mut Self, &UnicodeSink<'_>, &mut Function) -> Result<(), EmitError>,
     ) -> Result<GcLocal<StringValue>, EmitError> {
@@ -180,14 +182,18 @@ impl FunctionBuilder<'_> {
             },
             f,
         )?;
-        // The selected GC runtime has a signed I32 array extent. Fail before
-        // narrowing, rather than truncating a counted output or workspace.
+        // Reject results longer than MAX_STRING_LENGTH before narrowing to
+        // the signed I32 GC array extent or allocating the result backing.
         count.load(f);
-        f.instruction(&Instruction::I64Const(i32::MAX as i64));
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64GtU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::Unreachable);
-        f.instruction(&Instruction::End);
+        self.emit_native_string_error_if(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            NativeErrorKind::RangeError,
+            output,
+            exit,
+            f,
+        )?;
         count.load(f);
         f.instruction(&Instruction::I32WrapI64);
         length.store(f);
@@ -371,7 +377,7 @@ impl FunctionBuilder<'_> {
                     f,
                 );
             }
-            let result = b.emit_unicode_publish_string(f, |b, sink, f| {
+            let result = b.emit_unicode_publish_string(output, exit, f, |b, sink, f| {
                 sink.literal("<", s, f);
                 sink.literal(operation.tag(), s, f);
                 if let Some(name) = operation.attribute() {
@@ -463,7 +469,7 @@ impl FunctionBuilder<'_> {
         let units = self.emit_unicode_units(&text, f);
         let length = s.reserve_i64_local(f);
         self.emit_native_gc_string_length(&text, length, f);
-        let result = self.emit_unicode_publish_string(f, |b, sink, f| {
+        let result = self.emit_unicode_publish_string(&output, exit, f, |b, sink, f| {
             b.emit_unicode_regexp_escape_pass(&units, length, sink, f)
         })?;
         self.emit_native_string_normal_reference(&result, &output, f);
@@ -1329,7 +1335,7 @@ impl FunctionBuilder<'_> {
         operation: StringCaseOperation,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_with_native_string_receiver(f, |b, input, output, _exit, f| {
+        self.emit_with_native_string_receiver(f, |b, input, output, exit, f| {
             let s = b.runtime_schema();
             let locale = s.reserve_i64_local(f);
             f.instruction(&Instruction::I64Const(0));
@@ -1493,8 +1499,7 @@ impl FunctionBuilder<'_> {
                 b.emit_branch_to_target(ascii_done, f);
                 b.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
-                let construction =
-                    StringConstruction::allocate(s, s.reserve_gc_local(f), len32, f);
+                let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), len32, f);
                 idx.set_constant(0, f);
                 let written = b.open_frame(ControlFrameKind::Block, f);
                 let write = b.open_frame(ControlFrameKind::Loop, f);
@@ -1540,7 +1545,7 @@ impl FunctionBuilder<'_> {
                 s.release_i32_local(idx, f);
                 s.release_i32_local(len32, f);
             }
-            let result = b.emit_unicode_publish_string(f, |b, sink, f| {
+            let result = b.emit_unicode_publish_string(output, exit, f, |b, sink, f| {
                 b.emit_unicode_case_pass(operation, locale, &units, length, sink, f)
             })?;
             b.emit_native_string_normal_reference(&result, output, f);
@@ -1869,7 +1874,7 @@ impl FunctionBuilder<'_> {
                 b.emit_gc_string_equality(&actual, &expected, fold, equal, f);
                 equal.load(f);
                 b.open_frame(ControlFrameKind::If, f);
-                let result = b.emit_unicode_normalized_string(input, candidate, f)?;
+                let result = b.emit_unicode_normalized_string(input, candidate, output, exit, f)?;
                 b.emit_native_string_normal_reference(&result, output, f);
                 result.clear(f);
                 f.instruction(&Instruction::I32Const(1));
@@ -1962,16 +1967,58 @@ impl FunctionBuilder<'_> {
         &mut self,
         input: &GcLocal<StringValue>,
         form: StringNormalizationForm,
+        output: &CompletionLocals,
+        exit: ControlTarget,
         function: &mut Function,
     ) -> Result<GcLocal<StringValue>, EmitError> {
         let s = self.runtime_schema();
+        let units = self.emit_unicode_units(input, function);
+        // Every pure-ASCII string is already normalized in NFC, NFD, NFKC and
+        // NFKD; return `input` directly without touching normalization tables
+        // or allocating the 16-byte-per-codepoint workspace.
+        let non_ascii = self.open_frame(ControlFrameKind::Block, function);
+        let ascii_len = s.reserve_i32_local(function);
+        let ascii_idx = s.reserve_i32_local(function);
+        let ascii_unit = s.reserve_i32_local(function);
+        s.array_type::<CodeUnitArray>().length(&units, s, function);
+        ascii_len.store(function);
+        ascii_idx.set_constant(0, function);
+        let ascii_done = self.open_frame(ControlFrameKind::Block, function);
+        let ascii_scan = self.open_frame(ControlFrameKind::Loop, function);
+        ascii_idx.load(function);
+        ascii_len.load(function);
+        function.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(ascii_done, function);
+        s.array_type::<CodeUnitArray>()
+            .read(&units, ascii_idx, s, function)
+            .store(ascii_unit, function);
+        ascii_unit.load(function);
+        function.instruction(&Instruction::I32Const(0x80));
+        function.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(non_ascii, function);
+        ascii_idx.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        ascii_idx.store(function);
+        self.emit_branch_to_target(ascii_scan, function);
+        self.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.emit_native_string_normal_reference(input, output, function);
+        self.emit_branch_to_target(exit, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        s.release_i32_local(ascii_unit, function);
+        s.release_i32_local(ascii_idx, function);
+        s.release_i32_local(ascii_len, function);
+
         s.ensure_normalization_tables(
             self.strings
                 .normalization_region
                 .expect("normalization requires its sealed R group"),
             function,
         );
-        let units = self.emit_unicode_units(input, function);
         let src_len_local = s.reserve_i64_local(function);
         let src_index_local = s.reserve_i64_local(function);
         let codepoint_local = s.reserve_i64_local(function);
@@ -2044,16 +2091,27 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
 
+        // Each decomposed slot occupies 16 bytes in the workspace ByteArray.
+        // Bounding slots to MAX_STRING_LENGTH / 4 keeps workspace <= 488 MiB
+        // (well inside the 512 MiB semi-space) and guarantees `slots_len` fits
+        // in nonnegative i32 while allowing NFC composition of long precomposed
+        // strings; `emit_unicode_publish_string` enforces exact `<= MAX_STRING_LENGTH`
+        // on the final output length.
+        const MAX_NORMALIZATION_WORKSPACE_SLOTS: i64 = crate::gc_types::MAX_STRING_LENGTH / 4;
+        decomposed_count_local.load(function);
+        function.instruction(&Instruction::I64Const(MAX_NORMALIZATION_WORKSPACE_SLOTS));
+        function.instruction(&Instruction::I64GtU);
+        self.emit_native_string_error_if(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            NativeErrorKind::RangeError,
+            output,
+            exit,
+            function,
+        )?;
         decomposed_count_local.load(function);
         function.instruction(&Instruction::I64Const(4));
         function.instruction(&Instruction::I64Shl);
         slots_len_local.store(function);
-        slots_len_local.load(function);
-        function.instruction(&Instruction::I64Const(i32::MAX as i64));
-        function.instruction(&Instruction::I64GtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::Unreachable);
-        function.instruction(&Instruction::End);
         let capacity = s.reserve_i32_local(function);
         slots_len_local.load(function);
         function.instruction(&Instruction::I32WrapI64);
@@ -2439,30 +2497,31 @@ impl FunctionBuilder<'_> {
             composed_count_local.store(function);
         }
 
-        let result = self.emit_unicode_publish_string(function, |b, sink, function| {
-            function.instruction(&Instruction::I64Const(0));
-            output_index_local.store(function);
-            function.instruction(&Instruction::Block(BlockType::Empty));
-            function.instruction(&Instruction::Loop(BlockType::Empty));
-            output_index_local.load(function);
-            composed_count_local.load(function);
-            function.instruction(&Instruction::I64GeU);
-            function.instruction(&Instruction::BrIf(1));
-            output_index_local.load(function);
-            function.instruction(&Instruction::I64Const(4));
-            function.instruction(&Instruction::I64Shl);
-            slot_local.store(function);
-            b.emit_unicode_workspace_read(&workspace, slot_local, 0, codepoint_local, function);
-            sink.scalar(codepoint_local, s, function);
-            output_index_local.load(function);
-            function.instruction(&Instruction::I64Const(1));
-            function.instruction(&Instruction::I64Add);
-            output_index_local.store(function);
-            function.instruction(&Instruction::Br(0));
-            function.instruction(&Instruction::End);
-            function.instruction(&Instruction::End);
-            Ok(())
-        })?;
+        let result =
+            self.emit_unicode_publish_string(output, exit, function, |b, sink, function| {
+                function.instruction(&Instruction::I64Const(0));
+                output_index_local.store(function);
+                function.instruction(&Instruction::Block(BlockType::Empty));
+                function.instruction(&Instruction::Loop(BlockType::Empty));
+                output_index_local.load(function);
+                composed_count_local.load(function);
+                function.instruction(&Instruction::I64GeU);
+                function.instruction(&Instruction::BrIf(1));
+                output_index_local.load(function);
+                function.instruction(&Instruction::I64Const(4));
+                function.instruction(&Instruction::I64Shl);
+                slot_local.store(function);
+                b.emit_unicode_workspace_read(&workspace, slot_local, 0, codepoint_local, function);
+                sink.scalar(codepoint_local, s, function);
+                output_index_local.load(function);
+                function.instruction(&Instruction::I64Const(1));
+                function.instruction(&Instruction::I64Add);
+                output_index_local.store(function);
+                function.instruction(&Instruction::Br(0));
+                function.instruction(&Instruction::End);
+                function.instruction(&Instruction::End);
+                Ok(())
+            })?;
         workspace.clear(function);
         s.release_i32_local(capacity, function);
         for local in [

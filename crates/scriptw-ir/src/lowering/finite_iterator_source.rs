@@ -24,21 +24,20 @@ impl<'ast> Visitor<'ast> for SourceReturns<'ast> {
 }
 
 fn property_candidates(candidates: Vec<FiniteSourceValue>, name: &str) -> Vec<FiniteSourceValue> {
-    bounded_candidates(
-        candidates
-            .into_iter()
-            .flat_map(|candidate| match candidate {
-                FiniteSourceValue::Record(mut properties) => {
-                    properties.remove(name).unwrap_or_default()
-                }
-                FiniteSourceValue::Text(_)
-                | FiniteSourceValue::SupplementalText(_)
-                | FiniteSourceValue::ReturnedCallableSource(_)
-                | FiniteSourceValue::Function(_)
-                | FiniteSourceValue::FunctionConstructor(_)
-                | FiniteSourceValue::Array(_) => Vec::new(),
-            }),
-    )
+    bounded_candidates(candidates.into_iter().flat_map(|candidate| {
+        match candidate {
+            FiniteSourceValue::Record(properties) => properties
+                .get(name)
+                .map(|values| values.to_vec())
+                .unwrap_or_default(),
+            FiniteSourceValue::Text(_)
+            | FiniteSourceValue::SupplementalText(_)
+            | FiniteSourceValue::ReturnedCallableSource(_)
+            | FiniteSourceValue::Function(_)
+            | FiniteSourceValue::FunctionConstructor(_)
+            | FiniteSourceValue::Array(_) => Vec::new(),
+        }
+    }))
 }
 
 impl ScriptLowerer<'_> {
@@ -123,13 +122,17 @@ impl ScriptLowerer<'_> {
             .iter_mut()
             .find(|candidate| matches!(candidate, FiniteSourceValue::Record(_)))
         {
-            let previous = properties.remove(&key).unwrap_or_default();
+            let properties = std::sync::Arc::make_mut(properties);
+            let previous = properties
+                .remove(&key)
+                .map(|values| values.to_vec())
+                .unwrap_or_default();
             properties.insert(
                 key,
-                bounded_candidates(previous.into_iter().chain(candidates)),
+                std::sync::Arc::from(bounded_candidates(previous.into_iter().chain(candidates))),
             );
         } else if properties.len() < MAX_SOURCE_CANDIDATES {
-            properties.push(FiniteSourceValue::Record(BTreeMap::from([(
+            properties.push(FiniteSourceValue::record(BTreeMap::from([(
                 key, candidates,
             )])));
         }
@@ -164,7 +167,7 @@ impl ScriptLowerer<'_> {
     ) -> Vec<FiniteSourceValue> {
         let candidates = self.function_source_value_candidates(expression);
         let array_elements = candidates.iter().flat_map(|candidate| match candidate {
-            FiniteSourceValue::Array(elements) => elements.clone(),
+            FiniteSourceValue::Array(elements) => elements.to_vec(),
             FiniteSourceValue::Text(_)
             | FiniteSourceValue::SupplementalText(_)
             | FiniteSourceValue::ReturnedCallableSource(_)

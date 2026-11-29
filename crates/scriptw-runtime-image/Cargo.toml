@@ -13,13 +13,16 @@ native-host-only = []
 [dependencies]
 sha2 = "0.10.9"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = { version = "1.1.4", features = ["mm", "param"] }
+
 [build-dependencies]
 cc = "1.2.59"
 sha2 = "0.10.9"
 scriptw-aot-wasm = { path = "../scriptw-aot-wasm" }
 scriptw-intl = { path = "../scriptw-intl" }
 scriptw-ir = { path = "../scriptw-ir" }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "3eab1568586df753063db79898daf0fec8fc512d" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "0f53b2c4451d49b2b06525a08b246e987a9145ef" }
 
 # Contains audited unsafe code, so it cannot inherit the workspace
 # `unsafe_code = "forbid"`; it keeps the workspace `unused_must_use` denial.

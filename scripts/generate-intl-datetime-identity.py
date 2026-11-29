@@ -13,11 +13,11 @@ PROVIDER = Path("crates/scriptw-intl/src/provider/datetime")
 PROFILE = Path("crates/scriptw-intl/data/datetime-cldr-47")
 PACKAGES = {
     "calendrical_calculations": "0.2.4",
-    "icu_calendar": "2.0.6",
-    "icu_calendar_data": "2.0.0",
-    "icu_locale": "2.0.0",
-    "serde": "1.0.228",
-    "serde_json": "1.0.149",
+    "icu_calendar": "2.3.0",
+    "icu_calendar_data": "2.3.0",
+    "icu_locale": "2.3.1",
+    "serde": "1.0.229",
+    "serde_json": "1.0.154",
 }
 PRODUCERS = (
     "generate-intl-datetime-profile.py", "generate-intl-datetime-identity.py",
@@ -102,13 +102,7 @@ def generate(repository, calendar_root, lock_path):
     for path in sorted(paths):
         contents = (repository / path).read_bytes()
         records.append({"path": path.as_posix(), "sha256": hashlib.sha256(contents).hexdigest(), "bytes": len(contents)})
-    vendor = Path("vendor/icu_calendar-2.0.6")
-    calendar_paths = [vendor / "Cargo.toml", *(path.relative_to(calendar_root) for path in (calendar_root / vendor / "src").rglob("*.rs"))]
-    if len(calendar_paths) < 30:
-        raise ValueError("the canonical calendar source inventory is incomplete")
-    for path in sorted(calendar_paths):
-        contents = (calendar_root / path).read_bytes()
-        records.append({"path": path.as_posix(), "sha256": hashlib.sha256(contents).hexdigest(), "bytes": len(contents)})
+    _ = calendar_root
     lock = tomllib.loads(lock_path.read_text())
     packages = []
     for name, version in sorted(PACKAGES.items()):
@@ -116,10 +110,7 @@ def generate(repository, calendar_root, lock_path):
         if len(candidates) != 1 or candidates[0]["version"] != version:
             raise ValueError(f"unexpected canonical kernel dependency: {name}")
         package = candidates[0]
-        if name == "icu_calendar":
-            if "source" in package or "checksum" in package:
-                raise ValueError("the checked calendar vendor patch is absent")
-        elif package.get("source") != "registry+https://github.com/rust-lang/crates.io-index" or len(package.get("checksum", "")) != 64:
+        if package.get("source") != "registry+https://github.com/rust-lang/crates.io-index" or len(package.get("checksum", "")) != 64:
             raise ValueError(f"dependency lacks a registry identity: {name}")
         packages.append({key: package[key] for key in ("name", "version", "source", "checksum") if key in package})
     recipe = {"schema_version": 1, "purpose": "DateTimeFormat inherited CLDR profile and exact calendar/parts kernel", "packages": packages, "files": records}

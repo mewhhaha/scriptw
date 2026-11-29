@@ -768,6 +768,39 @@ fn name_in_lexically_declared_names(
     position: Position,
     interner: &Interner,
 ) -> ParseResult<()> {
+    if bound_names.len().saturating_mul(lexical_names.len()) > 64 {
+        if lexical_names.len() <= bound_names.len() {
+            let lexical_set: FxHashSet<Sym> = lexical_names.iter().copied().collect();
+            for name in bound_names {
+                if lexical_set.contains(name) {
+                    return Err(Error::general(
+                        format!(
+                            "formal parameter `{}` declared in lexically declared names",
+                            interner.resolve_expect(*name)
+                        ),
+                        position,
+                    ));
+                }
+            }
+            return Ok(());
+        }
+
+        let bound_set: FxHashSet<Sym> = bound_names.iter().copied().collect();
+        if lexical_names.iter().any(|name| bound_set.contains(name)) {
+            let lexical_set: FxHashSet<Sym> = lexical_names.iter().copied().collect();
+            if let Some(name) = bound_names.iter().find(|name| lexical_set.contains(name)) {
+                return Err(Error::general(
+                    format!(
+                        "formal parameter `{}` declared in lexically declared names",
+                        interner.resolve_expect(*name)
+                    ),
+                    position,
+                ));
+            }
+        }
+        return Ok(());
+    }
+
     for name in bound_names {
         if lexical_names.contains(name) {
             return Err(Error::general(

@@ -265,3 +265,175 @@ fn bigint_power_bound_is_exact_for_a_power_of_two_base() {
         "{error:?}"
     );
 }
+
+fn assert_default_completion(source: &str, expected: &str) {
+    scriptw_engine::configure_compilation_jobs(1).expect("one bounded compilation worker");
+    let note = Engine::new(RealmBuilder::new().build())
+        .run_script(
+            source,
+            CompileOptions::default(),
+            RunOptions {
+                backend: ExecutionBackend::WasmAot,
+                timeout_ms: Some(120_000),
+                ..RunOptions::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error:?}\n{source}"))
+        .note;
+    assert!(
+        note.contains(&format!("string({expected})")),
+        "expected string({expected}), got {note}\n{source}"
+    );
+}
+
+#[test]
+fn json_stringify_output_exceeding_max_string_length_throws_range_error() {
+    let _heap = heap_filling();
+    assert_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+[
+  attempt(function () { return JSON.stringify(['a'.repeat(70000000), 'b'.repeat(70000000)]); }),
+].join();
+"#,
+        "RangeError",
+    );
+    assert_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var half = 'a'.repeat(70000000);
+[
+  attempt(function () { return JSON.stringify({ a: half, b: half }); }),
+  attempt(function () { return JSON.stringify({ a: half, b: half, c: 1, d: 2, e: 3 }); }),
+  attempt(function () { return JSON.stringify([half, half], null, 2); }),
+  attempt(function () { return JSON.stringify({ a: half, b: half }, function (k, v) { return v; }); }),
+  attempt(function () { return JSON.stringify({ a: 'x'.repeat(1000), b: 42 }); }),
+].join();
+"#,
+        "RangeError,RangeError,RangeError,RangeError,ok:1015",
+    );
+    let boundary = r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+attempt(function () { return JSON.stringify('a'.repeat(MAX - 1)); });
+"#
+    .replace("MAX", &MAX_STRING_LENGTH.to_string());
+    assert_completion(&boundary, "RangeError");
+    assert_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var key = '\u0000'.repeat(22000000);
+[
+  attempt(function () { return JSON.stringify(key); }),
+  attempt(function () {
+    return JSON.stringify({ [key]: 1 }, function (k, v) { return k === key ? undefined : v; });
+  }),
+  attempt(function () {
+    return JSON.stringify({ [key]: { toJSON: function () { return undefined; } } });
+  }),
+].join();
+"#,
+        "RangeError,ok:2,ok:2",
+    );
+}
+
+#[test]
+fn string_unicode_and_uri_operations_exceeding_max_string_length_throw_range_error() {
+    let _heap = heap_filling();
+    assert_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var ffi = '\uFB03'.repeat(43000000);
+var results = [
+  attempt(function () { return ffi.toUpperCase(); }),
+  attempt(function () { return ffi.toLocaleUpperCase(); }),
+];
+ffi = null;
+var euro = '\u20AC'.repeat(15000000);
+results.push(
+  attempt(function () { return RegExp.escape('\u2000'.repeat(22000000)); }),
+  attempt(function () { return '\uFDFA'.repeat(2000000).normalize('NFKD'); }),
+  attempt(function () { return encodeURIComponent(euro); }),
+  attempt(function () { return encodeURI(euro); }),
+  attempt(function () { return escape('\u20AC'.repeat(22000000)); }),
+);
+results.join();
+"#,
+        "RangeError,RangeError,RangeError,RangeError,RangeError,RangeError,RangeError",
+    );
+    assert_completion(
+        "String('\u{00e9}'.repeat(8000000).normalize('NFC').length);",
+        "8000000",
+    );
+    let max_ascii = r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var full = 'a'.repeat(MAX);
+[
+  full.normalize('NFC').length === MAX,
+  full.normalize('NFD').length === MAX,
+  full.normalize('NFKC').length === MAX,
+  full.normalize('NFKD').length === MAX,
+  attempt(function () { return full.bold(); }),
+].join();
+"#
+    .replace("MAX", &MAX_STRING_LENGTH.to_string());
+    assert_completion(&max_ascii, "true,true,true,true,RangeError");
+}
+
+#[test]
+fn string_raw_regexp_error_iterator_and_binary_codecs_exceeding_max_string_length_throw_range_error(
+) {
+    let _heap = heap_filling();
+    assert_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var half = 'a'.repeat(70000000);
+var closed = 0;
+function makeIter(values) {
+  var i = 0;
+  return {
+    __proto__: Iterator.prototype,
+    next: function () { return i < values.length ? { value: values[i++], done: false } : { value: undefined, done: true }; },
+    return: function () { closed++; return { value: undefined, done: true }; },
+  };
+}
+[
+  attempt(function () { return String.raw({ raw: [half, half] }); }),
+  attempt(function () { return String.raw({ raw: [half, ''] }, half); }),
+  attempt(function () { return RegExp.prototype.toString.call({ source: half, flags: half }); }),
+  attempt(function () { return RegExp.prototype.toString.call({ source: 'ab', flags: 'gi' }); }),
+  attempt(function () { return Error.prototype.toString.call({ name: half, message: half }); }),
+  attempt(function () { return Error.prototype.toString.call({ name: 'E', message: 'm' }); }),
+  attempt(function () { return makeIter([half, half]).join(','); }),
+  closed,
+  attempt(function () { return makeIter([half, undefined]).join(half); }),
+  closed,
+].join();
+"#,
+        "RangeError,RangeError,RangeError,ok:/ab/gi,RangeError,ok:E: m,RangeError,1,RangeError,2",
+    );
+    let regexp_order = r#"
+try {
+  RegExp.prototype.toString.call({
+    source: 'a'.repeat(MAX),
+    get flags() { throw new TypeError('flags'); },
+  });
+  'no error';
+} catch (e) {
+  (e instanceof TypeError ? 'TypeError:' : 'other:') + e.message;
+}
+"#
+    .replace("MAX", &MAX_STRING_LENGTH.to_string());
+    assert_completion(&regexp_order, "TypeError:flags");
+    assert_default_completion(
+        r#"
+function attempt(f) { try { var r = f(); return 'ok:' + r.length; } catch (e) { return e instanceof RangeError ? 'RangeError' : 'other:' + e; } }
+var results = [
+  attempt(function () { return new TextDecoder().decode(new Uint8Array(130000000)); }),
+  attempt(function () { return new Uint8Array(70000000).toHex(); }),
+  attempt(function () { return new Uint8Array(100000000).toBase64(); }),
+];
+results.join();
+"#,
+        "RangeError,RangeError,RangeError",
+    );
+}

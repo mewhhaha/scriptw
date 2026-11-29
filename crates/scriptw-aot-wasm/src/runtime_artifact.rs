@@ -219,8 +219,10 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 98 adds inline Array.isArray and 1-probe WeakMap.get/set fast paths, 2-entry
 // inline read ICs, inline compact-add transitions, direct computed array/object
 // reads/writes, dead statement-list completion elimination, and try/catch cold hints.
-// ABI 99 adds native memory view semantics to ArrayBuffers and shared backing identity to the host ABI.
-const LAYOUT_VERSION: u32 = 99;
+// ABI 99 adds compact R-owned StringConcatChecked and StringAppendValue helpers and
+// ScriptBodyChunk / FunctionBodyChunk signatures for statement-boundary body splitting.
+// ABI 100 adds live native memory views and a host call for shared backing identity.
+const LAYOUT_VERSION: u32 = 100;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

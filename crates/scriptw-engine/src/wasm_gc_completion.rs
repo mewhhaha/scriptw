@@ -191,12 +191,10 @@ pub(super) fn string_units(
     units
         .try_reserve_exact(length as usize)
         .map_err(abi_error)?;
-    for index in 0..length {
-        let WasmtimeVal::I32(unit) = array.get(&mut *store, index).map_err(abi_error)? else {
-            return Err(abi_error("packed code unit did not produce I32"));
-        };
-        units.push(u16::try_from(unit).map_err(abi_error)?);
-    }
+    units.resize(length as usize, 0);
+    array
+        .copy_to_i16_slice(store, &mut units)
+        .map_err(abi_error)?;
     Ok(units.into_boxed_slice())
 }
 

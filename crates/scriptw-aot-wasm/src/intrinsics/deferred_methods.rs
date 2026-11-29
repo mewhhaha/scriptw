@@ -371,9 +371,10 @@ impl FunctionBuilder<'_> {
         );
         let value = s.reserve_value_local(&mut f);
         value.set_reference(&arguments, s, &mut f);
-        let stored = s
-            .reserve_gc_local(&mut f)
-            .initialize(s.struct_type::<StoredValue>().from_value(&value, &mut f), &mut f);
+        let stored = s.reserve_gc_local(&mut f).initialize(
+            s.struct_type::<StoredValue>().from_value(&value, &mut f),
+            &mut f,
+        );
         s.field(DeferredLegacyArgumentsSchema::MATERIALIZED).write(
             &recipe,
             GcOperand::nullable_reference(&stored, s),
@@ -383,12 +384,24 @@ impl FunctionBuilder<'_> {
         // Clear pending recipe inputs immediately once materialized so a
         // frozen `fn.arguments` descriptor cannot retain deleted argument
         // elements or activation environments past observation.
-        s.field(DeferredLegacyArgumentsSchema::CALLABLE)
-            .write(&recipe, GcOperand::null(s), s, &mut f);
-        s.field(DeferredLegacyArgumentsSchema::ARGUMENTS)
-            .write(&recipe, GcOperand::null(s), s, &mut f);
-        s.field(DeferredLegacyArgumentsSchema::ENVIRONMENT)
-            .write(&recipe, GcOperand::null(s), s, &mut f);
+        s.field(DeferredLegacyArgumentsSchema::CALLABLE).write(
+            &recipe,
+            GcOperand::null(s),
+            s,
+            &mut f,
+        );
+        s.field(DeferredLegacyArgumentsSchema::ARGUMENTS).write(
+            &recipe,
+            GcOperand::null(s),
+            s,
+            &mut f,
+        );
+        s.field(DeferredLegacyArgumentsSchema::ENVIRONMENT).write(
+            &recipe,
+            GcOperand::null(s),
+            s,
+            &mut f,
+        );
         cached.replace(stored.load(s, &mut f).nullable(), &mut f);
         stored.clear(&mut f);
         value.clear(&mut f);

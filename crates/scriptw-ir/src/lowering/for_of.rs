@@ -369,8 +369,7 @@ impl<'a> ScriptLowerer<'a> {
         }
         // Iterator methods can enter user code before the head and body run.
         self.invalidate_unknown_user_code_effects();
-        let before_vars = self.var_bindings.clone();
-        let before_globals = self.global_properties.clone();
+        let before = self.capture_conditional_flow_facts();
         self.push_scope();
         // A generic iterator can yield values unrelated to the iterable's
         // inferred shape, including through an own `@@iterator` method.
@@ -399,18 +398,22 @@ impl<'a> ScriptLowerer<'a> {
             self.pop_scope();
             return ForOfLoweringIr::no_iteration();
         };
-        self.declare_binding(
-            name.clone(),
-            BindingInfo {
-                mode,
-                storage_name: storage_name.clone(),
-                kind: element_info.kind,
-                possible_kinds: element_info.possible_kinds,
-                heap_shape: element_info.heap_shape.clone(),
-                function_targets: element_info.function_targets.clone(),
-                initialization: Initialization::Initialized,
-            },
-        );
+        if mode == BindingMode::Var {
+            self.set_binding_value_info(&name, element_info.clone());
+        } else {
+            self.declare_binding(
+                name.clone(),
+                BindingInfo {
+                    mode,
+                    storage_name: storage_name.clone(),
+                    kind: element_info.kind,
+                    possible_kinds: element_info.possible_kinds,
+                    heap_shape: element_info.heap_shape.clone(),
+                    function_targets: element_info.function_targets.clone(),
+                    initialization: Initialization::Initialized,
+                },
+            );
+        }
         let mut pattern_prefix = if let ForOfBareIdentifierHead::BorrowedVar { source_name } =
             &bare_identifier_head
         {
@@ -628,10 +631,8 @@ impl<'a> ScriptLowerer<'a> {
             });
         }
         self.pop_scope();
-        let after_vars = self.var_bindings.clone();
-        let after_globals = self.global_properties.clone();
-        self.var_bindings = self.merge_var_bindings(&before_vars, &after_vars);
-        self.global_properties = self.merge_global_properties(&before_globals, &after_globals);
+        let after = self.capture_conditional_flow_facts();
+        self.merge_conditional_flow_facts(before, after);
         if let Some(entry_state) = generator_entry_state {
             let source = if let Some(pattern) = generator_pattern {
                 GeneratorForOfHeadSource::LexicalPattern(pattern)

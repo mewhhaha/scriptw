@@ -43,10 +43,12 @@ def check(root, overrides=None):
             'CompilerOwnedPool::for_runtime(&self.runtime,functions,builtins,temporal,&self.selection,)' in proof and
             '.map(Arc::new)' in proof and '.as_ref().map_err(Clone::clone)' in proof,
             'only retained exact-R/profile authority initializes the one-time pool')
+    assembly = c[A + 'emit/module_assembly.rs']
     require('pub(crate)structCompilerOwnedPool(StringPool);' in data and
             'shared_prefix:Option<std::sync::Arc<CompilerOwnedPool>>' in data and
-            'letprefix=validated.compiler_owned_pool(functions,builtins,temporal)?;' in pool and
-            'CompilerOwnedPool::collect_program(prefix,script,functions)' in pool,
+            'validated.compiler_owned_pool(' in assembly and
+            'CompilerOwnedPool::collect_program(' in assembly and
+            'Self(StringPool::from_shared_prefix(prefix)).collect_script(script,functions)' in pool,
             'opaque checked prefix starts every reused program pool')
     require(('runtime.layout().require_pool(&prefix.0)?;'
              'ifletSome(matches)=runtime.admitted_compiler_pool_matches('
@@ -54,7 +56,8 @@ def check(root, overrides=None):
              'if!matches{returnErr(EmitError::unsupported('
              '"canonicalcompilerpooldiffersfromitsimmutableproducerreceipt",));}}'
              'else{prefix.require_runtime_data(runtime.bytes())?;}'
-             'prefix.0.bytes.freeze();prefix.0.pooled_code_unit_bytes.freeze();prefix.0.refs.freeze();') in pool,
+             'Ok(prefix.freeze())') in pool and
+            'fnfreeze(mutself)->Self{self.0.bytes.freeze();self.0.pooled_code_unit_bytes.freeze();self.0.refs.freeze();self}' in pool,
             'actual runtime boundary and bytes precede prefix freezing')
     receipt = c[A + 'runtime_artifact/build_package/metadata.rs']
     require('Some(self.build_admission.as_ref()?.matches_pool(utf16,data))' in runtime and
@@ -83,7 +86,7 @@ def check(root, overrides=None):
             'for(row,(bytes,address))insection.into_iter().zip(expected)' in pool and
             'ifrow.data!=bytes' in pool and
             '(DataKind::Passive,None)=>{}' in pool and
-            re.search(r'DataKind::Active\{memory_index:0,offset_expr,?\}', pool) and
+            re.search(r'DataKind::Active\{memory_index:crate::runtime_private_memory::RUNTIME_PRIVATE_MEMORY_INDEX,offset_expr,?\}', pool) and
             'Operator::I32Const{value}ifvalue==addressasi32' in pool and
             'Operator::End' in pool and '!ops.eof()' in pool,
             'same-sized foreign data or offset cannot certify the canonical R prefix')
@@ -96,7 +99,7 @@ def check(root, overrides=None):
             storage.count('self.prefix.len()+self.appended.len()') == 2,
             'shared images/maps move once and each P starts with empty appendices')
     start = pool.index('fnfrom_shared_prefix(')
-    end = pool.index('pub(crate)fncollect_with_validated_runtime(', start)
+    end = pool.index('pub(super)fnruntime_prefix(', start)
     overlay = pool[start:end]
     require('bytes:base.bytes.program_overlay()' in overlay and
             'pooled_code_unit_bytes:base.pooled_code_unit_bytes.program_overlay()' in overlay and
@@ -124,11 +127,11 @@ def check(root, overrides=None):
             'prefix.regexp_case_folding_tables.get(&folding)' in data and
             'prefix.intl_default_locale.as_ref()' in data,
             'R-owned regexp and selected locale metadata remain available without map clones')
-    assembly = c[A + 'emit/module_assembly.rs']
     require('match(kind,validated_runtime)' in assembly and
             'std::sync::Arc::ptr_eq(runtime,validated.runtime())' in assembly and
-            'StringPool::collect_with_validated_runtime(' in assembly and
-            '(_,None)=>{owned_pool=StringPool::collect(' in assembly,
+            'validated.compiler_owned_pool(' in assembly and
+            '(_,Some(prefix))=>owned_pool.insert(CompilerOwnedPool::collect_program(' in assembly and
+            '(_,None)=>owned_pool.insert(StringPool::collect(' in assembly,
             'native proof binds exact R while ordinary checked collection remains')
     for kind in ('function','global_script','direct_eval'):
         source = c[A + 'runtime_' + kind + '.rs']

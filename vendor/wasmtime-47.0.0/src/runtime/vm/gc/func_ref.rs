@@ -78,7 +78,10 @@ impl Hasher for FuncRefAddressHasher {
 /// Side table mapping `FuncRefTableId`s that can be stored in the GC heap to
 /// raw `VMFuncRef`s.
 ///
-/// Entries are never removed, so ids are dense indices into `entries`. Each
+/// Entries are never removed, so ids are dense indices into `entries`. Index 0
+/// (`FuncRefTableId::NULL`) is always `None` and every id `>= 1` holds a
+/// non-null `Some(SendSyncPtr<VMFuncRef>)`, which compiled code relies on to
+/// short-circuit id 0 and skip a null check on nonzero in-range entries. Each
 /// entry is a nullable `VMFuncRef` pointer (`Option<SendSyncPtr<_>>` has the
 /// layout of `*mut VMFuncRef`, null for `None`). A collector may publish
 /// [`FuncRefTable::view`] to compiled code, which then reads an entry inline
@@ -184,6 +187,8 @@ impl FuncRefTable {
             self.entries.push(func_ref).panic_on_oom();
             FuncRefTableId(id)
         });
+        debug_assert!(id.0 == 0 || func_ref.is_some());
+        debug_assert!(id.0 != 0 || func_ref.is_none());
         // Compiled code that missed the cache called for this address; the
         // next store of it finds the id here.
         if let Some(func_ref) = func_ref {

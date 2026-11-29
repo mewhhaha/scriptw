@@ -422,7 +422,9 @@ impl DemandConstructor {
 
     /// Array uses the dedicated, typed Array.prototype slot. Proxy has no
     /// public prototype and receives Object.prototype as its bootstrap input.
-    pub(crate) const fn prototype_slot(self) -> Option<crate::functions::NonArrayRealmIntrinsicSlot> {
+    pub(crate) const fn prototype_slot(
+        self,
+    ) -> Option<crate::functions::NonArrayRealmIntrinsicSlot> {
         use crate::functions::NonArrayRealmIntrinsicSlot as S;
         Some(match self {
             Self::Proxy => S::ObjectPrototype,
@@ -863,7 +865,8 @@ impl DemandGlobalRecipe {
                     + demand.word() as i32
             }
             Self::ArrayPrototypeToString => {
-                (DemandConstructor::ALL.len() + DemandHostFunction::ALL.len()
+                (DemandConstructor::ALL.len()
+                    + DemandHostFunction::ALL.len()
                     + DemandNamespace::ALL.len()) as i32
             }
         }

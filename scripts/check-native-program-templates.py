@@ -41,16 +41,16 @@ CAPS = {
     T + '/plan/indices.rs': 120, T + '/reencode/declarations.rs': 160,
     T + '/reencode/payload.rs': 100,
     T + '.rs': 160, T + '/plan.rs': 260, T + '/plan/sites.rs': 120,
-    T + '/references.rs': 110, T + '/reencode.rs': 200,
+    T + '/references.rs': 110, T + '/reencode.rs': 240,
     T + '/reencode/names.rs': 80, T + '/tests.rs': 300,
-    N + '/instance.rs': 120, N + '/initializer.rs': 80,
+    N + '/instance.rs': 140, N + '/initializer.rs': 80,
     N + '/bindings/allocation/payload.rs': 100, N + '/bindings/types.rs': 90,
     N + '/bindings/allocation/bulk.rs': 90,
     N + '/bindings/allocation/tests/bulk_reads.rs': 150,
     N + '/bindings/allocation/tests/payload_tests.rs': 120,
     M + '/instances.rs': 110, M + '/instances/tests.rs': 90,
     'crates/scriptw-engine/tests/aot_native_program_templates/program_owned_payload.rs': 130,
-    N + '.rs': 90, N + '/cache.rs': 50, N + '/bindings.rs': 180,
+    N + '.rs': 90, N + '/cache.rs': 50, N + '/bindings.rs': 260,
     N + '/bindings/allocation.rs': 100, N + '/bindings/allocation/tests.rs': 160,
     M + '.rs': 70, M + '/tests.rs': 70,
     'crates/scriptw-engine/tests/aot_native_program_templates.rs': 110,
@@ -111,7 +111,7 @@ def check(sources):
          'declarations_and_debug_names_follow_map')
     binder = c[N + '.rs'] + c[N + '/instance.rs']
     need('!WasmtimeEngine::same(engine,context.linker.engine())' in binder and
-         '!Arc::ptr_eq(template.runtime(),context.runtime())' in binder and
+         '!Arc::ptr_eq(template.runtime(),context.validated_runtime()?.runtime())' in binder and
          'Instance::new(&mut*store,&module,&imports)?' in binder and
          '.resolve_import(&mut*store,import.module(),import.name())' in binder and
          '!WasmtimeEngine::same(store.as_context().engine(),self.linker.engine())' in c[E + 'wasm_native_source_compiler.rs'] and
@@ -122,9 +122,9 @@ def check(sources):
     need('global.mutability()!=Mutability::Const' in data and
          'array.mutability()!=Mutability::Const' in data and
          'array_reference(result)?' in data and 'FuncType::eq(ty,&function)' in data, 'actual_immutable_image_and_target_types')
-    need('Arc::clone(context.execution())' in data and data.count('execution.remaining()') == 2 and
+    need(data.count('Arc::clone(context.execution())') == 2 and data.count('execution.remaining()') == 4 and
          'allocation::fresh(&mutcaller,inputs,outputs,&target,width,construction)?' in data and
-         'cache.entries.len()<8' in data and 'Arc<[u8]>' not in data, 'allocator_cache_captures_no_source_data')
+         data.count('cache.entries.len()<8') == 2 and 'Arc<[u8]>' not in data, 'allocator_cache_captures_no_source_data')
     need('ArrayRef::new_fixed(&mut*store,&pre,&values)' in allocation and
          'ArrayRef::new_from_i8_slice(&mut*store,&pre,&bytes)' in allocation and
          'u16::from_le_bytes([pair[0],pair[1]])' in allocation and
@@ -141,9 +141,15 @@ def check(sources):
          'existing_aggregate_cache_and_actual_engine')
     for kind in KINDS:
         factory = c[E + 'wasm_native_' + kind + '_compiler/factory.rs']
+        template_arg = 'template' if kind == 'function' else '&template'
         need('NativeProgramTemplate::for_' + kind + '(&artifact)' in factory and
-             'crate::wasm_native_program_template::instantiate(&mut*store,engine,context,&template,trace,)?' in factory and
-             '!Arc::ptr_eq(artifact.runtime(),context.runtime())' in factory and
+             'crate::wasm_native_program_template::instantiate(&mut*store,engine,context,' + template_arg + ',trace,)?' in factory and
+             (kind != 'function' or (
+                 'instantiate_and_create_from_template(' in factory and
+                 'Arc::ptr_eq(entry.template.runtime(),runtime.runtime())' in factory
+             )) and
+             'letruntime=context.validated_runtime()?;' in factory and
+             '!Arc::ptr_eq(artifact.runtime(),runtime.runtime())' in factory and
              'context.validated_runtime()' in factory and 'EngineError::new(e.to_string())' in factory and
              'compile_wasm_module(' not in factory and factory.count('context.check_budget()?') >= 4,
              'actual_factory_route_' + kind)

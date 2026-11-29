@@ -3,8 +3,8 @@ use super::*;
 use crate::functions::NonArrayRealmIntrinsicSlot as Slot;
 use crate::gc_types::{
     DeferredIntlNamespace, FinalizedRuntimeModule, GcHeapType, GcNullability, GcSnapshotField,
-    GlobalLedger, IntrinsicTable, NonNullable, Nullable, PropertyValue,
-    RealmRecord, RealmRecordSchema, RuntimeModuleTypes, RuntimeSchema, StoredValue,
+    GlobalLedger, IntrinsicTable, NonNullable, Nullable, PropertyValue, RealmRecord,
+    RealmRecordSchema, RuntimeModuleTypes, RuntimeSchema, StoredValue,
 };
 use crate::heap::IntlInitializationState;
 

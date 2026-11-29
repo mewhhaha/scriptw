@@ -253,8 +253,8 @@ impl AnalysisBuilder<'_> {
             .values()
             .filter(|function| {
                 let owner = &self.owner_plans[&function.id];
-                let eval_visible = self.environment_plans[&owner.activation_environment_id]
-                    .eval_visible;
+                let eval_visible =
+                    self.environment_plans[&owner.activation_environment_id].eval_visible;
                 (function.strict
                     || (function.protocol == FunctionProtocolIr::Arrow
                         && eval_visible

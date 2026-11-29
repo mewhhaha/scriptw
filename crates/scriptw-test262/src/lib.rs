@@ -1020,6 +1020,12 @@ pub enum TestStatus {
     Failed(FailureRecord),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveredParallelCrash {
+    pub test_id: TestExecutionId,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestResult {
     pub test_id: TestExecutionId,
@@ -1027,6 +1033,14 @@ pub struct TestResult {
     /// Observed case wall time, or retained timing from an admitted snapshot.
     /// Successful resumed IDs omitted from its top ten have no recorded time.
     pub duration_ms: Option<u128>,
+    /// Set ONLY at the child supervision boundary when a worker process died
+    /// abruptly (signal/abnormal non-1 exit, unexpected pipe EOF, broken pipe,
+    /// or transport I/O error). Never inferred from detail or path substrings.
+    abrupt_worker_crash: bool,
+    /// When a case suffered an abrupt parallel worker crash and passed on its
+    /// serial fresh-process retry, preserves the original parallel crash
+    /// evidence so recovered crashes are never silently hidden.
+    pub recovered_parallel_crash: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1157,6 +1171,7 @@ pub struct ProgressSnapshot {
     pub slowest_tests: Vec<(TestExecutionId, u128)>,
     pub timeout_list: Vec<TestExecutionId>,
     pub failures: Vec<FailureRecord>,
+    pub recovered_parallel_crashes: Vec<RecoveredParallelCrash>,
     pub completed_test_ids: Vec<TestExecutionId>,
     pub matrix_path: Vec<String>,
     pub completed_nodes: Vec<String>,
@@ -1857,6 +1872,8 @@ pub(crate) struct SnapshotFile {
     #[serde(default, skip_serializing_if = "WireIdentityList::is_absent")]
     timeout_list: WireIdentityList<String>,
     failures: Vec<SnapshotFailureRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    recovered_parallel_crashes: Vec<RecoveredParallelCrash>,
     #[serde(default, skip_serializing_if = "WireIdentityList::is_absent")]
     completed_test_ids: WireIdentityList<TestExecutionId>,
     #[serde(default, skip_serializing_if = "WireIdentityList::is_absent")]
@@ -2750,8 +2767,9 @@ fn run_shard(config: &SuiteConfig, run_config: RunConfig) -> Result<ShardSummary
     )?;
     let summary = summarize_results(&results);
 
-    let snapshot =
+    let mut snapshot =
         snapshot_from_summary(&manifest, run_kind, &summary, run_config.execution_backend)?;
+    snapshot.recovered_parallel_crashes = recovered_parallel_crashes_from_results(&results);
     validate_case_snapshot_contract(
         &snapshot,
         &manifest
@@ -2966,12 +2984,13 @@ fn run_full_with_manifest_and_preludes(
     )?;
     let summary = summarize_results(&results);
 
-    let snapshot = snapshot_from_summary(
+    let mut snapshot = snapshot_from_summary(
         &manifest,
         "full".to_string(),
         &summary,
         run_config.execution_backend,
     )?;
+    snapshot.recovered_parallel_crashes = recovered_parallel_crashes_from_results(&results);
     validate_case_snapshot_contract(
         &snapshot,
         &manifest
@@ -4043,6 +4062,11 @@ fn execute_cases(
     let mut completed = BTreeMap::new();
     if let Some(snapshot) = previous {
         let recorded_durations: BTreeMap<_, _> = snapshot.slowest_tests.into_iter().collect();
+        let mut recovered_crashes = snapshot
+            .recovered_parallel_crashes
+            .into_iter()
+            .map(|entry| (entry.test_id, entry.detail))
+            .collect::<BTreeMap<_, _>>();
         for failure in snapshot.failures {
             let duration_ms = failure
                 .duration_ms
@@ -4053,15 +4077,20 @@ fn execute_cases(
                     test_id: failure.test_id.clone(),
                     status: TestStatus::Failed(failure),
                     duration_ms,
+                    abrupt_worker_crash: false,
+                    recovered_parallel_crash: None,
                 },
             );
         }
         for test_id in snapshot.completed_test_ids {
             let duration_ms = recorded_durations.get(&test_id).copied();
+            let recovered_parallel_crash = recovered_crashes.remove(&test_id);
             completed.entry(test_id.clone()).or_insert(TestResult {
                 test_id,
                 status: TestStatus::Passed,
                 duration_ms,
+                abrupt_worker_crash: false,
+                recovered_parallel_crash,
             });
         }
     }
@@ -4146,17 +4175,38 @@ fn execute_cases(
 
     // Usually one phase over everything. Two only when a previous death left
     // more than one case in flight, in which case the suspects run serially
-    // first so the next death names exactly one of them.
-    for phase in plan_run_phases(&suspects, remaining, worker_count) {
+    // first so the next death names exactly one of them. Any parallel abrupt
+    // worker crashes are queued immediately behind their phase as a fresh
+    // single-worker serial retry phase so they share the exact same journal
+    // admission, retirement, and checkpoint path.
+    let mut pending_phases = std::collections::VecDeque::from(
+        plan_run_phases(&suspects, remaining, worker_count)
+            .into_iter()
+            .map(|phase| (phase, false))
+            .collect::<Vec<_>>(),
+    );
+    let mut prior_parallel_crashes: BTreeMap<TestExecutionId, String> = BTreeMap::new();
+    while let Some((phase, is_serial_retry)) = pending_phases.pop_front() {
         let phase_worker_count = phase.worker_count().get();
+        let phase_dispatch = if is_serial_retry {
+            serial_retry_dispatch(&dispatch)
+        } else {
+            dispatch.clone()
+        };
         let queue = Arc::new(Mutex::new(phase.into_queue()));
+        let retry_alone: Mutex<Vec<(TestCase, String)>> = Mutex::new(Vec::new());
+        let prior_parallel_crashes_ref = &prior_parallel_crashes;
         thread::scope(|scope| {
             for worker_slot in 0..phase_worker_count {
                 let queue = Arc::clone(&queue);
                 let results = Arc::clone(&results);
                 let preludes = preludes.clone();
-                let worker_config = config.clone();
-                let dispatch = dispatch.clone();
+                let mut worker_config = config.clone();
+                worker_config.worker_count = phase_worker_count;
+                if is_serial_retry {
+                    worker_config.reuse_case_workers = false;
+                }
+                let dispatch = phase_dispatch.clone();
                 let worker_run_config = RunConfig {
                     filter: run_config.filter.clone(),
                     shard_index: 0,
@@ -4171,6 +4221,7 @@ fn execute_cases(
                 let journal_error = &journal_error;
                 let last_checkpoint_count = &last_checkpoint_count;
                 let journal = &journal;
+                let retry_alone = &retry_alone;
                 thread::Builder::new()
                     .stack_size(TEST262_WORKER_STACK_SIZE)
                     .spawn_scoped(scope, move || {
@@ -4203,7 +4254,9 @@ fn execute_cases(
                         let result = match admission {
                             CaseAdmission::Run(admitted) => {
                                 let admitted_path = admitted.case().path.clone();
-                                let result = run_case_entry_with_dispatch(
+                                let retry_candidate = (phase_worker_count > 1)
+                                    .then(|| admitted.case().clone());
+                                let mut result = run_case_entry_with_dispatch(
                                     &dispatch,
                                     &mut session,
                                     &worker_config,
@@ -4211,15 +4264,15 @@ fn execute_cases(
                                     admitted,
                                     &worker_run_config,
                                 );
-                                // `run_case_entry` returns `TestResult`, not
-                                // `Result<TestResult, _>`: it catches unwinding
-                                // panics itself and turns them into a failure
-                                // record. There is therefore no path from the
-                                // line above to the line below that skips the
-                                // retire, which is what makes a surviving
-                                // journal entry mean "the process died" — a
-                                // fact about the signature rather than about a
-                                // test.
+                                // `run_case_entry_with_dispatch` returns
+                                // `TestResult`, not `Result<TestResult, _>`:
+                                // it catches unwinding panics itself and turns
+                                // them into a failure record. There is
+                                // therefore no path from the line above to the
+                                // line below that skips the retire, which is
+                                // what makes a surviving journal entry mean
+                                // "the process died" — a fact about the
+                                // signature rather than about a test.
                                 if let Err(err) = journal.retire(worker_slot) {
                                     // Loud, but NOT fatal, and the asymmetry
                                     // with `admit` above is deliberate. A
@@ -4239,6 +4292,38 @@ fn execute_cases(
                                         admitted_path
                                     );
                                 }
+                                if result.abrupt_worker_crash {
+                                    if let Some(case) = retry_candidate {
+                                        let detail = match &result.status {
+                                            TestStatus::Failed(failure) => failure.detail.clone(),
+                                            TestStatus::Passed => String::new(),
+                                        };
+                                        eprintln!(
+                                            "test262 parallel worker crash: {} failed abruptly under {} workers ({detail}); queued for serial fresh-process retry",
+                                            case.execution_id, phase_worker_count
+                                        );
+                                        retry_alone
+                                            .lock()
+                                            .expect("retry_alone mutex poisoned")
+                                            .push((case, detail));
+                                        continue;
+                                    }
+                                }
+                                if is_serial_retry {
+                                    if let Some(prior_crash) =
+                                        prior_parallel_crashes_ref.get(&result.test_id)
+                                    {
+                                        if matches!(result.status, TestStatus::Passed) {
+                                            eprintln!(
+                                                "test262 recovered_parallel_crash: {} passed on serial retry after parallel worker crash ({prior_crash})",
+                                                result.test_id
+                                            );
+                                            result.recovered_parallel_crash = Some(format!(
+                                                "recovered on serial retry after parallel worker crash: {prior_crash}"
+                                            ));
+                                        }
+                                    }
+                                }
                                 result
                             }
                             CaseAdmission::Quarantined { test_id, strikes } => {
@@ -4251,6 +4336,8 @@ fn execute_cases(
                                         test_id, strikes,
                                     )),
                                     duration_ms: None,
+                                    abrupt_worker_crash: false,
+                                    recovered_parallel_crash: None,
                                 }
                             }
                         };
@@ -4259,7 +4346,7 @@ fn execute_cases(
                             let mut guard = results.lock().expect("results mutex poisoned");
                             guard.push(result);
                             if guard.len() % RESUME_CASE_CHECKPOINT_INTERVAL == 0 {
-                                let mut snapshot_results = previously_completed.clone();
+                                let mut snapshot_results = previously_completed.to_vec();
                                 snapshot_results.extend(guard.iter().cloned());
                                 Some((snapshot_results.len(), snapshot_results))
                             } else {
@@ -4320,6 +4407,32 @@ fn execute_cases(
             .is_some()
         {
             break;
+        }
+
+        // All sibling workers from the parallel scope have terminated and
+        // released their memory. Queue any abruptly crashed cases for an
+        // immediate serial fresh-process retry phase so a shared-budget OOM
+        // kill under parallel load is only recorded as `OutcomeKind::Crash` if
+        // the case still crashes alone (while preserving recovery evidence if
+        // it passes on retry).
+        let mut retry_entries = retry_alone
+            .into_inner()
+            .expect("retry_alone mutex poisoned");
+        if !retry_entries.is_empty() {
+            retry_entries.sort_by(|left, right| left.0.execution_id.cmp(&right.0.execution_id));
+            let mut retry_cases = Vec::with_capacity(retry_entries.len());
+            for (case, detail) in retry_entries {
+                prior_parallel_crashes.insert(case.execution_id.clone(), detail);
+                retry_cases.push(case);
+            }
+            let serial_phases = plan_run_phases(
+                &[],
+                retry_cases,
+                NonZeroUsize::new(1).expect("serial retry worker count is non-zero"),
+            );
+            for retry_phase in serial_phases.into_iter().rev() {
+                pending_phases.push_front((retry_phase, true));
+            }
         }
     }
 
@@ -4666,6 +4779,7 @@ fn write_resume_case_checkpoint(
         &summarize_results(results),
         run_config.execution_backend,
     )?;
+    snapshot.recovered_parallel_crashes = recovered_parallel_crashes_from_results(results);
     snapshot.checkpoint_identity = Some(checkpoint_run_identity.clone());
     validate_case_snapshot_contract(
         &snapshot,
@@ -4789,6 +4903,8 @@ fn result_from_single_case_snapshot(
             test_id: case.execution_id.clone(),
             status: TestStatus::Passed,
             duration_ms: Some(duration_ms),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         });
     }
 
@@ -4797,6 +4913,8 @@ fn result_from_single_case_snapshot(
             test_id: case.execution_id.clone(),
             status: TestStatus::Failed(snapshot.failures[0].clone()),
             duration_ms: Some(duration_ms),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         });
     }
 
@@ -4859,19 +4977,44 @@ fn append_case_harness(command: &mut Command, harness: &LocalHarnessSource) {
     }
 }
 
+/// Typed failure from running one case in a child worker process.
+///
+/// Separates an actual abrupt worker crash (signal/abnormal non-1 exit,
+/// unexpected pipe EOF, broken pipe, or transport I/O failure) from
+/// deterministic spawn, snapshot, protocol, or cleanup failures without
+/// inspecting failure text or test paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ChildCaseError {
+    AbruptWorkerCrash(String),
+    Harness(String),
+}
+
 /// Keep the primary classified failure even when retirement/removal also fails.
 /// A successful attempt never stays green after failed cleanup.
 fn with_case_cleanup(
     case: &TestCase,
-    result: Result<TestResult, String>,
+    result: Result<TestResult, ChildCaseError>,
     cleanup: Result<(), String>,
-) -> Result<TestResult, String> {
+) -> Result<TestResult, ChildCaseError> {
     let Err(cleanup) = cleanup else {
         return result;
     };
     let mut result = match result {
         Ok(result) => result,
-        Err(primary) => TestResult {
+        Err(ChildCaseError::AbruptWorkerCrash(primary)) => TestResult {
+            test_id: case.execution_id.clone(),
+            status: TestStatus::Failed(classify_failure_with_outcome(
+                case.execution_id.clone(),
+                FailureKind::HostHarness,
+                OutcomeKind::Crash,
+                failure_origin_for_kind(FailureKind::HostHarness),
+                primary,
+            )),
+            duration_ms: None,
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
+        },
+        Err(ChildCaseError::Harness(primary)) => TestResult {
             test_id: case.execution_id.clone(),
             status: TestStatus::Failed(classify_failure(
                 case.execution_id.clone(),
@@ -4879,10 +5022,12 @@ fn with_case_cleanup(
                 primary,
             )),
             duration_ms: None,
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         },
     };
     match &mut result.status {
-        TestStatus::Passed => Err(cleanup),
+        TestStatus::Passed => Err(ChildCaseError::Harness(cleanup)),
         TestStatus::Failed(failure) => {
             failure
                 .detail
@@ -4910,9 +5055,10 @@ fn run_one_case_in_reused_process(
     config: &SuiteConfig,
     case: &TestCase,
     run: &RunConfig,
-) -> Result<TestResult, String> {
+) -> Result<TestResult, ChildCaseError> {
     let manifest = single_case_manifest(config, case);
-    let directory = create_child_snapshot_directory(config, case)?;
+    let directory =
+        create_child_snapshot_directory(config, case).map_err(ChildCaseError::Harness)?;
     let name = format!(
         "{}-case-{}",
         run.snapshot_name,
@@ -4923,8 +5069,9 @@ fn run_one_case_in_reused_process(
         source_output_root: Some(config.source_output_root().to_path_buf()),
         ..config.clone()
     };
-    let result = (|| {
-        let deadline = case_process::CaseDeadline::new(config.timeout_ms, run.execution_backend)?;
+    let result = (|| -> Result<TestResult, ChildCaseError> {
+        let deadline = case_process::CaseDeadline::new(config.timeout_ms, run.execution_backend)
+            .map_err(ChildCaseError::Harness)?;
         let (outcome, retirement) = match session.request(
             binary,
             config,
@@ -4950,20 +5097,28 @@ fn run_one_case_in_reused_process(
                             format!("timeout exceeded after {duration_ms}ms"),
                         )),
                         duration_ms: Some(duration_ms),
+                        abrupt_worker_crash: false,
+                        recovered_parallel_crash: None,
                     }),
                     retirement,
                 );
             }
             case_worker_server::RequestCompletion::Failed {
                 primary,
+                abrupt_worker_crash,
                 retirement,
             } => {
-                return with_case_cleanup(case, Err(primary), retirement);
+                let error = if abrupt_worker_crash {
+                    ChildCaseError::AbruptWorkerCrash(primary)
+                } else {
+                    ChildCaseError::Harness(primary)
+                };
+                return with_case_cleanup(case, Err(error), retirement);
             }
         };
         // A valid terminal ACK owns a completed snapshot. Preserve its case
         // classification even if retiring the exhausted/suspect worker failed.
-        let result = (|| {
+        let result = (|| -> Result<TestResult, String> {
             let snapshot = load_previous_snapshot(
                 &child_config,
                 &name,
@@ -4980,7 +5135,8 @@ fn run_one_case_in_reused_process(
                 );
             }
             Ok(result)
-        })();
+        })()
+        .map_err(ChildCaseError::Harness);
         with_case_cleanup(case, result, retirement)
     })();
     // A failed admission may leave a writer active. Retire it before unlinking
@@ -5009,9 +5165,10 @@ fn run_one_case_in_child_process(
     config: &SuiteConfig,
     case: &TestCase,
     run_config: &RunConfig,
-) -> Result<TestResult, String> {
+) -> Result<TestResult, ChildCaseError> {
     let child_manifest = single_case_manifest(config, case);
-    let child_snapshot_dir = create_child_snapshot_directory(config, case)?;
+    let child_snapshot_dir =
+        create_child_snapshot_directory(config, case).map_err(ChildCaseError::Harness)?;
     run_one_case_in_child_snapshot_directory(
         case_runner_bin,
         config,
@@ -5029,7 +5186,7 @@ fn run_one_case_in_child_snapshot_directory(
     run_config: &RunConfig,
     child_manifest: SuiteManifest,
     child_snapshot_dir: PathBuf,
-) -> Result<TestResult, String> {
+) -> Result<TestResult, ChildCaseError> {
     let child_snapshot_name = format!(
         "{}-case-{}",
         run_config.snapshot_name,
@@ -5046,7 +5203,7 @@ fn run_one_case_in_child_snapshot_directory(
         child_manifest.manifest_hash,
     );
 
-    let child_result = (|| {
+    let child_result = (|| -> Result<TestResult, ChildCaseError> {
         let mut child = Command::new(case_runner_bin);
         child
             .arg("--jobs")
@@ -5073,7 +5230,8 @@ fn run_one_case_in_child_snapshot_directory(
 
         append_case_harness(&mut child, &config.local_harness);
         let budget =
-            case_process::CaseDeadline::new(config.timeout_ms, run_config.execution_backend)?;
+            case_process::CaseDeadline::new(config.timeout_ms, run_config.execution_backend)
+                .map_err(ChildCaseError::Harness)?;
         if budget.expired() {
             return Ok(TestResult {
                 test_id: case.execution_id.clone(),
@@ -5086,6 +5244,8 @@ fn run_one_case_in_child_snapshot_directory(
                     ),
                 )),
                 duration_ms: Some(budget.elapsed_ms()),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             });
         }
         let mut child = match case_process::CaseProcess::spawn(&mut child, budget) {
@@ -5102,14 +5262,16 @@ fn run_one_case_in_child_snapshot_directory(
                         ),
                     )),
                     duration_ms: Some(budget.elapsed_ms()),
+                    abrupt_worker_crash: false,
+                    recovered_parallel_crash: None,
                 });
             }
             Err(error) => {
-                return Err(format!(
+                return Err(ChildCaseError::Harness(format!(
                     "failed to spawn child case runner {} for {}: {error}",
                     case_runner_bin.display(),
                     case.path
-                ));
+                )));
             }
         };
 
@@ -5130,23 +5292,27 @@ fn run_one_case_in_child_snapshot_directory(
                             format!("timeout exceeded after {duration_ms}ms"),
                         )),
                         duration_ms: Some(duration_ms),
+                        abrupt_worker_crash: false,
+                        recovered_parallel_crash: None,
                     }),
                     retirement,
                 );
             }
-            Err(primary) => return with_case_cleanup(case, Err(primary), retirement),
+            Err(primary) => {
+                return with_case_cleanup(case, Err(ChildCaseError::Harness(primary)), retirement)
+            }
             Ok(Some(status)) if !status.success() && status.code() != Some(1) => {
                 return with_case_cleanup(
                     case,
-                    Err(format!(
+                    Err(ChildCaseError::AbruptWorkerCrash(format!(
                         "child case runner crashed for {}: {status}",
                         case.path
-                    )),
+                    ))),
                     retirement,
                 );
             }
             Ok(Some(status)) => {
-                retirement?;
+                retirement.map_err(ChildCaseError::Harness)?;
                 status
             }
         };
@@ -5158,19 +5324,21 @@ fn run_one_case_in_child_snapshot_directory(
                 &child_snapshot_name,
                 ResumeCheckpointIdentity::for_single_case_child(&child_manifest, run_config),
                 ResumeCheckpointLoadPolicy::RequireExact,
-            )?
+            )
+            .map_err(ChildCaseError::Harness)?
             .ok_or_else(|| {
-                format!(
+                ChildCaseError::Harness(format!(
                     "child case runner failed for {} without a snapshot",
                     case.path
-                )
+                ))
             })?;
-            let result = result_from_single_case_snapshot(case, snapshot, duration_ms)?;
+            let result = result_from_single_case_snapshot(case, snapshot, duration_ms)
+                .map_err(ChildCaseError::Harness)?;
             if matches!(result.status, TestStatus::Passed) {
-                return Err(format!(
+                return Err(ChildCaseError::Harness(format!(
                     "child case runner failed for {} but reported success",
                     case.path
-                ));
+                )));
             }
             return Ok(result);
         }
@@ -5181,13 +5349,14 @@ fn run_one_case_in_child_snapshot_directory(
             ResumeCheckpointIdentity::for_single_case_child(&child_manifest, run_config),
             ResumeCheckpointLoadPolicy::RequireExact,
         ) {
-            Ok(Some(snapshot)) => result_from_single_case_snapshot(case, snapshot, duration_ms),
-            Ok(None) => Err(format!(
+            Ok(Some(snapshot)) => result_from_single_case_snapshot(case, snapshot, duration_ms)
+                .map_err(ChildCaseError::Harness),
+            Ok(None) => Err(ChildCaseError::Harness(format!(
                 "child case runner exited for {} without writing snapshot {}",
                 case.path,
                 child_snapshot_paths.json_path.display()
-            )),
-            Err(err) => Err(err),
+            ))),
+            Err(err) => Err(ChildCaseError::Harness(err)),
         }
     })();
 
@@ -5200,6 +5369,15 @@ fn run_one_case_in_child_snapshot_directory(
     });
 
     with_case_cleanup(case, child_result, cleanup)
+}
+
+fn serial_retry_dispatch(dispatch: &CaseExecutionDispatch) -> CaseExecutionDispatch {
+    match dispatch {
+        CaseExecutionDispatch::Supervised(binary) | CaseExecutionDispatch::Reused(binary) => {
+            CaseExecutionDispatch::Supervised(binary.clone())
+        }
+        CaseExecutionDispatch::Worker => CaseExecutionDispatch::Worker,
+    }
 }
 
 /// Runs one case that the attempt journal has admitted.
@@ -5230,6 +5408,35 @@ fn run_case_entry(
     )
 }
 
+fn child_case_error_to_test_result(case: &TestCase, error: ChildCaseError) -> TestResult {
+    match error {
+        ChildCaseError::AbruptWorkerCrash(detail) => TestResult {
+            test_id: case.execution_id.clone(),
+            status: TestStatus::Failed(classify_failure_with_outcome(
+                case.execution_id.clone(),
+                FailureKind::HostHarness,
+                OutcomeKind::Crash,
+                failure_origin_for_kind(FailureKind::HostHarness),
+                detail,
+            )),
+            duration_ms: None,
+            abrupt_worker_crash: true,
+            recovered_parallel_crash: None,
+        },
+        ChildCaseError::Harness(detail) => TestResult {
+            test_id: case.execution_id.clone(),
+            status: TestStatus::Failed(classify_failure(
+                case.execution_id.clone(),
+                FailureKind::HostHarness,
+                detail,
+            )),
+            duration_ms: None,
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
+        },
+    }
+}
+
 fn run_case_entry_with_dispatch(
     dispatch: &CaseExecutionDispatch,
     session: &mut case_worker_server::Worker,
@@ -5239,33 +5446,17 @@ fn run_case_entry_with_dispatch(
     run_config: &RunConfig,
 ) -> TestResult {
     let case = admitted.case();
-    match dispatch {
-        CaseExecutionDispatch::Supervised(binary) => {
-            return run_one_case_in_child_process(binary, config, case, run_config).unwrap_or_else(
-                |detail| TestResult {
-                    test_id: case.execution_id.clone(),
-                    status: TestStatus::Failed(classify_failure(
-                        case.execution_id.clone(),
-                        FailureKind::HostHarness,
-                        detail,
-                    )),
-                    duration_ms: None,
-                },
-            );
-        }
-        CaseExecutionDispatch::Reused(binary) => {
-            return run_one_case_in_reused_process(binary, session, config, case, run_config)
-                .unwrap_or_else(|detail| TestResult {
-                    test_id: case.execution_id.clone(),
-                    status: TestStatus::Failed(classify_failure(
-                        case.execution_id.clone(),
-                        FailureKind::HostHarness,
-                        detail,
-                    )),
-                    duration_ms: None,
-                });
-        }
-        CaseExecutionDispatch::Worker => {}
+    let child_result = match dispatch {
+        CaseExecutionDispatch::Supervised(binary) => Some(run_one_case_in_child_process(
+            binary, config, case, run_config,
+        )),
+        CaseExecutionDispatch::Reused(binary) => Some(run_one_case_in_reused_process(
+            binary, session, config, case, run_config,
+        )),
+        CaseExecutionDispatch::Worker => None,
+    };
+    if let Some(result) = child_result {
+        return result.unwrap_or_else(|error| child_case_error_to_test_result(case, error));
     }
 
     panic::catch_unwind(AssertUnwindSafe(|| {
@@ -5289,6 +5480,8 @@ fn run_case_entry_with_dispatch(
             )
         }),
         duration_ms: None,
+        abrupt_worker_crash: false,
+        recovered_parallel_crash: None,
     })
 }
 
@@ -5754,6 +5947,8 @@ fn run_one_case_with_execution(
                 format!("timeout exceeded after {}ms", duration_ms),
             )),
             duration_ms: Some(duration_ms),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         };
     }
 
@@ -5762,11 +5957,15 @@ fn run_one_case_with_execution(
             test_id: case.execution_id.clone(),
             status: TestStatus::Passed,
             duration_ms: Some(duration_ms),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         },
         Err(failure) => TestResult {
             test_id: case.execution_id.clone(),
             status: TestStatus::Failed(failure),
             duration_ms: Some(duration_ms),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         },
     }
 }
@@ -5892,6 +6091,23 @@ fn failure_is_timeout(failure: &FailureRecord) -> bool {
     failure.detail.contains("timeout exceeded")
 }
 
+fn recovered_parallel_crashes_from_results(results: &[TestResult]) -> Vec<RecoveredParallelCrash> {
+    let mut recovered = results
+        .iter()
+        .filter_map(|result| {
+            result
+                .recovered_parallel_crash
+                .as_ref()
+                .map(|detail| RecoveredParallelCrash {
+                    test_id: result.test_id.clone(),
+                    detail: detail.clone(),
+                })
+        })
+        .collect::<Vec<_>>();
+    recovered.sort_by(|left, right| left.test_id.cmp(&right.test_id));
+    recovered
+}
+
 fn summarize_results(results: &[TestResult]) -> RunSummary {
     let mut counts = BTreeMap::new();
     for kind in FailureKind::ALL {
@@ -5980,7 +6196,7 @@ fn execute_matrix_node(
     let checkpoint_run_identity = CheckpointRunIdentity::matrix(node.node_kind, &node.matrix_path)?;
     let terminal_run_kind = checkpoint_run_identity.terminal_run_kind().to_string();
     let timing = performance_evidence::NodeInvocationTimer::start(config, run_config);
-    let summary = summarize_results(&execute_cases(
+    let case_results = execute_cases(
         config,
         &node_manifest,
         &preludes,
@@ -6000,7 +6216,8 @@ fn execute_matrix_node(
         },
         &checkpoint_run_identity,
         checkpoint_load_policy,
-    )?);
+    )?;
+    let summary = summarize_results(&case_results);
     let timing = timing.finish();
 
     let mut snapshot = snapshot_from_summary(
@@ -6009,6 +6226,7 @@ fn execute_matrix_node(
         &summary,
         run_config.execution_backend,
     )?;
+    snapshot.recovered_parallel_crashes = recovered_parallel_crashes_from_results(&case_results);
     snapshot.matrix_path = node.matrix_path.clone();
     let entry = TopLevelRunSummary {
         node_id: node.node_id.clone(),
@@ -6144,6 +6362,7 @@ fn snapshot_from_summary(
         slowest_tests: summary.slowest_tests.clone(),
         timeout_list: summary.timeouts.clone(),
         failures: summary.failures.clone(),
+        recovered_parallel_crashes: Vec::new(),
         completed_test_ids: summary.completed_test_ids.clone(),
         matrix_path: Vec::new(),
         completed_nodes: Vec::new(),
@@ -6176,6 +6395,7 @@ fn aggregate_snapshot(
         slowest_tests: Vec::new(),
         timeout_list: Vec::new(),
         failures: Vec::new(),
+        recovered_parallel_crashes: Vec::new(),
         completed_test_ids: Vec::new(),
         matrix_path,
         completed_nodes,
@@ -6410,6 +6630,7 @@ fn snapshot_to_file(snapshot: &ProgressSnapshot) -> SnapshotFile {
                 duration_ms: failure.duration_ms,
             })
             .collect(),
+        recovered_parallel_crashes: snapshot.recovered_parallel_crashes.clone(),
         completed_test_ids: WireIdentityList::present(snapshot.completed_test_ids.clone()),
         completed_paths: WireIdentityList::Absent,
         matrix_path: snapshot.matrix_path.clone(),
@@ -6497,6 +6718,7 @@ fn snapshot_from_file(admitted: AdmittedSnapshot) -> Result<ProgressSnapshot, St
             ));
         }
     } else if !file.failures.is_empty()
+        || !file.recovered_parallel_crashes.is_empty()
         || !file.completed_test_ids.is_absent()
         || !file.completed_paths.is_absent()
         || !file.slowest_tests.is_empty()
@@ -6614,6 +6836,7 @@ fn snapshot_from_file(admitted: AdmittedSnapshot) -> Result<ProgressSnapshot, St
             .collect::<Result<Vec<_>, String>>()?,
         timeout_list: file.timeout_test_ids.into_values().unwrap_or_default(),
         failures,
+        recovered_parallel_crashes: file.recovered_parallel_crashes,
         completed_test_ids: file.completed_test_ids.into_values().unwrap_or_default(),
         matrix_path: file.matrix_path,
         completed_nodes: file.completed_nodes,
@@ -6787,6 +7010,17 @@ fn render_human_summary(snapshot: &ProgressSnapshot) -> String {
             .collect::<Vec<_>>()
             .join(", ");
         writeln!(&mut out, "timeouts={timeouts}").unwrap();
+    }
+    if !snapshot.recovered_parallel_crashes.is_empty() {
+        writeln!(
+            &mut out,
+            "recovered_parallel_crashes={}",
+            snapshot.recovered_parallel_crashes.len()
+        )
+        .unwrap();
+        for recovered in &snapshot.recovered_parallel_crashes {
+            writeln!(&mut out, "- {} {}", recovered.test_id, recovered.detail).unwrap();
+        }
     }
     if !snapshot.failures.is_empty() {
         writeln!(&mut out, "top_failures:").unwrap();
@@ -7653,6 +7887,27 @@ fn validate_case_snapshot_contract(
         return Err(format!(
             "{context}: slowest_tests must contain unique completed executions only"
         ));
+    }
+    let mut recovered_ids = BTreeSet::new();
+    for recovered in &snapshot.recovered_parallel_crashes {
+        if !completed_ids.contains(&recovered.test_id) {
+            return Err(format!(
+                "{context}: recovered_parallel_crashes names execution outside completed set: {}",
+                recovered.test_id
+            ));
+        }
+        if failure_ids.contains(&recovered.test_id) {
+            return Err(format!(
+                "{context}: recovered_parallel_crashes names a failed execution: {}",
+                recovered.test_id
+            ));
+        }
+        if !recovered_ids.insert(&recovered.test_id) {
+            return Err(format!(
+                "{context}: duplicate recovered_parallel_crashes record for {}",
+                recovered.test_id
+            ));
+        }
     }
 
     Ok(SnapshotCaseCounts {
@@ -11371,6 +11626,8 @@ export const value = helperRead();
                     test_id: case.execution_id.clone(),
                     status: TestStatus::Failed(failure),
                     duration_ms: Some(1),
+                    abrupt_worker_crash: false,
+                    recovered_parallel_crash: None,
                 }),
                 Err("unsupported panic in cleanup".into()),
             )
@@ -11386,7 +11643,7 @@ export const value = helperRead();
         }
         let error = with_case_cleanup(
             &case,
-            Err("failed to poll worker".into()),
+            Err(ChildCaseError::Harness("failed to poll worker".into())),
             Err("unsupported cleanup".into()),
         )
         .unwrap();
@@ -11397,12 +11654,30 @@ export const value = helperRead();
             (failure.kind, failure.outcome),
             (FailureKind::HostHarness, OutcomeKind::Bug)
         );
+        let crash_with_cleanup = with_case_cleanup(
+            &case,
+            Err(ChildCaseError::AbruptWorkerCrash(
+                "child case runner crashed for language/unsupported/a.js: signal: 9 (SIGKILL)"
+                    .into(),
+            )),
+            Err("cleanup failed".into()),
+        )
+        .unwrap();
+        let TestStatus::Failed(crash_failure) = crash_with_cleanup.status else {
+            panic!("abrupt crash with cleanup error must remain red")
+        };
+        assert_eq!(
+            (crash_failure.kind, crash_failure.outcome),
+            (FailureKind::HostHarness, OutcomeKind::Crash)
+        );
         assert!(with_case_cleanup(
             &case,
             Ok(TestResult {
                 test_id: case.execution_id.clone(),
                 status: TestStatus::Passed,
-                duration_ms: Some(1)
+                duration_ms: Some(1),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             }),
             Err("cleanup failed".into())
         )
@@ -25083,6 +25358,7 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
             slowest_tests: Vec::new(),
             timeout_list: Vec::new(),
             failures: Vec::new(),
+            recovered_parallel_crashes: Vec::new(),
             completed_test_ids: Vec::new(),
             matrix_path: Vec::new(),
             completed_nodes: Vec::new(),
@@ -25349,6 +25625,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: case.execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(1),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             })
             .collect::<Vec<_>>();
         let mut snapshot = snapshot_from_summary(
@@ -25449,6 +25727,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                     11 => Some(1),
                     _ => None,
                 },
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             })
             .collect();
         let before = summarize_results(&original);
@@ -25546,6 +25826,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: cases[0].execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(7),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             }],
             &run_config,
             &CheckpointRunIdentity::full(),
@@ -25617,6 +25899,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: cases[0].execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(7),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             }],
             &spec_run,
             &CheckpointRunIdentity::full(),
@@ -25677,6 +25961,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: cases[0].execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(7),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             }],
             &run_config,
             &CheckpointRunIdentity::full(),
@@ -25789,6 +26075,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: case.execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(1),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             })
             .collect::<Vec<_>>();
         write_resume_case_checkpoint(
@@ -25868,6 +26156,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: case.execution_id.clone(),
                 status: TestStatus::Passed,
                 duration_ms: Some(1),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             })
             .collect::<Vec<_>>();
         let mut terminal = snapshot_from_summary(
@@ -26118,6 +26408,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
             test_id: requested.execution_id.clone(),
             status: TestStatus::Failed(failure),
             duration_ms: Some(1),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         };
         let snapshot = snapshot_from_summary(
             &manifest,
@@ -27218,6 +27510,8 @@ const ctors = [MyUint8Array, MyFloat32Array, MyBigInt64Array];
                 test_id: case.execution_id.clone(),
                 status: TestStatus::Failed(expected_failure.clone()),
                 duration_ms: Some(7),
+                abrupt_worker_crash: false,
+                recovered_parallel_crash: None,
             }]),
             ExecutionBackend::SpecExec,
         )
@@ -29899,6 +30193,7 @@ assert.sameValue(bytes[3], 0);
             slowest_tests: Vec::new(),
             timeout_list: Vec::new(),
             failures: Vec::new(),
+            recovered_parallel_crashes: Vec::new(),
             completed_test_ids: Vec::new(),
             matrix_path: vec!["top-level".to_string()],
             completed_nodes: vec!["language".to_string()],
@@ -30068,6 +30363,8 @@ assert.sameValue(bytes[3], 0);
             test_id: case.execution_id.clone(),
             status: TestStatus::Passed,
             duration_ms: Some(1),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
         };
         let mut file = snapshot_to_file(
             &snapshot_from_summary(
@@ -30318,6 +30615,413 @@ assert.sameValue(bytes[3], 0);
                 .expect_err("producer mismatch rejects before mkdir");
             assert!(!config.snapshot_dir.exists());
         }
+    }
+
+    #[test]
+    fn typed_abrupt_worker_crash_ignores_path_substrings_and_preserves_crash_outcome() {
+        // A real abrupt worker crash on a path containing `"unsupported"` must
+        // stay flagged as `abrupt_worker_crash` and `OutcomeKind::Crash` (never
+        // misclassified as `NotImplemented` via substring matching).
+        let unsupported_case = synthetic_case("language/unsupported/signal-death.js");
+        let abrupt = child_case_error_to_test_result(
+            &unsupported_case,
+            ChildCaseError::AbruptWorkerCrash(
+                "child case runner crashed for language/unsupported/signal-death.js: signal: 9 (SIGKILL)"
+                    .into(),
+            ),
+        );
+        assert!(abrupt.abrupt_worker_crash);
+        assert!(matches!(
+            &abrupt.status,
+            TestStatus::Failed(failure)
+                if failure.kind == FailureKind::HostHarness && failure.outcome == OutcomeKind::Crash
+        ));
+
+        // Deterministic spawn/harness errors on paths containing `"crash"` or
+        // `"panic"` must NOT set `abrupt_worker_crash`, so they are never retried.
+        for path in [
+            "language/crash-recovery/missing-bin.js",
+            "language/panic-handling/missing-snapshot.js",
+        ] {
+            let case = synthetic_case(path);
+            let harness_err = child_case_error_to_test_result(
+                &case,
+                ChildCaseError::Harness(format!(
+                    "failed to spawn child case runner /missing for {path}: No such file"
+                )),
+            );
+            assert!(
+                !harness_err.abrupt_worker_crash,
+                "harness error for {path} must not be treated as abrupt worker crash"
+            );
+        }
+
+        let bin = PathBuf::from("/tmp/fake-scriptw");
+        assert!(matches!(
+            serial_retry_dispatch(&CaseExecutionDispatch::Reused(bin.clone())),
+            CaseExecutionDispatch::Supervised(path) if path == bin
+        ));
+        assert!(matches!(
+            serial_retry_dispatch(&CaseExecutionDispatch::Supervised(bin.clone())),
+            CaseExecutionDispatch::Supervised(path) if path == bin
+        ));
+        assert!(matches!(
+            serial_retry_dispatch(&CaseExecutionDispatch::Worker),
+            CaseExecutionDispatch::Worker
+        ));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn execute_cases_retries_parallel_abrupt_crash_serially_before_recording_crash() {
+        let scratch = unique_temp_path("parallel-crash-retry");
+        fs::create_dir_all(&scratch).expect("scratch dir should create");
+        let sentinel_path = scratch.join("dispatched.log");
+        let marker_path = scratch.join("recovered-once.marker");
+        let runner_path = scratch.join("runner.sh");
+
+        let mut config = fixture_config();
+        fs::create_dir_all(&config.snapshot_dir).expect("snapshot dir should create");
+        config.worker_count = 2;
+        config.timeout_ms = 5_000;
+        config.case_runner_bin = Some(runner_path.clone());
+
+        let cases = vec![
+            // Path contains `"unsupported"` — real parallel SIGKILL MUST still
+            // be retried serially and visibly record recovery evidence on pass.
+            synthetic_case("retry/unsupported-passes-alone.js"),
+            // Path contains `"panic"` — persistent SIGKILL is retried once and
+            // recorded as Crash.
+            synthetic_case("retry/panic-always-crashes.js"),
+            // Deterministic Wasm trap (exit 1 + valid failure snapshot) must NOT
+            // be retried even though its failure detail contains `unreachable`.
+            synthetic_case("retry/deterministic-wasm-trap.js"),
+            // Harness/snapshot error on a path containing `"crash"` must NOT be
+            // retried (no substring matching on test paths or harness errors).
+            synthetic_case("retry/crash-in-path-harness-error.js"),
+        ];
+        let manifest = attempt_journal_manifest(&config, "parallel-crash-retry", &cases);
+        let run_config = RunConfig {
+            resume: false,
+            snapshot_name: "parallel-crash-retry".to_string(),
+            execution_backend: ExecutionBackend::SpecExec,
+            ..RunConfig::default()
+        };
+
+        let template_dir = scratch.join("template");
+        fs::create_dir_all(&template_dir).expect("template dir should create");
+        let template_config = SuiteConfig {
+            snapshot_dir: template_dir,
+            ..config.clone()
+        };
+
+        // Pre-render a valid single-case passing snapshot for `cases[0]` so
+        // the mock child runner can publish a real pass on its serial retry.
+        let recover_manifest = single_case_manifest(&config, &cases[0]);
+        let recover_summary = summarize_results(&[TestResult {
+            test_id: cases[0].execution_id.clone(),
+            status: TestStatus::Passed,
+            duration_ms: Some(1),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
+        }]);
+        let recover_snapshot = snapshot_from_summary(
+            &recover_manifest,
+            CheckpointRunIdentity::full()
+                .terminal_run_kind()
+                .to_string(),
+            &recover_summary,
+            run_config.execution_backend,
+        )
+        .expect("passing child snapshot should construct");
+        let child_snapshot_name = format!(
+            "-case-{}",
+            hash_case_path(&cases[0].execution_id.wire_key())
+        );
+        let template_paths =
+            write_snapshot(&template_config, &recover_snapshot, &child_snapshot_name)
+                .expect("template snapshot should write");
+        let template_filename = template_paths
+            .json_path
+            .file_name()
+            .expect("template snapshot should have a filename")
+            .to_string_lossy()
+            .into_owned();
+
+        // Pre-render a valid deterministic Wasm-trap failure snapshot for `cases[2]`.
+        let trap_manifest = single_case_manifest(&config, &cases[2]);
+        let trap_summary = summarize_results(&[TestResult {
+            test_id: cases[2].execution_id.clone(),
+            status: TestStatus::Failed(classify_failure(
+                cases[2].execution_id.clone(),
+                FailureKind::WasmBackend,
+                "error while executing at wasm backtrace: wasm `unreachable` instruction executed",
+            )),
+            duration_ms: Some(2),
+            abrupt_worker_crash: false,
+            recovered_parallel_crash: None,
+        }]);
+        let trap_snapshot = snapshot_from_summary(
+            &trap_manifest,
+            CheckpointRunIdentity::full()
+                .terminal_run_kind()
+                .to_string(),
+            &trap_summary,
+            run_config.execution_backend,
+        )
+        .expect("trap child snapshot should construct");
+        let trap_snapshot_name = format!(
+            "-case-{}",
+            hash_case_path(&cases[2].execution_id.wire_key())
+        );
+        let trap_template_paths =
+            write_snapshot(&template_config, &trap_snapshot, &trap_snapshot_name)
+                .expect("trap template snapshot should write");
+        let trap_template_filename = trap_template_paths
+            .json_path
+            .file_name()
+            .expect("trap template snapshot should have a filename")
+            .to_string_lossy()
+            .into_owned();
+
+        fs::write(
+            &runner_path,
+            format!(
+                "#!/bin/sh\n\
+test_id=\"$5\"\n\
+snap_dir=\"\"\n\
+while [ $# -gt 0 ]; do\n\
+  if [ \"$1\" = \"--snapshot-dir\" ]; then\n\
+    snap_dir=\"$2\"\n\
+    shift 2\n\
+  else\n\
+    shift\n\
+  fi\n\
+done\n\
+printf '%s\\n' \"$test_id\" >> '{sentinel}'\n\
+if [ \"$test_id\" = '{recover_id}' ]; then\n\
+  if [ ! -e '{marker}' ]; then\n\
+    : > '{marker}'\n\
+    kill -9 $$\n\
+  fi\n\
+  cp '{template_json}' \"$snap_dir/{template_filename}\"\n\
+  exit 0\n\
+fi\n\
+if [ \"$test_id\" = '{trap_id}' ]; then\n\
+  cp '{trap_json}' \"$snap_dir/{trap_filename}\"\n\
+  exit 1\n\
+fi\n\
+if [ \"$test_id\" = '{harness_id}' ]; then\n\
+  exit 1\n\
+fi\n\
+kill -9 $$\n",
+                sentinel = sentinel_path.display(),
+                recover_id = cases[0].execution_id.wire_key(),
+                marker = marker_path.display(),
+                template_json = template_paths.json_path.display(),
+                template_filename = template_filename,
+                trap_id = cases[2].execution_id.wire_key(),
+                trap_json = trap_template_paths.json_path.display(),
+                trap_filename = trap_template_filename,
+                harness_id = cases[3].execution_id.wire_key(),
+            ),
+        )
+        .expect("retry runner script should write");
+        let mut permissions = fs::metadata(&runner_path)
+            .expect("retry runner metadata should read")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&runner_path, permissions)
+            .expect("retry runner permissions should update");
+
+        let results = execute_cases(
+            &config,
+            &manifest,
+            &PreludeStore::default(),
+            &cases,
+            &run_config,
+            &CheckpointRunIdentity::full(),
+            ResumeCheckpointLoadPolicy::RequireExact,
+        )
+        .expect("execute_cases should complete after serial retry");
+
+        assert_eq!(
+            results.len(),
+            4,
+            "no silent skips or duplicates: {results:?}"
+        );
+        let recovered = results
+            .iter()
+            .find(|result| result.test_id == cases[0].execution_id)
+            .expect("recovered case must be present");
+        assert!(
+            matches!(recovered.status, TestStatus::Passed),
+            "case that passes alone on serial retry must not be recorded as Crash: {recovered:?}"
+        );
+        let recovery_note = recovered
+            .recovered_parallel_crash
+            .as_deref()
+            .expect("recovered parallel crash must visibly retain recovery evidence");
+        assert!(
+            recovery_note.contains("recovered on serial retry after parallel worker crash")
+                && recovery_note.contains("child case runner crashed"),
+            "unexpected recovery note: {recovery_note:?}"
+        );
+        // Verify snapshot serialization & human summary preserve recovery evidence.
+        let mut full_snapshot = snapshot_from_summary(
+            &manifest,
+            "full".to_string(),
+            &summarize_results(&results),
+            run_config.execution_backend,
+        )
+        .expect("snapshot with recovered parallel crash should build");
+        full_snapshot.recovered_parallel_crashes =
+            recovered_parallel_crashes_from_results(&results);
+        validate_case_snapshot_contract(
+            &full_snapshot,
+            &cases
+                .iter()
+                .map(|case| case.execution_id.clone())
+                .collect::<Vec<_>>(),
+            CaseSetRequirement::Exact,
+            "parallel crash recovery snapshot",
+        )
+        .expect("snapshot contract should accept recovered parallel crashes");
+        let snapshot_json = render_snapshot_json(&full_snapshot);
+        assert!(
+            snapshot_json.contains("\"recovered_parallel_crashes\"")
+                && snapshot_json.contains("recovered on serial retry after parallel worker crash"),
+            "snapshot JSON must record recovered parallel crash: {snapshot_json}"
+        );
+        let human_summary = render_human_summary(&full_snapshot);
+        assert!(
+            human_summary.contains("recovered_parallel_crashes=1"),
+            "human summary must record recovered parallel crash: {human_summary}"
+        );
+
+        let crashed = results
+            .iter()
+            .find(|result| result.test_id == cases[1].execution_id)
+            .expect("persistently crashing case must be present");
+        let TestStatus::Failed(failure) = &crashed.status else {
+            panic!("persistently crashing case must fail: {crashed:?}");
+        };
+        assert_eq!(failure.outcome, OutcomeKind::Crash);
+
+        let trap = results
+            .iter()
+            .find(|result| result.test_id == cases[2].execution_id)
+            .expect("deterministic trap case must be present");
+        let TestStatus::Failed(trap_failure) = &trap.status else {
+            panic!("deterministic trap case must fail: {trap:?}");
+        };
+        assert_eq!(trap_failure.outcome, OutcomeKind::Crash);
+        assert!(trap.recovered_parallel_crash.is_none());
+
+        let harness_err = results
+            .iter()
+            .find(|result| result.test_id == cases[3].execution_id)
+            .expect("harness error case must be present");
+        let TestStatus::Failed(harness_failure) = &harness_err.status else {
+            panic!("harness error case must fail: {harness_err:?}");
+        };
+        assert_eq!(harness_failure.kind, FailureKind::HostHarness);
+
+        let dispatched = fs::read_to_string(&sentinel_path)
+            .expect("dispatch log should exist")
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dispatched
+                .iter()
+                .filter(|id| *id == &cases[0].execution_id.wire_key())
+                .count(),
+            2,
+            "recovered unsupported-path case should run once in parallel and once serially: {dispatched:?}"
+        );
+        assert_eq!(
+            dispatched
+                .iter()
+                .filter(|id| *id == &cases[1].execution_id.wire_key())
+                .count(),
+            2,
+            "persistently crashing panic-path case should run once in parallel and once serially: {dispatched:?}"
+        );
+        assert_eq!(
+            dispatched
+                .iter()
+                .filter(|id| *id == &cases[2].execution_id.wire_key())
+                .count(),
+            1,
+            "deterministic Wasm trap must not be retried: {dispatched:?}"
+        );
+        assert_eq!(
+            dispatched
+                .iter()
+                .filter(|id| *id == &cases[3].execution_id.wire_key())
+                .count(),
+            1,
+            "harness error on crash-named path must not be retried: {dispatched:?}"
+        );
+
+        // With `worker_count = 1`, an abrupt crash is already serial and must
+        // not be retried a second time, even when the path contains `"unsupported"`.
+        let serial_sentinel = scratch.join("serial-only.log");
+        let serial_runner = scratch.join("serial-runner.sh");
+        fs::write(
+            &serial_runner,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$5\" >> '{sentinel}'\nkill -9 $$\n",
+                sentinel = serial_sentinel.display(),
+            ),
+        )
+        .expect("serial runner script should write");
+        let mut permissions = fs::metadata(&serial_runner)
+            .expect("serial runner metadata should read")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&serial_runner, permissions)
+            .expect("serial runner permissions should update");
+
+        let mut serial_config = fixture_config();
+        fs::create_dir_all(&serial_config.snapshot_dir).expect("snapshot dir should create");
+        serial_config.worker_count = 1;
+        serial_config.timeout_ms = 5_000;
+        serial_config.case_runner_bin = Some(serial_runner);
+        let single_case = vec![synthetic_case("retry/unsupported-serial-crash.js")];
+        let single_manifest =
+            attempt_journal_manifest(&serial_config, "serial-only-crash", &single_case);
+        let single_results = execute_cases(
+            &serial_config,
+            &single_manifest,
+            &PreludeStore::default(),
+            &single_case,
+            &RunConfig {
+                resume: false,
+                snapshot_name: "serial-only-crash".to_string(),
+                execution_backend: ExecutionBackend::SpecExec,
+                ..RunConfig::default()
+            },
+            &CheckpointRunIdentity::full(),
+            ResumeCheckpointLoadPolicy::RequireExact,
+        )
+        .expect("serial crash run should complete");
+        assert_eq!(single_results.len(), 1);
+        assert!(matches!(
+            &single_results[0].status,
+            TestStatus::Failed(failure) if failure.outcome == OutcomeKind::Crash
+        ));
+        let serial_dispatched = fs::read_to_string(&serial_sentinel)
+            .expect("serial dispatch log should exist")
+            .lines()
+            .count();
+        assert_eq!(
+            serial_dispatched, 1,
+            "serial worker_count=1 crash must not be retried"
+        );
+
+        let _ = fs::remove_dir_all(&scratch);
     }
 }
 

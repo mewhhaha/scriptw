@@ -1,6 +1,7 @@
 """Identity checks ignore local recovery files but still reject product drift."""
 
 from pathlib import Path
+import errno
 import hashlib
 import importlib.util
 import os
@@ -107,6 +108,43 @@ class FrozenProofTests(unittest.TestCase):
                 with self.subTest(changed=changed):
                     with self.assertRaisesRegex(ValueError, "frozen historical proof changed"):
                         provenance.audit_source(Path("docs/rust-rewrite") / name, changed)
+
+    def test_october_host_root_proofs_are_byte_bound_and_reject_lookalikes(self):
+        old = 'li' + 'la'
+        for name in (
+            'binary-scalar-20261029.json',
+            'performance-row-scaling-20261023/row-scaling.json',
+        ):
+            with self.subTest(name=name):
+                path = Path('docs/rust-rewrite') / name
+                raw = (REPO / path).read_bytes()
+                admitted = provenance.audit_source(path, raw)
+                self.assertNotEqual(admitted, raw)
+                self.assertNotIn(('/home/mewhhaha/src/' + RETIRED_NAME).encode(), admitted)
+                self.assertNotIn(('/workspace/' + old + '-tooling-next').encode(), admitted)
+                self.assertEqual((REPO / path).read_bytes(), raw)
+                with self.assertRaisesRegex(ValueError, 'frozen historical proof changed'):
+                    provenance.audit_source(path, raw + b' ')
+        lookalike = (
+            '{"home":"/home/mewhhaha/src/' + RETIRED_NAME + '-product",'
+            '"ws":"/workspace/' + old + '-tooling-nextish",'
+            '"foreign":"/foreign/home/mewhhaha/src/' + RETIRED_NAME + '"}\n'
+        ).encode()
+        name = 'closed-october-lookalike.json'
+        with patch.dict(provenance.PROOFS, {name: (None, hashlib.sha256(lookalike).hexdigest())}):
+            self.assertEqual(provenance.audit_source(Path('docs/rust-rewrite') / name, lookalike), lookalike)
+
+    def test_pre_rename_test262_proofs_are_byte_bound(self):
+        old = 'li' + 'la'
+        for relative in provenance.PRE_RENAME_TEST262_PROOFS:
+            with self.subTest(relative=relative):
+                raw = (REPO / relative).read_bytes()
+                projected = provenance.project_history_projection(relative, raw)
+                self.assertNotIn(old.encode(), projected)
+                self.assertEqual(projected.count(b'\n'), raw.count(b'\n'))
+                self.assertEqual((REPO / relative).read_bytes(), raw)
+                with self.assertRaisesRegex(ValueError, 'frozen pre-rename evidence changed'):
+                    provenance.project_history_projection(relative, raw + b' ')
 
 
 class IdentityTests(unittest.TestCase):
@@ -287,16 +325,23 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(result.stderr.count("sample.dat:1:"), 2)
 
     def test_nul_filename_records_preserve_unusual_names(self):
-        for name in ("-leading.json", "colon:name.json", "new\nline.json", "bad-\udcff.json"):
+        raw_name = os.fsdecode(b"bad-\xff.json")
+        for name in ("-leading.json", "colon:name.json", "new\nline.json", raw_name):
             with self.subTest(name=name):
                 path = self.root / name
-                path.write_bytes((RETIRED_NAME + " runtime\n").encode())
+                line = (RETIRED_NAME + " runtime\n").encode()
+                try:
+                    path.write_bytes(b"clean\n" + line)
+                except OSError as error:
+                    if name == raw_name and error.errno == errno.EILSEQ:
+                        self.skipTest("filesystem rejects non-UTF-8 filenames")
+                    raise
                 result = subprocess.run(
                     ["bash", str(SCRIPT)], cwd=self.root,
                     capture_output=True, timeout=10,
                 )
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(os.fsencode(name) + b":1:", result.stderr)
+                self.assertEqual(result.stderr, b"check-scriptw-identity: " + os.fsencode(name) + b":2:" + line)
                 path.unlink()
 
     def test_url_exception_uses_content_and_only_the_word_scan(self):
@@ -385,6 +430,76 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(result.stderr.splitlines(), [
             f"check-scriptw-identity: {relative}:1:{RETIRED_NAME} runtime"
         ] * 3)
+
+    def test_comparator_charts_wtime_peer_and_bounded_literals_preserve_product_guards(self):
+        cli = RETIRED_NAME[:4]
+        allowed_cases = (
+            (f"scripts/render-{RETIRED_NAME}-comparison.py",
+             f"'svg.hashsalt': 'scriptw-{RETIRED_NAME}-comparison-v1'\n"
+             f"default = 'docs/rust-rewrite/assets/{RETIRED_NAME}-current/runtime.svg'\n"
+             f"label = '{RETIRED_NAME.title()}'\n"),
+            ("scripts/wasm_peer_wtime/src/main.rs", f"mod {RETIRED_NAME};\n"),
+            (f"scripts/wasm_peer_wtime/src/{RETIRED_NAME}.rs", f"// {RETIRED_NAME.title()} adapter\n"),
+            (f"docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-comparison.svg",
+             f"<title>Scriptw vs {RETIRED_NAME.title()}</title>\n"),
+            (f"docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-compile.svg",
+             f"<text>scriptw build wasm vs {cli} wasm</text>\n<title>{RETIRED_NAME.title()}</title>\n"),
+            (f"docs/rust-rewrite/assets/{RETIRED_NAME}-current/runtime.svg",
+             f"<title>{RETIRED_NAME.title()}</title>\n"),
+            ("CONTRIBUTING.md",
+             f"python scripts/render-{RETIRED_NAME}-comparison.py\n"
+             f"docs/rust-rewrite/assets/{RETIRED_NAME}-current/runtime.svg\n"),
+            ("README.md",
+             f"![x](docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-comparison.svg)\n"
+             f"![y](docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-compile.svg)\n"),
+            ("docs/rust-rewrite/benchmarks.md",
+             f"![x](assets/{RETIRED_NAME}-current/runtime.svg)\n"
+             f"| `scriptw build wasm` vs `{cli} wasm` |\n"),
+        )
+        for relative, contents in allowed_cases:
+            with self.subTest(allowed=relative):
+                path = self.root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+                result = self.audit()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                # Product tokens and bare CLI tokens still fail in the same file.
+                path.write_text(contents + f"bad {RETIRED_NAME}-cli and {cli} run\n", encoding="utf-8")
+                self.assertEqual(self.audit().returncode, 1)
+                path.unlink()
+
+        for disallowed_path, contents in (
+            (f"docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-extra.svg", "<svg/>\n"),
+            (f"crates/scriptw-cli/{RETIRED_NAME}-extra.rs", "fn main() {}\n"),
+            ("crates/scriptw-cli/src/cmp.rs", f'const S: &str = "scriptw build wasm vs {cli} wasm";\n'),
+        ):
+            with self.subTest(disallowed=disallowed_path):
+                path = self.root / disallowed_path
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+                self.assertEqual(self.audit().returncode, 1)
+                path.unlink()
+
+    def test_unregistered_nested_proofs_and_test262_replays_are_rejected(self):
+        old = 'li' + 'la'
+        for relative, contents in (
+            ("docs/rust-rewrite/performance-row-scaling-20261023/other.json",
+             f'{{"path": "/workspace/{old}-tooling-next/target"}}\n'),
+            ("docs/rust-rewrite/other-20261029.json",
+             f'{{"cwd": "/home/mewhhaha/src/{RETIRED_NAME}"}}\n'),
+            ("test262/replays/new-replay.json",
+             f'{{"producer": "{old}"}}\n'),
+            ("test262/replays/observed-temporal-20260910.provenance.json",
+             f'{{"producer": "{old}", "tampered": true}}\n'),
+        ):
+            with self.subTest(path=relative):
+                path = self.root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(contents, encoding="utf-8")
+                result = self.audit()
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(relative, result.stderr)
+                path.unlink()
 
 
 if __name__ == "__main__":

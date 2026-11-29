@@ -92,7 +92,7 @@ impl ScriptLowerer<'_> {
                 (function_id.clone(), index),
                 texts
                     .into_iter()
-                    .map(FiniteSourceValue::SupplementalText)
+                    .map(FiniteSourceValue::supplemental_text)
                     .collect::<Vec<_>>(),
             );
         }

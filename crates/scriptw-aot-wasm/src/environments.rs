@@ -376,6 +376,28 @@ impl<'a> FunctionBuilder<'a> {
         cell
     }
 
+    /// Whether `StrictArgumentsProjection` elided this activation's sole
+    /// `LEXICAL_ARGUMENTS_NAME` environment record, leaving
+    /// `current_environment` at the enclosing lexical environment.
+    pub(crate) fn elided_activation_environment(&self) -> bool {
+        self.owned_env_bindings.is_empty()
+            && self.strict_arguments_projection.as_ref().is_some_and(
+                crate::arguments_protocol::StrictArgumentsProjection::elides_activation_environment,
+            )
+    }
+
+    /// Runtime hop count from this body's root environment to a captured
+    /// binding's record, accounting for activation-environment elision.
+    pub(crate) fn captured_binding_hops(&self, binding: &scriptw_ir::CapturedBindingIr) -> u32 {
+        if self.elided_activation_environment() {
+            binding.hops.checked_sub(1).expect(
+                "elided activation environment requires every captured binding to have hops >= 1",
+            )
+        } else {
+            binding.hops
+        }
+    }
+
     /// Creates this body's empty root cell table cache; see
     /// [`RootCellTables`]. Called once, at the top level of the body before
     /// any source code, while the current environment is the root record.
@@ -401,7 +423,7 @@ impl<'a> FunctionBuilder<'a> {
             .captured_bindings
             .iter()
             .filter(|binding| binding.name != DIRECT_EVAL_EXECUTION_CONTEXT_NAME)
-            .map(|binding| binding.hops)
+            .map(|binding| self.captured_binding_hops(binding))
             .collect::<std::collections::BTreeSet<_>>();
         if !self.owned_env_bindings.is_empty() {
             root_hops.insert(0);
@@ -641,7 +663,7 @@ impl<'a> FunctionBuilder<'a> {
         let own = root_hops == 0 && self.instantiated_activation_slots.0.contains(&slot);
         let captured = self.captured_bindings.iter().any(|binding| {
             binding.slot == slot
-                && binding.hops == root_hops
+                && self.captured_binding_hops(binding) == root_hops
                 && binding.name != DIRECT_EVAL_EXECUTION_CONTEXT_NAME
                 && binding.name != LEXICAL_ARGUMENTS_NAME
                 && binding.initialization
@@ -1063,11 +1085,12 @@ impl<'a> FunctionBuilder<'a> {
             if binding.name == DIRECT_EVAL_EXECUTION_CONTEXT_NAME {
                 continue;
             }
+            let hops = self.captured_binding_hops(binding);
             let storage = if binding.name == LEXICAL_ARGUMENTS_NAME {
                 let storage = self.allocate_local_binding(binding.mode, function);
                 let value = schema.reserve_value_local(function);
                 let initialized =
-                    self.read_env_slot_to_locals(binding.slot, binding.hops, &value, function);
+                    self.read_env_slot_to_locals(binding.slot, hops, &value, function);
                 self.write_binding_from_locals(storage, &value, function);
                 if let BindingStorage::Local(id) = storage {
                     initialized.load(function);
@@ -1082,7 +1105,7 @@ impl<'a> FunctionBuilder<'a> {
             } else {
                 BindingStorage::EnvSlot {
                     slot: binding.slot,
-                    hops: binding.hops,
+                    hops,
                 }
             };
             self.binding_scopes
@@ -1121,7 +1144,7 @@ impl<'a> FunctionBuilder<'a> {
                     .last_mut()
                     .expect("binding scope stack must exist")
                     .insert(LEXICAL_ARGUMENTS_NAME.to_string(), arguments_storage);
-                if let Some(proof) = self.strict_arguments_projection.take() {
+                if let Some(proof) = self.strict_arguments_projection.clone() {
                     self.initialize_projected_arguments_binding(
                         proof,
                         arguments_storage,
@@ -2164,8 +2187,56 @@ impl<'a> FunctionBuilder<'a> {
         let saved = self.save_statement_list_value(function);
         let value = self.runtime_schema().reserve_value_local(function);
         self.read_binding_to_locals(storage, &value, function)?;
-        self.emit_global_property_write(name, &value, function)?;
+        let strictness = if self.is_current_function_strict() {
+            Strictness::Strict
+        } else {
+            Strictness::Sloppy
+        };
+        self.emit_global_property_write_checked(name, &value, strictness, function)?;
         value.clear(function);
         self.restore_statement_list_value(saved, function)
+    }
+
+    /// Writes a bare `for-in` / `for-of` loop head binding.
+    ///
+    /// For an unshadowed script-global `var`, ECMA-262 14.7.5.7 step 7.d
+    /// evaluates `ResolveBinding(name)` and `PutValue(lhsRef, nextValue)` on
+    /// each iteration so Proxy prototype `has` traps and strict deletion
+    /// rechecks remain observable.
+    pub(crate) fn write_for_in_of_binding_from_locals(
+        &mut self,
+        mode: BindingMode,
+        name: &str,
+        storage: BindingStorage,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        if mode == BindingMode::Var
+            && self.has_global_script_bindings()
+            && self.is_script_global_binding(name)
+            && self.lookup_owner_binding(name) == Some(storage)
+        {
+            let schema = self.runtime_schema();
+            let strictness = if self.is_current_function_strict() {
+                Strictness::Strict
+            } else {
+                Strictness::Sloppy
+            };
+            let saved = self.save_statement_list_value(function);
+            let key = schema
+                .reserve_gc_local::<StringValue, NonNullable>(function)
+                .initialize(
+                    self.emit_interned_string_reference(name, function)?,
+                    function,
+                );
+            let reference = self.emit_resolve_global_identifier(&key, strictness, function)?;
+            key.clear(function);
+            self.emit_environment_identifier_put(&reference, value, function)?;
+            self.write_binding_from_locals(storage, value, function);
+            self.release_environment_identifier_reference(reference, function);
+            return self.restore_statement_list_value(saved, function);
+        }
+        self.write_binding_from_locals(storage, value, function);
+        self.mirror_binding_to_global_object(name, storage, function)
     }
 }

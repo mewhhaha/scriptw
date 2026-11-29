@@ -58,6 +58,11 @@ impl VRegSet {
         self.items[self.head.index()].next == self.head
     }
 
+    pub fn contains(&self, vreg: VReg) -> bool {
+        let idx = vreg.vreg();
+        vreg != VReg::invalid() && idx < self.head.index() && self.items[idx].vreg == vreg
+    }
+
     pub fn iter(&self) -> VRegSetIter<'_> {
         VRegSetIter {
             curr_item: self.items[self.head.index()].next,
@@ -135,9 +140,15 @@ mod tests {
     fn empty() {
         let mut set = VRegSet::with_capacity(2000);
         assert!(set.is_empty());
+        assert!(!set.contains(VREG(100, Int)));
+        assert!(!set.contains(VReg::invalid()));
+        assert!(!set.contains(VREG(2000, Int)));
         set.insert(VREG(100, Int));
         assert!(!set.is_empty());
+        assert!(set.contains(VREG(100, Int)));
+        assert!(!set.contains(VREG(100, Float)));
         set.remove(100);
         assert!(set.is_empty());
+        assert!(!set.contains(VREG(100, Int)));
     }
 }

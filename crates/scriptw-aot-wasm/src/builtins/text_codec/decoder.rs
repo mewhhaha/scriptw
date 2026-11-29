@@ -540,11 +540,12 @@ impl FunctionBuilder<'_> {
             f,
         );
         let inline = s.reserve_gc_local(f).initialize(
-            properties.sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                s,
-                self.local_branch_label(generic),
-                f,
-            ),
+            properties
+                .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
+                    s,
+                    self.local_branch_label(generic),
+                    f,
+                ),
             f,
         );
         s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
@@ -571,7 +572,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(generic, f);
         let key = s.reserve_gc_local(f).initialize(
-            key_array.read(&keys, GcIndex::Constant(0), s, f).reference(),
+            key_array
+                .read(&keys, GcIndex::Constant(0), s, f)
+                .reference(),
             f,
         );
         let name = s
@@ -699,7 +702,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(i32::MAX));
         f.instruction(&Instruction::I32GtU);
         self.open_frame(ControlFrameKind::If, f);
-        f.instruction(&Instruction::Unreachable);
+        self.emit_throw_current_function_realm_range_error(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            output,
+            f,
+        )?;
+        self.emit_branch_to_target(exit, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         input.start.load(f);

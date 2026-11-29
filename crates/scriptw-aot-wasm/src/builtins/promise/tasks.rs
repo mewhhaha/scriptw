@@ -152,9 +152,7 @@ impl FunctionBuilder<'_> {
         let value = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &value, f);
         value.tag().load(f);
-        f.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Undefined.tag(),
-        ));
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         s.clear_async_context(f);

@@ -1,37 +1,36 @@
-# Current Test262 baseline — 2026-11-18
+# Current Test262 baseline — 2026-11-29
 
 The complete pinned suite ran through the optimized default-feature Wasm-AOT
 compiler: **102,990 Success / 4 Bug / 0 Crash / 0 NotImplemented**, covering
 **all 748 matrix nodes and 102,994 mode-specific executions**. The four failures
-are the same four tracked upstream disagreements as the 2026-10-23 run; no new
-failure appeared. This is not a green suite.
+are the same four tracked upstream disagreements as the 2026-10-23 and
+2026-11-18 runs; no new failure appeared. This is not a green suite.
 
-No filters, skips, fixture patches or timeout extensions were used. Three
-reusable case workers kept fresh per-case state, one compiler job each and the
-normal 60-second deadline, on a shared four-vCPU cloud machine with its
-inherited 13.4 GiB memory cap, one matrix node per invocation. The run started
-on 2026-11-17 and resumed from its checkpoints after two container restarts,
-with the same family, compiler and settings; publication exited zero on
-2026-11-18.
+No filters, skips, fixture patches or timeout extensions were used. Four
+reusable case workers (`THREADS=4 JOBS=1 REUSE_CASE_WORKERS=1 MAX_MATRIX_NODES=25`)
+kept fresh per-case state, one compiler job each, a `128`-entry / `1 GiB`
+in-process module memory cache, and the normal 60-second deadline on a local
+AMD Ryzen 7 7800X3D host pinned to CPUs 0–3 under an 8 GiB / 0 swap systemd
+cgroup cap. Publication exited zero on 2026-11-29.
 
-Measured product: **`41983e248feab2f731d7ac54cfa66a4c41032c9f`**.
+Measured product: **`bac35c4b8b959da47a5ef5df80ced159d65b8d78`** (Runtime ABI 99,
+`CONFIGURATION_SCHEMA = 12`, vendored Wasmtime 47 backend).
 
 - Compiler fingerprint scheme: `scriptw-program-cache-compiler-v3`.
-- Compiler fingerprint: `9c84626c7197122eb63b94f1a4f15e465337e2534cdf5445a6a4e45ac8db9129`.
-- Executing image SHA-256: `c9abd4d4d8bafc77c94c3856d849d19eba07699ce0814a01cb2bed9bae41f50c`.
+- Compiler fingerprint: `2abffb5596dcd119067a2005e8e590b84d7d4e7a876cde6e2a6dbaf34b092413`.
+- Executing image SHA-256: `200c49561643b134b9f973019590e6b682ce4d8ad36bc998780313b97f116a35`.
 - Test262 pin: `6a4268a9354a545d41c3b62efebc478ed8c521f4`.
 - ECMA-262 pin: `5345883164f463e87f8b40aca4956157ecba8783`.
 
-Changes after `41983e248` (the read entry's hint dispatch, completion state
-written only on abrupt edges, the embedding policy default and the
-byte-identical Cranelift and regalloc2 work) are not covered by this run;
-each ran its affected suites and Test262 subtrees.
+The subsequent merge combining ABI 99 with `wtime-aot-host` (`d8083e4c9`) is
+not covered by this full Wasmtime-47 run; it ran affected Rust suites and
+`ci-fast.sh`.
 
 The [canonical manifest](../../test262/snapshots/published-status-wasm-aot.manifest.json)
-selects the immutable native [JSON](../../test262/snapshots/published-status-wasm-aot-3416bca62d18a38665345d3dcfb41da025087a4df11e5361b3df5e12f4e11902.json)
-and [text](../../test262/snapshots/published-status-wasm-aot-3416bca62d18a38665345d3dcfb41da025087a4df11e5361b3df5e12f4e11902.txt)
-members, imported unchanged from the frozen checkout, and the
-[aggregate snapshot](../../test262/snapshots/cloud-41983e248-reuse-20261117-aggregate-13327628081868727304.json)
+selects the immutable native [JSON](../../test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.json)
+and [text](../../test262/snapshots/published-status-wasm-aot-39ffd14a736f24012b3dfd55b78a01b3a3282b13127cc33f06b82579d7159c54.txt)
+members and the
+[aggregate snapshot](../../test262/snapshots/local-bac35c4b8-reuse-20261128-aggregate-13327628081868727304.json)
 they name. The [portable chart record](test262-chart-full-20261022.json)
 embeds the aggregate and all 748 leaf snapshots, verifies their identities,
 and applies the unchanged 429-execution scope audit (its filename is the
@@ -55,6 +54,20 @@ retain the 2026-10-21 upstream status check. No new upstream-status check is
 claimed by this suite run. By user decision, all four remain ordinary failures.
 
 ## Historical evidence
+
+### 2026-11-18 full run
+
+The complete pinned suite ran through the optimized default-feature Wasm-AOT
+compiler at **`41983e248feab2f731d7ac54cfa66a4c41032c9f`** (compiler fingerprint
+`9c84626c7197122eb63b94f1a4f15e465337e2534cdf5445a6a4e45ac8db9129`, executing
+image SHA-256 `c9abd4d4d8bafc77c94c3856d849d19eba07699ce0814a01cb2bed9bae41f50c`):
+**102,990 Success / 4 Bug / 0 Crash / 0 NotImplemented** across all 748 matrix
+nodes and 102,994 executions on a four-vCPU / 13.4 GiB cloud machine (three
+reusable case workers, one matrix node per invocation). Its immutable native
+[JSON](../../test262/snapshots/published-status-wasm-aot-3416bca62d18a38665345d3dcfb41da025087a4df11e5361b3df5e12f4e11902.json),
+[text](../../test262/snapshots/published-status-wasm-aot-3416bca62d18a38665345d3dcfb41da025087a4df11e5361b3df5e12f4e11902.txt),
+and [aggregate snapshot](../../test262/snapshots/cloud-41983e248-reuse-20261117-aggregate-13327628081868727304.json)
+remain preserved in the repository.
 
 ### 2026-10-23 full run
 
@@ -89,7 +102,7 @@ retains native aggregate/leaf snapshots, text reports, provenance, raw logs,
 memory samples, commands and an inventory. The [verification receipt](test262-full-20261023.json)
 records its SHA-256 and exact census/failure checks.
 
-Its portable chart record (`test262-chart-full-20261022.json` as committed at `183953284`; the file now holds the 2026-11-18 run) independently embeds
+Its portable chart record (`test262-chart-full-20261022.json` as committed at `183953284`; the file now holds the 2026-11-29 run) independently embeds
 the aggregate and all 748 leaves, verifies identities and disjoint execution IDs,
 and applies the unchanged 429-execution scope audit. The filename identifies the
 campaign start; its measurement date is **2026-10-23**. The README bars contain

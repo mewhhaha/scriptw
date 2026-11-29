@@ -32,24 +32,24 @@
     "profile_sha256": "0f3b05c2da0fc33d4b89869a9b8e294e0250909a8119e470824865ce923372a6",
     "sources": [
       {
-        "bytes": 93069,
+        "bytes": 91099,
         "path": "Cargo.lock",
-        "sha256": "a2172cc14cdeb47c0c13f4ed3b3df38fa7ec3f0f95f12d1af803d486dfb64a60"
+        "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
       },
       {
-        "bytes": 6633,
+        "bytes": 6675,
         "path": "Cargo.toml",
-        "sha256": "04fcceba06c69542119cda479ed92cd2ad9047d1899c4b623e0f2a82f290a6a2"
+        "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
       },
       {
-        "bytes": 93139,
+        "bytes": 100437,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "bbd0db75ad2f4e1d3523e23e91a1856e7f3aeaf98d5f2610e755c710eb236ab4"
+        "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
       },
       {
-        "bytes": 97400,
+        "bytes": 106403,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "14feffacc286ed92e4f46d65cdd62eeb8fc70e9d8d28c4d75b725408bfa3179b"
+        "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
       },
       {
         "bytes": 33961,
@@ -57,14 +57,14 @@
         "sha256": "851b01cc419df8ec044c0ad834102303601b59542885e989ffa14e6a087afdbe"
       },
       {
-        "bytes": 21112,
+        "bytes": 21617,
         "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
-        "sha256": "1a49f7e4acab0c7365901f0ac9622772a3a826814315c67e374e068d3390ccfa"
+        "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
       },
       {
-        "bytes": 3393,
+        "bytes": 3474,
         "path": "crates/scriptw-intl/Cargo.toml",
-        "sha256": "cbd9d4f4dfd7713b4b354e4c15deac329480969da673c4c9cc0b4076ff6b8e10"
+        "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
       },
       {
         "bytes": 2790,
@@ -72,9 +72,9 @@
         "sha256": "544e4349c169a72ba2433447d84505c067114eb098b82c72732e2b1f21f932e8"
       },
       {
-        "bytes": 32127,
+        "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "4cbe6cf06906f154caad3790b126caa2b41a2257613c5b8ccb55273bc18d1df9"
+        "sha256": "6f1197367954ec5a2f1ca3bc7c2f06ff2618def3ddd1f1b01a45509c579a08be"
       },
       {
         "bytes": 34690,
@@ -117,9 +117,9 @@
         "sha256": "8de93320ef8c48beae3e16c53cbe8d2748bd84249f27ccf310aafdce7c519f56"
       },
       {
-        "bytes": 1367,
+        "bytes": 1176,
         "path": "crates/scriptw-intl/src/image_build/calendar.rs",
-        "sha256": "608b356c15c168141156b16db1a5876265515420671c43d879f490be34b6afaa"
+        "sha256": "b229420af241daf54d2a026473d9480a86e6d3d2503d82a6f87288a49ad840b4"
       },
       {
         "bytes": 1366,
@@ -127,9 +127,9 @@
         "sha256": "dbc80fd6505d7deef7b16ebd2b2550ac9428a5f091471c23c1008dcb00f87056"
       },
       {
-        "bytes": 1473,
+        "bytes": 1645,
         "path": "crates/scriptw-intl/src/image_build/locale.rs",
-        "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
+        "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
       },
       {
         "bytes": 38877,
@@ -154,7 +154,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "ae3d62592b42d84a453dac7df687cfd27b36da57a33c61aba7e751be31580aaf"
+        "sha256": "0a51c0cd2ce42b38c49b2855fcd0aa6548c0536f02c18392d19b47be39a09555"
       },
       {
         "bytes": 3906,
@@ -273,7 +273,7 @@
       }
     ]
   },
-  "kernel_sha256": "a5ae418de5851641efe5970bcdad25f74b0d245547004c85386624f27233a0fb",
+  "kernel_sha256": "96d6f08c81300b80ceaf7af26685c7518575f37d1346602047a24c586c730f66",
   "language_region_selector_count": 23,
   "normative_source": "https://tc39.es/ecma402/#sec-hourcyclesoflocale",
   "ordering": "allowed preference order; stable uniqueness after projection; never prepend preferred",

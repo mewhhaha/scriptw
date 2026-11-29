@@ -4459,7 +4459,7 @@ impl<'a> AnalysisBuilder<'a> {
                     switch_binding_modes,
                 );
                 self.switch_environment_ids.insert(
-                    switch as *const AstSwitch as usize,
+                    &**switch as *const AstSwitch as usize,
                     switch_cursor.environment_id,
                 );
                 self.environment_cursor_stack.push(switch_cursor.clone());

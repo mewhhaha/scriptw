@@ -19,7 +19,10 @@ impl StringAccumulatorCursor {
         capacity: i32,
         function: &mut Function,
     ) -> GcStackReference<StringAccumulator> {
-        assert!(capacity >= 0, "accumulator capacity is nonnegative");
+        assert!(
+            capacity >= 0 && i64::from(capacity) <= MAX_STRING_LENGTH,
+            "accumulator capacity is nonnegative and within MAX_STRING_LENGTH"
+        );
         function.instruction(&Instruction::I32Const(0));
         function.instruction(&Instruction::I32Const(capacity));
         function.instruction(&Instruction::ArrayNew(
@@ -73,13 +76,23 @@ impl StringAccumulatorCursor {
     }
 
     /// Guarantee room for `extra` more units after the used length.
+    ///
+    /// `extra` must be a nonnegative `i32` (`<= i32::MAX`). Because
+    /// `self.length <= capacity <= MAX_STRING_LENGTH` is an invariant,
+    /// `u32(length) + u32(extra)` cannot wrap around `2^32`, so the fast path
+    /// (`needed <= capacity`) proves `needed <= MAX_STRING_LENGTH` with no
+    /// extra check. Branches to `overflow` without mutating the accumulator
+    /// whenever `needed` overflows `i32` or exceeds `MAX_STRING_LENGTH`.
     pub(crate) fn reserve(
         &self,
         owner: &GcLocal<StringAccumulator>,
         extra: I32Local,
+        overflow: crate::LabelDepth,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        let max_length =
+            i32::try_from(MAX_STRING_LENGTH).expect("MAX_STRING_LENGTH fits the i32 domain");
         let array = schema.array_type::<CodeUnitArray>();
         let needed = schema.reserve_i32_local(function);
         let capacity = schema.reserve_i32_local(function);
@@ -87,35 +100,40 @@ impl StringAccumulatorCursor {
         extra.load(function);
         function.instruction(&Instruction::I32Add);
         needed.store(function);
-        // Lengths stay within the nonnegative I32 GC array domain.
-        needed.load(function);
-        self.length.load(function);
-        function.instruction(&Instruction::I32LtU);
-        needed.load(function);
-        function.instruction(&Instruction::I32Const(0));
-        function.instruction(&Instruction::I32LtS);
-        function.instruction(&Instruction::I32Or);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::Unreachable);
-        function.instruction(&Instruction::End);
         array.length(&self.units, schema, function);
         capacity.store(function);
         needed.load(function);
         capacity.load(function);
         function.instruction(&Instruction::I32GtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        // Double, or grow exactly to the requirement when doubling is short
-        // of it or leaves the I32 domain.
+        function.unlikely(&Instruction::If(BlockType::Empty));
+        // Unsigned comparison catches both signed i32 overflow and > MAX_STRING_LENGTH.
+        needed.load(function);
+        function.instruction(&Instruction::I32Const(max_length));
+        function.instruction(&Instruction::I32GtU);
+        function.branch_if_to_label(overflow);
+        // Double, grow to at least `needed + 16` (leaving headroom for
+        // trailing punctuation or short keys/indents so a large element does
+        // not immediately trigger another full-buffer copy), and clamp to
+        // `MAX_STRING_LENGTH` so growth preserves the capacity invariant and
+        // never OOM-traps past the representable String limit.
         capacity.load(function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Shl);
         capacity.store(function);
         capacity.load(function);
         needed.load(function);
-        function.instruction(&Instruction::I32LtS);
+        function.instruction(&Instruction::I32LtU);
         function.instruction(&Instruction::If(BlockType::Empty));
         needed.load(function);
+        function.instruction(&Instruction::I32Const(16));
+        function.instruction(&Instruction::I32Add);
         capacity.store(function);
+        function.instruction(&Instruction::End);
+        capacity.load(function);
+        function.instruction(&Instruction::I32Const(max_length));
+        function.instruction(&Instruction::I32GtU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        capacity.set_constant(max_length, function);
         function.instruction(&Instruction::End);
         let grown = schema.reserve_gc_local(function).initialize(
             array.filled(GcOperand::i32(0), capacity, function),
@@ -161,6 +179,7 @@ impl StringAccumulatorCursor {
         &self,
         owner: &GcLocal<StringAccumulator>,
         text: &str,
+        overflow: crate::LabelDepth,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
@@ -170,7 +189,7 @@ impl StringAccumulatorCursor {
             i32::try_from(units.len()).expect("compiler literal fits the Wasm string domain"),
             function,
         );
-        self.reserve(owner, extra, schema, function);
+        self.reserve(owner, extra, overflow, schema, function);
         schema.release_i32_local(extra, function);
         let array = schema.array_type::<CodeUnitArray>();
         for (offset, unit) in units.iter().enumerate() {
@@ -199,6 +218,7 @@ impl StringAccumulatorCursor {
         &self,
         owner: &GcLocal<StringAccumulator>,
         value: I32Local,
+        overflow: crate::LabelDepth,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
@@ -207,11 +227,8 @@ impl StringAccumulatorCursor {
         let rest = schema.reserve_i32_local(function);
         let quot = schema.reserve_i32_local(function);
         let at = schema.reserve_i32_local(function);
-        // Ten digits spell every nonnegative I32.
-        digits.set_constant(10, function);
-        self.reserve(owner, digits, schema, function);
-        // Branchless digit count avoids a first division loop; the single pass
-        // below computes one quotient and derives remainder via multiply-sub.
+        // Branchless digit count avoids a first division loop; reserving the
+        // exact digit count also keeps the MAX_STRING_LENGTH boundary exact.
         function.instruction(&Instruction::I32Const(1));
         for threshold in [
             10u32,
@@ -230,6 +247,7 @@ impl StringAccumulatorCursor {
             function.instruction(&Instruction::I32Add);
         }
         digits.store(function);
+        self.reserve(owner, digits, overflow, schema, function);
         self.length.load(function);
         digits.load(function);
         function.instruction(&Instruction::I32Add);
@@ -274,6 +292,7 @@ impl StringAccumulatorCursor {
         &self,
         owner: &GcLocal<StringAccumulator>,
         string: &GcLocal<StringValue>,
+        overflow: crate::LabelDepth,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
@@ -289,7 +308,7 @@ impl StringAccumulatorCursor {
             .array_type::<CodeUnitArray>()
             .length(&source, schema, function);
         count.store(function);
-        self.reserve(owner, count, schema, function);
+        self.reserve(owner, count, overflow, schema, function);
         emit_code_unit_copy(
             &self.units,
             Some(self.length),
@@ -314,6 +333,7 @@ impl StringAccumulatorCursor {
         owner: &GcLocal<StringAccumulator>,
         string: &GcLocal<StringValue>,
         count: I64Local,
+        overflow: crate::LabelDepth,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
@@ -326,7 +346,7 @@ impl StringAccumulatorCursor {
         count.load(function);
         function.instruction(&Instruction::I64GeU);
         function.instruction(&Instruction::BrIf(1));
-        self.append_string(owner, string, schema, function);
+        self.append_string(owner, string, overflow, schema, function);
         index.load(function);
         function.instruction(&Instruction::I64Const(1));
         function.instruction(&Instruction::I64Add);

@@ -212,4 +212,34 @@ fn for_in_defers_the_canonical_set_until_compact_keys_need_generic_observation()
     let (_, source) = program.named("js::collect#");
     assert_eq!(source.iter().filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == visited_index)).count(), 0,
         "source cursor creation allocates no visited Set");
+    let loop_start = source
+        .iter()
+        .position(|op| matches!(op, Operator::Loop { .. }))
+        .expect("for-in body emits its enumeration loop");
+    assert_eq!(
+        source[..loop_start]
+            .iter()
+            .filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == cursor_index))
+            .count(),
+        0,
+        "source cursor creation defers ForInEnumerationRecord allocation out of loop entry"
+    );
+    let compact_key_read = source
+        .iter()
+        .position(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == compact_keys))
+        .expect("compact fast path reads shape keys directly");
+    let first_record_alloc = source
+        .iter()
+        .position(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == cursor_index))
+        .expect("fallback paths still materialize ForInEnumerationRecord");
+    assert!(
+        compact_key_read < first_record_alloc,
+        "compact key yield precedes all deferred ForInEnumerationRecord allocations"
+    );
+    assert!(
+        source[compact_key_read..first_record_alloc]
+            .iter()
+            .any(|op| matches!(op, Operator::Br { .. })),
+        "compact fast path exits before deferred ForInEnumerationRecord allocation"
+    );
 }

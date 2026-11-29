@@ -41,6 +41,7 @@ step 'Check conformance source pins' python3 -B scripts/check_conformance_source
 step 'Test conformance source pin guard' python3 -B -m unittest scripts.tests.test_conformance_source_pins
 step 'Check retired JavaScript boundaries' ./scripts/check-no-legacy-js.sh
 step 'Check canonical Scriptw identities' ./scripts/check-scriptw-identity.sh
+step 'Check third-party notices' python3 -B scripts/generate-third-party-notices.py --check
 step 'Check generated README Test262 chart' python3 -B scripts/generate-test-graph.py --check
 step 'Check pinned Intl source identities' intl_source_identities
 if git rev-parse --verify --quiet "$base_ref^{commit}" >/dev/null; then

@@ -126,9 +126,7 @@ impl IntlCompilationData {
                     let mut r = Reader(&bytes.as_ref()[start..end]);
                     let mut list: Vec<Box<str>> = Vec::with_capacity(count);
                     for _ in 0..count {
-                        let value = r
-                            .text()
-                            .expect("validated build supported-values metadata");
+                        let value = r.text().expect("validated build supported-values metadata");
                         list.push(value.into());
                     }
                     debug_assert!(r.0.is_empty());
@@ -263,13 +261,9 @@ fn decode_build_metadata(
     source: &[u8; 32],
     frames: Vec<(IntlDataComponent, &'static [u8])>,
 ) -> Result<IntlCompilationData, IntlBundleExportError> {
-    decode_metadata(
-        metadata,
-        source,
-        frames,
-        FrameValidation::AtUse,
-        |tail| IntlCompilationBytes::Shared(Arc::from(tail)),
-    )
+    decode_metadata(metadata, source, frames, FrameValidation::AtUse, |tail| {
+        IntlCompilationBytes::Shared(Arc::from(tail))
+    })
 }
 
 fn decode_metadata<'a>(

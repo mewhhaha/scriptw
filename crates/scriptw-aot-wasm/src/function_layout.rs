@@ -242,6 +242,21 @@ impl LocalArgumentsFunctionIndex {
     }
 }
 
+/// Only the complete P plan can name a statement-boundary body chunk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BodyChunkFunctionIndex(u32);
+impl BodyChunkFunctionIndex {
+    pub(crate) fn emit_call(self, function: &mut crate::code_sink::Function) {
+        function.instruction(&wasm_encoder::Instruction::Call(self.0));
+    }
+    pub(crate) fn assert_body_index(self, actual: u32) {
+        assert_eq!(
+            self.0, actual,
+            "body chunk emitted outside its planned index"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FunctionIndexLayout {
     imported: u32,
@@ -258,6 +273,7 @@ pub(crate) struct FunctionIndexLayout {
     program_binary_numeric: u32,
     program_local_arguments: u32,
     program_helpers: u32,
+    program_body_chunks: u32,
     /// A Collect-mode P's profile dump follows every other body.
     profile_dump: bool,
 }
@@ -306,10 +322,11 @@ impl FunctionIndexLayout {
             program_binary_numeric: count(program_binary_numeric),
             program_local_arguments: count(program_local_arguments),
             program_helpers: count(program_helpers),
+            program_body_chunks: 0,
             profile_dump: false,
         };
         // Fails here, once, if the whole space does not fit.
-        layout.program_helper_end();
+        layout.program_body_chunks_end();
         layout
     }
 
@@ -328,7 +345,7 @@ impl FunctionIndexLayout {
         let imports = u32::try_from(imports).map_err(|_| {
             crate::EmitError::unsupported("foreign function count exceeds the Wasm index space")
         })?;
-        (self.program_helper_end() - self.foreign_imports)
+        (self.program_body_chunks_end() - self.foreign_imports)
             .checked_add(imports)
             .ok_or_else(|| {
                 crate::EmitError::unsupported(
@@ -336,7 +353,7 @@ impl FunctionIndexLayout {
                 )
             })?;
         self.foreign_imports = imports;
-        self.program_helper_end();
+        self.program_body_chunks_end();
         Ok(self)
     }
 
@@ -510,6 +527,41 @@ impl FunctionIndexLayout {
         Self::add(self.program_local_arguments_end(), self.program_helpers)
     }
 
+    /// Reserves statement-boundary body chunk indices after P helpers and
+    /// before an optional profile dump.
+    pub(crate) fn with_body_chunks(
+        mut self,
+        chunks: usize,
+        kind: ModuleKind<'_>,
+    ) -> Result<Self, crate::EmitError> {
+        if chunks != 0 && !matches!(kind, ModuleKind::Program(_)) {
+            return Err(crate::EmitError::unsupported(
+                "body chunks require a linked program module",
+            ));
+        }
+        let chunks = u32::try_from(chunks).map_err(|_| {
+            crate::EmitError::unsupported("body chunk count exceeds the Wasm index space")
+        })?;
+        self.program_helper_end()
+            .checked_add(chunks)
+            .ok_or_else(|| {
+                crate::EmitError::unsupported(
+                    "body chunks exceed the complete P function index space",
+                )
+            })?;
+        self.program_body_chunks = chunks;
+        Ok(self)
+    }
+
+    pub(crate) fn body_chunk_index(&self, position: usize) -> BodyChunkFunctionIndex {
+        assert!(position < self.program_body_chunks as usize);
+        BodyChunkFunctionIndex(Self::add(self.program_helper_end(), count(position)))
+    }
+
+    fn program_body_chunks_end(&self) -> u32 {
+        Self::add(self.program_helper_end(), self.program_body_chunks)
+    }
+
     /// Plans a profile dump after every other P body of a Collect-mode P.
     pub(crate) fn with_profile_dump(
         mut self,
@@ -521,21 +573,23 @@ impl FunctionIndexLayout {
                 "compiler invariant: the runtime module has no profile dump",
             ));
         }
-        self.program_helper_end().checked_add(1).ok_or_else(|| {
-            crate::EmitError::unsupported("the profile dump exceeds the function index space")
-        })?;
+        self.program_body_chunks_end()
+            .checked_add(1)
+            .ok_or_else(|| {
+                crate::EmitError::unsupported("the profile dump exceeds the function index space")
+            })?;
         self.profile_dump = present;
         Ok(self)
     }
 
     pub(crate) fn profile_dump_index(&self) -> Option<ProfileDumpIndex> {
         self.profile_dump
-            .then(|| ProfileDumpIndex(self.program_helper_end()))
+            .then(|| ProfileDumpIndex(self.program_body_chunks_end()))
     }
 
     /// Every defined function: what `ref.func` may name, for the declarative
     /// element segment.
     pub(crate) fn defined_functions(&self) -> std::ops::Range<u32> {
-        self.imported..Self::add(self.program_helper_end(), u32::from(self.profile_dump))
+        self.imported..Self::add(self.program_body_chunks_end(), u32::from(self.profile_dump))
     }
 }

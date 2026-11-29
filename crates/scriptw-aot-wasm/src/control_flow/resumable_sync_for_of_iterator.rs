@@ -300,9 +300,16 @@ impl FunctionBuilder<'_> {
         {
             self.initialize_binding_uninitialized(value_storage, function);
         }
-        self.write_binding_from_locals(value_storage, &value, function);
         if !temporary {
-            self.mirror_binding_to_global_object(plan.value_name(), value_storage, function)?;
+            self.write_for_in_of_binding_from_locals(
+                plan.binding_mode().unwrap_or(BindingMode::Let),
+                plan.value_name(),
+                value_storage,
+                &value,
+                function,
+            )?;
+        } else {
+            self.write_binding_from_locals(value_storage, &value, function);
         }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

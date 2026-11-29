@@ -279,3 +279,41 @@ fn script_function_mapped_arguments_accessed() {
     assert!(a.is_lexical());
     assert!(a.local());
 }
+
+#[test]
+fn large_scope_indexes_bindings_and_preserves_order() {
+    let scope = Scope::new_global();
+    let child = Scope::new(scope, true);
+    for i in 0..64u32 {
+        let name = JsString::from(format!("p{i}"));
+        let locator = child.create_mutable_binding(name.clone(), false);
+        assert_eq!(locator.binding_index(), i);
+        assert!(child.has_binding(&name));
+        assert!(child.has_lex_binding(&name));
+    }
+    assert_eq!(child.num_bindings(), 64);
+
+    // Duplicate insertion returns the existing locator without growing the scope.
+    let dup = child.create_mutable_binding(JsString::from("p42"), false);
+    assert_eq!(dup.binding_index(), 42);
+    assert_eq!(child.num_bindings(), 64);
+
+    // Accesses, escaping, and runtime clones remain consistent past the index threshold.
+    child.access_binding(&JsString::from("p50"), true);
+    let p50 = child
+        .get_binding_reference(&JsString::from("p50"))
+        .expect("p50 should exist");
+    assert!(!p50.local());
+    let p10 = child
+        .get_binding_reference(&JsString::from("p10"))
+        .expect("p10 should exist");
+    assert!(p10.local());
+
+    let cloned = child.clone_for_runtime();
+    assert_eq!(child, cloned);
+    let extra = cloned.create_mutable_binding(JsString::from("eval_extra"), false);
+    assert_eq!(extra.binding_index(), 64);
+    assert!(cloned.has_binding(&JsString::from("eval_extra")));
+    assert!(!child.has_binding(&JsString::from("eval_extra")));
+    assert_ne!(child, cloned);
+}

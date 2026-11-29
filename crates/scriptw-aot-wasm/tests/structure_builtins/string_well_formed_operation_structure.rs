@@ -73,28 +73,18 @@ fn named_builtin_entry_points_are_the_only_operation_producers() {
         OPERATION_SOURCE
             .matches("StringWellFormedOperation::IsWellFormed")
             .count(),
-        3
+        2
     );
     assert_eq!(
         OPERATION_SOURCE
             .matches("StringWellFormedOperation::ToWellFormed")
             .count(),
-        3
+        2
     );
 }
 
 #[test]
 fn consuming_match_owns_algorithm_and_result_tag_together() {
-    let allocation = normalized(bounded(
-        OPERATION_SOURCE,
-        "let construction = match &operation {",
-        "valid.store(f);",
-    ));
-    assert!(allocation.contains("StringWellFormedOperation::IsWellFormed=>None,"));
-    assert!(allocation
-        .contains("StringWellFormedOperation::ToWellFormed=>Some(StringConstruction::allocate("));
-    assert!(!allocation.contains("_=>"));
-
     let projection = normalized(bounded(
         OPERATION_SOURCE,
         "match operation {",
@@ -111,13 +101,14 @@ fn consuming_match_owns_algorithm_and_result_tag_together() {
         "repaired.clear(f);",
     );
     assert_eq!(check, "result.set_boolean(valid,f),");
-    assert!(repair
-        .contains("construction.expect(\"ToWellFormedownsitscompleteconstruction\").publish(s,f)"));
+    assert!(repair.contains("result.set_reference(string,s,f);"));
+    assert!(repair.contains("letconstruction=StringConstruction::allocate("));
+    assert!(repair.contains("construction.publish(s,f)"));
     assert!(repair.contains("result.set_reference(&repaired,s,f)"));
     assert!(!repair.contains("set_boolean"));
     assert!(!projection.contains("_=>"));
     assert!(!projection.contains("unreachable!"));
-    assert_eq!(OPERATION_SOURCE.matches("match &operation {").count(), 1);
+    assert_eq!(OPERATION_SOURCE.matches("match &operation {").count(), 0);
     assert_eq!(OPERATION_SOURCE.matches("match operation {").count(), 1);
     assert!(OPERATION_SOURCE
         .contains("self.emit_with_native_string_receiver(f, |b, string, output, _, f|"));

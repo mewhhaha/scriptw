@@ -40,7 +40,11 @@ fn reaction_list_selector_uses_the_closed_reaction_domain() {
         "PromiseState::Fulfilled => Some(PromiseSettlement::Fulfill),",
         "PromiseState::Rejected => Some(PromiseSettlement::Reject),",
     ] {
-        assert_eq!(selector.matches(state).count(), 1, "selector state `{state}`");
+        assert_eq!(
+            selector.matches(state).count(),
+            1,
+            "selector state `{state}`"
+        );
     }
     assert_eq!(selector.matches("=>").count(), 3);
     assert!(!selector.contains("_ =>"));

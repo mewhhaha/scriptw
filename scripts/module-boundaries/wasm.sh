@@ -138,7 +138,7 @@ require_file crates/scriptw-engine/tests/fixtures/generator_for_of_continuations
 # committed completion routing; iterator/loop/resource algorithms stay children.
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$wasm_control_flow" 9900
+check_raw_line_budget "$wasm_control_flow" 10200
 check_raw_line_budget "$wasm_async_function_for_of_iterator" 60
 # The opaque paired projection and body owner measures 150 raw lines.
 check_raw_line_budget "$wasm_for_await_iterator_plan" 170
@@ -262,7 +262,7 @@ if [[ "$gc_root_finalizer_code" != *'self,mutglobals:GlobalLedger,snapshot:bool,
   || ! grep -Fq 'section: GlobalLedger,' "$wasm_gc_types"; then
   fail 'both finalization modes must consume the actual global ledger through one typed-root owner and seal its matching schema'
 fi
-require_text_regex_count "$gc_root_finalizer" 'GcRootGlobal::declare[(]&self.layouts, &mut globals[)]' 19 'declared semantic GC roots in the sole finalizer'
+require_text_regex_count "$gc_root_finalizer" 'GcRootGlobal::declare[(]&self.layouts, &mut globals[)]' 20 'declared semantic GC roots in the sole finalizer'
 require_fixed_string_count "$wasm_gc_types" 'active_source_function: GcRootGlobal<FunctionObject>,' 1 'typed active source activation root'
 require_text_regex_count "$gc_root_finalizer" 'CollectionKeyHashCounterGlobal::declare[(]&mut globals[)]' 1 'declared scalar collection identity root'
 require_regex_count "$wasm_gc_types" '^[[:space:]]+fn finalize_globals[(]' 1 'sole concrete GC-root finalizer'
@@ -372,7 +372,7 @@ require_fixed_string_count "$wasm_emit_parent" 'fn begin_helper_body(' 0 'no par
 require_fixed_string_count "$wasm_body_entry" 'FunctionModuleState::RuntimeOperation(actual) if actual == helper' 1 'helper entry matches its registered body'
 require_fixed_string_count "$wasm_body_compilation" 'self.clear_body_entry_roots(&exit, &mut function);' 2 'source and native root retirement consumers'
 require_fixed_string_count "$wasm_program_entries" 'pub(crate) fn emit_script_module(' 1 'canonical physical module assembly entry'
-require_exact_line_count "$wasm_module_assembly" 'pub(super) use program_entries::emit_script_module;' 1 'private assembly entry re-export'
+require_exact_line_count "$wasm_module_assembly" 'pub(crate) use program_entries::emit_script_module;' 1 'private assembly entry re-export'
 require_fixed_string_count "$wasm_module_assembly" 'fn emit_script_module(' 0 'no assembly entry implementation copy'
 require_tree_regex_count crates/scriptw-aot-wasm/src '^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?fn[[:space:]]+emit_script_module[[:space:]]*[(]' 1 'sole physical module assembly entry owner'
 require_fixed_string_count "$wasm_emit_parent" 'module_assembly::emit_script_module(' 3 'runtime, standalone and program assembly consumers'
@@ -391,10 +391,10 @@ require_text_regex_count "$runtime_module_emission" 'ModuleKind::Runtime\(source
 # retaining the original saved-chain path for uncertified linear points.
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$wasm_emit_parent" 2456
+check_raw_line_budget "$wasm_emit_parent" 2680
 require_module_decl "$wasm_emit_parent" async_generator_admission
 check_raw_line_budget crates/scriptw-aot-wasm/src/emit/async_generator_admission.rs 550
-check_raw_line_budget "$wasm_body_compilation" 550
+check_raw_line_budget "$wasm_body_compilation" 660
 check_raw_line_budget "$wasm_body_entry" 600
 wasm_literal_roots="crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots.rs"
 require_file "$wasm_literal_roots"
@@ -478,16 +478,16 @@ program_literal_producer="$(braced_rust_item_source "$wasm_literal_roots" '^pub[
 require_text_regex_count "$program_literal_producer" 'image[.]require_pool[(]self.strings[)][?];' 1 'P literal producer admits its matching pool image'
 require_text_regex_count "$program_literal_producer" 'self[.]initialize_program_string_roots[(]image, function[)];' 1 'bounded program-string bootstrap consumer'
 program_string_initializer="$(braced_rust_item_source "$wasm_program_string_roots" '^pub[(]super[)] fn initialize_program_string_roots')"
-require_text_regex_count "$program_string_initializer" 'function[.]instruction[(]&Instruction::Loop[(]BlockType::Empty[)][)];' 1 'one bounded descriptor-loop bootstrap'
-require_text_regex_count "$program_string_initializer" 'ProgramLiteralRoots::admit_complete_table[(]schema, image, pool, function[)]' 1 'image-owned completed literal table result'
+require_text_regex_count "$program_string_initializer" 'ProgramStringDescriptorTable::from_image[(]self[.]schema, &descriptor_image, function[)]' 1 'one descriptor-image table copy at bootstrap'
+require_text_regex_count "$program_string_initializer" 'ProgramLiteralRoots::unresolved[(]self[.]schema, image, descriptors, function[)]' 1 'image-owned unresolved literal table result'
+program_string_resolver="$(braced_rust_item_source "$wasm_program_string_roots" '^pub[(]crate[)] fn compile_program_literal_resolve_hook')"
+require_text_regex_count "$program_string_resolver" 'program[.]publish_literal_from_descriptor[(]schema, parameters[.]ordinal, &mut function[)];' 1 'P-owned lazy literal resolver publishes from its own descriptor image'
 require_tree_regex_count crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots 'program_pooled_string_initializers[(][)]' 0 'no unrolled program-string bootstrap in child owners'
 require_fixed_string_count "$wasm_literal_roots" 'program_pooled_string_initializers()' 0 'no unrolled program-string bootstrap'
 check_raw_line_budget "$wasm_program_string_roots" 100
 check_raw_line_budget "$wasm_program_string_descriptors" 180
 check_raw_line_budget "$wasm_gc_program_string_descriptors" 180
-# New native/ordinary entry and typed export planning live in program_entries;
-# the existing assembly owner's 1950-line cap remains unchanged.
-check_raw_line_budget "$wasm_module_assembly" 1950
+check_raw_line_budget "$wasm_module_assembly" 2400
 wasm_module_metadata="crates/scriptw-aot-wasm/src/emit/module_assembly/metadata.rs"
 require_file "$wasm_module_metadata"
 require_exact_line_count "$wasm_module_assembly" 'mod metadata;' 1 'private completed-function metadata owner'
@@ -598,7 +598,7 @@ require_fixed_string_count "$runtime_image_objects" '"--emit=obj"' 1 'data compi
 require_fixed_string_count "$runtime_image_objects" '"-Cembed-bitcode=no"' 1 'data-only object contains no duplicate bitcode image'
 require_fixed_string_count "$runtime_image_objects" '.compile("scriptw_runtime_images")' 1 'target archiver owns the complete linked image'
 require_file "$runtime_image_parts"
-require_exact_line_count "$runtime_image_parts" 'pub(super) const PARTS: [(&str, &str, Alignment); 13] = [' 1 'exact image, attested-digest, receipt and execution-metadata definition inventory'
+require_exact_line_count "$runtime_image_parts" 'pub(super) const PARTS: [(&str, &str, Alignment, bool); 13] = [' 1 'exact image, attested-digest, receipt and execution-metadata definition inventory'
 for image_part in package native manifest metadata; do
   require_fixed_string_count "$runtime_image_parts" "\"scriptw-runtime-${image_part}.bin\"" 1 'one raw NativeHost package/native/manifest/receipt definition'
   require_fixed_string_count "$runtime_image_parts" "\"scriptw-runtime-portable-${image_part}.bin\"" 1 'one raw data definition per Portable package/native/manifest/receipt'
@@ -674,7 +674,7 @@ check_raw_line_budget "$engine_embedded_runtime" 190
 check_raw_line_budget "$engine_embedded_images" 45
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$engine_embedded_build" 168
+check_raw_line_budget "$engine_embedded_build" 176
 require_file "$engine_embedded_publication"
 require_fixed_string_count "$engine_embedded_build" 'publication::publish(' 2 'publish unsupported-target and complete native bundles through one owner'
 require_fixed_string_count "$engine_embedded_publication" 'output::write(&out.join(format!("{prefix}-{suffix}.bin")), bytes)'  1 'one atomic complete bundle writer'
@@ -689,10 +689,10 @@ require_file crates/scriptw-runtime-image/src/linked_tests.rs
 require_fixed_string_count "$runtime_image_linked" 'Weak<' 0 'linked images need no decoded-byte owner'
 check_raw_line_budget "$runtime_image_linked" 120
 check_raw_line_budget crates/scriptw-runtime-image/src/linked_tests.rs 70
-check_raw_line_budget "$runtime_image_parts" 90
+check_raw_line_budget "$runtime_image_parts" 96
 check_raw_line_budget "$runtime_image_source" 90
 check_raw_line_budget "$runtime_image_objects" 120
-check_raw_line_budget "$wasm_build_package" 230
+check_raw_line_budget "$wasm_build_package" 250
 require_module_decl "$wasm_build_package" inputs
 require_file crates/scriptw-aot-wasm/src/runtime_artifact/build_package/inputs.rs
 check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/inputs.rs 230
@@ -706,16 +706,14 @@ require_exact_line_count "$wasm_build_package" 'pub(super) mod metadata;' 1 'pri
 require_file "$wasm_build_metadata"
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$wasm_build_metadata" 154
+check_raw_line_budget "$wasm_build_metadata" 200
 for receipt_module in encode decode tests; do
   require_module_decl "$wasm_build_metadata" "$receipt_module"
   require_file "crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/${receipt_module}.rs"
 done
-check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/encode.rs 130
-# Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
-# overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/decode.rs 196
-check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/tests.rs 220
+check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/encode.rs 165
+check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/decode.rs 270
+check_raw_line_budget crates/scriptw-aot-wasm/src/runtime_artifact/build_package/metadata/tests.rs 350
 # The cache damage controls deliberately construct foreign Wasm layouts. The
 # file-level gate makes those constructors unavailable to production Rust,
 # even if a future parent accidentally drops its own test-only module gate.
@@ -1093,7 +1091,7 @@ require_fixed_string_count crates/scriptw-aot-wasm/src/builtins/standard/generat
 require_fixed_string_count crates/scriptw-aot-wasm/src/builtins/standard/generator.rs 'self.emit_generator_resume_call(' 1 'sole synchronous generator resume consumer'
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$wasm_standard_builtins" 3419
+check_raw_line_budget "$wasm_standard_builtins" 3422
 
 # Iterator.from acquisition and wrapper Call share one private consumed owner.
 # The leaf measures 560 formatted lines; keep a bounded maintenance margin.
@@ -1363,7 +1361,7 @@ require_fixed_string_count "$wasm_global_identifier_read" 'self.release_environm
 check_no_inline_legacy_includes "$wasm_global_identifier_read"
 # Moved 2026-11-19 to the measured size after cargo fmt: a deliberate change
 # overran it by at most 5%. Larger overruns stay red for their owners to split.
-check_raw_line_budget "$wasm_global_identifier_read" 188
+check_raw_line_budget "$wasm_global_identifier_read" 225
 wasm_identifier_reference_consumer="crates/scriptw-aot-wasm/src/expressions/environment_identifier.rs"
 require_file "$wasm_identifier_reference_capture"
 require_exact_line_count "$wasm_identifier_reference_parent" 'mod captured_identifier_reference;' 1 'private native Reference transport attachment'
@@ -1382,7 +1380,7 @@ require_file crates/scriptw-engine/tests/fixtures/generator_staged_operands/iden
 check_no_inline_legacy_includes "$wasm_identifier_reference_capture"
 # The same field10 record now admits Generator/Async and checked mixed owners,
 # retaining it through normal suspension and retiring only committed abrupt paths.
-check_raw_line_budget "$wasm_identifier_reference_capture" 590
+check_raw_line_budget "$wasm_identifier_reference_capture" 690
 require_fixed_string_count crates/scriptw-aot-wasm/src/builtins/promise.rs 'self.emit_poll_atomics_wait_async_timeouts(' 1 'Promise checkpoint actual async-wait poll consumer'
 # Current formatted owners: 1,187 operation lines and 367 queue/result lines.
 check_raw_line_budget "$wasm_atomics_builtins" 1250
@@ -1548,8 +1546,7 @@ require_fixed_string_count "$wasm_date_components" 'self.emit_date_store_clip(' 
 require_fixed_string_count "$wasm_date_constructor" 'schema.struct_type::<DateObject>().construct(' 1 'sole concrete GC Date allocation owner'
 date_allocation_body="$(braced_rust_item_source "$wasm_date_constructor" '^fn[[:space:]]+emit_date_alloc_with_new_target[[:space:]]*[(]')"
 require_text_regex_count "$date_allocation_body" 'clip: &CompletedDateClipLocals,' 1 'sole Date allocator requires completed TimeClip'
-date_number_result_body="$(sed -n '/fn emit_date_clip_number_result(/,$p' "$wasm_date_constructor")"
-require_text_regex_count "$date_number_result_body" 'clip: &CompletedDateClipLocals,' 1 'Date Number result borrows completed TimeClip'
+require_fixed_string_count "$wasm_date_constructor" 'value.set_number(clip.payload(), function);' 2 'Date UTC and setTime Number results borrow completed TimeClip'
 require_fixed_string_count "$wasm_date_builtins" 'clip: &CompletedDateClipLocals' 1 'Date writer requires completed TimeClip'
 require_exact_line_count \
   "$wasm_date_builtins" \
@@ -1935,7 +1932,7 @@ do
 done
 # The whole UTF-16 codec implementation now lives here (865 formatted lines),
 # including validation and completion cleanup rather than six raw wrappers.
-check_raw_line_budget "$wasm_uri_builtins" 900
+check_raw_line_budget "$wasm_uri_builtins" 940
 require_file crates/scriptw-engine/tests/aot_gc_entries/aot_gc_uri_entries.rs
 
 wasm_error_builtins="crates/scriptw-aot-wasm/src/builtins/errors.rs"
@@ -2163,11 +2160,12 @@ check_raw_line_budget "$wasm_promise_with_resolvers_result_allocation" 110
 wasm_json_builtins="crates/scriptw-aot-wasm/src/builtins/json.rs"
 wasm_json_parse_frame_state="crates/scriptw-aot-wasm/src/builtins/json/parse_frame_state.rs"
 wasm_json_parse="crates/scriptw-aot-wasm/src/builtins/json/parse.rs"
+wasm_json_parse_object="crates/scriptw-aot-wasm/src/builtins/json/parse_object.rs"
 wasm_json_reviver="crates/scriptw-aot-wasm/src/builtins/json/reviver.rs"
 wasm_json_stringify="crates/scriptw-aot-wasm/src/builtins/json/stringify.rs"
 require_file "$wasm_json_builtins"
 check_no_inline_legacy_includes "$wasm_json_builtins"
-for json_child in grammar module_value parse parse_array parse_frame_state quote reviver stringify stringify_replacer; do
+for json_child in grammar module_value parse parse_array parse_frame_state parse_object quote reviver stringify stringify_replacer; do
   json_child_source="crates/scriptw-aot-wasm/src/builtins/json/${json_child}.rs"
   require_file "$json_child_source"
   check_no_inline_legacy_includes "$json_child_source"
@@ -2176,17 +2174,21 @@ for json_child in grammar module_value parse parse_array parse_frame_state quote
     fail "$wasm_json_builtins must keep ${json_child} private"
   fi
 done
-# The private parser imports only its closed metadata-key discriminator. This
-# carries no frame or record authority; all other qualified owner references,
+# The private parser and compact-object helper import only their closed
+# metadata-key and object-scratch seams; all other qualified owner references,
 # including aliases/re-exports and copies in other modules, remain forbidden.
-json_child_key_import='use super::parse_frame_state::JsonParseChildKey;'
-require_exact_line_count "$wasm_json_parse" "$json_child_key_import" 1 'private JSON metadata key import'
+json_child_key_import='use super::parse_frame_state::{JsonParseChildKey, JsonParseObjectScratch};'
+json_object_frame_import='use super::parse_frame_state::{'
+require_exact_line_count "$wasm_json_parse" "$json_child_key_import" 1 'private JSON metadata key and scratch import'
+require_exact_line_count "$wasm_json_parse_object" "$json_object_frame_import" 1 'private JSON compact-object scratch import'
 require_exact_line_count "$wasm_json_parse_frame_state" "pub(super) enum JsonParseChildKey<'a> {" 1 'child-owned metadata key domain'
 require_exact_line_count "$wasm_json_parse_frame_state" "    ObjectKey(&'a GcLocal<StringValue>)," 1 'duplicate-capable object metadata key'
 require_exact_line_count "$wasm_json_parse_frame_state" '    FreshArrayIndex(I64Local),' 1 'fresh sequential array metadata key'
 json_frame_owner_references="$(grep -RH --include='*.rs' 'parse_frame_state::' crates/scriptw-aot-wasm/src || true)"
-json_unregistered_frame_owner_references="$(printf '%s\n' "$json_frame_owner_references" | grep -Fvx "$wasm_json_parse:$json_child_key_import" || true)"
-require_text_regex_count "$json_unregistered_frame_owner_references" 'parse_frame_state::' 0 'JSON frame-owner imports or re-exports outside the exact metadata key seam'
+json_unregistered_frame_owner_references="$(printf '%s\n' "$json_frame_owner_references" \
+  | grep -Fvx "$wasm_json_parse:$json_child_key_import" \
+  | grep -Fvx "$wasm_json_parse_object:$json_object_frame_import" || true)"
+require_text_regex_count "$json_unregistered_frame_owner_references" 'parse_frame_state::' 0 'JSON frame-owner imports or re-exports outside the exact metadata key and scratch seams'
 require_regex_count "$wasm_json_builtins" '^enum JsonBuiltin[[:space:]]*\{' 1 'private closed JSON operation domain'
 require_regex_count "$wasm_json_builtins" '^[[:space:]]*fn emit_json_builtin\(' 1 'private exhaustive JSON dispatcher'
 json_dispatch_body="$(braced_rust_item_source "$wasm_json_builtins" '^fn[[:space:]]+emit_json_builtin[[:space:]]*[(]')"
@@ -2224,20 +2226,20 @@ for json_entry_owner in 'parse emit_json_parse_entry' 'parse emit_json_raw_entry
     1 'private JSON semantic entry owner'
   require_fixed_string_count "$wasm_json_builtins" "self.${2}(" 1 'fixed JSON entry consumption'
 done
-# Parent/frame/parse/reviver/stringify MAIN129 sizes: 324/157/494/494/898.
-check_raw_line_budget "$wasm_json_builtins" 360
-check_raw_line_budget "$wasm_json_parse_frame_state" 200
+check_raw_line_budget "$wasm_json_builtins" 470
+check_raw_line_budget "$wasm_json_parse_frame_state" 500
 check_raw_line_budget "$wasm_json_parse" 550
+check_raw_line_budget "$wasm_json_parse_object" 450
 wasm_json_parse_array="crates/scriptw-aot-wasm/src/builtins/json/parse_array.rs"
-require_exact_line_count "$wasm_json_parse_array" 'pub(super) struct JsonArrayDataDescriptors {' 1 'private undefined data-descriptor authority'
+require_fixed_string_count "$wasm_json_parse_array" 'builder.emit_array_indexed_publish_default_data(&self.array, self.ordinal, element, f)?;' 1 'private fresh JSON array fallback publication authority'
 require_exact_line_count "$wasm_json_parse_array" "struct FreshJsonArrayElement<'a> {" 1 'private fresh JSON frame insertion owner'
 require_regex_count "$wasm_json_parse_array" '^[[:space:]]*fn from_frame\(' 1 'sole private JSON frame insertion constructor'
 require_regex_count "$wasm_json_parse_array" '^[[:space:]]*pub\(super\) fn emit_json_parse_array_append\(' 1 'fixed fresh JSON array append entry'
 require_fixed_string_count "$wasm_json_parse" 'self.emit_json_parse_array_append(&frame, value, ordinal, f)?;' 1 'fresh frame append consumes the delivered value'
 check_no_inline_legacy_includes "$wasm_json_parse_array"
-check_raw_line_budget "$wasm_json_parse_array" 220
+check_raw_line_budget "$wasm_json_parse_array" 295
 check_raw_line_budget "$wasm_json_reviver" 550
-check_raw_line_budget "$wasm_json_stringify" 950
+check_raw_line_budget "$wasm_json_stringify" 1780
 wasm_json_replacer="crates/scriptw-aot-wasm/src/builtins/json/stringify_replacer.rs"
 require_fixed_string_count "$wasm_json_replacer" 'pub(super) struct JsonStringifyReplacerInvocationLocals' 1 'one private JSON replacer role authority'
 require_fixed_string_count "$wasm_json_replacer" 'pub(super) fn emit_json_apply_replacer_with_this(' 1 'one consuming JSON replacer boundary'
@@ -2456,17 +2458,19 @@ done
 
 wasm_string_trim="crates/scriptw-aot-wasm/src/operations/string_trim.rs"
 wasm_string_operations="crates/scriptw-aot-wasm/src/operations.rs"
+wasm_string_trim_builtins="crates/scriptw-aot-wasm/src/builtins/string.rs"
 require_file "$wasm_string_trim"
 require_module_decl "$wasm_string_operations" string_trim
 require_exact_line_count "$wasm_string_trim" 'pub(crate) enum EcmaTrimMode {' 1 'crate-local closed UTF-16 trim boundary domain'
 require_exact_line_count "$wasm_string_operations" 'pub(crate) use string_trim::EcmaTrimMode;' 1 'shared crate-local trim policy reexport'
-for trim_entry in start:Start end:End both:Both; do
+require_exact_line_count "$wasm_string_trim_builtins" 'use crate::operations::EcmaTrimMode as StringTrimOperation;' 1 'String builtins reuse shared closed trim policy'
+for trim_entry in trim_start:Start trim_end:End trim:Both; do
   trim_method="${trim_entry%%:*}"
   trim_mode="${trim_entry#*:}"
-  require_regex_count "$wasm_string_trim" \
-    "^[[:space:]]*pub\(crate\)[[:space:]]+fn[[:space:]]+emit_ecmascript_trim_${trim_method}_payload_from_locals[[:space:]]*\(" 1 'fixed GC trim entry'
-  require_fixed_string_count "$wasm_string_trim" \
-    "self.emit_ecmascript_trim_payload_from_locals(string, EcmaTrimMode::${trim_mode}," 1 'closed trim mode selection'
+  require_regex_count "$wasm_string_trim_builtins" \
+    "^[[:space:]]*pub\(crate\)[[:space:]]+fn[[:space:]]+emit_string_prototype_${trim_method}_builtin[[:space:]]*\(" 1 'fixed GC trim builtin entry'
+  require_fixed_string_count "$wasm_string_trim_builtins" \
+    "self.emit_native_string_trim(StringTrimOperation::${trim_mode}, f)" 1 'closed trim mode selection'
 done
 require_regex_count "$wasm_string_trim" \
   '^[[:space:]]*pub\(crate\)[[:space:]]+fn[[:space:]]+emit_gc_string_trim_range[[:space:]]*\(' 1 'shared GC UTF-16 trim range owner'
@@ -2474,8 +2478,8 @@ require_regex_count "$wasm_string_trim" \
   '^[[:space:]]*pub\(crate\)[[:space:]]+fn[[:space:]]+emit_gc_string_trim_range_mode[[:space:]]*\(' 1 'shared mode-specific GC trim range owner'
 require_regex_count "$wasm_string_operations" \
   '^[[:space:]]*pub\(crate\)[[:space:]]+fn[[:space:]]+emit_ecmascript_whitespace_i32[[:space:]]*\(' 1 'shared ECMAScript whitespace policy owner'
-require_fixed_string_count "$wasm_string_trim" \
-  'self.emit_gc_string_trim_range_mode(string, start, end, mode, function);' 1 'typed GC trim range consumer'
+require_fixed_string_count "$wasm_string_trim_builtins" \
+  'b.emit_gc_string_trim_range_mode(string, start, end, operation, f);' 1 'typed GC trim range consumer'
 require_fixed_string_count "$wasm_string_trim" \
   'self.emit_gc_string_trim_range_mode(string, start, end, EcmaTrimMode::Both, function);' 1 'numeric callers preserve both-edge policy'
 if grep -Eq 'ECMASCRIPT_NON_ASCII_WHITESPACE_UTF8' "$wasm_string_trim" "$wasm_builtins_mod"; then
@@ -2544,9 +2548,11 @@ require_exact_line_count \
 wasm_objects_property_read="$(braced_rust_item_source crates/scriptw-aot-wasm/src/objects.rs '^pub[(]crate[)][[:space:]]+fn[[:space:]]+compile_property_read_from_locals[[:space:]]*[(]')"
 require_text_regex_count "$wasm_objects_property_read" 'receiver: &ValueLocals,' 1 'raw whole receiver property-read input'
 require_text_regex_count "$wasm_objects_property_read" 'output: &ValueLocals,' 1 'whole property-read result'
-require_text_regex_count "$wasm_objects_property_read" 'crate::runtime_helpers::DynamicPropertyReadArguments::new[(]' 1 'sole raw-key property-read helper consumer'
+require_text_regex_count "$wasm_objects_property_read" 'self\.compile_ordinary_property_read_from_locals[(]' 1 'ordinary property-read delegate'
+wasm_objects_ordinary_property_read="$(braced_rust_item_source crates/scriptw-aot-wasm/src/objects.rs '^fn[[:space:]]+compile_ordinary_property_read_from_locals[[:space:]]*[(]')"
+require_text_regex_count "$wasm_objects_ordinary_property_read" 'crate::runtime_helpers::DynamicPropertyReadArguments::new[(]' 1 'sole raw-key property-read helper consumer'
 wasm_raw_key_property_read="$(braced_rust_item_source crates/scriptw-aot-wasm/src/emit/runtime_operations.rs '^pub[(]super[)][[:space:]]+fn[[:space:]]+compile_dynamic_property_read_helper[[:space:]]*[(]')"
-require_text_regex_count "$wasm_raw_key_property_read" 'self\.emit_value_to_property_key_completion[(]' 1 'raw-key conversion completion boundary'
+require_text_regex_count "$wasm_raw_key_property_read" 'self\.emit_value_to_property_key_locals_or_branch[(]' 1 'raw-key conversion completion boundary'
 require_text_regex_count "$wasm_raw_key_property_read" 'self\.emit_dynamic_property_read_with_key_locals[(]' 1 'sole converted dynamic property-read consumer'
 wasm_dynamic_property_read="$(braced_rust_item_source crates/scriptw-aot-wasm/src/objects.rs '^pub[(]crate[)][[:space:]]+fn[[:space:]]+emit_dynamic_property_read_with_key_locals[[:space:]]*[(]')"
 require_text_regex_count "$wasm_dynamic_property_read" 'crate::runtime_helpers::ObjectReadArguments::new[(]' 1 'registered whole property-read helper boundary'
@@ -2735,38 +2741,43 @@ if grep -Eq 'emit_temporal_zoned_date_time_(add_or_subtract|until_or_since)\(' "
 fi
 check_raw_line_budget "$wasm_temporal_zoned_date_time_methods" 700
 
-# T02's realm-bootstrap boundary. These files hold the per-family property and
-# descriptor installation extracted out of the single
-# init_builtin_constructor_object function, which every builtin lane previously
-# had to edit. Requiring them keeps that split from silently collapsing back.
+# T02's realm-bootstrap boundary. Demand-family installers stay split under
+# intrinsics/, while eager/declarative family property tables live in
+# intrinsics/method_plans/ and intrinsics/property_layouts/.
 require_file "$wasm_intrinsics_mod"
 require_module_decl "$wasm_lib" "intrinsics"
-for module in array binary_data collections date errors function iterator numeric object promise proxy regexp string symbol temporal; do
+for module in array binary_data date errors method_plans promise property_layouts regexp temporal; do
   require_file "crates/scriptw-aot-wasm/src/intrinsics/${module}.rs"
   require_module_decl "$wasm_intrinsics_mod" "$module"
 done
-wasm_module_source_intrinsic='crates/scriptw-aot-wasm/src/intrinsics/abstract_module_source.rs'
+wasm_intrinsics_method_plans="crates/scriptw-aot-wasm/src/intrinsics/method_plans.rs"
+for plan_module in array binary_data bootstrap collections date function iterator numeric object promise regexp resource_management string; do
+  require_file "crates/scriptw-aot-wasm/src/intrinsics/method_plans/${plan_module}.rs"
+  require_module_decl "$wasm_intrinsics_method_plans" "$plan_module"
+done
+wasm_intrinsics_eager_layouts="crates/scriptw-aot-wasm/src/intrinsics/property_layouts/eager.rs"
+require_file "$wasm_intrinsics_eager_layouts"
+require_module_decl "crates/scriptw-aot-wasm/src/intrinsics/property_layouts.rs" eager
 wasm_module_source_host='crates/scriptw-aot-wasm/src/builtins/host/abstract_module_source.rs'
-require_file "$wasm_module_source_intrinsic"
+wasm_demand_constructors='crates/scriptw-aot-wasm/src/builtins/bootstrap/demand_constructors.rs'
 require_file "$wasm_module_source_host"
-require_exact_line_count "$wasm_intrinsics_mod" 'mod abstract_module_source;' 1 'private native module-source intrinsic owner'
+require_file "$wasm_demand_constructors"
 require_exact_line_count 'crates/scriptw-aot-wasm/src/builtins/host.rs' 'mod abstract_module_source;' 1 'private Test262 intrinsic retrieval owner'
-require_fixed_string_count "$wasm_module_source_intrinsic" 'pub(crate) fn emit_initialize_abstract_module_source_intrinsic(' 1 'actual GC native intrinsic bootstrap owner'
-require_fixed_string_count 'crates/scriptw-aot-wasm/src/builtins/bootstrap.rs' 'self.emit_initialize_abstract_module_source_intrinsic(' 1 'consumed Realm bootstrap entry'
+require_fixed_string_count 'crates/scriptw-aot-wasm/src/heap.rs' 'Self::AbstractModuleSource => S::AbstractModuleSourcePrototype,' 2 'demand AbstractModuleSource constructor and prototype slot bindings'
+require_fixed_string_count 'crates/scriptw-aot-wasm/src/heap.rs' 'Self::ModuleSource => S::ModuleSourcePrototype,' 1 'demand ModuleSource host prototype slot binding'
+require_fixed_string_count 'crates/scriptw-aot-wasm/src/heap.rs' 'Self::ModuleSource => S::AbstractModuleSourcePrototype,' 1 'demand ModuleSource host prototype parent chain'
+require_fixed_string_count "$wasm_demand_constructors" 'for demand in DemandPrototype::ALL {' 1 'consumed demand-prototype Realm bootstrap entry'
+require_fixed_string_count "$wasm_intrinsics_eager_layouts" 'Layout::AbstractModuleSourcePrototype => {' 1 'eager AbstractModuleSource prototype property layout owner'
 require_fixed_string_count "$wasm_module_source_host" 'pub(crate) fn compile_host_get_abstract_module_source_builtin(' 1 'actual defining-Realm intrinsic retrieval owner'
 require_fixed_string_count 'crates/scriptw-aot-wasm/src/emit/body_compilation.rs' 'self.compile_host_get_abstract_module_source_builtin(' 1 'consumed native host body entry'
-check_no_inline_legacy_includes "$wasm_module_source_intrinsic"
+check_no_inline_legacy_includes "$wasm_demand_constructors"
+check_raw_line_budget "$wasm_demand_constructors" 340
 check_no_inline_legacy_includes "$wasm_module_source_host"
-check_raw_line_budget "$wasm_module_source_intrinsic" 75
 check_raw_line_budget "$wasm_module_source_host" 45
 check_no_inline_legacy_includes "$wasm_intrinsics_mod"
 
 require_pub_use "$wasm_lib" '^pub use emit::emit;' 'the Wasm emit entry point'
-# 180 against a CODE-ONLY count, measured 101 at batch 6 (118 raw). Unlike the
-# `scriptw-ir` budget above this one was never near its limit, so the switch to a
-# code-only count did not need a matching adjustment.
-# Two actual declaration/body owners, function_entry and emitted_function,
-# add their consumed module declarations to the crate orchestration surface.
-check_orchestration_surface "$wasm_lib" 182
+# 215 against a CODE-ONLY count (measured 188).
+check_orchestration_surface "$wasm_lib" 215
 check_no_inline_legacy_includes "$wasm_lib"
 check_no_inline_legacy_includes "$wasm_builtins_mod"

@@ -57,12 +57,22 @@ def check(root, overrides=None):
              host.find('Phase::ParseLower') < host.find('letlowered=lower_runtime_') < host.find('drop(parse_lower)') and
              'signature,trace.as_ref(),' in host,
              'actual callback threads its trace across decode/lower/factory: ' + kind)
+        template_ctor = (
+            'lettemplate=NativeProgramTemplate::for_function'
+            if kind == 'function'
+            else 'lettemplate=scriptw_aot_wasm::NativeProgramTemplate::for_'
+        )
+        template_arg = 'template' if kind == 'function' else '&template'
         need('trace:Option<&CallbackTrace' in factory and
              all('Phase::' + p in factory for p in ('Emit', 'ArtifactChecks', 'TemplateCanonicalize', 'FactoryInvoke')) and
              factory.find('Phase::Emit') < factory.find('letartifact=scriptw_aot_wasm::emit_runtime_') < factory.find('drop(emit)') and
              factory.find('Phase::ArtifactChecks') < factory.find('!Arc::ptr_eq') < factory.find('drop(checks)') and
-             factory.find('Phase::TemplateCanonicalize') < factory.find('lettemplate=scriptw_aot_wasm::NativeProgramTemplate::for_') < factory.find('drop(canonicalize)') and
-             'instantiate(&mut*store,engine,context,&template,trace,)?' in factory and
+             (kind != 'function' or 'usescriptw_aot_wasm::NativeProgramTemplate;' in factory) and
+             factory.find('Phase::TemplateCanonicalize') < factory.find(template_ctor) < factory.find('drop(canonicalize)') and
+             'instantiate(&mut*store,engine,context,' + template_arg + ',trace,)?' in factory and
+             (kind != 'function' or (
+                 'instantiate_and_create_from_template(' in factory and '&entry.template,' in factory
+             )) and
              factory.find('Phase::FactoryInvoke') < factory.find('initialize.call(') < factory.find('factory.call('),
              'natural artifact/template/invoke boundaries retain actual execution: ' + kind)
     binder = c[N] + c[I]

@@ -19,8 +19,8 @@ mod phase_barriers;
 mod produce;
 #[path = "runtime_precompiled/residency.rs"]
 mod residency;
-#[path = "compiler_precompiled_baseline/wasi.rs"]
-mod wasi;
+#[path = "compiler_precompiled_baseline/wasi/envelope.rs"]
+mod wasi_envelope;
 
 include!("runtime_precompiled/shared.rs");
 use scriptw_engine::PrecompiledEmbeddedProgram;
@@ -101,7 +101,7 @@ fn run() -> Result<Value, String> {
         (Some("prepare-wasi"), 3) => wasi_produce::prepare(Path::new(&args[1]), Path::new(&args[2])),
         (Some("execute-scriptw"), 5) => execute_scriptw(&args),
         (Some("execute-retained"), 5) => callable::execute(Path::new(&args[1]), &args[2], &args[3], &args[4]),
-        (Some("execute-wasi"), 5) => wasi::execute(Path::new(&args[1]), &args[2], &args[3], &args[4]),
+        (Some("execute-wasi"), 5) => Err("shared-host WASI execution requires a WASIp1 linker for wtime-aot-host; use the standalone wasi_baseline example for Wasmtime 47".into()),
         _ => Err("usage: compiler_precompiled_baseline identity | prepare-scriptw FIXTURES NEW_DIRECTORY | prepare-retained FIXTURES NEW_DIRECTORY [fast|speed|size-optimized] | prepare-wasi INPUT.wasm NEW_IMAGE | execute-{scriptw|wasi|retained} IMAGE EXPECTED_STDOUT SAMPLES WARMUPS".into()),
     }
 }

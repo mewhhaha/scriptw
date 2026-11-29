@@ -1,4 +1,4 @@
-use super::wasi::envelope;
+use super::wasi_envelope as envelope;
 use super::*;
 use std::time::Instant;
 use wasmtime::{Engine, Module};

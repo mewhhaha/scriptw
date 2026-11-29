@@ -165,3 +165,185 @@ print(log.join());
     run(source, expected);
     run(&format!("(function () {{\n{source}}})();"), expected);
 }
+
+#[test]
+fn top_level_var_declarator_and_destructuring_respect_deleted_global() {
+    // Strict `var Map = 1` after deleting `globalThis.Map` throws ReferenceError
+    // without re-creating the global property; sloppy re-creates it.
+    run(
+        r#"
+"use strict";
+var Map;
+delete globalThis.Map;
+var outcome;
+try { var Map = 1; outcome = "ok:" + globalThis.Map; } catch (e) { outcome = e.constructor.name; }
+print([outcome, "Map" in globalThis].join());
+"#,
+        "ReferenceError,false",
+    );
+    run(
+        r#"
+var Map;
+delete globalThis.Map;
+var Map = 1;
+print([globalThis.Map, "Map" in globalThis].join());
+"#,
+        "1,true",
+    );
+    // ResolveBinding runs before evaluating the initializer:
+    // (1) deleting globalThis.Map during the RHS makes strict SetMutableBinding throw;
+    // (2) re-creating globalThis.Map during the RHS still throws on the unresolvable LHS.
+    run(
+        r#"
+"use strict";
+var Map;
+var first;
+try { var Map = (delete globalThis.Map, 1); first = "ok"; } catch (e) { first = e.constructor.name; }
+var second;
+try { var Map = (globalThis.Map = 2, 3); second = "ok"; } catch (e) { second = e.constructor.name; }
+print([first, second, globalThis.Map].join());
+"#,
+        "ReferenceError,ReferenceError,2",
+    );
+    // Top-level var destructuring respects deleted globals and ResolveBinding-before-default order.
+    run(
+        r#"
+"use strict";
+var Map;
+delete globalThis.Map;
+var a, b;
+try { var [Map] = [1]; a = "ok"; } catch (e) { a = e.constructor.name; }
+var stillAbsent = "Map" in globalThis;
+try { var [Map = (globalThis.Map = 2, 3)] = [undefined]; b = "ok"; } catch (e) { b = e.constructor.name; }
+print([a, stillAbsent, b, globalThis.Map].join());
+"#,
+        "ReferenceError,false,ReferenceError,2",
+    );
+    run(
+        r#"
+var Map;
+delete globalThis.Map;
+var [Map] = [1];
+print([globalThis.Map, "Map" in globalThis].join());
+"#,
+        "1,true",
+    );
+}
+
+#[test]
+fn top_level_for_in_and_for_of_var_respect_deleted_global() {
+    run(
+        r#"
+"use strict";
+var Map;
+delete globalThis.Map;
+var a, b, c, d;
+try { for (var Map in { a: 1 }) {} a = "ok"; } catch (e) { a = e.constructor.name; }
+try { for (var Map of [1]) {} b = "ok"; } catch (e) { b = e.constructor.name; }
+try { for (var [Map] in { a: 1 }) {} c = "ok"; } catch (e) { c = e.constructor.name; }
+try { for (var [Map] of [[1]]) {} d = "ok"; } catch (e) { d = e.constructor.name; }
+print([a, b, c, d, "Map" in globalThis].join());
+"#,
+        "ReferenceError,ReferenceError,ReferenceError,ReferenceError,false",
+    );
+    run(
+        r#"
+var Map;
+delete globalThis.Map;
+for (var Map in { a: 1 }) {}
+var afterIn = globalThis.Map;
+delete globalThis.Map;
+for (var Map of [7]) {}
+print([afterIn, globalThis.Map].join());
+"#,
+        "a,7",
+    );
+}
+
+#[test]
+fn top_level_for_of_and_for_in_var_reads_observe_live_global_mutation() {
+    let for_of_source = r#"
+var out = [];
+for (var n of [1, 2]) {
+  globalThis.n = 9;
+  out.push(n);
+}
+print(out.join());
+"#;
+    run(for_of_source, "9,9");
+    run(&format!("\"use strict\";\n{for_of_source}"), "9,9");
+
+    let for_in_source = r#"
+var out = [];
+for (var n in { a: 1, b: 2 }) {
+  globalThis.n = "z";
+  out.push(n);
+}
+for (var k in { a: 1 }) {
+  globalThis.k = 41;
+  out.push(k + 1);
+}
+print(out.join());
+"#;
+    run(for_in_source, "z,z,42");
+    run(&format!("\"use strict\";\n{for_in_source}"), "z,z,42");
+}
+
+#[test]
+fn empty_for_in_and_for_of_var_aliasing_parameter_preserves_parameter_type() {
+    let source = r#"
+function fIn(x) {
+  for (var x in {}) {}
+  return x + 1;
+}
+function fOf(x) {
+  for (var x of []) {}
+  return x + 1;
+}
+function fOfBodyAssign(x) {
+  for (var x of []) { x = "a"; }
+  return x + 1;
+}
+print([fIn(2), fOf(2), fOfBodyAssign(2)].join());
+"#;
+    run(source, "3,3,3");
+    run(&format!("\"use strict\";\n{source}"), "3,3,3");
+}
+
+#[test]
+fn top_level_for_in_and_for_of_var_observe_global_reference_resolution() {
+    // ECMA-262 14.7.5.7 step 7.d: each iteration runs ResolveBinding then
+    // PutValue. When a Proxy prototype `has` trap answers true on ResolveBinding
+    // and false on SetMutableBinding's recheck, strict mode must throw
+    // ReferenceError and sloppy mode must still observe both `has` traps.
+    let source = r#"
+var Map;
+delete globalThis.Map;
+var traps = [];
+var answers = [];
+var original = Object.getPrototypeOf(globalThis);
+Object.setPrototypeOf(globalThis, new Proxy(original, {
+  has: function (target, key) {
+    if (key !== "Map") return Reflect.has(target, key);
+    traps.push("has");
+    return answers.length ? answers.shift() : false;
+  },
+}));
+var log = [];
+answers.push(true, false);
+try { for (var Map of [1]) {} log.push("of:ok"); } catch (e) { log.push("of:" + e.constructor.name); }
+log.push(traps.splice(0).join("/"), "Map" in globalThis);
+delete globalThis.Map;
+traps.length = 0;
+answers.push(true, false);
+try { for (var Map in { a: 1 }) {} log.push("in:ok"); } catch (e) { log.push("in:" + e.constructor.name); }
+log.push(traps.splice(0).join("/"), "Map" in globalThis);
+Object.setPrototypeOf(globalThis, original);
+print(log.join());
+"#;
+    run(source, "of:ok,has/has,true,in:ok,has/has,true");
+    run(
+        &format!("\"use strict\";\n{source}"),
+        "of:ReferenceError,has/has,false,in:ReferenceError,has/has,false",
+    );
+}

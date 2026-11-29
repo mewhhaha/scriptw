@@ -310,15 +310,30 @@ fn wasm_number_pow(base: f64, exponent: f64) -> f64 {
 /// Host implementations of the Math transcendental imports. Each delegates
 /// to the Rust `f64` method, whose IEEE-754 edge behavior (NaN propagation,
 /// signed zeros, infinities, out-of-domain NaN) matches every ECMA-262 Math
-/// special-case row. Atanh uses a stable log1p reduction to avoid cancellation
-/// near the endpoints. The Wasm call sites additionally retain their exact
-/// special-value guards.
+/// special-case row. Acosh and Atanh use stable fdlibm `ln_1p` reductions to
+/// avoid cancellation near their endpoints (`1.0` and `±1.0`). The Wasm call
+/// sites additionally retain their exact special-value guards.
 fn wasm_math_acos(value: f64) -> f64 {
     value.acos()
 }
 
 fn wasm_math_acosh(value: f64) -> f64 {
-    value.acosh()
+    if value.is_nan() || value < 1.0 {
+        return f64::NAN;
+    }
+    if value == 1.0 {
+        return 0.0;
+    }
+    // Above 2^28, x^2 overflows or makes the -1 term below 0.5 ulp;
+    // `ln(x) + ln(2)` also preserves `+inf -> +inf`.
+    if value >= 2.0f64.powi(28) {
+        return value.ln() + std::f64::consts::LN_2;
+    }
+    if value > 2.0 {
+        return (2.0 * value - 1.0 / (value + (value * value - 1.0).sqrt())).ln();
+    }
+    let t = value - 1.0;
+    (t + (2.0 * t + t * t).sqrt()).ln_1p()
 }
 
 fn wasm_math_asin(value: f64) -> f64 {

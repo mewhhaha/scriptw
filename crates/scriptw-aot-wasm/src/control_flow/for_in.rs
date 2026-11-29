@@ -49,6 +49,8 @@ impl FunctionBuilder<'_> {
         }
         self.emit_statement_result(function);
         let record = self.emit_create_for_in_enumerator(&source, function)?;
+        source.set_undefined(function);
+        source.clear(function);
         self.emit_statement_result(function);
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
@@ -70,8 +72,7 @@ impl FunctionBuilder<'_> {
             .or(storage_without_environment)
             .expect("for-in binding is allocated before key publication");
         let saved = self.save_statement_list_value(function);
-        self.write_binding_from_locals(storage, pending.value(), function);
-        self.mirror_binding_to_global_object(name, storage, function)?;
+        self.write_for_in_of_binding_from_locals(mode, name, storage, pending.value(), function)?;
         self.restore_statement_list_value(saved, function)?;
         let continue_frame = self.open_frame(ControlFrameKind::Block, function);
         self.loop_stack.push(LoopTargets { continue_frame });
@@ -96,7 +97,6 @@ impl FunctionBuilder<'_> {
         record.clear(function);
         self.pop_scope();
         pending.clear(function);
-        source.clear(function);
         Ok(())
     }
 }

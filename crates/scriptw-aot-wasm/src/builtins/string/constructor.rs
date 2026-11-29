@@ -208,12 +208,15 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64Add);
                 extent.store(f);
                 extent.load(f);
-                f.instruction(&Instruction::I64Const(i32::MAX as i64));
+                f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
                 f.instruction(&Instruction::I64GtU);
-                self.open_frame(ControlFrameKind::If, f);
-                f.instruction(&Instruction::Unreachable);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+                self.emit_native_string_error_if(
+                    RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+                    NativeErrorKind::RangeError,
+                    &output,
+                    exit,
+                    f,
+                )?;
                 extent.load(f);
                 capacity.load(f);
                 f.instruction(&Instruction::I64ExtendI32U);
@@ -225,10 +228,10 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64Mul);
                 extent.store(f);
                 extent.load(f);
-                f.instruction(&Instruction::I64Const(i32::MAX as i64));
+                f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
                 f.instruction(&Instruction::I64GtU);
                 self.open_frame(ControlFrameKind::If, f);
-                extent.set_constant(i32::MAX as i64, f);
+                extent.set_constant(crate::gc_types::MAX_STRING_LENGTH, f);
                 self.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
                 extent.load(f);
@@ -349,6 +352,37 @@ impl FunctionBuilder<'_> {
         Ok(key)
     }
 
+    fn emit_string_raw_append_checked(
+        &mut self,
+        accumulated: &GcLocal<StringValue>,
+        part: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let left_len = s.reserve_i64_local(f);
+        let right_len = s.reserve_i64_local(f);
+        self.emit_native_gc_string_length(accumulated, left_len, f);
+        self.emit_native_gc_string_length(part, right_len, f);
+        left_len.load(f);
+        right_len.load(f);
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+        f.instruction(&Instruction::I64GtU);
+        s.release_i64_local(right_len, f);
+        s.release_i64_local(left_len, f);
+        self.emit_native_string_error_if(
+            RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+            NativeErrorKind::RangeError,
+            output,
+            exit,
+            f,
+        )?;
+        accumulated.replace(self.emit_concat_gc_strings(accumulated, part, f), f);
+        Ok(())
+    }
+
     pub(crate) fn emit_string_raw_builtin(&mut self, f: &mut Function) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let template = s.reserve_value_local(f);
@@ -415,7 +449,7 @@ impl FunctionBuilder<'_> {
         let part = s
             .reserve_gc_local(f)
             .initialize(pending.value().cast_reference::<StringValue>(s, f), f);
-        accumulated.replace(self.emit_concat_gc_strings(&accumulated, &part, f), f);
+        self.emit_string_raw_append_checked(&accumulated, &part, &output, exit, f)?;
         part.clear(f);
         index.load(f);
         f.instruction(&Instruction::I64Const(1));
@@ -441,7 +475,7 @@ impl FunctionBuilder<'_> {
         let part = s
             .reserve_gc_local(f)
             .initialize(pending.value().cast_reference::<StringValue>(s, f), f);
-        accumulated.replace(self.emit_concat_gc_strings(&accumulated, &part, f), f);
+        self.emit_string_raw_append_checked(&accumulated, &part, &output, exit, f)?;
         part.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

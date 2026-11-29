@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::heap::{
-    DemandBoxedPrototype, DemandCallable, DemandConstructor, DemandDynamicFunction, DemandGlobalRecipe,
-    DemandHostFunction, DemandNamespace, DemandPrototype,
+    DemandBoxedPrototype, DemandCallable, DemandConstructor, DemandDynamicFunction,
+    DemandGlobalRecipe, DemandHostFunction, DemandNamespace, DemandPrototype,
 };
 use crate::intrinsics::property_layouts::IntrinsicPropertyRecipe;
 use crate::runtime_helpers::{HelperParameters, RealmEnsureConstructorParameters};
@@ -227,7 +227,9 @@ impl FunctionBuilder<'_> {
         }
         for demand in DemandNamespace::ALL {
             if !(self.runtime_bootstrap_plan.full_standard_globals
-                || self.strings.has_intrinsic_property_layout(demand.layout())?)
+                || self
+                    .strings
+                    .has_intrinsic_property_layout(demand.layout())?)
             {
                 continue;
             }

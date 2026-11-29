@@ -13,7 +13,7 @@ serde_json = "1.0"
 sha2 = "0.10.9"
 # The embedder-owned Engine that `scriptw precompile` configures; the engine
 # crate already enables these and further features.
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "3eab1568586df753063db79898daf0fec8fc512d" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "0f53b2c4451d49b2b06525a08b246e987a9145ef" }
 # Optional global allocator of local dist and benchmark compiler binaries
 # (scripts/build-dist.sh); see the `jemalloc` feature.
 tikv-jemallocator = { version = "=0.7.0", optional = true }
@@ -67,6 +67,8 @@ name = "compiler_precompiled_baseline"
 test = true
 
 [dev-dependencies]
+# The standalone WASIp1 comparison runs on the engine used by wasmtime-wasi.
+wasmtime-wasi-engine = { package = "wasmtime", version = "=47.0.0", default-features = false, features = ["cranelift"] }
 wasmtime-wasi = { version = "=47.0.0", default-features = false, features = ["p1"] }
 
 # Contains audited unsafe code, so it cannot inherit the workspace

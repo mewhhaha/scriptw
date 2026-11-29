@@ -337,6 +337,21 @@ impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
             LocalOwner::Parameter => {}
         }
     }
+    /// Clears a pooled nullable-declared Wasm local to null before releasing
+    /// it, retiring a large GC root before an abrupt jump into `catch`.
+    pub(crate) fn clear_null(self, schema: &RuntimeSchema, function: &mut Function) {
+        if self.owner == LocalOwner::Pooled(LocalDeclaration::Nullable) {
+            function.store_constant(
+                self.index,
+                LocalConstant::Null(
+                    schema
+                        .reference_type::<T>(GcNullability::Nullable)
+                        .heap_type,
+                ),
+            );
+        }
+        self.clear(function);
+    }
 }
 impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
     /// Pushes the reference as the operand of an instruction that itself
@@ -1081,31 +1096,28 @@ impl GcStructType<ExecutableCode> {
             match (local_arguments.is_some(), wide_local_arguments.is_some()) {
                 (false, false) => true,
                 (true, true) => false,
-                (narrow, _) => {
-                    entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
-                        && metadata.class_element_execution
-                            == scriptw_ir::ClassElementExecutionKind::None
-                        && match metadata.kind {
-                            ExecutableCodeKind::JavaScript => matches!(
-                                metadata.protocol,
-                                scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
-                                    | scriptw_ir::FunctionProtocolIr::Arrow
-                            ),
-                            ExecutableCodeKind::StandardBuiltin => {
-                                crate::function_entry::NativeLocalArgumentsBuiltin::from_builtin_option(
-                                    metadata.standard_builtin,
-                                )
-                                .is_some_and(|native| {
-                                    (native.arity()
-                                        == crate::function_entry::LocalArgumentsArity::Narrow)
-                                        == narrow
-                                })
-                                    && metadata.protocol
-                                        == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
-                            }
-                            ExecutableCodeKind::HostBuiltin => false,
+                (narrow, _) => entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
+                    && metadata.class_element_execution
+                        == scriptw_ir::ClassElementExecutionKind::None
+                    && match metadata.kind {
+                        ExecutableCodeKind::JavaScript => matches!(
+                            metadata.protocol,
+                            scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
+                                | scriptw_ir::FunctionProtocolIr::Arrow
+                        ),
+                        ExecutableCodeKind::StandardBuiltin => {
+                            crate::function_entry::NativeLocalArgumentsBuiltin::from_builtin_option(
+                                metadata.standard_builtin,
+                            )
+                            .is_some_and(|native| {
+                                (native.arity()
+                                    == crate::function_entry::LocalArgumentsArity::Narrow)
+                                    == narrow
+                            }) && metadata.protocol
+                                == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
                         }
-                }
+                        ExecutableCodeKind::HostBuiltin => false,
+                    },
             };
         if metadata.protocol.execution_kind() != entry_execution
             || !origin_valid
@@ -2564,7 +2576,9 @@ impl RuntimeSchema {
     ) {
         let present = self.reference_type::<SymbolValue>(GcNullability::NonNullable);
         function.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
-        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(present))));
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            present,
+        ))));
         self.array_type::<WellKnownSymbolTable>().read_top(
             self.well_known_symbol_table_reference(function),
             GcIndex::Constant(symbol as u32),
@@ -3583,7 +3597,10 @@ impl<'a> GcOperand<'a, AnyGcRef, Nullable> {
         }
     }
 
-    pub(crate) fn gc_reference<T: GcHeapType>(value: &'a GcLocal<T>, _schema: &RuntimeSchema) -> Self {
+    pub(crate) fn gc_reference<T: GcHeapType>(
+        value: &'a GcLocal<T>,
+        _schema: &RuntimeSchema,
+    ) -> Self {
         Self {
             source: value.non_null_source(),
             shape: PhantomData,

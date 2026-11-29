@@ -67,6 +67,9 @@ pub(crate) struct WeakGcRegistry {
     pub(crate) table_arrays: Vec<VMGcRef>,
     free: Vec<u32>,
     pub(crate) epoch: u64,
+    /// Monotonic count of weak edges, targets, weak arrays, and weak-array
+    /// pairs retired or cleared by garbage collection.
+    retire_count: u64,
     /// Slots whose edges were set since the last collection. Every other edge
     /// names only objects that collection left in the old generation, so a
     /// minor collection processes just these.
@@ -271,15 +274,32 @@ impl WeakGcRegistry {
         }
     }
 
-    pub(crate) fn retire(&mut self, index: usize) {
+    #[inline]
+    pub(crate) fn retire_count(&self) -> u64 {
+        self.retire_count
+    }
+
+    #[inline]
+    pub(crate) fn record_retirement(&mut self) {
+        self.retire_count = self.retire_count.wrapping_add(1);
+    }
+
+    pub(crate) fn retire_from_gc(&mut self, index: usize) {
+        if self.retire(index) {
+            self.record_retirement();
+        }
+    }
+
+    pub(crate) fn retire(&mut self, index: usize) -> bool {
         let slot = &mut self.slots[index];
         if slot.edge.take().is_none() {
-            return;
+            return false;
         }
         // Retire exhausted generations permanently; never permit ABA.
         if let Some(next) = slot.generation.checked_add(1) {
             slot.generation = next;
             self.free.push(index as u32);
         }
+        true
     }
 }

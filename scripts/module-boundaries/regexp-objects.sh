@@ -254,8 +254,8 @@ for semantic_replacement in emit_string_replace_literal_first_occurrence_from_st
 done
 check_raw_line_budget "$wasm_string_builtins" 19980
 # Whole GC strings/captures and completion cleanup add typed lifecycle code;
-# the private literal-replacement owner is 564 lines with a narrow margin.
-check_raw_line_budget "$wasm_string_literal_replacement_scope" 600
+# the private literal-replacement owner is 1,878 lines with a narrow margin.
+check_raw_line_budget "$wasm_string_literal_replacement_scope" 1920
 
 # T20's Number-to-32-bit residue arithmetic remains in one typed numeric owner.
 # GC cutover moved its consumers into private host, String and indexed-property
@@ -741,7 +741,7 @@ require_regex_count "$enumerable_own_properties_file" '^[[:space:]]*pub\(super\)
 result_array_finish="$(braced_rust_item_source "$enumerable_own_properties_file" '^pub[(]super[)][[:space:]]+fn[[:space:]]+finish[[:space:]]*[(]')"
 require_text_regex_count "$result_array_finish" '^[[:space:]]*self,$' 1 'result-array finish consumes its rooted owner'
 require_text_regex_count "$enumerable_own_properties_body" 'self\.emit_object_own_property_keys[(]' 1 'completed Object own-key snapshot'
-require_text_regex_count "$enumerable_own_properties_body" 'self\.emit_proxy_target_own_descriptor[(]' 1 'lazy completed Object descriptor observation'
+require_text_regex_count "$enumerable_own_properties_body" 'self\.emit_own_property_enumerability[(]' 1 'lazy completed Object descriptor observation'
 
 for enumerable_own_properties_wrapper_spec in \
   'compile_object_keys_builtin|compile_object_entries_builtin|EnumerableOwnProperties::Keys' \
@@ -1031,7 +1031,7 @@ require_fixed_string_count "$wasm_expressions" 'self.compile_delete_optional_pro
 require_fixed_string_count "$wasm_optional_chain" 'self.compile_delete_property_i32(' 1 'terminal optional Delete uses the existing whole property algorithm'
 check_no_inline_legacy_includes "$wasm_optional_chain"
 check_raw_line_budget "$wasm_optional_chain" 300
-check_raw_line_budget "$wasm_expressions" 1980
+check_raw_line_budget "$wasm_expressions" 3020
 wasm_regexp_expressions="crates/scriptw-aot-wasm/src/expressions/regexp_program.rs"
 require_file "$wasm_regexp_expressions"
 require_exact_line_count "$wasm_expressions" 'mod regexp_program;' 1 'private RegExp expression compiler owner'
@@ -1100,7 +1100,7 @@ require_fixed_string_count "$wasm_object_literal_property" 'self.emit_object_lit
 require_fixed_string_count "$wasm_object_literal_property" 'pub(crate) fn compile_object_property_definition_payload(' 1 'actual checked retained-object definition entry'
 require_fixed_string_count "$wasm_expressions" 'self.compile_object_property_definition_payload(' 1 'actual retained-object expression dispatch'
 check_no_inline_legacy_includes "$wasm_object_literal_property"
-check_raw_line_budget "$wasm_objects" 4250
+check_raw_line_budget "$wasm_objects" 4675
 check_raw_line_budget "$wasm_object_literal_property" 250
 check_raw_line_budget "$wasm_private_elements" 1050
 

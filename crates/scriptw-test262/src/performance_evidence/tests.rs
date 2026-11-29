@@ -140,6 +140,8 @@ impl Fixture {
                     test_id: id.clone(),
                     status,
                     duration_ms: Some(duration_ms),
+                    abrupt_worker_crash: false,
+                    recovered_parallel_crash: None,
                 }
             })
             .collect::<Vec<_>>();

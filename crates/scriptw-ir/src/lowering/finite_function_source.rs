@@ -1,37 +1,87 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use super::dynamic_source::dynamic_source_kind_for_function_id;
 use super::*;
 
 pub(super) use crate::prepared_source_cache::MAX_SOURCE_CANDIDATES;
 
+static NEXT_SOURCE_CANDIDATES_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn source_candidates_epoch() -> u64 {
+    NEXT_SOURCE_CANDIDATES_EPOCH.load(Ordering::Relaxed)
+}
+
+fn bump_source_candidates_epoch() {
+    NEXT_SOURCE_CANDIDATES_EPOCH.fetch_add(1, Ordering::Relaxed);
+}
+
 // Optional compilation hints never replace an expression or authorize a call.
 // Prepared constructors and eval still check the live arguments before dispatch.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum FiniteSourceValue {
-    Text(String),
+    Text(Arc<str>),
     // Additive hints may use spare capacity but never displace existing sources.
-    SupplementalText(String),
+    SupplementalText(Arc<str>),
     Function(FunctionId),
     ReturnedCallableSource(crate::prepared_source_cache::ReturnedCallableSourceId),
     FunctionConstructor(DynamicFunctionKind),
-    Record(BTreeMap<String, Vec<FiniteSourceValue>>),
-    Array(Vec<FiniteSourceValue>),
+    Record(Arc<BTreeMap<String, Arc<[FiniteSourceValue]>>>),
+    Array(Arc<[FiniteSourceValue]>),
 }
 
 impl FiniteSourceValue {
+    pub(super) fn text_value(text: impl Into<Arc<str>>) -> Self {
+        Self::Text(text.into())
+    }
+
+    pub(super) fn supplemental_text(text: impl Into<Arc<str>>) -> Self {
+        Self::SupplementalText(text.into())
+    }
+
+    pub(super) fn array(values: Vec<Self>) -> Self {
+        Self::Array(Arc::from(values))
+    }
+
+    pub(super) fn record(properties: BTreeMap<String, Vec<Self>>) -> Self {
+        Self::Record(Arc::new(
+            properties
+                .into_iter()
+                .map(|(name, values)| (name, Arc::from(values)))
+                .collect(),
+        ))
+    }
+
     pub(super) fn supplemental(self) -> Self {
+        if self.is_supplemental() {
+            return self;
+        }
         match self {
             Self::Text(text) | Self::SupplementalText(text) => Self::SupplementalText(text),
-            Self::Record(properties) => Self::Record(
+            Self::Record(properties) => Self::Record(Arc::new(
                 properties
-                    .into_iter()
+                    .iter()
                     .map(|(name, values)| {
-                        (name, values.into_iter().map(Self::supplemental).collect())
+                        (
+                            name.clone(),
+                            Arc::from(
+                                values
+                                    .iter()
+                                    .cloned()
+                                    .map(Self::supplemental)
+                                    .collect::<Vec<_>>(),
+                            ),
+                        )
                     })
                     .collect(),
-            ),
-            Self::Array(values) => {
-                Self::Array(values.into_iter().map(Self::supplemental).collect())
-            }
+            )),
+            Self::Array(values) => Self::Array(Arc::from(
+                values
+                    .iter()
+                    .cloned()
+                    .map(Self::supplemental)
+                    .collect::<Vec<_>>(),
+            )),
             value @ (Self::Function(_)
             | Self::ReturnedCallableSource(_)
             | Self::FunctionConstructor(_)) => value,
@@ -42,7 +92,11 @@ impl FiniteSourceValue {
         match self {
             Self::SupplementalText(_) | Self::ReturnedCallableSource(_) => true,
             Self::Record(properties) => {
-                !properties.is_empty() && properties.values().flatten().all(Self::is_supplemental)
+                !properties.is_empty()
+                    && properties
+                        .values()
+                        .flat_map(|values| values.iter())
+                        .all(Self::is_supplemental)
             }
             Self::Array(values) => !values.is_empty() && values.iter().all(Self::is_supplemental),
             Self::Text(_) | Self::Function(_) | Self::FunctionConstructor(_) => false,
@@ -73,7 +127,7 @@ impl FiniteSourceValue {
     }
 
     pub(super) fn concatenate_text(&self, right: &Self) -> Option<Self> {
-        let text = format!("{}{}", self.text()?, right.text()?);
+        let text: Arc<str> = Arc::from(format!("{}{}", self.text()?, right.text()?));
         Some(
             if matches!(self, Self::SupplementalText(_))
                 || matches!(right, Self::SupplementalText(_))
@@ -108,7 +162,7 @@ pub(super) fn bounded_candidates(
             break;
         }
         if !matches!(&candidate, FiniteSourceValue::SupplementalText(text)
-            if distinct.contains(&FiniteSourceValue::Text(text.clone())))
+            if distinct.contains(&FiniteSourceValue::Text(Arc::clone(text))))
         {
             distinct.insert(candidate);
         }
@@ -131,6 +185,7 @@ pub(super) struct SourceCandidates {
 
 impl SourceCandidates {
     pub(super) fn bounded(candidates: impl IntoIterator<Item = FiniteSourceValue>) -> Self {
+        bump_source_candidates_epoch();
         Self {
             values: std::sync::Arc::new(bounded_candidates(candidates)),
             bounded: true,
@@ -143,6 +198,7 @@ impl SourceCandidates {
 
     /// Mutating in place may leave a list `bounded_candidates` would change.
     pub(super) fn make_mut(&mut self) -> &mut Vec<FiniteSourceValue> {
+        bump_source_candidates_epoch();
         self.bounded = false;
         std::sync::Arc::make_mut(&mut self.values)
     }
@@ -172,6 +228,7 @@ impl SourceCandidates {
 
 impl From<Vec<FiniteSourceValue>> for SourceCandidates {
     fn from(values: Vec<FiniteSourceValue>) -> Self {
+        bump_source_candidates_epoch();
         Self {
             values: std::sync::Arc::new(values),
             bounded: false,
@@ -209,7 +266,10 @@ impl ScriptLowerer<'_> {
             .is_none()
     }
 
-    fn finite_function_constructor_kind(&self, function_id: &str) -> Option<DynamicFunctionKind> {
+    pub(super) fn finite_function_constructor_kind(
+        &self,
+        function_id: &str,
+    ) -> Option<DynamicFunctionKind> {
         self.analysis.function_plans.get(function_id).map(|plan| {
             match plan.protocol.source_execution_kind() {
                 FunctionExecutionKind::Ordinary => DynamicFunctionKind::Ordinary,
@@ -352,7 +412,7 @@ impl ScriptLowerer<'_> {
                 previous
                     .into_values()
                     .into_iter()
-                    .chain([FiniteSourceValue::SupplementalText("undefined".to_string())]),
+                    .chain([FiniteSourceValue::supplemental_text("undefined")]),
             ),
         );
     }
@@ -371,12 +431,42 @@ impl ScriptLowerer<'_> {
         &self,
         expression: &Expression,
     ) -> Vec<FiniteSourceValue> {
-        #[cfg(test)]
-        let _discovery_work = super::finite_regexp_source::enter_source_candidate_discovery();
-        if super::binary_chain_longer_than(expression, super::MAX_SOURCE_CANDIDATE_CHAIN) {
+        let expression = Self::unwrap_parenthesized_expr(expression);
+        if super::binary_chain_longer_than(expression, super::MAX_SOURCE_CANDIDATE_CHAIN)
+            || super::call_or_member_chain_longer_than(
+                expression,
+                super::MAX_SOURCE_CANDIDATE_CHAIN,
+            )
+        {
             return Vec::new();
         }
-        let expression = Self::unwrap_parenthesized_expr(expression);
+        let expr_ptr = std::ptr::from_ref(expression) as usize;
+        let epoch = self.current_finite_source_cache_epoch();
+        {
+            let mut cache = self.finite_source_value_cache.borrow_mut();
+            if cache.0 != epoch {
+                cache.1.clear();
+                cache.0 = epoch;
+            } else if let Some(cached) = cache.1.get(&expr_ptr) {
+                return cached.clone();
+            }
+        }
+        let result = self.compute_function_source_value_candidates(expression);
+        {
+            let mut cache = self.finite_source_value_cache.borrow_mut();
+            if cache.0 == self.current_finite_source_cache_epoch() {
+                cache.1.insert(expr_ptr, result.clone());
+            }
+        }
+        result
+    }
+
+    fn compute_function_source_value_candidates(
+        &self,
+        expression: &Expression,
+    ) -> Vec<FiniteSourceValue> {
+        #[cfg(test)]
+        let _discovery_work = super::finite_regexp_source::enter_source_candidate_discovery();
         let prototype_source = match expression {
             Expression::Call(call) => match Self::unwrap_parenthesized_expr(call.function()) {
                 Expression::PropertyAccess(PropertyAccess::Simple(access))
@@ -403,7 +493,7 @@ impl ScriptLowerer<'_> {
             _ => None,
         });
         if let Some(kind) = constructor_kind {
-            let mut candidates = vec![FiniteSourceValue::Record(BTreeMap::from([(
+            let mut candidates = vec![FiniteSourceValue::record(BTreeMap::from([(
                 "constructor".to_string(),
                 vec![FiniteSourceValue::FunctionConstructor(kind)],
             )]))];
@@ -481,11 +571,11 @@ impl ScriptLowerer<'_> {
                         // not replace it or consume another primary slot in an
                         // enclosing candidate set. Keep the original text view
                         // when both interpretations are possible.
-                        return vec![FiniteSourceValue::Text(text)];
+                        return vec![FiniteSourceValue::text_value(text)];
                     }
                     // The actual prototype call and later constructor Get may
                     // invoke arbitrary code. Only the possible grammar travels.
-                    return vec![FiniteSourceValue::Record(BTreeMap::from([(
+                    return vec![FiniteSourceValue::record(BTreeMap::from([(
                         "constructor".to_string(),
                         constructors,
                     )]))];
@@ -536,7 +626,7 @@ impl ScriptLowerer<'_> {
                 // static-string map cloned from another owner cannot seed it.
                 candidates.extend(
                     self.function_source_candidate(expression)
-                        .map(FiniteSourceValue::Text),
+                        .map(FiniteSourceValue::text_value),
                 );
                 if !candidates.is_empty() {
                     return bounded_candidates(candidates);
@@ -556,7 +646,7 @@ impl ScriptLowerer<'_> {
                         .flatten()
                         .flat_map(|element| self.function_source_value_candidates(element)),
                 );
-                return vec![FiniteSourceValue::Array(elements)];
+                return vec![FiniteSourceValue::array(elements)];
             }
             Expression::ObjectLiteral(object) => {
                 let properties = object
@@ -597,11 +687,11 @@ impl ScriptLowerer<'_> {
                         (!candidates.is_empty()).then_some((name, candidates))
                     })
                     .collect();
-                let mut candidates = vec![FiniteSourceValue::Record(properties)];
+                let mut candidates = vec![FiniteSourceValue::record(properties)];
                 if let Some(text) = self.function_source_candidate(expression) {
                     // A possible conversion is another view of the same object,
                     // not an extra primary value competing with its properties.
-                    candidates.push(FiniteSourceValue::SupplementalText(text));
+                    candidates.push(FiniteSourceValue::supplemental_text(text));
                 }
                 return candidates;
             }
@@ -611,6 +701,77 @@ impl ScriptLowerer<'_> {
                     access,
                     self.function_source_value_candidates(access.target()),
                 );
+            }
+            Expression::Optional(optional) => {
+                let mut target_expr: Option<&Expression> = Some(optional.target());
+                let mut current_candidates =
+                    self.function_source_value_candidates(optional.target());
+                let mut prop_context: Option<(
+                    Option<&Expression>,
+                    Vec<FiniteSourceValue>,
+                    &PropertyAccessField,
+                )> = if matches!(
+                    optional
+                        .chain()
+                        .first()
+                        .map(boa_ast::expression::OptionalOperation::kind),
+                    Some(OptionalOperationKind::Call { .. })
+                ) {
+                    match Self::unwrap_parenthesized_expr(optional.target()) {
+                        Expression::PropertyAccess(PropertyAccess::Simple(access)) => Some((
+                            Some(access.target()),
+                            if self.finite_source_access_name(access).as_deref() == Some("filter") {
+                                self.function_source_value_candidates(access.target())
+                            } else {
+                                Vec::new()
+                            },
+                            access.field(),
+                        )),
+                        _ => None,
+                    }
+                } else {
+                    None
+                };
+                for operation in optional.chain() {
+                    match operation.kind() {
+                        OptionalOperationKind::SimplePropertyAccess { field } => {
+                            let next_candidates = self
+                                .finite_property_access_field_source_candidates(
+                                    None,
+                                    target_expr,
+                                    field,
+                                    current_candidates.clone(),
+                                );
+                            prop_context = Some((target_expr, current_candidates, field));
+                            target_expr = None;
+                            current_candidates = next_candidates;
+                        }
+                        OptionalOperationKind::PrivatePropertyAccess { .. } => {
+                            prop_context = None;
+                            target_expr = None;
+                            current_candidates = Vec::new();
+                        }
+                        OptionalOperationKind::Call { args } => {
+                            let (prop_target_expr, prop_target_candidates, prop_field) =
+                                match &prop_context {
+                                    Some((expr, candidates, field)) => {
+                                        (*expr, Some(candidates.as_slice()), Some(*field))
+                                    }
+                                    None => (None, None, None),
+                                };
+                            current_candidates = self.optional_call_result_source_candidates(
+                                prop_target_expr,
+                                prop_target_candidates,
+                                prop_field,
+                                &current_candidates,
+                                args,
+                            );
+                            prop_context = None;
+                            target_expr = None;
+                        }
+                    }
+                }
+                return current_candidates;
             }
             Expression::Binary(binary) if binary.op() == BinaryOp::Comma => {
                 return self.function_source_value_candidates(binary.rhs());
@@ -627,7 +788,7 @@ impl ScriptLowerer<'_> {
                 if !hints.is_empty() {
                     return bounded_candidates(
                         self.function_source_candidate(expression)
-                            .map(FiniteSourceValue::Text)
+                            .map(FiniteSourceValue::text_value)
                             .into_iter()
                             .chain(hints),
                     );
@@ -637,7 +798,7 @@ impl ScriptLowerer<'_> {
                 if binary.op() == BinaryOp::Arithmetic(ArithmeticOp::Add) =>
             {
                 if let Some(text) = self.function_source_candidate(expression) {
-                    return vec![FiniteSourceValue::Text(text)];
+                    return vec![FiniteSourceValue::text_value(text)];
                 }
                 let left = self.function_source_value_candidates(binary.lhs());
                 let right = self.function_source_value_candidates(binary.rhs());
@@ -667,7 +828,7 @@ impl ScriptLowerer<'_> {
                 if !hints.is_empty() {
                     return bounded_candidates(
                         self.function_source_candidate(expression)
-                            .map(FiniteSourceValue::Text)
+                            .map(FiniteSourceValue::text_value)
                             .into_iter()
                             .chain(hints),
                     );
@@ -676,16 +837,13 @@ impl ScriptLowerer<'_> {
             _ => {}
         }
         self.function_source_candidate(expression)
-            .map(FiniteSourceValue::Text)
+            .map(FiniteSourceValue::text_value)
             .into_iter()
             .collect()
     }
 
-    pub(super) fn finite_source_access_name(
-        &self,
-        access: &boa_ast::expression::access::SimplePropertyAccess,
-    ) -> Option<String> {
-        match access.field() {
+    pub(super) fn finite_source_field_name(&self, field: &PropertyAccessField) -> Option<String> {
+        match field {
             PropertyAccessField::Const(identifier) => {
                 Some(self.interner.resolve_expect(identifier.sym()).to_string())
             }
@@ -695,24 +853,33 @@ impl ScriptLowerer<'_> {
         }
     }
 
-    fn finite_property_access_source_candidates(
+    pub(super) fn finite_source_access_name(
         &self,
-        expression: &Expression,
         access: &boa_ast::expression::access::SimplePropertyAccess,
+    ) -> Option<String> {
+        self.finite_source_field_name(access.field())
+    }
+
+    pub(super) fn finite_property_access_field_source_candidates(
+        &self,
+        expression: Option<&Expression>,
+        target_expr: Option<&Expression>,
+        field: &PropertyAccessField,
         target_candidates: Vec<FiniteSourceValue>,
     ) -> Vec<FiniteSourceValue> {
-        let name = self.finite_source_access_name(access);
+        let name = self.finite_source_field_name(field);
         let mut candidates =
             bounded_candidates(target_candidates.into_iter().flat_map(|candidate| {
                 match candidate {
-                    FiniteSourceValue::Record(mut properties) => name
+                    FiniteSourceValue::Record(properties) => name
                         .as_ref()
-                        .and_then(|name| properties.remove(name))
+                        .and_then(|name| properties.get(name))
+                        .map(|values| values.to_vec())
                         .unwrap_or_default(),
                     FiniteSourceValue::Array(elements)
-                        if matches!(access.field(), PropertyAccessField::Expr(_)) =>
+                        if matches!(field, PropertyAccessField::Expr(_)) =>
                     {
-                        elements
+                        elements.to_vec()
                     }
                     FiniteSourceValue::Function(function_id)
                         if name.as_deref() == Some("constructor") =>
@@ -733,13 +900,12 @@ impl ScriptLowerer<'_> {
                     | FiniteSourceValue::Array(_) => Vec::new(),
                 }
             }));
-        if let Some(name) = &name {
-            candidates
-                .extend(self.finite_source_property_function_candidates(access.target(), name));
+        if let (Some(target_expr), Some(name)) = (target_expr, &name) {
+            candidates.extend(self.finite_source_property_function_candidates(target_expr, name));
         }
         if candidates.is_empty()
             && name.as_deref() == Some("Function")
-            && self.function_source_candidate(expression).is_none()
+            && expression.is_none_or(|expr| self.function_source_candidate(expr).is_none())
         {
             // Like a directly called `.Function`, an otherwise unknown
             // property can supply a possible grammar, including another
@@ -766,10 +932,25 @@ impl ScriptLowerer<'_> {
         if !candidates.is_empty() {
             return bounded_candidates(candidates);
         }
-        self.function_source_candidate(expression)
-            .map(FiniteSourceValue::Text)
+        expression
+            .and_then(|expr| self.function_source_candidate(expr))
+            .map(FiniteSourceValue::text_value)
             .into_iter()
             .collect()
+    }
+
+    fn finite_property_access_source_candidates(
+        &self,
+        expression: &Expression,
+        access: &boa_ast::expression::access::SimplePropertyAccess,
+        target_candidates: Vec<FiniteSourceValue>,
+    ) -> Vec<FiniteSourceValue> {
+        self.finite_property_access_field_source_candidates(
+            Some(expression),
+            Some(access.target()),
+            access.field(),
+            target_candidates,
+        )
     }
 
     pub(super) fn function_source_argument_candidates(
@@ -845,7 +1026,7 @@ impl ScriptLowerer<'_> {
                 for position in &positions {
                     source.push_str(&choice[*position]);
                 }
-                FiniteSourceValue::SupplementalText(source)
+                FiniteSourceValue::supplemental_text(source)
             })
             .collect()
     }
@@ -925,17 +1106,33 @@ impl ScriptLowerer<'_> {
         &mut self,
         callee: &Expression,
         arguments: &[Expression],
-    ) {
+    ) -> Vec<FiniteSourceValue> {
         let callees = self.function_source_value_candidates(callee);
-        self.register_returned_callable_argument_candidates(&callees, arguments);
+        self.register_source_call_argument_candidates_from_callees(
+            Some(callee),
+            &callees,
+            arguments,
+        );
+        callees
+    }
+
+    pub(super) fn register_source_call_argument_candidates_from_callees(
+        &mut self,
+        callee: Option<&Expression>,
+        callees: &[FiniteSourceValue],
+        arguments: &[Expression],
+    ) {
+        self.register_returned_callable_argument_candidates(callees, arguments);
         let mut targets = callees
-            .into_iter()
+            .iter()
             .filter_map(|candidate| match candidate {
-                FiniteSourceValue::Function(function_id) => Some((function_id, false)),
+                FiniteSourceValue::Function(function_id) => Some((function_id.clone(), false)),
                 _ => None,
             })
             .collect::<BTreeMap<_, _>>();
-        if let Expression::Identifier(identifier) = Self::unwrap_parenthesized_expr(callee) {
+        if let Some(Expression::Identifier(identifier)) =
+            callee.map(Self::unwrap_parenthesized_expr)
+        {
             let name = self.interner.resolve_expect(identifier.sym()).to_string();
             if self.with_environment_chain.is_empty()
                 && !self.uses_runtime_identifier_environment()
@@ -1039,7 +1236,7 @@ impl ScriptLowerer<'_> {
             self.function_source_value_candidates(access.target())
                 .into_iter()
                 .flat_map(|candidate| match candidate {
-                    FiniteSourceValue::Array(elements) => elements,
+                    FiniteSourceValue::Array(elements) => elements.to_vec(),
                     FiniteSourceValue::Text(_)
                     | FiniteSourceValue::SupplementalText(_)
                     | FiniteSourceValue::Function(_)

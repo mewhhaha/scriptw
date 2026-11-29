@@ -10,6 +10,11 @@ pub(crate) struct CompletedProxyTargetDescriptor {
 }
 
 impl CompletedProxyTargetDescriptor {
+    pub(super) fn from_completed_snapshot(
+        descriptor: GcLocal<PropertyDescriptor, Nullable>,
+    ) -> Self {
+        Self { descriptor }
+    }
     pub(crate) fn emit_found_i32(&self, schema: &RuntimeSchema, function: &mut Function) {
         self.descriptor.load(schema, function);
         function.instruction(&Instruction::RefIsNull);
@@ -162,7 +167,10 @@ enum OwnDescriptorSnapshot {
 
 #[derive(Clone, Copy)]
 enum OwnDescriptorObservation<'a> {
-    Snapshot(&'a GcLocal<PropertyDescriptor, Nullable>, OwnDescriptorSnapshot),
+    Snapshot(
+        &'a GcLocal<PropertyDescriptor, Nullable>,
+        OwnDescriptorSnapshot,
+    ),
     Attribute {
         mask: DescriptorMask,
         found: I32Local,
@@ -197,7 +205,11 @@ impl OwnDescriptorObservation<'_> {
                 output.replace(source.load(schema, function), function);
                 source.clear(function);
             }
-            Self::Attribute { mask, found, attribute } => {
+            Self::Attribute {
+                mask,
+                found,
+                attribute,
+            } => {
                 let source = CompletedProxyTargetDescriptor { descriptor: source };
                 source.emit_found_i32(schema, function);
                 found.store(function);
@@ -403,7 +415,9 @@ impl FunctionBuilder<'_> {
         let flags = self.emit_global_builtin_own_flags(&backing, key, function)?;
         flags.load(function);
         function.instruction(&Instruction::I32Const(
-            DescriptorMask::CONFIGURABLE.union(DescriptorMask::WRITABLE).as_i32(),
+            DescriptorMask::CONFIGURABLE
+                .union(DescriptorMask::WRITABLE)
+                .as_i32(),
         ));
         // The absent sentinel also has these bits set.
         function.instruction(&Instruction::I32And);
@@ -452,7 +466,11 @@ impl FunctionBuilder<'_> {
                     function.instruction(&Instruction::End);
                 }
             }
-            OwnDescriptorObservation::Attribute { mask, found, attribute } => {
+            OwnDescriptorObservation::Attribute {
+                mask,
+                found,
+                attribute,
+            } => {
                 self.emit_ordinary_own_property_attribute(
                     &object, key, mask, found, attribute, function,
                 )?;
@@ -476,8 +494,20 @@ impl FunctionBuilder<'_> {
             target.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
             function,
         );
-        let source = self.emit_array_own_descriptor_reference(&array, key, function)?;
-        observation.storage(source, self, function);
+        match observation {
+            OwnDescriptorObservation::Snapshot(output, _) => {
+                self.emit_array_own_descriptor_snapshot(&array, key, output, function)?;
+            }
+            OwnDescriptorObservation::Attribute {
+                mask,
+                found,
+                attribute,
+            } => {
+                self.emit_array_own_property_attribute(
+                    &array, key, mask, found, attribute, function,
+                )?;
+            }
+        }
         array.clear(function);
         function.instruction(&Instruction::Else);
         let result = schema.reserve_completion(function);
@@ -506,7 +536,10 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<CompletedProxyTargetDescriptor, EmitError> {
         self.emit_proxy_target_own_snapshot(
-            target, key, OwnDescriptorSnapshot::ProxyGetOrSetInvariant, function,
+            target,
+            key,
+            OwnDescriptorSnapshot::ProxyGetOrSetInvariant,
+            function,
         )
     }
     pub(super) fn emit_direct_own_descriptor_for_proxy_set(
@@ -516,7 +549,10 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<CompletedProxyTargetDescriptor, EmitError> {
         self.emit_proxy_target_own_snapshot(
-            target, key, OwnDescriptorSnapshot::ProxyGetOrSetInvariant, function,
+            target,
+            key,
+            OwnDescriptorSnapshot::ProxyGetOrSetInvariant,
+            function,
         )
     }
     pub(super) fn emit_proxy_target_descriptor_fact(

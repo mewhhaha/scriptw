@@ -23,7 +23,12 @@ class ValidatedEnvelopeControls(unittest.TestCase):
         path = controls.A + 'runtime_artifact.rs'
         for before, after in [
             ('self.build_admission.is_some()', 'true'),
-            ('Arc::ptr_eq(data, selected)', 'true'),
+            ('self.build_admission.is_some()\n'
+             '            && self\n'
+             '                .compilation_data\n'
+             '                .as_ref()\n'
+             '                .is_some_and(|data| Arc::ptr_eq(data, selected))',
+             'self.build_admission.is_some() && true'),
             ('crate::runtime_function::runtime_profile::require_runtime_profile(self.bytes(), selection)',
              'Ok(())'),
         ]:

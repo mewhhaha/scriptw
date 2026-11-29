@@ -78,6 +78,12 @@ must be unchanged Wasmtime serialization of the accompanying P, with matching
 compiler/runtime identity. Bounded framing, source fingerprints and checksums
 detect damage; they do not establish native-code provenance.
 
+The CLI reads a trusted image into one owned allocation. The native module
+shares that allocation with `PrecompiledEmbeddedProgram::from_vec` for its
+lifetime, including the raw P and envelope. File-backed embedders can use
+`from_file` on an immutable deployed inode. The wtime Store ABI 3 calling
+convention requires rebuilding native images produced with Store ABI 2.
+
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
 
@@ -88,11 +94,17 @@ same Scriptw build the server links:
 
 ```sh
 scriptw [--jobs N] precompile [--policy speed|fast] [--module] app.mjs -o app.swep
+scriptw run app.swep
 ```
 
 It compiles the JavaScript to Portable Wasm and calls `EmbeddedRuntime::precompile`
 on an Engine from `configure_wasm_runtime` (default policy `speed`; `.mjs` or
-`--module` selects the module goal, as for `run`). It writes a synced temporary
+`--module` selects the module goal, as for `run`). `scriptw run app.swep` executes a
+trusted `.swep` image directly through the compiler-disabled Wasmtime path
+(`PrecompiledEmbeddedProgram::from_file`, `configure_precompiled_wasm_runtime`,
+`EmbeddedRuntime::from_precompiled`, with the 1 GiB Store memory limiter attached),
+rejecting compile-time options (`--execution-backend spec`, `--module`, `--intl-*`,
+and non-default `--host-surface`) that were baked at `scriptw precompile` time. It writes a synced temporary
 sibling (named with the process id and a random suffix, so one a killed run
 left never blocks a later run) without write bits, as readable as the umask
 allows (0444 under umask 022, 0400 under 077), and renames it over the output,
@@ -340,6 +352,17 @@ handles releases roots. `JsCompletion::{Normal,Throw}` preserves JavaScript
 exceptions as retained values; unrelated host failures and native traps remain
 `EngineError`s. `value` creates numbers, undefined, strings and bytes from owned
 host data; `to_utf16` and `to_bytes` copy data back without JS coercion.
+
+For a Portable application using Scriptw's standard imports, an embedder can
+initialize one instance and pass retained request handlers to `capture_snapshot`.
+`EmbeddedRuntime::instantiate_from_snapshot(realm, user_data, &snapshot)`
+creates a fresh Store and returns its instance and restored handlers. Request
+handlers use that Store's host hooks, clock and user data. Guest state starts
+at the capture point, including timestamps, random values and other data
+already computed by top-level JavaScript. Choose a capture point with state
+appropriate to every recipient of the snapshot. Embedders with custom Linker
+definitions or dynamic modules can use `EmbeddedInstance::restore_snapshot`
+after constructing their destination linkage.
 
 ## Asynchronous host settlement
 

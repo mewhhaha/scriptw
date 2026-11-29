@@ -817,8 +817,8 @@ pub(crate) fn linear_generator_plan_with_reason(
             continue;
         }
         if let Statement::Switch(source) = statement.as_ref() {
-            if contains(source, ContainsSymbol::YieldExpression)
-                || contains_ordinary_generator_phase_owner(source)
+            if contains(&**source, ContainsSymbol::YieldExpression)
+                || contains_ordinary_generator_phase_owner(&**source)
             {
                 append_generator_switch_suspensions(
                     source,
@@ -1376,8 +1376,8 @@ fn append_discarded_generator_block_suspensions(
                 append_generator_for_of_suspensions(for_of, current_state, suspension_points)?;
             }
             Statement::Switch(source)
-                if contains(source, ContainsSymbol::YieldExpression)
-                    || contains_ordinary_generator_phase_owner(source) =>
+                if contains(&**source, ContainsSymbol::YieldExpression)
+                    || contains_ordinary_generator_phase_owner(&**source) =>
             {
                 append_generator_switch_suspensions(source, current_state, suspension_points)?;
             }

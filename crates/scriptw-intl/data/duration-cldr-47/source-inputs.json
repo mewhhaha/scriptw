@@ -132,14 +132,14 @@
       "sha256": "38ae2b82a51ff319f10fb3fe18e60fc431a782d057e0dde8c941d8fbd4cd0137"
     },
     {
-      "bytes": 3359,
+      "bytes": 3352,
       "path": "crates/scriptw-intl/data/list-icu-2/source-inputs.json",
-      "sha256": "ed7d4cc28a9fe9e1e798f0c540b12b4b2c43d789f274d9915cef0fbe999da9f8"
+      "sha256": "b1f13266b33939faac1b4bbefb51363acae07cb4cc671bacf5d4ebe61f523f09"
     },
     {
-      "bytes": 66909,
+      "bytes": 76507,
       "path": "crates/scriptw-intl/data/list-icu-2/sources.tar.gz",
-      "sha256": "f64d583886e9a8201535b5296be9fb2f299d6e21f84d39488ce51affdd6c8f5e"
+      "sha256": "00f9713233ad24e17e1a61674f7721a8925c4cb0542a2cacde70dad5208fd43b"
     },
     {
       "bytes": 6091829,

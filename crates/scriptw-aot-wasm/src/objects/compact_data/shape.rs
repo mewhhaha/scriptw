@@ -118,8 +118,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32LtU);
         f.instruction(&Instruction::If(BlockType::Empty));
         let undefined = WasmRuntimeValueTag::Undefined as i32;
-        let all_undefined =
-            undefined | (undefined << 8) | (undefined << 16) | (undefined << 24);
+        let all_undefined = undefined | (undefined << 8) | (undefined << 16) | (undefined << 24);
         let inline = schema.reserve_gc_local(&mut f).initialize(
             schema.struct_type::<InlineCompactDataStorage>().construct(
                 (

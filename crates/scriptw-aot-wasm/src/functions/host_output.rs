@@ -75,6 +75,81 @@ impl FunctionBuilder<'_> {
             .array_type::<CodeUnitArray>()
             .read(&units, index, schema, function)
             .store(code_point, function);
+        code_point.load(function);
+        function.instruction(&Instruction::I32Const(0x80));
+        function.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, function);
+        // Most print output is ASCII. Copy four UTF-16 units with one UTF-8
+        // store when all four fit, then resume at the next unread unit.
+        length.load(function);
+        index.load(function);
+        function.instruction(&Instruction::I32Sub);
+        function.instruction(&Instruction::I32Const(4));
+        function.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, function);
+        let lanes = [
+            code_point,
+            low,
+            schema.reserve_i32_local(function),
+            schema.reserve_i32_local(function),
+        ];
+        let position = schema.reserve_i32_local(function);
+        for (i, lane) in lanes.iter().enumerate().skip(1) {
+            index.load(function);
+            function.instruction(&Instruction::I32Const(i as i32));
+            function.instruction(&Instruction::I32Add);
+            position.store(function);
+            schema
+                .array_type::<CodeUnitArray>()
+                .read(&units, position, schema, function)
+                .store(*lane, function);
+        }
+        lanes[1].load(function);
+        for lane in &lanes[2..] {
+            lane.load(function);
+            function.instruction(&Instruction::I32Or);
+        }
+        function.instruction(&Instruction::I32Const(0x80));
+        function.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, function);
+        pointer.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+        offset.load(function);
+        function.instruction(&Instruction::I32Add);
+        lanes[0].load(function);
+        for (shift, lane) in [8, 16, 24].into_iter().zip(&lanes[1..]) {
+            lane.load(function);
+            function.instruction(&Instruction::I32Const(shift));
+            function.instruction(&Instruction::I32Shl);
+            function.instruction(&Instruction::I32Or);
+        }
+        function.instruction(&Instruction::I32Store(wasm_encoder::MemArg {
+            offset: 0,
+            align: 0,
+            memory_index: 0,
+        }));
+        for cursor in [index, offset] {
+            cursor.load(function);
+            function.instruction(&Instruction::I32Const(4));
+            function.instruction(&Instruction::I32Add);
+            cursor.store(function);
+        }
+        self.emit_branch_to_target(next, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(position, function);
+        schema.release_i32_local(lanes[3], function);
+        schema.release_i32_local(lanes[2], function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_print_utf8_byte(pointer, offset, code_point, 0, 0x7f, 0, function);
+        index.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        index.store(function);
+        self.emit_branch_to_target(next, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         index.load(function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);
@@ -144,12 +219,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         code_point.load(function);
-        function.instruction(&Instruction::I32Const(0x7f));
-        function.instruction(&Instruction::I32LeU);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_print_utf8_byte(pointer, offset, code_point, 0, 0x7f, 0, function);
-        function.instruction(&Instruction::Else);
-        code_point.load(function);
         function.instruction(&Instruction::I32Const(0x7ff));
         function.instruction(&Instruction::I32LeU);
         self.open_frame(ControlFrameKind::If, function);
@@ -168,7 +237,7 @@ impl FunctionBuilder<'_> {
         self.emit_print_utf8_byte(pointer, offset, code_point, 12, 0x3f, 0x80, function);
         self.emit_print_utf8_byte(pointer, offset, code_point, 6, 0x3f, 0x80, function);
         self.emit_print_utf8_byte(pointer, offset, code_point, 0, 0x3f, 0x80, function);
-        for _ in 0..3 {
+        for _ in 0..2 {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }

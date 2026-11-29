@@ -13,8 +13,14 @@ struct Table {
 
 #[derive(Clone, Copy)]
 enum Probe<'a> {
-    Lookup { key: &'a EqRefLocal, present: I32Local },
-    Insert { key: &'a EqRefLocal, present: I32Local },
+    Lookup {
+        key: &'a EqRefLocal,
+        present: I32Local,
+    },
+    Insert {
+        key: &'a EqRefLocal,
+        present: I32Local,
+    },
     Rehash,
 }
 
@@ -48,7 +54,9 @@ fn load_table(
     f: &mut Function,
 ) -> GcLocal<WeakMapTable, Nullable> {
     s.reserve_gc_local(f).initialize(
-        s.field(WeakMapObjectSchema::TABLE).read(map, s, f).reference(),
+        s.field(WeakMapObjectSchema::TABLE)
+            .read(map, s, f)
+            .reference(),
         f,
     )
 }
@@ -57,17 +65,26 @@ impl Table {
     fn hold(table: GcStackReference<WeakMapTable>, s: &RuntimeSchema, f: &mut Function) -> Self {
         let record = s.reserve_gc_local(f).initialize(table, f);
         let hashes = s.reserve_gc_local(f).initialize(
-            s.field(WeakMapTableSchema::HASHES).read(&record, s, f).reference(),
+            s.field(WeakMapTableSchema::HASHES)
+                .read(&record, s, f)
+                .reference(),
             f,
         );
         let references = s.reserve_gc_local(f).initialize(
-            s.field(WeakMapTableSchema::REFERENCES).read(&record, s, f).reference(),
+            s.field(WeakMapTableSchema::REFERENCES)
+                .read(&record, s, f)
+                .reference(),
             f,
         );
         let capacity = s.reserve_i32_local(f);
         s.array_type::<NumberBitsI64Array>().length(&hashes, s, f);
         capacity.store(f);
-        Self { record, hashes, references, capacity }
+        Self {
+            record,
+            hashes,
+            references,
+            capacity,
+        }
     }
 
     fn allocate(
@@ -82,19 +99,23 @@ impl Table {
         f.instruction(&Instruction::I32Shl);
         length.store(f);
         let hashes = s.reserve_gc_local(f).initialize(
-            s.array_type::<NumberBitsI64Array>().filled(GcOperand::i64(0), capacity, f),
+            s.array_type::<NumberBitsI64Array>()
+                .filled(GcOperand::i64(0), capacity, f),
             f,
         );
         let tags = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactTagArray>().filled(GcOperand::i32(0), capacity, f),
+            s.array_type::<CompactTagArray>()
+                .filled(GcOperand::i32(0), capacity, f),
             f,
         );
         let scalars = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactScalarArray>().filled(GcOperand::i64(0), capacity, f),
+            s.array_type::<CompactScalarArray>()
+                .filled(GcOperand::i64(0), capacity, f),
             f,
         );
         let references = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactReferenceArray>().filled(GcOperand::null_eq(), length, f),
+            s.array_type::<CompactReferenceArray>()
+                .filled(GcOperand::null_eq(), length, f),
             f,
         );
         let record = s.reserve_gc_local(f).initialize(
@@ -114,7 +135,12 @@ impl Table {
         tags.clear(f);
         s.release_i32_local(length, f);
         register.register_weak_map_table(&references, s, f);
-        Self { record, hashes, references, capacity }
+        Self {
+            record,
+            hashes,
+            references,
+            capacity,
+        }
     }
 
     fn publish(&self, map: &GcLocal<WeakMapObject>, s: &RuntimeSchema, f: &mut Function) {
@@ -143,12 +169,16 @@ impl Table {
 
     fn emit_key_reference(&self, slot: I32Local, s: &RuntimeSchema, f: &mut Function) {
         let index = reference_index(slot, PairMember::Key, s, f);
-        let _ = s.array_type::<CompactReferenceArray>().read(&self.references, index, s, f);
+        let _ = s
+            .array_type::<CompactReferenceArray>()
+            .read(&self.references, index, s, f);
         s.release_i32_local(index, f);
     }
 
     fn emit_hash(&self, slot: I32Local, s: &RuntimeSchema, f: &mut Function) {
-        let _ = s.array_type::<NumberBitsI64Array>().read(&self.hashes, slot, s, f);
+        let _ = s
+            .array_type::<NumberBitsI64Array>()
+            .read(&self.hashes, slot, s, f);
     }
 
     // USED never exceeds three quarters of a table. The probe always reaches
@@ -254,9 +284,17 @@ impl Table {
         s: &RuntimeSchema,
         f: &mut Function,
     ) {
-        let tags = s.field(WeakMapTableSchema::TAGS).read(&self.record, s, f).reference();
-        s.array_type::<CompactTagArray>().read_top(tags, slot, f).store(value.tag(), f);
-        let scalars = s.field(WeakMapTableSchema::SCALARS).read(&self.record, s, f).reference();
+        let tags = s
+            .field(WeakMapTableSchema::TAGS)
+            .read(&self.record, s, f)
+            .reference();
+        s.array_type::<CompactTagArray>()
+            .read_top(tags, slot, f)
+            .store(value.tag(), f);
+        let scalars = s
+            .field(WeakMapTableSchema::SCALARS)
+            .read(&self.record, s, f)
+            .reference();
         s.array_type::<CompactScalarArray>()
             .read_top(scalars, slot, f)
             .store_i64(value.scalar(), f);
@@ -278,19 +316,43 @@ impl Table {
         s: &RuntimeSchema,
         f: &mut Function,
     ) {
-        let tags = s.field(WeakMapTableSchema::TAGS).read(&self.record, s, f).reference();
-        s.array_type::<CompactTagArray>().write_top(tags, slot, GcOperand::i32_local(value.tag()), f);
-        let scalars = s.field(WeakMapTableSchema::SCALARS).read(&self.record, s, f).reference();
+        let tags = s
+            .field(WeakMapTableSchema::TAGS)
+            .read(&self.record, s, f)
+            .reference();
+        s.array_type::<CompactTagArray>().write_top(
+            tags,
+            slot,
+            GcOperand::i32_local(value.tag()),
+            f,
+        );
+        let scalars = s
+            .field(WeakMapTableSchema::SCALARS)
+            .read(&self.record, s, f)
+            .reference();
         s.array_type::<CompactScalarArray>().write_top(
-            scalars, slot, GcOperand::i64_local(value.scalar()), f,
+            scalars,
+            slot,
+            GcOperand::i64_local(value.scalar()),
+            f,
         );
     }
 
-    fn write_value(&self, slot: I32Local, value: &ValueLocals, s: &RuntimeSchema, f: &mut Function) {
+    fn write_value(
+        &self,
+        slot: I32Local,
+        value: &ValueLocals,
+        s: &RuntimeSchema,
+        f: &mut Function,
+    ) {
         self.write_value_scalars(slot, value, s, f);
         let index = reference_index(slot, PairMember::Value, s, f);
         s.array_type::<CompactReferenceArray>().write(
-            &self.references, index, GcOperand::eq_reference(value.reference()), s, f,
+            &self.references,
+            index,
+            GcOperand::eq_reference(value.reference()),
+            s,
+            f,
         );
         s.release_i32_local(index, f);
     }
@@ -304,11 +366,19 @@ impl Table {
         f: &mut Function,
     ) {
         s.array_type::<NumberBitsI64Array>().write(
-            &self.hashes, slot, GcOperand::i64_local(hash), s, f,
+            &self.hashes,
+            slot,
+            GcOperand::i64_local(hash),
+            s,
+            f,
         );
         let index = reference_index(slot, PairMember::Key, s, f);
         s.array_type::<CompactReferenceArray>().write(
-            &self.references, index, GcOperand::eq_reference(key), s, f,
+            &self.references,
+            index,
+            GcOperand::eq_reference(key),
+            s,
+            f,
         );
         s.release_i32_local(index, f);
     }
@@ -317,18 +387,25 @@ impl Table {
         for member in [PairMember::Key, PairMember::Value] {
             let index = reference_index(slot, member, s, f);
             s.array_type::<CompactReferenceArray>().write(
-                &self.references, index, GcOperand::null_eq(), s, f,
+                &self.references,
+                index,
+                GcOperand::null_eq(),
+                s,
+                f,
             );
             s.release_i32_local(index, f);
         }
     }
 
     fn used(&self, used: I32Local, s: &RuntimeSchema, f: &mut Function) {
-        s.field(WeakMapTableSchema::USED).read(&self.record, s, f).store(used, f);
+        s.field(WeakMapTableSchema::USED)
+            .read(&self.record, s, f)
+            .store(used, f);
     }
 
     fn set_used(&self, used: I32Local, s: &RuntimeSchema, f: &mut Function) {
-        s.field(WeakMapTableSchema::USED).write(&self.record, GcOperand::i32_local(used), s, f);
+        s.field(WeakMapTableSchema::USED)
+            .write(&self.record, GcOperand::i32_local(used), s, f);
     }
 
     fn visit_live(
@@ -406,14 +483,24 @@ impl Table {
             hash.store(f);
             replacement.probe(hash, Probe::Rehash, destination, s, f);
             s.array_type::<NumberBitsI64Array>().write(
-                &replacement.hashes, destination, GcOperand::i64_local(hash), s, f,
+                &replacement.hashes,
+                destination,
+                GcOperand::i64_local(hash),
+                s,
+                f,
             );
             self.read_value_scalars(source, &value, s, f);
             replacement.write_value_scalars(destination, &value, s, f);
             let from = reference_index(source, PairMember::Key, s, f);
             let to = reference_index(destination, PairMember::Key, s, f);
             s.array_type::<CompactReferenceArray>().copy_range_from(
-                &replacement.references, to, &self.references, from, pair_length, s, f,
+                &replacement.references,
+                to,
+                &self.references,
+                from,
+                pair_length,
+                s,
+                f,
             );
             s.release_i32_local(to, f);
             s.release_i32_local(from, f);
@@ -463,7 +550,16 @@ impl FunctionBuilder<'_> {
         let table = Table::hold(nullable.non_null_or_branch(miss, f), s, f);
         nullable.clear(f);
         let slot = s.reserve_i32_local(f);
-        table.probe(hash, Probe::Lookup { key: key.reference(), present }, slot, s, f);
+        table.probe(
+            hash,
+            Probe::Lookup {
+                key: key.reference(),
+                present,
+            },
+            slot,
+            s,
+            f,
+        );
         match op {
             MapOperation::Has => {}
             MapOperation::Delete
@@ -512,7 +608,16 @@ impl FunctionBuilder<'_> {
         let slot = s.reserve_i32_local(f);
         let present = s.reserve_i32_local(f);
         present.set_constant(0, f);
-        table.probe(hash, Probe::Insert { key: key.reference(), present }, slot, s, f);
+        table.probe(
+            hash,
+            Probe::Insert {
+                key: key.reference(),
+                present,
+            },
+            slot,
+            s,
+            f,
+        );
         present.load(f);
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));

@@ -48,10 +48,12 @@ impl FunctionBuilder<'_> {
     /// Calls the hot entry for `value`, already fetched from its holder
     /// under `key`, and leaves the appended flag in `out`: Undefined when
     /// nothing was appended. Only a plain context may call it.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_json_stringify_plain_call(
         &mut self,
         value: &ValueLocals,
         key: &ValueLocals,
+        member: impl Into<GcIndex>,
         context: &GcLocal<JsonStringifyContext>,
         indent: I64Local,
         out: &ValueLocals,
@@ -74,6 +76,7 @@ impl FunctionBuilder<'_> {
         let arguments = JsonStringifyPlainValueArguments::new(
             value,
             key,
+            member,
             context,
             indent,
             self.current_program(),
@@ -98,6 +101,9 @@ impl FunctionBuilder<'_> {
         let parameters = self.helper_parameters::<JsonStringifyPlainValueParameters>(&mut f);
         self.completion().initialize(&mut f);
         let s = self.runtime_schema();
+        let overflow = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.rarely_taken(overflow, &mut f);
+        let overflow_label = self.local_branch_label(overflow);
         let general = self.open_frame(ControlFrameKind::Block, &mut f);
         self.rarely_taken(general, &mut f);
         let serialized = self.open_frame(ControlFrameKind::Block, &mut f);
@@ -105,9 +111,12 @@ impl FunctionBuilder<'_> {
         self.rarely_taken(fallback, &mut f);
         self.emit_json_plain_traversal_or_branch(
             &parameters.value,
+            &parameters.key,
+            parameters.member,
             &parameters.context,
             parameters.indent,
             fallback,
+            overflow_label,
             &mut f,
         )?;
         self.emit_branch_to_target(serialized, &mut f);
@@ -115,9 +124,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.emit_json_plain_container_or_branch(
             &parameters.value,
+            &parameters.key,
+            parameters.member,
             &parameters.context,
             parameters.indent,
             general,
+            overflow_label,
             &mut f,
         )?;
         self.pop_control(ControlFrameKind::Block);
@@ -137,6 +149,7 @@ impl FunctionBuilder<'_> {
                 &parameters.value,
                 &parameters.key,
                 GcIndex::Constant(1),
+                parameters.member,
                 &parameters.context,
                 parameters.indent,
                 self.current_program(),
@@ -144,6 +157,16 @@ impl FunctionBuilder<'_> {
             self.runtime_helper_base()?,
             &mut f,
         );
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let realm = s.reserve_gc_local(&mut f).initialize(
+            s.field(JsonStringifyContextSchema::REALM)
+                .read(&parameters.context, s, &mut f)
+                .reference(),
+            &mut f,
+        );
+        self.emit_json_string_length_overflow_error(&realm, &mut f)?;
+        realm.clear(&mut f);
         parameters.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))
@@ -152,12 +175,16 @@ impl FunctionBuilder<'_> {
     /// Serializes an actual Array or ordinary object whose chain provably
     /// lacks "toJSON", and branches to `general`, having observed nothing,
     /// for every other value.
+    #[allow(clippy::too_many_arguments)]
     fn emit_json_plain_container_or_branch(
         &mut self,
         value: &ValueLocals,
+        key: &ValueLocals,
+        member: I32Local,
         context: &GcLocal<JsonStringifyContext>,
         indent: I64Local,
         general: ControlTarget,
+        overflow: crate::LabelDepth,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -211,15 +238,31 @@ impl FunctionBuilder<'_> {
         // SerializeJSONProperty steps 2 to 4 had no effect; step 10 serializes
         // `value`, whose IsArray is exactly `is_array`.
         self.emit_json_cycle_enter(value, context, indent, f)?;
+        let accumulator = s.reserve_gc_local(f).initialize(
+            s.field(JsonStringifyContextSchema::OUTPUT)
+                .read(context, s, f)
+                .reference(),
+            f,
+        );
+        self.emit_json_append_plain_member_prefix(key, member, &accumulator, overflow, f);
+        accumulator.clear(f);
         is_array.load(f);
         self.open_frame(ControlFrameKind::If, f);
         let array = s
             .reserve_gc_local(f)
             .initialize(value.cast_reference::<ArrayObject>(s, f), f);
-        self.emit_json_plain_array_elements(value, &array, context, indent, f)?;
+        self.emit_json_plain_array_elements(value, &array, context, indent, overflow, f)?;
         array.clear(f);
         f.instruction(&Instruction::Else);
-        self.emit_json_plain_object_members(value, &header, &captured_compact, context, indent, f)?;
+        self.emit_json_plain_object_members(
+            value,
+            &header,
+            &captured_compact,
+            context,
+            indent,
+            overflow,
+            f,
+        )?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         captured_compact.clear(f);
@@ -424,6 +467,7 @@ impl FunctionBuilder<'_> {
         array: &GcLocal<ArrayObject>,
         context: &GcLocal<JsonStringifyContext>,
         indent: I64Local,
+        overflow: crate::LabelDepth,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -434,7 +478,7 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        self.emit_json_append_literal(&accumulator, "[", f);
+        self.emit_json_append_literal(&accumulator, "[", overflow, f);
         let length = s.reserve_i64_local(f);
         s.field(ArrayObjectSchema::LENGTH)
             .read(array, s, f)
@@ -461,7 +505,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Eqz);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_literal(&accumulator, ",", f);
+        self.emit_json_append_literal(&accumulator, ",", overflow, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         index.load(f);
@@ -485,16 +529,24 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         json_i32(appended, 1, f);
         result.set_boolean(appended, f);
-        self.emit_json_serialize_primitive(&entry, &accumulator, serialized, f)?;
+        self.emit_json_serialize_primitive(&entry, &accumulator, serialized, overflow, f)?;
         result.set_undefined(f);
         self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Undefined, f);
         self.emit_branch_if_to_target(serialized, f);
-        self.emit_json_stringify_plain_call(&entry, &key_value, context, child_depth, &result, f)?;
+        self.emit_json_stringify_plain_call(
+            &entry,
+            &key_value,
+            GcIndex::Constant(0),
+            context,
+            child_depth,
+            &result,
+            f,
+        )?;
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.emit_json_tag_test(&result, WasmRuntimeValueTag::Undefined, f);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_literal(&accumulator, "null", f);
+        self.emit_json_append_literal(&accumulator, "null", overflow, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         json_increment(index, f);
@@ -503,7 +555,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        self.emit_json_append_literal(&accumulator, "]", f);
+        self.emit_json_append_literal(&accumulator, "]", overflow, f);
         result.clear(f);
         entry.clear(f);
         key_value.clear(f);
@@ -524,6 +576,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         value: &ValueLocals,
         accumulator: &GcLocal<StringAccumulator>,
+        realm: &GcLocal<RealmRecord>,
         general: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -555,11 +608,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(general, f);
 
+        let complete = s.reserve_i32_local(f);
+        let cursor_ok = self.open_frame(ControlFrameKind::Block, f);
+        let overflow = self.open_frame(ControlFrameKind::Block, f);
+        self.rarely_taken(overflow, f);
+        let overflow_label = self.local_branch_label(overflow);
         let output = StringAccumulatorCursor::open(accumulator, s, f);
         let mark = s.reserve_i32_local(f);
         output.length().load(f);
         mark.store(f);
-        output.push_literal(accumulator, "{", s, f);
+        output.push_literal(accumulator, "{", overflow_label, s, f);
         let member = s.reserve_value_local(f);
         let index = s.reserve_i32_local(f);
         let emitted = s.reserve_i32_local(f);
@@ -586,9 +644,22 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        self.emit_json_quote_into_cursor(accumulator, &output, &key, Some(emitted), f);
+        self.emit_json_quote_into_cursor(
+            accumulator,
+            &output,
+            &key,
+            Some(emitted),
+            overflow_label,
+            f,
+        );
         key.clear(f);
-        self.emit_json_serialize_primitive_into_cursor(&member, accumulator, &output, f)?;
+        self.emit_json_serialize_primitive_into_cursor(
+            &member,
+            accumulator,
+            &output,
+            overflow_label,
+            f,
+        )?;
         emitted.set_constant(1, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -599,26 +670,32 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        let complete = s.reserve_i32_local(f);
         index.load(f);
         count.load(f);
         f.instruction(&Instruction::I32Eq);
         complete.store(f);
         complete.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        output.push_literal(accumulator, "}", s, f);
+        output.push_literal(accumulator, "}", overflow_label, s, f);
         f.instruction(&Instruction::Else);
         output.truncate(mark, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         output.close(accumulator, s, f);
         member.clear(f);
+        for local in [mark, index, emitted] {
+            s.release_i32_local(local, f);
+        }
+        self.emit_branch_to_target(cursor_ok, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.emit_json_string_length_overflow_error(realm, f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         keys.clear(f);
         storage.clear(f);
         header.clear(f);
-        for local in [mark, index, emitted, count] {
-            s.release_i32_local(local, f);
-        }
+        s.release_i32_local(count, f);
         complete.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(general, f);
@@ -820,6 +897,7 @@ impl FunctionBuilder<'_> {
         captured: &GcLocal<CompactDataStorage, Nullable>,
         context: &GcLocal<JsonStringifyContext>,
         indent: I64Local,
+        overflow: crate::LabelDepth,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -829,7 +907,7 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        self.emit_json_append_literal(&accumulator, "{", f);
+        self.emit_json_append_literal(&accumulator, "{", overflow, f);
         let count = s.reserve_i32_local(f);
         let keys = s
             .reserve_gc_local::<PropertyKeyTable, Nullable>(f)
@@ -874,8 +952,7 @@ impl FunctionBuilder<'_> {
         child_depth.store(f);
         let item = s.reserve_i32_local(f);
         let emitted = s.reserve_i32_local(f);
-        let mark = s.reserve_i32_local(f);
-        let primitive = s.reserve_i32_local(f);
+        let member_flag = s.reserve_i32_local(f);
         let key_value = s.reserve_value_local(f);
         let entry = s.reserve_value_local(f);
         let result = s.reserve_value_local(f);
@@ -938,31 +1015,23 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
 
         let advance = self.open_frame(ControlFrameKind::Block, f);
-        let kept = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_serializable_primitive_i32(&entry, f);
-        primitive.store(f);
-        primitive.load(f);
-        self.emit_branch_if_to_target(kept, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let name = s
+            .reserve_gc_local(f)
+            .initialize(key_value.cast_reference::<StringValue>(s, f), f);
+        self.emit_json_quote_into_cursor(&accumulator, &output, &name, Some(emitted), overflow, f);
+        name.clear(f);
+        self.emit_json_serialize_primitive_into_cursor(&entry, &accumulator, &output, overflow, f)?;
+        emitted.set_constant(1, f);
+        self.emit_branch_to_target(advance, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Undefined, f);
         self.emit_json_tag_test(&entry, WasmRuntimeValueTag::Symbol, f);
         f.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(advance, f);
-        self.emit_json_callable_without_to_json_or_branch(&entry, kept, f)?;
-        self.emit_branch_to_target(advance, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        output.length().load(f);
-        mark.store(f);
-        let name = s
-            .reserve_gc_local(f)
-            .initialize(key_value.cast_reference::<StringValue>(s, f), f);
-        self.emit_json_quote_into_cursor(&accumulator, &output, &name, Some(emitted), f);
-        name.clear(f);
-        primitive.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(interrupted, f);
-        self.emit_json_serialize_primitive_into_cursor(&entry, &accumulator, &output, f)?;
-        emitted.set_constant(1, f);
+        self.emit_json_callable_without_to_json_or_branch(&entry, interrupted, f)?;
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Self::emit_json_advance_member(item, f);
@@ -977,13 +1046,22 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(done, f);
 
-        self.emit_json_stringify_plain_call(&entry, &key_value, context, child_depth, &result, f)?;
+        emitted.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        member_flag.store(f);
+        self.emit_json_stringify_plain_call(
+            &entry,
+            &key_value,
+            member_flag,
+            context,
+            child_depth,
+            &result,
+            f,
+        )?;
         self.emit_json_tag_test(&result, WasmRuntimeValueTag::Undefined, f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let output = StringAccumulatorCursor::open(&accumulator, s, f);
-        output.truncate(mark, f);
-        output.close(&accumulator, s, f);
-        f.instruction(&Instruction::Else);
         emitted.set_constant(1, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -993,12 +1071,11 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        self.emit_json_append_literal(&accumulator, "}", f);
+        self.emit_json_append_literal(&accumulator, "}", overflow, f);
         result.clear(f);
         entry.clear(f);
         key_value.clear(f);
-        s.release_i32_local(primitive, f);
-        s.release_i32_local(mark, f);
+        s.release_i32_local(member_flag, f);
         s.release_i32_local(emitted, f);
         s.release_i32_local(item, f);
         s.release_i64_local(child_depth, f);

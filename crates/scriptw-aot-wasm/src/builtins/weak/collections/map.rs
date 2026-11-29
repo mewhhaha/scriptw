@@ -14,7 +14,10 @@ impl FunctionBuilder<'_> {
         let value = s.reserve_value_local(f);
         let present = s.reserve_i32_local(f);
         let identity = s.reserve_i64_local(f);
-        let lookup_only = matches!(op, MapOperation::Get | MapOperation::Has | MapOperation::Delete);
+        let lookup_only = matches!(
+            op,
+            MapOperation::Get | MapOperation::Has | MapOperation::Delete
+        );
         self.emit_builtin_arg_to_value(0, &key, f);
         if !lookup_only {
             self.emit_builtin_arg_to_value(1, &argument, f);

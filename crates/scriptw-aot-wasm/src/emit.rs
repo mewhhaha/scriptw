@@ -19,6 +19,7 @@ use super::*;
 use crate::gc_types::*;
 
 mod async_generator_admission;
+mod body_chunks;
 mod body_compilation;
 mod body_entry;
 mod completion_exit;
@@ -238,6 +239,7 @@ pub(crate) struct MainFunctionCompilation<'a> {
     uses_heap: bool,
     runtime_bootstrap_plan: RuntimeBootstrapPlan,
     runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+    body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
 }
 
 impl<'a> MainFunctionCompilation<'a> {
@@ -250,6 +252,7 @@ impl<'a> MainFunctionCompilation<'a> {
         uses_heap: bool,
         runtime_bootstrap_plan: RuntimeBootstrapPlan,
         runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     ) -> Self {
         Self {
             script,
@@ -259,6 +262,7 @@ impl<'a> MainFunctionCompilation<'a> {
             uses_heap,
             runtime_bootstrap_plan,
             runtime_helper_base,
+            body_chunk_plan,
         }
     }
 
@@ -276,6 +280,7 @@ impl<'a> MainFunctionCompilation<'a> {
             self.runtime_helper_base,
             module_globals,
             self.promise_rejection_policy,
+            self.body_chunk_plan,
         );
         let main = builder.compile_main_with_program_initialize(program_initialize)?;
         let emitted_local_count = builder.emitted_local_count();
@@ -391,6 +396,8 @@ pub(crate) struct FunctionBuilder<'a> {
     pub(crate) uses_heap: bool,
     pub(crate) completion_exit: CompletionExit,
     module_state: FunctionModuleState<'a>,
+    body_chunk: Option<body_chunks::BodyChunkRole<'a>>,
+    body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     pub(crate) binding_scopes: Vec<BTreeMap<String, BindingStorage>>,
     /// Own activation cells already initialized by this body's declaration
     /// instantiation; consulted only through `env_slot_initialization`.
@@ -1702,11 +1709,12 @@ impl<'a> FunctionBuilder<'a> {
             "one explicit program binding per main/helper entry"
         );
         assert!(
-            matches!(
-                self.module_state,
-                FunctionModuleState::Main(_, _) | FunctionModuleState::RuntimeOperation(_)
-            ),
-            "only main and registered helpers bind program operands"
+            self.body_chunk.is_some()
+                || matches!(
+                    self.module_state,
+                    FunctionModuleState::Main(_, _) | FunctionModuleState::RuntimeOperation(_)
+                ),
+            "only main, body chunks, and registered helpers bind program operands"
         );
         program.mark_native_context(self.schema, function);
         self.entry_program = Some(program);
@@ -1813,6 +1821,7 @@ impl<'a> FunctionBuilder<'a> {
         parameters
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_main(
         script: &'a ScriptIr,
         strings: &'a StringPool,
@@ -1822,13 +1831,18 @@ impl<'a> FunctionBuilder<'a> {
         runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         module_globals: &'a FinalizedModuleGlobals,
         promise_rejection_policy: PromiseRejectionPolicy,
+        body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     ) -> Self {
+        let owned_env_bindings = body_chunk_plan.map_or(
+            script.owned_env_bindings.as_slice(),
+            body_chunks::AssignedSplitBodyPlan::owned_env_bindings,
+        );
         let mut builder = Self::new(
             module_globals.schema(),
             &script.body,
             script.template_source,
             &[],
-            script.owned_env_bindings.as_slice(),
+            owned_env_bindings,
             script.eval_environment.as_ref(),
             &[],
             strings,
@@ -1846,6 +1860,7 @@ impl<'a> FunctionBuilder<'a> {
             runtime_bootstrap_plan,
             runtime_helper_base,
         );
+        builder.body_chunk_plan = body_chunk_plan;
         builder.compares_string_lengths_inline = true;
         builder.module_prelude_id = script.module_prelude.as_ref().map(|unit| unit.id);
         builder.script_entry_after_prelude_id = script
@@ -1856,6 +1871,7 @@ impl<'a> FunctionBuilder<'a> {
         builder
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_prepared_script(
         schema: &'a RuntimeSchema,
         unit: &'a PreparedScriptUnit,
@@ -1864,13 +1880,18 @@ impl<'a> FunctionBuilder<'a> {
         uses_heap: bool,
         runtime_bootstrap_plan: RuntimeBootstrapPlan,
         runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     ) -> Self {
+        let owned_env_bindings = body_chunk_plan.map_or(
+            unit.owned_env_bindings.as_slice(),
+            body_chunks::AssignedSplitBodyPlan::owned_env_bindings,
+        );
         let mut builder = Self::new(
             schema,
             &unit.body,
             unit.template_source,
             &[],
-            &unit.owned_env_bindings,
+            owned_env_bindings,
             unit.eval_environment.as_ref(),
             &[],
             strings,
@@ -1894,10 +1915,12 @@ impl<'a> FunctionBuilder<'a> {
             runtime_bootstrap_plan,
             runtime_helper_base,
         );
+        builder.body_chunk_plan = body_chunk_plan;
         builder.compares_string_lengths_inline = true;
         builder
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_function(
         schema: &'a RuntimeSchema,
         function: &'a FunctionIr,
@@ -1907,9 +1930,14 @@ impl<'a> FunctionBuilder<'a> {
         uses_heap: bool,
         runtime_bootstrap_plan: RuntimeBootstrapPlan,
         runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     ) -> Result<Self, EmitError> {
         let (function, arguments_protocol, owned_env_bindings) =
             UserFunctionActivationPlan::for_function(function)?.into_parts();
+        let owned_env_bindings = body_chunk_plan.map_or(
+            owned_env_bindings,
+            body_chunks::AssignedSplitBodyPlan::owned_env_bindings,
+        );
         let mut builder = Self::new(
             schema,
             &function.body,
@@ -1938,12 +1966,21 @@ impl<'a> FunctionBuilder<'a> {
             runtime_bootstrap_plan,
             runtime_helper_base,
         );
+        builder.body_chunk_plan = body_chunk_plan;
         builder.compares_string_lengths_inline = true;
         builder.numeric_body = crate::functions::NumericBodyPlan::admit(function);
         builder.builtin_entry_guard = crate::functions::BuiltinEntryGuard::admit(function);
         builder.binding_cell_proof_owner = Some(function.binding_cell_proof_owner().to_owned());
         builder.strict_arguments_projection =
             crate::arguments_protocol::StrictArgumentsProjection::admit(function);
+        if builder.body_chunk_plan.is_none()
+            && builder
+                .strict_arguments_projection
+                .as_ref()
+                .is_some_and(|proof| proof.can_elide_activation_storage(builder.owned_env_bindings))
+        {
+            builder.owned_env_bindings = &[];
+        }
         Ok(builder)
     }
 
@@ -2251,6 +2288,8 @@ impl<'a> FunctionBuilder<'a> {
             uses_heap,
             completion_exit: CompletionExit::for_return_abi(return_abi),
             module_state,
+            body_chunk: None,
+            body_chunk_plan: None,
             hoisted_vars,
             binding_scopes: Vec::new(),
             instantiated_activation_slots: Default::default(),
@@ -2289,10 +2328,12 @@ impl<'a> FunctionBuilder<'a> {
 
     pub(crate) const fn is_main(&self) -> bool {
         matches!(self.return_abi(), ReturnAbi::MainExport)
+            || matches!(self.body_chunk, Some(body_chunks::BodyChunkRole::Main))
     }
 
     pub(crate) const fn is_program_initialize(&self) -> bool {
-        matches!(self.module_state, FunctionModuleState::ProgramInitialize)
+        self.body_chunk.is_none()
+            && matches!(self.module_state, FunctionModuleState::ProgramInitialize)
     }
 
     pub(crate) fn next_program_site(
@@ -2373,6 +2414,9 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     fn require_genuine_source_site(&self) -> Result<(), EmitError> {
+        if let Some(role) = self.body_chunk {
+            return role.require_genuine_source_site();
+        }
         match &self.module_state {
             FunctionModuleState::Main(_, _) => {}
             FunctionModuleState::PreparedScript(_, entry)
@@ -2400,6 +2444,9 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn has_source_execution_environment(&self) -> bool {
+        if self.body_chunk.is_some() {
+            return true;
+        }
         match self.module_state {
             FunctionModuleState::Main(_, _) | FunctionModuleState::PreparedScript(_, _) => true,
             FunctionModuleState::Internal(_) => self
@@ -2417,6 +2464,9 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn has_global_script_bindings(&self) -> bool {
+        if let Some(role) = self.body_chunk {
+            return role.has_global_script_bindings();
+        }
         match self.module_state {
             FunctionModuleState::Main(_, _) => true,
             FunctionModuleState::PreparedScript(unit, _) => unit.has_global_variable_environment(),
@@ -2427,6 +2477,9 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn direct_eval_derived_owner(&self) -> Option<&scriptw_ir::DirectEvalDerivedOwner> {
+        if self.body_chunk.is_some() {
+            return None;
+        }
         match self.module_state {
             FunctionModuleState::ProgramInitialize => None,
             FunctionModuleState::PreparedScript(unit, _) => match &unit.kind {
@@ -2472,6 +2525,9 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn planned_entry(&self) -> Option<&crate::function_entry::PlannedFunctionEntry> {
+        if let Some(role) = self.body_chunk {
+            return role.planned_entry();
+        }
         match self.module_state {
             FunctionModuleState::Internal(entry)
             | FunctionModuleState::PreparedScript(_, entry) => Some(entry),

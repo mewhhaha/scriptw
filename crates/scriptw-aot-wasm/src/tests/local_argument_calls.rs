@@ -569,7 +569,8 @@ fn inspect_known_source_call(tail: bool, wide: bool) {
                 else {
                     panic!("actual ExecutableCode struct");
                 };
-                for (field, storage) in [(0, wasmparser::ValType::I64), (1, wasmparser::ValType::I32)]
+                for (field, storage) in
+                    [(0, wasmparser::ValType::I64), (1, wasmparser::ValType::I32)]
                 {
                     assert!(!code.fields[field].mutable);
                     assert_eq!(code.fields[field].element_type.unpack(), storage);

@@ -1266,6 +1266,8 @@ runtime_helper_domain! {
     StringConcat / StringConcatArguments / StringConcatParameters / "string_concat" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable) } => (Ref StringValue NonNullable);
     StringConcatThree / StringConcatThreeArguments / StringConcatThreeParameters / "string_concat_three" { first:(Ref StringValue NonNullable),second:(Ref StringValue NonNullable),third:(Ref StringValue NonNullable) } => (Ref StringValue NonNullable);
     StringConcatStringNumber / StringConcatStringNumberArguments / StringConcatStringNumberParameters / "string_concat_string_number" { left:(Ref StringValue NonNullable),right_bits:I64 } => (Ref StringValue Nullable);
+    StringConcatChecked / StringConcatCheckedArguments / StringConcatCheckedParameters / "string_concat_checked" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    StringAppendValue / StringAppendValueArguments / StringAppendValueParameters / "string_append_value" { left:(Ref StringValue NonNullable),right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringToNumber / StringToNumberArguments / StringToNumberParameters / "string_to_number" { input:(Ref StringValue NonNullable) } => I64;
     ValueToString / ValueToStringArguments / ValueToStringParameters / "value_to_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1376,8 +1378,8 @@ runtime_helper_domain! {
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
-    JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
-    JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
+    JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
+    JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
 
 impl RuntimeHelperId {
@@ -1481,6 +1483,8 @@ impl RuntimeHelperId {
             Self::StringConcat => HelperOwner::Runtime,
             Self::StringConcatThree => HelperOwner::Runtime,
             Self::StringConcatStringNumber => HelperOwner::Runtime,
+            Self::StringConcatChecked => HelperOwner::Runtime,
+            Self::StringAppendValue => HelperOwner::Runtime,
             Self::StringToNumber => HelperOwner::Runtime,
             Self::ValueToString => HelperOwner::Runtime,
             Self::ValueToNumber => HelperOwner::Runtime,
@@ -1676,6 +1680,8 @@ impl RuntimeHelperId {
             Self::StringConcat => true,
             Self::StringConcatThree => true,
             Self::StringConcatStringNumber => true,
+            Self::StringConcatChecked => true,
+            Self::StringAppendValue => true,
             Self::StringToNumber => true,
             Self::ValueToString => true,
             Self::ValueToNumber => true,

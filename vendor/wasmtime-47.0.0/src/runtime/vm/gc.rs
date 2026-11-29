@@ -169,6 +169,14 @@ impl GcStore {
         self.gc_heap.heap_slice().len()
     }
 
+    /// Returns the number of weak GC entries retired or cleared by garbage
+    /// collection in this store.
+    #[cfg(feature = "gc")]
+    #[inline]
+    pub fn weak_retire_count(&self) -> u64 {
+        self.weak_gc.retire_count()
+    }
+
     /// Asynchronously perform garbage collection within this heap.
     pub async fn gc(
         &mut self,
