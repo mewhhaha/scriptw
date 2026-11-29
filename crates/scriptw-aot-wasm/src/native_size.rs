@@ -86,12 +86,13 @@ fn native_input_sections<'a>(
                 );
             }
             Payload::CustomSection(s) => match s.name() {
-                "name" if module.is_some() => {
-                    preserve_factories |= retain_factory_names(s, module.as_deref_mut().unwrap());
+                "name" => {
+                    if let Some(dst) = module.as_deref_mut() {
+                        preserve_factories |= retain_factory_names(s, dst);
+                    }
                     continue;
                 }
-                "name"
-                | crate::branch_hints::SECTION_NAME
+                crate::branch_hints::SECTION_NAME
                 | crate::native_program_contexts::SECTION_NAME
                 | crate::program_literal_operands::SECTION_NAME => {
                     if module.is_none() {
@@ -139,7 +140,7 @@ fn native_input_sections<'a>(
 }
 
 /// Only named fixed-arity factories participate in the optimizer's inlining
-/// controls. Debug names and layout coordinates never reach native compilation.
+/// controls. Debug names are independent of the validated deployment metadata.
 fn retain_factory_names(section: &CustomSectionReader<'_>, module: &mut Module) -> bool {
     let KnownCustom::Name(subsections) = section.as_known() else {
         return false;

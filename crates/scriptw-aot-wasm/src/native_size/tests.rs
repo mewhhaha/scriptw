@@ -68,6 +68,10 @@ fn optimizer_input_retains_only_argument_factory_function_names() {
     let mut expected = Module::new();
     expected.section(&names);
     assert_eq!(input, expected.finish());
+    assert_eq!(
+        native_input_sections(&input, None).unwrap(),
+        (metadata, false)
+    );
 }
 
 fn interface(module_name: &str, param: ValType, unused: bool) -> Vec<u8> {
