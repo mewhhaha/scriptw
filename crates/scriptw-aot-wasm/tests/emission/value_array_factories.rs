@@ -30,7 +30,7 @@ fn compact_source_packs_six_snapshots_locally_and_keeps_seven_inline() {
         .unwrap();
         let module = Module::read(&artifact.bytes, true);
         let (factory, factory_body) = module.named("helper::value_array_6");
-        let (_, pack) = module.named("js::pack#");
+        let (_, pack) = module.named("js::pack#f0");
         assert_eq!(calls(pack, factory), compact);
         assert!(pack
             .iter()
