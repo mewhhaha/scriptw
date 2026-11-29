@@ -4,7 +4,8 @@ use super::parse_cursor::JsonCursor;
 use super::*;
 
 impl FunctionBuilder<'_> {
-    pub(super) fn emit_json_parse_string(
+    /// Parse the contents and closing quote after consuming the opening quote.
+    pub(super) fn emit_json_parse_string_contents(
         &mut self,
         cursor: &JsonCursor<'_>,
         realm: &GcLocal<RealmRecord>,
@@ -12,7 +13,6 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<GcLocal<StringValue>, EmitError> {
         let s = self.runtime_schema();
-        cursor.expect_unit(34, realm, message, self, f)?;
         let unit = s.reserve_i32_local(f);
         let start = s.reserve_i32_local(f);
         cursor.at.load(f);

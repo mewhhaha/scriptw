@@ -63,19 +63,19 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_json_parse_primitive(
         &mut self,
         cursor: &JsonCursor<'_>,
+        unit: I32Local,
         realm: &GcLocal<RealmRecord>,
         message: RuntimeErrorMessage,
         out: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let unit = s.reserve_i32_local(f);
-        cursor.peek(unit, s, f);
         unit.load(f);
         f.instruction(&Instruction::I32Const(34));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
-        let string = self.emit_json_parse_string(cursor, realm, message, f)?;
+        cursor.advance(f);
+        let string = self.emit_json_parse_string_contents(cursor, realm, message, f)?;
         out.set_reference(&string, s, f);
         string.clear(f);
         f.instruction(&Instruction::Else);
@@ -119,7 +119,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i32_local(unit, f);
         Ok(())
     }
 }
