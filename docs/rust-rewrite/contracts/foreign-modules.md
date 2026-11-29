@@ -78,6 +78,12 @@ must be unchanged Wasmtime serialization of the accompanying P, with matching
 compiler/runtime identity. Bounded framing, source fingerprints and checksums
 detect damage; they do not establish native-code provenance.
 
+The CLI reads a trusted image into one owned allocation. The native module
+shares that allocation with `PrecompiledEmbeddedProgram::from_vec` for its
+lifetime, including the raw P and envelope. File-backed embedders can use
+`from_file` on an immutable deployed inode. The wtime Store ABI 3 calling
+convention requires rebuilding native images produced with Store ABI 2.
+
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
 
@@ -346,6 +352,17 @@ handles releases roots. `JsCompletion::{Normal,Throw}` preserves JavaScript
 exceptions as retained values; unrelated host failures and native traps remain
 `EngineError`s. `value` creates numbers, undefined, strings and bytes from owned
 host data; `to_utf16` and `to_bytes` copy data back without JS coercion.
+
+For a Portable application using Scriptw's standard imports, an embedder can
+initialize one instance and pass retained request handlers to `capture_snapshot`.
+`EmbeddedRuntime::instantiate_from_snapshot(realm, user_data, &snapshot)`
+creates a fresh Store and returns its instance and restored handlers. Request
+handlers use that Store's host hooks, clock and user data. Guest state starts
+at the capture point, including timestamps, random values and other data
+already computed by top-level JavaScript. Choose a capture point with state
+appropriate to every recipient of the snapshot. Embedders with custom Linker
+definitions or dynamic modules can use `EmbeddedInstance::restore_snapshot`
+after constructing their destination linkage.
 
 ## Asynchronous host settlement
 

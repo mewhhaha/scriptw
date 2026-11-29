@@ -12,6 +12,7 @@ use std::process::Command;
 
 pub(super) fn embed(out: &Path, target: &str) {
     println!("cargo:rustc-check-cfg=cfg(scriptw_runtime_image)");
+    println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
     let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
     let active_parts: Vec<_> = PARTS
         .into_iter()
@@ -42,7 +43,37 @@ pub(super) fn embed(out: &Path, target: &str) {
     };
     let mut definitions = format!("#![no_std]\n{}", wrapper("pub "));
     let mut declarations = format!("{}unsafe extern \"C\" {{\n", wrapper(""));
-    for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
+    let shared =
+        if !native_host_only && std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+            super::shared_package::prepare(out)
+        } else {
+            None
+        };
+    let mut layout_constants = String::new();
+    if let Some(layout) = &shared {
+        println!("cargo:rustc-cfg=scriptw_shared_intl_pages");
+        for (key, value) in [
+            ("HOST_INTL_OFFSET", layout.host_offset),
+            ("SHARED_INTL_LENGTH", layout.length),
+            ("PORTABLE_PREFIX", layout.portable_prefix),
+            ("PORTABLE_PADDING", layout.padding),
+        ] {
+            writeln!(layout_constants, "const {key}: usize = {value};").unwrap();
+        }
+    }
+    for ((symbol, mut name, mut alignment, _), mut length) in active_parts.into_iter().zip(lengths)
+    {
+        if shared.is_some() {
+            match symbol {
+                "SCRIPTW_RUNTIME_PACKAGE" => alignment = Alignment::Page,
+                "SCRIPTW_RUNTIME_PORTABLE_PACKAGE" => {
+                    name = "portable-unshared.bin";
+                    length = std::fs::metadata(out.join(name)).unwrap().len();
+                    alignment = Alignment::Page;
+                }
+                _ => {}
+            }
+        }
         let path = out.join(name);
         match alignment {
             Alignment::Byte => {
@@ -64,6 +95,7 @@ pub(super) fn embed(out: &Path, target: &str) {
         }
     }
     declarations.push_str("}\n");
+    declarations.push_str(&layout_constants);
     let source = out.join("image_data.rs");
     let object = out.join("image_data.o");
     output::write(&source, definitions).expect("image data definitions write completely");

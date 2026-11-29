@@ -11,6 +11,8 @@ mod linked_native;
 pub use linked_native::{native, portable_native, ExecutableImageRange, LinkedNativeImage};
 #[cfg(all(target_os = "linux", any(scriptw_runtime_image, test)))]
 mod native_input;
+#[cfg(scriptw_shared_intl_pages)]
+mod shared_package;
 
 #[cfg(scriptw_runtime_image)]
 include!(concat!(env!("OUT_DIR"), "/image_bindings.rs"));
@@ -45,7 +47,10 @@ pub fn intl_metadata() -> &'static [u8] {
 
 #[inline(never)]
 pub fn package() -> &'static [u8] {
-    #[cfg(scriptw_runtime_image)]
+    #[cfg(scriptw_shared_intl_pages)]
+    // SAFETY: the target archive defines this immutable, page-aligned array.
+    return unsafe { &SCRIPTW_RUNTIME_PACKAGE.0 };
+    #[cfg(all(scriptw_runtime_image, not(scriptw_shared_intl_pages)))]
     // SAFETY: Cargo's checked producer and target compiler define this exact
     // immutable array in the linked data archive, with no mutable alias.
     return unsafe { &SCRIPTW_RUNTIME_PACKAGE };
@@ -64,7 +69,13 @@ pub fn manifest_bytes() -> &'static [u8] {
 
 #[inline(never)]
 pub fn portable_package() -> &'static [u8] {
-    #[cfg(all(scriptw_runtime_image, not(feature = "native-host-only")))]
+    #[cfg(scriptw_shared_intl_pages)]
+    return shared_package::portable();
+    #[cfg(all(
+        scriptw_runtime_image,
+        not(feature = "native-host-only"),
+        not(scriptw_shared_intl_pages)
+    ))]
     // SAFETY: Cargo's checked producer and target compiler define this exact
     // immutable array in the linked data archive, with no mutable alias.
     return unsafe { &SCRIPTW_RUNTIME_PORTABLE_PACKAGE };

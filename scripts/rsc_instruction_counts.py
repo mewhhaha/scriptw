@@ -20,8 +20,8 @@ that runs fewer instructions than an interpreter can still be slower when it
 touches far more distinct code, which shows as instruction fetch misses
 (I1mr), not as instructions. `symbols --event I1mr` attributes them.
 
-`count --profile` keeps the dumps the three readers need. The host writes
-/tmp/perf-<pid>.map for its native code; `count` copies it beside the dumps.
+`count --profile` keeps the dumps the three readers need. The host's Scriptw symbol map records the program and runtime addresses.
+`count` keeps the map beside the dumps.
 `function` joins the counts to `objdump` of the native image the host writes
 under SCRIPTW_RSC_ARTIFACT_DIR (program.cwasm) for the same source and policy.
 Run it through scripts/limited_verification.py.
@@ -66,6 +66,7 @@ def count(args):
         f"--callgrind-out-file={out}/cg.out",
     ]
     if args.profile:
+        environment["SCRIPTW_PERF_MAP_DIR"] = str(out)
         command.append("--dump-instr=yes")
     if args.cache:
         command += ["--cache-sim=yes", "--branch-sim=yes"]
@@ -127,10 +128,12 @@ def count(args):
     kept = counts[args.discard:]
     for path in dumps[:args.discard] if args.profile else dumps:
         path.unlink()
-    perf_map = Path(f"/tmp/perf-{process.pid}.map")
+    perf_map = out / f"perf-{process.pid}.map"
     if args.profile:
-        shutil.copy(perf_map, out / "perf.map")
-    perf_map.unlink(missing_ok=True)
+        if not perf_map.exists():
+            # Wasmtime 47 benchmark executables published their own map here.
+            perf_map = Path(f"/tmp/perf-{process.pid}.map")
+        shutil.move(perf_map, out / "perf.map")
     result = dict(
         mode=args.mode, policy=args.policy, requests=len(kept), discarded=args.discard,
         median=statistics.median(kept), mean=round(statistics.fmean(kept)),

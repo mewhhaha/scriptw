@@ -2584,6 +2584,7 @@ fn wasm_backend_supports_host_print_global() {
         "let p = print; p(\"grug\")",
         "let o = { f: print }; o.f(\"grug\")",
         "function f() { print(\"x\"); } f()",
+        r#"let s = "abcd" + String.fromCharCode(233, 0xd800, 65, 0xdc00, 0xd83d, 0xde00); print(s + "abcd\0xy")"#,
     ] {
         let outcome = engine_with_captured_prints(Arc::clone(&lines))
             .run_script(
@@ -2609,6 +2610,7 @@ fn wasm_backend_supports_host_print_global() {
             "grug".to_string(),
             "grug".to_string(),
             "x".to_string(),
+            "abcdé\u{fffd}A\u{fffd}😀abcd\0xy".to_string(),
         ]
     );
 }

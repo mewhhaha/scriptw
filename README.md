@@ -6,7 +6,7 @@ Programs and builtins compile to real Wasm; WebAssembly is the sole output targe
 
 ## Try it
 
-Requires Rust 1.94 or newer and the repository's experimental Wasmtime 47 backend.
+The native runtime uses the pinned `wtime-aot-host` backend and requires Rust 1.99 or newer.
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -16,12 +16,13 @@ SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js
 ```
 
 Rust applications can [embed Scriptw](docs/rust-rewrite/contracts/foreign-modules.md)
-in their own Wasmtime Engine, Store and Linker with synchronous and async host
+in their own Engine, Store and Linker with synchronous and async host
 functions (two `CompilationJobs` by default). For production servers or direct
 precompiled CLI execution, precompile once with `scriptw precompile app.mjs -o app.swep`
 and run `scriptw run app.swep` or load the native image without a compiler on the
 same Scriptw build and CPU features
 ([flow](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)).
+Servers can restore a captured, initialized Portable application directly into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
 Optional fat-LTO + jemalloc + PGO builds are available via `scripts/build-dist.sh pgo`
 ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md));
 CI releases and Test262 publication use `--release`.
@@ -54,7 +55,7 @@ on AMD Ryzen 7 7800X3D (CPUs 6–7, 4 GiB cap, exact stdout verified;
 ### Wasm runtimes: Wasmtime 47 vs `../wtime` (2026-11-28, Runtime ABI 99)
 
 Benchmark-only peer comparison against `../wtime` (`wtime-runtime v0.1.17`, `Decoded` and `Register` interpreters)
-via standalone `scripts/wasm_peer_wtime/`; vendored **Wasmtime 47** remains the sole product backend.
+via standalone `scripts/wasm_peer_wtime/`. This November 28 cohort used Wasmtime 47 for Scriptw.
 
 ![Wasm runtimes: Wasmtime 47 vs wtime](docs/rust-rewrite/assets/local-20261126/wtime-runtimes.svg)
 

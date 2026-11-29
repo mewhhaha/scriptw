@@ -599,6 +599,36 @@ pub(super) struct PreparedLinkage {
 }
 
 impl PreparedLinkage {
+    /// Resolve the complete module chain before allocating any snapshot instance.
+    pub(super) fn snapshot_plans(
+        &self,
+        linked: bool,
+    ) -> Result<
+        (
+            &wasmtime::InstancePre<WasmHostState>,
+            Option<&wasmtime::InstancePre<WasmHostState>>,
+        ),
+        EngineError,
+    > {
+        let first = self.host.as_ref().ok_or_else(|| {
+            EngineError::new("snapshot host imports require a caller-owned Linker")
+        })?;
+        let dependent = if linked {
+            Some(
+                &self
+                    .program
+                    .as_ref()
+                    .ok_or_else(|| {
+                        EngineError::new("snapshot program imports require a caller-owned Linker")
+                    })?
+                    .instance,
+            )
+        } else {
+            None
+        };
+        Ok((first, dependent))
+    }
+
     pub(super) fn new(linker: &WasmtimeLinker<WasmHostState>, modules: &WasmModules) -> Self {
         Self {
             host: host_imports::prepare(linker, modules.host(), modules.memories()).ok(),

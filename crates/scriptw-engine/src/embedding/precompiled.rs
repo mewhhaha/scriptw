@@ -250,9 +250,11 @@ impl PrecompiledEmbeddedProgram {
         // inode to remain immutable for all derived Wasmtime owners.
         unsafe {
             match &self.backing {
-                ImageBacking::Owned(bytes) => {
-                    WasmtimeModule::deserialize(engine, &bytes[self.native.clone()])
-                }
+                ImageBacking::Owned(bytes) => WasmtimeModule::deserialize_shared(
+                    engine,
+                    Arc::clone(bytes),
+                    self.native.clone(),
+                ),
                 #[cfg(all(unix, not(miri)))]
                 ImageBacking::File(bytes) => {
                     match WasmtimeModule::deserialize_open_file_range(
@@ -348,7 +350,9 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         image: &PrecompiledEmbeddedProgram,
     ) -> Result<Self, EngineError> {
-        run_on_sized_stack(|| {
+        // Native attachment takes the same guarded stack as instantiation. The
+        // two operations can reuse it on this thread.
+        run_on_execution_stack(|| {
             if engine.get_cranelift_opt_level().is_some() {
                 return Err(EngineError::new(
                     "precompiled embedding requires a compiler-disabled Engine",

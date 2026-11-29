@@ -3,6 +3,12 @@
 mod cache;
 #[path = "../scriptw-engine/compiler_fingerprint.rs"]
 mod compiler_fingerprint;
+#[path = "src/execution.rs"]
+#[allow(dead_code)]
+mod execution;
+#[path = "../scriptw-engine/src/embedded_runtime/execution_metadata.rs"]
+#[allow(dead_code)]
+mod execution_metadata;
 #[path = "build/linked.rs"]
 mod linked;
 #[path = "../scriptw-engine/src/embedded_runtime/build.rs"]
@@ -11,6 +17,8 @@ mod native_runtime_build;
 mod objects;
 #[path = "build/parts.rs"]
 mod parts;
+#[path = "build/shared_package.rs"]
+mod shared_package;
 #[path = "../scriptw-engine/src/wasmtime_config.rs"]
 #[allow(dead_code)]
 mod wasmtime_config;

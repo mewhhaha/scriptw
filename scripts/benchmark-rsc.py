@@ -122,10 +122,13 @@ def check_report(raw, plan, inputs, support, samples, warmups, host_sha, native_
                 'Scriptw compilation must be serial')
         policies = {'fast': ('None', 'SinglePass'), 'speed': ('Speed', 'Backtracking'),
                     'fast-backtracking': ('None', 'Backtracking'), 'speed-single-pass': ('Speed', 'SinglePass')}
+        backend = configuration.get('backend')
+        known_runtime = (backend == 'wtime-aot-host' or
+                         (backend is None and configuration.get('wasmtime') == '47.0.0'))
         require((configuration['cranelift_opt_level'], configuration['register_allocation']) == policies[native_mode]
-                and configuration['wasmtime'] == '47.0.0', 'unexpected native compilation policy/runtime')
-        require(configuration.get('native_inlining') == 'No'
-                and configuration.get('native_inlining_requested_flags') == {},
+                and known_runtime, 'unexpected native compilation policy/runtime')
+        flags = configuration.get('native_inlining_requested_flags', {} if backend == 'wtime-aot-host' else None)
+        require(configuration.get('native_inlining') == 'No' and flags == {},
                 'unexpected native inlining policy')
         require(raw.get('source_fingerprint') and raw.get('compiler_identity_scheme') and raw.get('toolchain')
                 and raw.get('runtime') and raw.get('program_wasm_sha256'), 'missing compiled source/runtime identities')

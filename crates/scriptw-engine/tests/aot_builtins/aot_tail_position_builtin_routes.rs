@@ -111,6 +111,16 @@ if (strict) {
     return n === 0 ? total : f(n - 1, total + 1);
   };
   check('tail miss', f(100000, 0), 100000);
+  const token = {};
+  Math.imul = function (n, value) {
+    'use strict';
+    if ((n & 8191) === 0) gc();
+    if (n === 0) throw value;
+    return f(n - 1, value);
+  };
+  let caught;
+  try { f(100000, token); } catch (error) { caught = error; }
+  check('tail throw after moving GC', caught, token);
   Math.imul = original;
 }
 print('ok');

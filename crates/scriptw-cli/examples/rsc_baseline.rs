@@ -455,11 +455,11 @@ fn run() -> Result<Value> {
             json!(started.elapsed().as_nanos()),
         );
         let configuration = json!({
-            "wasmtime":"47.0.0","precompiled_image":path,
+            "backend":"wtime-aot-host","precompiled_image":path,
             "precompiled_image_bytes":image.as_bytes().len(),
             "native_policy":"chosen by scriptw precompile; native-mode names it",
-            "compiler_enabled":false,"target":native.get_target(),
-            "target_features_policy":"host-inferred features, as scriptw precompile used",
+            "compiler_enabled":false,"target":env!("SCRIPTW_PERF_TARGET"),
+            "target_features_policy":"native features chosen by the precompiler",
             "collector":native.get_collector().map(|value|format!("{value:?}")),
             "driver_worker_stack_bytes":WORKER_STACK_BYTES,
             "store_limiter":"EmbeddedRuntime::new_state limits_mut",
@@ -562,9 +562,6 @@ fn run() -> Result<Value> {
         let mut config = wasmtime::Config::new();
         native_mode.configure(&mut config, jobs);
         config.target(env!("SCRIPTW_PERF_TARGET"))?;
-        if profile.is_some() {
-            config.profiler(wasmtime::ProfilingStrategy::PerfMap);
-        }
         let native = wasmtime::Engine::new(&config)?;
         if let Some(directory) = &artifact_directory {
             // The native images under this policy, for disassembly.
@@ -581,27 +578,20 @@ fn run() -> Result<Value> {
         }
         let engine_setup_ns = started.elapsed().as_nanos();
         let configuration = json!({
-            "wasmtime":"47.0.0",
+            "backend":"wtime-aot-host",
             "compilation_jobs":scriptw_engine::configured_compilation_jobs(),
             "cranelift_opt_level":native.get_cranelift_opt_level().map(|value|format!("{value:?}")),
             "native_parallel_compilation":native.get_parallel_compilation(),
             "register_allocation":native.get_cranelift_regalloc_algorithm().map(|value|format!("{value:?}")),
             "native_inlining":format!("{:?}", native.get_compiler_inlining()),
-            "native_inlining_requested_flags":native.get_cranelift_flags_set()
-                .filter(|(name, _)| name.starts_with("wasmtime_inlining_"))
-                .collect::<std::collections::BTreeMap<_, _>>(),
-            "target":native.get_target(),
-            "target_features_policy":"explicit Config::target disables host-inferred feature flags",
+            "target":env!("SCRIPTW_PERF_TARGET"),
+            "target_features_policy":"native wtime-aot target",
             "collector":native.get_collector().map(|value|format!("{value:?}")),
             "gc_initial_bytes":native.get_gc_heap_initial_size(),
-            "gc_reservation_bytes":native.get_gc_heap_reservation(),
-            "gc_guard_bytes":native.get_gc_heap_guard_size(),
-            "gc_heap_may_move":native.get_gc_heap_may_move(),
             "max_wasm_stack_bytes":native.get_max_wasm_stack(),
             "wasmtime_async_stack_bytes":native.get_async_stack_size(),
             "driver_worker_stack_bytes":WORKER_STACK_BYTES,
             "store_limiter":"EmbeddedRuntime::new_state limits_mut",
-            "epoch_interruption":native.get_epoch_interruption(),
             "pending_deadline_ms":DEADLINE.as_millis(),
         });
         phases.insert("front_and_lower".into(), json!(front_and_lower_ns));
