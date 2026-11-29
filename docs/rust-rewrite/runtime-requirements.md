@@ -45,7 +45,7 @@ Its initial accessible backing is 32 MiB (a 4-MiB nursery and two nominal
 1 GiB. Reserving addresses does not commit 4 GiB of RAM. On the supported
 64-bit Wasmtime baseline this permits protected-page checks and a stable heap
 base; Wasm array bounds and null-reference traps remain. Native images bind
-these settings through configuration schema 11. Custom pooling allocators
+these settings through configuration schema 12. Custom pooling allocators
 require matching GC and linear-memory tunables; ordinary Scriptw uses on-demand
 allocation.
 
@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **97**. Portable bundles and native images built under an
+The runtime ABI is **99**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -197,7 +197,25 @@ enabled), and adds inline `Array.isArray` and 1-probe `WeakMap.get`/`set`,
 2-entry inline polymorphic read ICs, `NEXT`-loop and direct-store compact
 transitions/computed writes, inline `PropertyRead(ArrayIndex)` + dense OOB
 `undefined`, `GetV` compact closed-tail absence, dead statement-list completion
-elimination, and `try`/`catch` cold hints. `LAYOUT_VERSION` in
+elimination, and `try`/`catch` cold hints. ABI 99 (configuration schema 12)
+extends builtin entry guards with Realm prototype/constructor protectors,
+`SetPrototypeOf` epoch invalidation, and cross-body summary/capture guard
+preservation; routes top-level script `var` and loop-head writes through checked
+binding resolution when configurable global properties are deleted; enforces
+`MAX_STRING_LENGTH` `RangeError` guards across JSON, Unicode case/normalize,
+URI/escape, `String.raw`, `TextDecoder`, `Uint8Array` hex/base64,
+`Iterator.prototype.join`, and Error/RegExp `toString` builders; adds compact
+R-owned template concatenation helpers (`StringConcatChecked` /
+`StringAppendValue`) and statement-boundary body chunk splitting; eliminates
+the 6-object activation cell on admitted `StrictArgumentsProjection` bodies via
+`captured_binding_hops`; defers `ForInEnumerationRecord` and `StoredValue`
+materialization; adds zero-alloc packed-Array own-property attribute queries and
+`CompletedProxyTargetDescriptor` double-clone removal; adds vendored Cranelift
+`translate_read_interned_func_ref` null short-circuit and single-branch hot path
+preserving CFI type checks, minor-GC `WeakArrays::prepare` fast-skip, monotonic
+`gc_weak_retire_count` idle `FinalizationRegistry` sweep skipping, bulk UTF-16
+`ArrayRef` slice transfers, and an fdlibm `ln_1p` host reduction for
+`Math.acosh`. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

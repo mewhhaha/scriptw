@@ -3610,3 +3610,133 @@ Unified paired medians (`5 procs × 21 runs` after `10` warmups for Wasm engines
 | JS → Wasm compile: `scriptw build wasm` vs `porf wasm` | 17 | **Scriptw 17 / 17** | **0.239× (4.18× faster)** |
 
 **`../wtime` notes (ABI 98):** `wtime-runtime v0.1.11` (`91d6cfe`) passed **18/18** (`startup.js` + all 17 `original17`) and **6/6** Edge workloads on Scriptw's full 38.4 MB (`36.6 MiB`) Portable Wasm-GC runtime (`scriptw-linked` and `scriptw-standalone`) with exact stdout, and **14/18** on Porffor Wasm. `../wtime` remains strictly a benchmark peer via standalone `scripts/wasm_peer_wtime/`; vendored Wasmtime 47 remains Scriptw's sole product backend.
+
+## 2026-11-28 local benchmarks (Runtime ABI 99): SCRWEP05, warm RSC, process density, edge, React SSR, Focused Situations, and `../wtime`
+
+Measured **2026-11-28** on a local **AMD Ryzen 7 7800X3D** Linux host, pinned to **CPUs 6–7** (`91.8–100%` idle on CPUs 6–7) under a **4 GiB / 0 swap** systemd cgroup scope (`NODE_DISABLE_COMPILE_CACHE=1`, `SCRIPTW_JOBS=1`), comparing the final `--release` build (**Runtime ABI 99**, `CONFIGURATION_SCHEMA = 12`, commit `bac35c4b8b959da47a5ef5df80ced159d65b8d78`, compiler fingerprint `2abffb5596dc`, CLI executable SHA-256 `200c49561643…`) against **Node 24.19.0** (`V8 13.6.233.17-node.51`), **Porffor 0.61.13** (`wasmtime-py 47.0.1`, Node 24.19.0 Wasm, and native `gcc -O3`), and **`../wtime` (`wtime-runtime v0.1.17`, commit `8a33097`, `Decoded` and `Register` policies)** through the standalone benchmark-only peer `scripts/wasm_peer_wtime/`. Exact stdout or Flight SHA-256 was verified on every run and warmups were excluded from every median. Compare actors strictly within this paired cohort.
+
+### Process density (ABI 99 `SCRWEP05`, `N = 1, 8, 32`)
+
+Concurrent held processes (`2` groups × `N = 1, 8, 32`) measured via `/proc/<pid>/smaps_rollup` using `scripts/benchmark-density.py`'s hold mechanisms (`compiler_precompiled_baseline` `SCRWEP05` phase barrier, Node `beforeExit` preload, and Porffor native `ptrace` exit stop). Linear marginal PSS per added process `(sumPSS(32) - sumPSS(1)) / 31` and 16 GiB capacity (`floor((16 GiB - fixed) / marginal)`):
+
+| Workload | Scriptw `SCRWEP05` marginal PSS (`16 GiB` procs) | Scriptw `N=32` `Private_Dirty` | Porffor 0.61.13 native marginal PSS | Node 24.19.0 default (lean) marginal PSS | Scriptw density vs Node 24 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `startup.js` (standalone) | **274.0 KiB / 0.27 MiB** (`61,204`) | **262 KiB** | 134.2 KiB / 0.13 MiB (`125,051`) | 12.78 MiB (12.47 MiB) | **47.8× denser** |
+| `numeric-loop-50000.js` | **978.5 KiB / 0.96 MiB** (`17,133`) | **966 KiB** | 1,163.0 KiB / 1.14 MiB (`14,426`) | 12.94 MiB (12.80 MiB) | **13.5× denser** (beats Porffor) |
+| `dynamic-string-4096.js` | **978.2 KiB / 0.96 MiB** (`17,139`) | **964 KiB** | 1,162.8 KiB / 1.14 MiB (`14,428`) | 13.15 MiB (12.83 MiB) | **13.8× denser** (beats Porffor) |
+| `sort-reverse-512.js` | **990.7 KiB / 0.97 MiB** (`16,922`) | **977 KiB** | wrong output | 12.57 MiB (12.52 MiB) | **13.0× denser** |
+| `objects.js` | **1,066.4 KiB / 1.04 MiB** (`15,721`) | **1,055 KiB** | wrong output | 12.55 MiB (12.50 MiB) | **12.0× denser** |
+| `retained-objects.js` | **5,046.4 KiB / 4.93 MiB** (`3,322`) | **5,034 KiB** | runtime failed | 15.51 MiB (15.51 MiB) | **3.1× denser** |
+
+### React 19.3.1 Server Components (ABI 99 warm retained and `SCRWEP05` precompiled)
+
+Balanced 2-block reversed schedule of **8 fresh processes per actor and case**, **100 checked warmups** and **101 timed retained Flight requests** each on CPUs 6–7 (exact Flight SHA-256 verified on all 12,864 calls):
+
+| Case | Actor | Median [min–max] | Mean | p95 | Scriptw ÷ V8 | Steady RSS / PSS / `Private_Dirty` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| **Sync Flight** (`rsc-sync`) | **Scriptw `SCRWEP05` Speed** (`17.58 MB`, host target) | **0.156 ms** [0.155–0.159] | **0.165 ms** | **0.202 ms** | **0.96×** | **36.2 / 33.6 / 9.2 MiB** |
+| **Sync Flight** (`rsc-sync`) | **Scriptw Speed** (source compile, baseline target) | **0.164 ms** [0.162–0.179] | **0.172 ms** | **0.235 ms** | **1.01×** | 132.7 / 130.1 / 49.4 MiB |
+| **Sync Flight** (`rsc-sync`) | Scriptw Fast (source compile) | 0.516 ms [0.513–0.526] | 0.532 ms | 0.625 ms | 3.16× | 139.8 / 137.2 / 49.4 MiB |
+| **Sync Flight** (`rsc-sync`) | Node 24.19.0 / V8 (JIT) | 0.163 ms [0.162–0.165] | 0.178 ms | 0.202 ms | 1.00× | — |
+| **Async Flight** (`rsc-async`) | **Scriptw `SCRWEP05` Speed** (`17.58 MB`, host target) | **0.176 ms** [0.172–0.180] | **0.187 ms** | **0.266 ms** | **1.02×** | **36.3 / 33.7 / 9.3 MiB** |
+| **Async Flight** (`rsc-async`) | **Scriptw Speed** (source compile, baseline target) | **0.184 ms** [0.180–0.189] | **0.194 ms** | **0.270 ms** | **1.06×** | 133.0 / 130.4 / 49.4 MiB |
+| **Async Flight** (`rsc-async`) | Scriptw Fast (source compile) | 0.555 ms [0.548–0.560] | 0.572 ms | 0.665 ms | 3.19× | 140.4 / 137.8 / 49.5 MiB |
+| **Async Flight** (`rsc-async`) | Node 24.19.0 / V8 (JIT) | 0.174 ms [0.170–0.176] | 0.185 ms | 0.215 ms | 1.00× | — |
+
+In ABI 99 (Realm builtin-protector guards for `Array.prototype`/`Object.prototype`/`Map.prototype`/`Set.prototype`/`Function.prototype`/`String.prototype`, checked resolution of deleted global `var` properties, `MAX_STRING_LENGTH` `RangeError` guards, direct `scriptw run app.swep` CLI execution and `scriptw build wasm --module`, vendored `boa_ast`/`boa_parser` O(1) scope indexing & compact boxed AST, vendored `regalloc2` linear `fastalloc`, COW/O(1) IR lowering maps and chunked function-body splitting, activation/for-in/arguments fast paths, and fdlibm `acosh` near-`1.0` cancellation fix), Scriptw `SCRWEP05` Speed **beats Node 24.19.0 / V8 JIT on Sync Flight median, mean, and p95** (**`0.156 ms`** vs `0.163 ms`, **`0.957×`** median, **`0.165` vs `0.178 ms`** mean, **`0.2020` vs `0.2025 ms`** p95) and reaches **`1.016×`** on Async Flight (`0.176` vs `0.174 ms`), precompiling `rsc_speed.swep` (`17.58 MB`) in `6.31 s` with **`36.2–36.3 MiB`** steady RSS (`9.2–9.3 MiB` `Private_Dirty`). A negative A/B experiment converting `PackedValueStorage` from AoS to SoA was tested and reverted cleanly before ABI 99 publication after regressing RSC median/mean/p95.
+
+Cold load to first Flight response (5 interleaved fresh processes, `samples=1, warmups=0`): `SCRWEP05` completed image admission (`3.67 / 3.61 ms` BLAKE3), engine setup (`0.10 / 0.09 ms`), native `mmap` preparation (`1.66 / 1.67 ms`), Realm instantiation (`0.38 / 0.35 ms`), module initialization (`0.77 / 0.75 ms`), and the first Flight response (**`0.61 ms`** sync / **`0.69 ms`** async) in **`7.19 ms`** sync / **`7.15 ms`** async internal time — **`2.22–2.24×` faster than Node 24 internal (`15.99 / 16.00 ms`)** and **`2.77–2.94×` faster first Flight call** than Node 24 (`1.80 / 1.92 ms`; Node whole-process wall `38.4 / 39.2 ms`). After `from_precompiled` admission, `SCRWEP05` held **`1.11 MiB` `Private_Dirty`** (`21.5–21.6 MiB` VmHWM).
+
+### Cold-start CLI, edge workloads, and React 19.3.1 SSR (ABI 99)
+
+Warm-cache `scriptw run` and direct `scriptw run app.swep` vs Node 24.19.0 (15 interleaved runs after 3 warmups): **`5/5` faster, `0.161×` (`6.21×` faster geomean)** for `scriptw run` (`0.175×` / `5.71×` for `scriptw run .swep`):
+
+| Fixture | `scriptw run` (min) | `scriptw run .swep` | Node 24.19.0 | `scriptw run` ÷ Node |
+| --- | ---: | ---: | ---: | ---: |
+| `startup.js` | **1.15 ms** (1.06 ms) | **1.09 ms** | 15.60 ms | **0.074× (13.5× faster)** |
+| `numeric-loop-50000.js` | **2.58 ms** (2.30 ms) | 2.87 ms | 16.34 ms | **0.158× (6.3× faster)** |
+| `edge-router.js` | **3.20 ms** (3.01 ms) | 3.72 ms | 16.14 ms | **0.198× (5.0× faster)** |
+| `edge-json-api.js` | **4.02 ms** (3.40 ms) | 4.40 ms | 18.46 ms | **0.218× (4.6× faster)** |
+| `edge-html.js` | **4.07 ms** (3.53 ms) | 4.66 ms | 18.98 ms | **0.214× (4.7× faster)** |
+| **Geomean (5/5)** | **0.161× (6.21× faster)** | **0.175× (5.71× faster)** | — | **5/5 faster** |
+
+Precompiled fresh-Realm edge workloads and React 19.3.1 SSR (`5 procs × 21 runs`, 5w for Scriptw/V8-5w, 80w for V8-80w) plus `../wtime` (`wtime-runtime v0.1.17`, `8a33097`, `Decoded` / `Register`, 3 samples / 1 warmup) qualification on Scriptw Portable Wasm-GC:
+
+| Fixture | Scriptw ABI 99 exec (total) | V8 5w / 80w exec | Scriptw ÷ V8 80w | Scriptw Portable on `../wtime` Decoded / Register |
+| --- | ---: | ---: | ---: | ---: |
+| `startup.js` (floor) | **2.46 µs** (93.75 µs) | 4.82 / 3.91 µs | **0.63×** | **0.51 µs** / 2.16 µs (pass) |
+| `edge-html.js` | **231.07 µs** (409.94 µs) | 506.23 / 566.84 µs | **0.41× (2.45× faster)** | 53.3 ms / 50.0 ms (pass) |
+| `edge-query.js` | **203.79 µs** (389.28 µs) | 338.48 / 360.03 µs | **0.57× (1.77× faster)** | 37.5 ms / 43.7 ms (pass) |
+| `edge-json-api.js` | **138.00 µs** (316.82 µs) | 202.53 / 202.26 µs | **0.68× (1.47× faster)** | 22.3 ms / 25.8 ms (pass) |
+| `edge-router.js` | **77.90 µs** (248.79 µs) | 113.73 / 116.90 µs | **0.67× (1.50× faster)** | 13.6 ms / 15.5 ms (pass) |
+| `edge-middleware.js` | **72.88 µs** (244.73 µs) | 96.44 / 87.58 µs | **0.83× (1.20× faster)** | 13.0 ms / 16.3 ms (pass) |
+| `edge-nested-result.js` | **188.78 µs** (373.15 µs) | 252.90 / 211.15 µs | **0.89× (1.12× faster)** | 31.9 ms / 34.1 ms (pass) |
+| **Edge Geomean (6/6)** | — | **0.646× (1.55× faster vs 5w)** | **0.654× (1.53× faster vs 80w)** | **6/6 pass** (Porffor fails 6/6) |
+| `react-ssr.js` (React 19.3.1 SSR) | **592.09 µs** (880.82 µs) | 488.38 / 406.18 µs | **1.46×** (`1.21×` vs 5w) | — |
+
+### 17-kernel + `startup.js` comparison across Wasmtime 47, V8, Porffor, and `../wtime` (ABI 99)
+
+Unified paired medians (`5 procs × 21 runs` after `10` warmups for Wasm engines; `5/80` warmups for V8 JS; `5 procs × 5 runs` after `2` warmups on the three `>40 ms` `../wtime` interpreter cells; exact stdout checked on every entry; plus `4` ABBA fresh CLI compile runs per `original17` kernel with immediate per-run `.runtime.wasm` cleanup to avoid dirty-page writeback accumulation):
+
+| Workload | Scriptw WT (µs) | V8 5w / 80w (µs) | Porffor WT / V8 (µs) | Scriptw `wtime` Dec / Reg (µs) | Porffor `wtime` Dec / Reg (µs) | Compile: SW / Porf (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `startup.js` | **2.44** | 5.28 / 3.89 | 0.99 / 2.69 | **0.41** / **1.97** | 7.20 / 77.36 | — |
+| `sort-reverse-128.js` | **8.83** | 19.62 / 14.96 | 86.96 / 100.53 | **1,014.5** / **1,114.6** | 6,887.6 / 7,015.3 | 24.3 / 115.1 |
+| `sort-reverse-512.js` | **14.15** | 44.29 / 48.89 | 1,181.0 / 1,473.4 | **2,678.4** / **2,864.2** | 107,170 / 109,815 | 23.1 / 106.3 |
+| `sort-sorted-512.js` | **13.27** | 45.37 / 49.60 | 23.79 / 34.90 | 2,701.1 / 2,922.6 | 990.05 / 854.17 | 22.9 / 92.0 |
+| `to-sorted-512.js` | **18.14** | 45.37 / 50.51 | 1,175.3 / 1,500.5 | **3,332.5** / **3,701.6** | 108,849 / 110,925 | 23.4 / 111.7 |
+| `join-1024.js` | **21.35** | 39.16 / 33.14 | wrong output | **5,493.5** / **5,732.2** | wrong output | 22.3 / 94.8 |
+| `join-4096.js` | **61.46** | 127.69 / 126.25 | wrong output | **21,364** / **22,732** | wrong output | 22.4 / 111.8 |
+| `join-mixed-1024.js` | **22.74** | 58.72 / 64.89 | 33.48 / 37.07 | 5,977.7 / 5,967.9 | 1,826.8 / 1,341.7 | 23.0 / 114.6 |
+| `numeric-loop-10000.js` | **5.41** | 112.01 / 122.15 | 20.12 / 20.38 | 279.51 / 314.81 | 607.99 / 184.97 | 21.1 / 67.8 |
+| `numeric-loop-50000.js` | **6.73** | 276.58 / 290.38 | 54.76 / 48.14 | **266.59** / **296.35** | 2,940.2 / 822.70 | 20.7 / 67.8 |
+| `folded-string-4096.js` | **24.73** | 71.48 / 85.09 | 90.36 / 124.34 | 6,854.2 / 7,194.4 | 5,106.0 / 2,541.8 | 21.4 / 91.2 |
+| `dynamic-string-4096.js` | **28.74** | 102.09 / 112.28 | 92.71 / 67.38 | 6,398.8 / 6,839.0 | 4,307.0 / 3,128.6 | 21.1 / 110.5 |
+| `integer.js` | **7.04** | 1,212.8 / 1,174.8 | wrong output | **382.66** / **462.84** | wrong output | 22.2 / 90.2 |
+| `objects.js` | **22.62** | 46.04 / 42.02 | 104.78 / 1,008.5 | 4,712.8 / 4,958.4 | 2,079.4 / 1,621.3 | 22.5 / 92.4 |
+| `retained-objects.js` | **721.65** | 1,166.0 / 930.79 | wrong output | **200,327** / **215,853** | runtime failed | 22.6 / 92.0 |
+| `join-empty-1024.js` | **6.18** | 37.83 / 43.67 | 168.24 / 698.81 | **335.83** / **381.50** | 727.31 / 1,093.3 | 22.0 / 91.0 |
+| `join-singleton-1024.js` | **6.32** | 59.09 / 67.20 | 205.37 / 1,834.3 | **352.54** / **394.87** | 2,116.5 / 1,909.8 | 22.3 / 90.7 |
+| `join-small-1024.js` | **6.25** | 95.27 / 118.91 | 236.97 / 2,079.5 | **352.46** / **403.04** | 5,441.3 / 4,608.7 | 22.5 / 109.2 |
+
+| Comparison (2026-11-28 local cohort, ABI 99) | Kernels | Winner | Ratio (geomean) |
+| --- | ---: | ---: | ---: |
+| Scriptw (Wasmtime 47) vs Node 24 / V8 JS (80w) | 17 | **Scriptw 17 / 17** | **0.181× (5.52× faster)** (`5.36×` vs 5w) |
+| Scriptw (Wasmtime 47) vs Porffor on Wasmtime 47.0.1 | 13 | **Scriptw 13 / 13** | **0.102× (9.81× faster)** (Porffor fails 4/17) |
+| Scriptw (Wasmtime 47) vs Porffor on Node 24 / V8 Wasm | 13 | **Scriptw 13 / 13** | **0.051× (19.65× faster)** |
+| Scriptw (Wasmtime 47) vs Porffor on `../wtime` (`Register` / `Decoded`) | 13 | **Scriptw 13 / 13** | **255× / 346× faster** |
+| **Scriptw Portable vs Porffor on `../wtime` (`Register`)** | 13 (+`startup`) | **Scriptw 7/13 (+`startup`)** | **0.509× (1.96× faster)** (`39.3×` on `startup`; `2.91×` on `Decoded`) |
+| `../wtime` (`Register`) vs Wasmtime 47 AOT — Porffor linear Wasm | 13 | Wasmtime AOT | `26.0×` slower (`Register` `1.36×` faster than `Decoded`) |
+| `../wtime` (`Decoded` / `Register`) vs Wasmtime 47 AOT — Scriptw Wasm-GC | 17 | Wasmtime AOT | `133×` / `145×` slower (`Decoded` `1.09×` faster than `Register`) |
+| JS → Wasm compile: `scriptw build wasm` vs `porf wasm` | 17 | **Scriptw 17 / 17** | **0.233× (4.29× faster)** |
+
+**`../wtime` notes (ABI 99):** `wtime-runtime v0.1.17` (`8a33097`) passed **18/18** (`startup.js` + all 17 `original17`) and **6/6** Edge workloads on Scriptw's full 38.5 MB (`36.7 MiB`, `38,496,256` B) Portable Wasm-GC runtime (`scriptw-linked` and `scriptw-standalone`) with exact stdout, and **14/18** on Porffor Wasm. `../wtime` remains strictly a benchmark peer via standalone `scripts/wasm_peer_wtime/`; vendored Wasmtime 47 remains Scriptw's sole product backend.
+
+### Focused performance situations (ABI 99, 21 cases)
+
+Paired precompiled retained-module medians (`4 procs × 100w × 21` measured calls per actor on CPUs 6–7, exact outputs verified). Scriptw Speed beats V8 on **9 / 21** cases (`1.16×` geomean across all 21 cases), with `args-observed.js` (`9.87 µs`) matching `args-unused.js` (`9.82 µs`) and `for-in-wide.js` (`10.52 µs`) running **2.51× faster than V8** (`26.38 µs`):
+
+| Situation | Scriptw Speed (µs) | Scriptw Fast (µs) | Node 24 / V8 (µs) | Speed ÷ V8 |
+| --- | ---: | ---: | ---: | ---: |
+| `control-empty.js` | 1.05 | 1.04 | 0.22 | 4.75× |
+| `global-shallow.js` | **28.33** | 134.61 | 669.83 | **0.04×** |
+| `global-deep8.js` | **38.76** | 271.50 | 679.94 | **0.06×** |
+| `global-bound-deep.js` | 27.05 | 132.29 | 2.80 | 9.65× |
+| `global-getter-deep.js` | **162.37** | 416.82 | 658.80 | **0.25×** |
+| `frame-compact.js` | 131.23 | 478.10 | 44.58 | 2.94× |
+| `frame-branches32.js` | 467.53 | 1,663.43 | 62.17 | 7.52× |
+| `frame-branches128.js` | 463.44 | 3,446.87 | 107.57 | 4.31× |
+| `frame-branches512.js` | 724.54 | 9,946.60 | 122.99 | 5.89× |
+| `args-unused.js` | 9.82 | 23.32 | 2.69 | 3.66× |
+| `args-observed.js` | 9.87 | 25.45 | 1.55 | 6.39× |
+| `property-stable.js` | **21.92** | 43.66 | 48.86 | **0.45×** |
+| `property-mutated.js` | **22.44** | 44.49 | 43.56 | **0.52×** |
+| `metadata-ordinary.js` | 22.33 | 43.83 | 8.01 | 2.79× |
+| `metadata-function.js` | **23.04** | 45.75 | 141.66 | **0.16×** |
+| `metadata-intrinsic.js` | **23.59** | 46.84 | 155.86 | **0.15×** |
+| `typeof-dispatch.js` | 53.61 | 157.36 | 12.87 | 4.17× |
+| `singleton-dispatch.js` | 40.84 | 176.95 | 7.85 | 5.21× |
+| `strict-equality-numbers.js` | 9.44 | 51.31 | 7.72 | 1.22× |
+| `strict-equality-mixed.js` | **7.98** | 51.65 | 20.18 | **0.40×** |
+| `for-in-wide.js` | **10.52** | 62.69 | 26.38 | **0.40×** |
+| **Summary (21 cases)** | **9 / 21 faster** | — | — | **1.16× geomean** |

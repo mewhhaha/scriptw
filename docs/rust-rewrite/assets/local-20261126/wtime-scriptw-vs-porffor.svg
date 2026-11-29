@@ -1,100 +1,100 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="624" viewBox="0 0 760 624" role="img" aria-labelledby="title desc">
 <title id="title">Scriptw Portable vs Porffor on wtime Register</title>
-<desc id="desc">All 18 kernels head-to-head on wtime-runtime Register: Scriptw passes 18/18 and wins 2.12x geomean over Porffor on passing original17 kernels.</desc>
+<desc id="desc">All 18 kernels head-to-head on wtime-runtime Register: Scriptw passes 18/18 and wins 1.96x geomean over Porffor on passing original17 kernels.</desc>
 <rect x="0.5" y="0.5" width="759" height="623" rx="12" fill="#ffffff" stroke="#d0d7de" stroke-width="1"/>
 <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" fill="#24292f">
 <text x="28" y="34" font-size="18" font-weight="650" fill="#24292f">On ../wtime (Register) — Scriptw Portable vs Porffor 0.61.13</text>
-<text x="28" y="54" font-size="12" fill="#57606a">Right of 1× = Scriptw faster · Scriptw passes 18/18 (Porffor fails 4/18) · 2.12× geomean on original17 (7/13 + startup)</text>
+<text x="28" y="54" font-size="12" fill="#57606a">Right of 1× = Scriptw faster · Scriptw passes 18/18 (Porffor fails 4/18) · 1.96× geomean on original17 (7/13 + startup)</text>
 <rect x="28.0" y="66" width="11" height="11" rx="2.5" fill="#8250df"/>
 <text x="44.0" y="75.5" font-size="11.5" fill="#57606a">Scriptw Portable faster on wtime</text>
 <rect x="267.0" y="66" width="11" height="11" rx="2.5" fill="#2da44e"/>
 <text x="283.0" y="75.5" font-size="11.5" fill="#57606a">Porffor faster on wtime</text>
-<line x1="192.6" y1="94" x2="192.6" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="192.6" y="578" text-anchor="middle" font-size="11" fill="#57606a">0.2×</text>
-<line x1="248.4" y1="94" x2="248.4" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="248.4" y="578" text-anchor="middle" font-size="11" fill="#57606a">0.5×</text>
-<line x1="290.6" y1="94" x2="290.6" y2="562" stroke="#6e7781" stroke-width="1.4" stroke-dasharray="3,2"/>
-<text x="290.6" y="578" text-anchor="middle" font-size="11" fill="#57606a">1×</text>
-<line x1="332.8" y1="94" x2="332.8" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="332.8" y="578" text-anchor="middle" font-size="11" fill="#57606a">2×</text>
-<line x1="388.6" y1="94" x2="388.6" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="388.6" y="578" text-anchor="middle" font-size="11" fill="#57606a">5×</text>
-<line x1="430.8" y1="94" x2="430.8" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="430.8" y="578" text-anchor="middle" font-size="11" fill="#57606a">10×</text>
-<line x1="515.2" y1="94" x2="515.2" y2="562" stroke="#eaeef2" stroke-width="1"/>
-<text x="515.2" y="578" text-anchor="middle" font-size="11" fill="#57606a">40×</text>
+<line x1="202.3" y1="94" x2="202.3" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="202.3" y="578" text-anchor="middle" font-size="11" fill="#57606a">0.2×</text>
+<line x1="257.4" y1="94" x2="257.4" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="257.4" y="578" text-anchor="middle" font-size="11" fill="#57606a">0.5×</text>
+<line x1="299.1" y1="94" x2="299.1" y2="562" stroke="#6e7781" stroke-width="1.4" stroke-dasharray="3,2"/>
+<text x="299.1" y="578" text-anchor="middle" font-size="11" fill="#57606a">1×</text>
+<line x1="340.7" y1="94" x2="340.7" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="340.7" y="578" text-anchor="middle" font-size="11" fill="#57606a">2×</text>
+<line x1="395.8" y1="94" x2="395.8" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="395.8" y="578" text-anchor="middle" font-size="11" fill="#57606a">5×</text>
+<line x1="437.5" y1="94" x2="437.5" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="437.5" y="578" text-anchor="middle" font-size="11" fill="#57606a">10×</text>
+<line x1="520.9" y1="94" x2="520.9" y2="562" stroke="#eaeef2" stroke-width="1"/>
+<text x="520.9" y="578" text-anchor="middle" font-size="11" fill="#57606a">40×</text>
 <text x="163" y="111.0" text-anchor="end" font-size="11.8" font-weight="500">startup</text>
-<rect x="290.6" y="100.0" width="225.8" height="14" rx="2.5" fill="#8250df"/>
-<text x="522.4" y="111.0" font-size="11" font-weight="650" fill="#8250df">40.8×</text>
-<text x="736" y="111.0" text-anchor="end" font-size="10.5" fill="#57606a">1.91 µs vs 77.9 µs</text>
+<rect x="299.1" y="100.0" width="220.7" height="14" rx="2.5" fill="#8250df"/>
+<text x="525.7" y="111.0" font-size="11" font-weight="650" fill="#8250df">39.3×</text>
+<text x="736" y="111.0" text-anchor="end" font-size="10.5" fill="#57606a">1.97 µs vs 77.4 µs</text>
 <text x="163" y="136.5" text-anchor="end" font-size="11.8" font-weight="500">sort-reverse-512</text>
-<rect x="290.6" y="125.5" width="224.2" height="14" rx="2.5" fill="#8250df"/>
-<text x="520.8" y="136.5" font-size="11" font-weight="650" fill="#8250df">39.7×</text>
-<text x="736" y="136.5" text-anchor="end" font-size="10.5" fill="#57606a">2.82 ms vs 112.0 ms</text>
+<rect x="299.1" y="125.5" width="219.2" height="14" rx="2.5" fill="#8250df"/>
+<text x="524.3" y="136.5" font-size="11" font-weight="650" fill="#8250df">38.3×</text>
+<text x="736" y="136.5" text-anchor="end" font-size="10.5" fill="#57606a">2.86 ms vs 109.8 ms</text>
 <text x="163" y="162.0" text-anchor="end" font-size="11.8" font-weight="500">to-sorted-512</text>
-<rect x="290.6" y="151.0" width="209.1" height="14" rx="2.5" fill="#8250df"/>
-<text x="505.7" y="162.0" font-size="11" font-weight="650" fill="#8250df">31.0×</text>
-<text x="736" y="162.0" text-anchor="end" font-size="10.5" fill="#57606a">3.63 ms vs 112.6 ms</text>
+<rect x="299.1" y="151.0" width="204.4" height="14" rx="2.5" fill="#8250df"/>
+<text x="509.5" y="162.0" font-size="11" font-weight="650" fill="#8250df">30.0×</text>
+<text x="736" y="162.0" text-anchor="end" font-size="10.5" fill="#57606a">3.70 ms vs 110.9 ms</text>
 <text x="163" y="187.5" text-anchor="end" font-size="11.8" font-weight="500">join-small-1024</text>
-<rect x="290.6" y="176.5" width="143.4" height="14" rx="2.5" fill="#8250df"/>
-<text x="440.0" y="187.5" font-size="11" font-weight="650" fill="#8250df">10.5×</text>
-<text x="736" y="187.5" text-anchor="end" font-size="10.5" fill="#57606a">423 µs vs 4.45 ms</text>
-<text x="163" y="213.0" text-anchor="end" font-size="11.8" font-weight="500">join-singleton-1024</text>
-<rect x="290.6" y="202.0" width="132.5" height="14" rx="2.5" fill="#8250df"/>
-<text x="429.1" y="213.0" font-size="11" font-weight="650" fill="#8250df">8.81×</text>
-<text x="736" y="213.0" text-anchor="end" font-size="10.5" fill="#57606a">390 µs vs 3.44 ms</text>
-<text x="163" y="238.5" text-anchor="end" font-size="11.8" font-weight="500">sort-reverse-128</text>
-<rect x="290.6" y="227.5" width="116.7" height="14" rx="2.5" fill="#8250df"/>
-<text x="413.3" y="238.5" font-size="11" font-weight="650" fill="#8250df">6.80×</text>
-<text x="736" y="238.5" text-anchor="end" font-size="10.5" fill="#57606a">1.09 ms vs 7.39 ms</text>
-<text x="163" y="264.0" text-anchor="end" font-size="11.8" font-weight="500">numeric-loop-50000</text>
-<rect x="290.6" y="253.0" width="68.9" height="14" rx="2.5" fill="#8250df"/>
-<text x="365.5" y="264.0" font-size="11" font-weight="650" fill="#8250df">3.10×</text>
-<text x="736" y="264.0" text-anchor="end" font-size="10.5" fill="#57606a">301 µs vs 934 µs</text>
-<text x="163" y="289.5" text-anchor="end" font-size="11.8" font-weight="500">join-empty-1024</text>
-<rect x="290.6" y="278.5" width="64.9" height="14" rx="2.5" fill="#8250df"/>
-<text x="361.5" y="289.5" font-size="11" font-weight="650" fill="#8250df">2.90×</text>
-<text x="736" y="289.5" text-anchor="end" font-size="10.5" fill="#57606a">375 µs vs 1.09 ms</text>
+<rect x="299.1" y="176.5" width="146.5" height="14" rx="2.5" fill="#8250df"/>
+<text x="451.6" y="187.5" font-size="11" font-weight="650" fill="#8250df">11.4×</text>
+<text x="736" y="187.5" text-anchor="end" font-size="10.5" fill="#57606a">403 µs vs 4.61 ms</text>
+<text x="163" y="213.0" text-anchor="end" font-size="11.8" font-weight="500">sort-reverse-128</text>
+<rect x="299.1" y="202.0" width="110.6" height="14" rx="2.5" fill="#8250df"/>
+<text x="415.7" y="213.0" font-size="11" font-weight="650" fill="#8250df">6.29×</text>
+<text x="736" y="213.0" text-anchor="end" font-size="10.5" fill="#57606a">1.11 ms vs 7.02 ms</text>
+<text x="163" y="238.5" text-anchor="end" font-size="11.8" font-weight="500">join-singleton-1024</text>
+<rect x="299.1" y="227.5" width="94.8" height="14" rx="2.5" fill="#8250df"/>
+<text x="399.8" y="238.5" font-size="11" font-weight="650" fill="#8250df">4.84×</text>
+<text x="736" y="238.5" text-anchor="end" font-size="10.5" fill="#57606a">395 µs vs 1.91 ms</text>
+<text x="163" y="264.0" text-anchor="end" font-size="11.8" font-weight="500">join-empty-1024</text>
+<rect x="299.1" y="253.0" width="63.3" height="14" rx="2.5" fill="#8250df"/>
+<text x="368.4" y="264.0" font-size="11" font-weight="650" fill="#8250df">2.87×</text>
+<text x="736" y="264.0" text-anchor="end" font-size="10.5" fill="#57606a">381 µs vs 1.09 ms</text>
+<text x="163" y="289.5" text-anchor="end" font-size="11.8" font-weight="500">numeric-loop-50000</text>
+<rect x="299.1" y="278.5" width="61.4" height="14" rx="2.5" fill="#8250df"/>
+<text x="366.5" y="289.5" font-size="11" font-weight="650" fill="#8250df">2.78×</text>
+<text x="736" y="289.5" text-anchor="end" font-size="10.5" fill="#57606a">296 µs vs 823 µs</text>
 <text x="163" y="315.0" text-anchor="end" font-size="11.8" font-weight="500">numeric-loop-10000</text>
-<rect x="264.4" y="304.0" width="26.2" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="315.0" font-size="11" font-weight="600" fill="#1a7f37">0.65×</text>
-<text x="736" y="315.0" text-anchor="end" font-size="10.5" fill="#57606a">314 µs vs 204 µs</text>
+<rect x="267.1" y="304.0" width="32.0" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="315.0" font-size="11" font-weight="650" fill="#1a7f37">0.59×</text>
+<text x="736" y="315.0" text-anchor="end" font-size="10.5" fill="#57606a">315 µs vs 185 µs</text>
 <text x="163" y="340.5" text-anchor="end" font-size="11.8" font-weight="500">dynamic-string-4096</text>
-<rect x="244.3" y="329.5" width="46.3" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="340.5" font-size="11" font-weight="600" fill="#1a7f37">0.47×</text>
-<text x="736" y="340.5" text-anchor="end" font-size="10.5" fill="#57606a">6.64 ms vs 3.10 ms</text>
+<rect x="252.0" y="329.5" width="47.0" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="340.5" font-size="11" font-weight="650" fill="#1a7f37">0.46×</text>
+<text x="736" y="340.5" text-anchor="end" font-size="10.5" fill="#57606a">6.84 ms vs 3.13 ms</text>
 <text x="163" y="366.0" text-anchor="end" font-size="11.8" font-weight="500">folded-string-4096</text>
-<rect x="229.8" y="355.0" width="60.8" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="366.0" font-size="11" font-weight="600" fill="#1a7f37">0.37×</text>
-<text x="736" y="366.0" text-anchor="end" font-size="10.5" fill="#57606a">7.10 ms vs 2.61 ms</text>
+<rect x="236.5" y="355.0" width="62.6" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="366.0" font-size="11" font-weight="650" fill="#1a7f37">0.35×</text>
+<text x="736" y="366.0" text-anchor="end" font-size="10.5" fill="#57606a">7.19 ms vs 2.54 ms</text>
 <text x="163" y="391.5" text-anchor="end" font-size="11.8" font-weight="500">objects</text>
-<rect x="222.7" y="380.5" width="67.9" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="391.5" font-size="11" font-weight="600" fill="#1a7f37">0.33×</text>
-<text x="736" y="391.5" text-anchor="end" font-size="10.5" fill="#57606a">4.90 ms vs 1.61 ms</text>
+<rect x="231.9" y="380.5" width="67.2" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="391.5" font-size="11" font-weight="650" fill="#1a7f37">0.33×</text>
+<text x="736" y="391.5" text-anchor="end" font-size="10.5" fill="#57606a">4.96 ms vs 1.62 ms</text>
 <text x="163" y="417.0" text-anchor="end" font-size="11.8" font-weight="500">sort-sorted-512</text>
-<rect x="221.1" y="406.0" width="69.5" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="417.0" font-size="11" font-weight="600" fill="#1a7f37">0.32×</text>
-<text x="736" y="417.0" text-anchor="end" font-size="10.5" fill="#57606a">2.75 ms vs 877 µs</text>
+<rect x="225.1" y="406.0" width="74.0" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="417.0" font-size="11" font-weight="650" fill="#1a7f37">0.29×</text>
+<text x="736" y="417.0" text-anchor="end" font-size="10.5" fill="#57606a">2.92 ms vs 854 µs</text>
 <text x="163" y="442.5" text-anchor="end" font-size="11.8" font-weight="500">join-mixed-1024</text>
-<rect x="197.9" y="431.5" width="92.7" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
-<text x="296.6" y="442.5" font-size="11" font-weight="600" fill="#1a7f37">0.22×</text>
-<text x="736" y="442.5" text-anchor="end" font-size="10.5" fill="#57606a">5.93 ms vs 1.29 ms</text>
+<rect x="209.3" y="431.5" width="89.7" height="14" rx="2.5" fill="#2da44e" opacity="0.88"/>
+<text x="305.1" y="442.5" font-size="11" font-weight="650" fill="#1a7f37">0.22×</text>
+<text x="736" y="442.5" text-anchor="end" font-size="10.5" fill="#57606a">5.97 ms vs 1.34 ms</text>
 <text x="163" y="468.0" text-anchor="end" font-size="11.8" font-weight="500">join-1024</text>
-<rect x="294.6" y="456.0" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
-<text x="369.6" y="467.5" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
+<rect x="303.1" y="456.0" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+<text x="378.1" y="467.5" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
 <text x="736" y="468.0" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 5.73 ms</text>
 <text x="163" y="493.5" text-anchor="end" font-size="11.8" font-weight="500">join-4096</text>
-<rect x="294.6" y="481.5" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
-<text x="369.6" y="493.0" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
-<text x="736" y="493.5" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 20.6 ms</text>
+<rect x="303.1" y="481.5" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+<text x="378.1" y="493.0" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
+<text x="736" y="493.5" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 22.7 ms</text>
 <text x="163" y="519.0" text-anchor="end" font-size="11.8" font-weight="500">integer</text>
-<rect x="294.6" y="507.0" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
-<text x="369.6" y="518.5" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
-<text x="736" y="519.0" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 442 µs</text>
+<rect x="303.1" y="507.0" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+<text x="378.1" y="518.5" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor wrong output</text>
+<text x="736" y="519.0" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 463 µs</text>
 <text x="163" y="544.5" text-anchor="end" font-size="11.8" font-weight="500">retained-objects</text>
-<rect x="294.6" y="532.5" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
-<text x="369.6" y="544.0" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor throws on wtime</text>
-<text x="736" y="544.5" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 190.3 ms</text>
-<text x="28" y="608" font-size="11" fill="#57606a">2026-11-28 · ABI 98 (cdfac041d0de) · wtime-runtime v0.1.11 (91d6cfe) --policy register · Decoded 1.08× faster on Scriptw</text>
+<rect x="303.1" y="532.5" width="150" height="16" rx="8" fill="#f6f8fa" stroke="#d0d7de" stroke-width="0.8"/>
+<text x="378.1" y="544.0" text-anchor="middle" font-size="10.2" fill="#57606a">Porffor throws on wtime</text>
+<text x="736" y="544.5" text-anchor="end" font-size="10.5" fill="#8250df">Scriptw: 215.9 ms</text>
+<text x="28" y="608" font-size="11" fill="#57606a">2026-11-28 · ABI 99 (2abffb5596dc) · wtime-runtime v0.1.17 (8a33097) --policy register · Decoded 1.09× faster on Scriptw</text>
 </g>
 </svg>
