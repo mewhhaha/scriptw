@@ -80,7 +80,7 @@ the life of the process. See the
 ## Per-operation host costs
 
 These changes remove per-call work from host paths the retained requests run
-on every operation ([measurements](../../docs/rust-rewrite/benchmarks.md#host-side-costs-2026-11-13)).
+on every operation ([measurements](../../docs/rust-rewrite/benchmark-archive.md#host-side-costs-2026-11-13)).
 
 - Weak readers take a shared Store borrow, which cannot collect:
   `GcWeakKeyFingerprint::new`, `GcWeakHeapEpoch::current` and
@@ -296,7 +296,7 @@ The vendored translator lets a GC access through a nullable reference be its
 own null check ([its notes](../wasmtime-internal-cranelift-47.0.0/PATCHES.md)):
 through reference 0 the access lands in the heap's first bytes. The runtime
 keeps those bytes faulting
-([measurements](../../docs/rust-rewrite/benchmarks.md#gc-access-code-2026-11-14)).
+([measurements](../../docs/rust-rewrite/benchmark-archive.md#gc-access-code-2026-11-14)).
 
 - `src/runtime/vm/gc/enabled/copying.rs`: when the engine uses signal-based
   traps and the GC heap cannot move, the first 4 KiB of the heap (the
@@ -414,7 +414,7 @@ global across collections.
 ## Young generation
 
 The copying collector is generational when the GC heap starts at 2 MiB or more
-([measurements](../../docs/rust-rewrite/benchmarks.md#young-generation-2026-11-14)).
+([measurements](../../docs/rust-rewrite/benchmark-archive.md#young-generation-2026-11-14)).
 
 - `src/runtime/vm/gc/enabled/copying.rs`: the heap's first eighth of its
   initial size (in 64 KiB units; 4 MiB of the product's 32 MiB) is a nursery
@@ -443,7 +443,7 @@ The copying collector is generational when the GC heap starts at 2 MiB or more
   ephemeron scratch buffers, retaining up to 256 KiB per buffer between
   collections. Ephemerons reach their fixed point before weak slots clear.
 - A heap's first full nursery does not collect
-  ([measurements](../../docs/rust-rewrite/benchmarks.md#pretenure-window-2026-11-24)).
+  ([measurements](../../docs/rust-rewrite/benchmark-archive.md#pretenure-window-2026-11-24)).
   While no collection has run since the heap got its memory, the old space
   holds only large objects allocated there directly, and the mutator's bump
   pointer and limit move to a *pretenure window* at the old space's bump: the

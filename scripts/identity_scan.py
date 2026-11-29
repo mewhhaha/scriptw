@@ -75,7 +75,7 @@ EXTERNAL_COMPARATOR_LITERALS = {
         (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
         (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
     ),
-    "docs/rust-rewrite/benchmarks.md": (
+    "docs/rust-rewrite/benchmark-archive.md": (
         (f"assets/{RETIRED}-current/runtime.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
         (f"`scriptw build wasm` vs `{RETIRED_CLI} wasm`".encode(), b"`scriptw build wasm` vs `EXTERNAL_COMPARATOR_CLI wasm`"),
     ),

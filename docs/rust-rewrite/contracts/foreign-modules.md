@@ -196,7 +196,7 @@ allocator together. `NativeCompilationPolicy::default()` is `Speed`
 (`OptLevel::Speed`, backtracking allocator): a program compiled once and run
 many times in retained Realms. `Fast` (`OptLevel::None`, single-pass) compiles
 quickest and suits one-shot runs. In the README's dated RSC panel
-(2026-11-17, [details](../benchmarks.md#react-server-components)) a retained
+(2026-11-17, [details](../benchmark-archive.md#react-server-components)) a retained
 sync request took 0.269 ms under `Speed` against 0.675 ms under `Fast`, for
 6.7 s of native preparation against 4.2 s. Apply fuel and interruption
 settings **after** this call. The embedder then creates its
@@ -280,7 +280,7 @@ kept resident and zeroed for the next Store; `PooledStores::sequential()` is
 one Store at a time keeping 16 MiB. Pooling is off unless configured. Each first
 touch of an on-demand heap page faults (about 1–1.4 µs on the measured host),
 so a pooled heap removes most of a short entry's faults; see the
-[measurements](../benchmarks.md#pooled-gc-heaps-2026-11-19).
+[measurements](../benchmark-archive.md#pooled-gc-heaps-2026-11-19).
 
 The call also returns how the host resets a heap (`pool.reset()` says the
 same). With Linux's `PAGEMAP_SCAN` (6.7 and later) only dirty pages are

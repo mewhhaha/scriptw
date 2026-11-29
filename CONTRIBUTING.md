@@ -148,7 +148,7 @@ in-repository kernels and Test262. The script header lists the held-out
 inputs. PGO costs two dist builds plus about four minutes of training, and the
 instrumented build's target units take 1.8 GB. On a held-out input the PGO
 binary precompiled `client.js` 22% faster than release; see the
-[measurements](docs/rust-rewrite/benchmarks.md#compiler-binary-build-2026-11-20)
+[measurements](docs/rust-rewrite/benchmark-archive.md#compiler-binary-build-2026-11-20)
 and the source state they came from. Retrain after changing the allocator or
 hot compiler code. A stale profile only costs speed, but rustc does not warn
 when the profile no longer matches the code. `SCRIPTW_DIST_BOLT_PREP=1` links
@@ -328,23 +328,24 @@ replace the [published full-suite result](docs/rust-rewrite/test262-current.md).
 
 ## Benchmark charts
 
-The benchmark cards in [benchmark details](docs/rust-rewrite/benchmarks.md) read
-the verified inert performance archive; the README retains concise summaries. Rendering
-executes no JavaScript, Wasm or native program images. Use the recorded plotting
-version to reproduce the committed SVGs:
+The edge latency chart reads published process samples. Rendering executes no
+JavaScript, Wasm or native program images. Use Matplotlib 3.11.2 to reproduce
+the committed SVG. [Current benchmark details](docs/rust-rewrite/benchmarks.md)
 
 ```sh
 python3 -m venv target/chart-env
 target/chart-env/bin/python -m pip install matplotlib==3.11.2
-python3 -B scripts/limited_verification.py -- target/chart-env/bin/python scripts/render-runtime-comparison.py --check
+python3 -B scripts/limited_verification.py -- target/chart-env/bin/python scripts/render-edge-latency.py
 ```
 
-Omit `--check` to regenerate; add `--preview-dir target/chart-previews` for PNGs.
-The renderer reads `execution_three_runtime` in
-`docs/rust-rewrite/performance-gaps-20261101.json`, validates the three-runtime
-schedule and process samples, and writes `execution-current.json`, the
-`assets/benchmarks-current/` cards, the detailed comparison and its README summary. The data
-retains the exact Wasmtime host and Node/V8 identities and timing policy.
+To verify the archived three-runtime charts, run
+`scripts/render-runtime-comparison.py --check` with the same environment.
+Omit `--check` to regenerate the report or add `--preview-dir target/chart-previews`
+for PNGs. The renderer validates the `execution_three_runtime` schedule and
+process samples in `docs/rust-rewrite/performance-gaps-20261101.json` and writes
+the corresponding archive section, `execution-current.json`, and the cards in
+`assets/benchmarks-current/`. The data records the Wasmtime host and Node/V8
+identities and timing policy. [Benchmark archive](docs/rust-rewrite/benchmark-archive.md)
 The older CI comparison retains its dated evidence and ordinary runtime
 configuration in `docs/rust-rewrite/compiler-comparison.md`.
 
@@ -655,7 +656,8 @@ a complete campaign of exactly those four actors to
 draws its three charts (`--check` verifies them).
 
 The other campaigns take `--cloud` under the same wrapper and build their own
-frozen cohort from the committed tree:
+frozen cohort from the committed tree. The kernel and application renderers
+update their sections in the benchmark archive.
 
 - **Kernels:** `benchmark-runtime-comparison.py prepare-cohort --cloud --output <cohort> ...`,
   then `benchmark-runtime-comparison.py --cloud --frozen <cohort> --qualification-key cohort ...`,
@@ -669,7 +671,7 @@ frozen cohort from the committed tree:
   (`node_modules/scriptc/bin/scriptc.exe`), not the package manager's shim.
 - **Situations:** `benchmark-situations.py --cloud`, `publish-situations-current.py publish`,
   `render-situation-benchmarks.py`, and `publish-situations-current.py tables` for the
-  Markdown the details page quotes. The driver and its V8 adapter pin Node 24.22.1.
+  Markdown the archive quotes. The driver and its V8 adapter pin Node 24.22.1.
 
 A cloud cohort's qualification is its freeze and its output checks; it records
 that no native test selection was run.

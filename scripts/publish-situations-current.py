@@ -6,7 +6,7 @@ scriptw-fast, scriptw-speed and v8 over the whole generated inventory, re-checks
 its process reductions, and writes the document that
 render-situation-benchmarks.py --report draws. It drops the per-command log,
 raw per-invocation rows and retained-file listing, which stay in the campaign
-directory. `tables` prints the Markdown that benchmarks.md quotes from a
+directory. `tables` prints the Markdown that benchmark-archive.md quotes from a
 published report. Nothing is measured, compiled or executed here.
 """
 import argparse
@@ -130,7 +130,7 @@ def main():
     command.add_argument('--cpu-policy', required=True, help='one sentence on CPU, machine and quota scope')
     command.add_argument('--output', type=Path, required=True)
     command.set_defaults(run=publish)
-    command = commands.add_parser('tables', help='print the benchmarks.md tables of a published report')
+    command = commands.add_parser('tables', help='print the benchmark archive tables of a published report')
     command.add_argument('--report', type=Path, required=True)
     command.set_defaults(run=tables)
     args = parser.parse_args()

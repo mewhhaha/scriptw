@@ -680,23 +680,6 @@ evidence archive:
 '''
 
 
-def readme_section(authority, rows):
-    ratios = []
-    for row in rows:
-        actors = row['runtimes']
-        if actors['scriptw']['status'] == actors['scriptc']['status'] == 'ok':
-            ratios.append(actors['scriptw']['ms'] / actors['scriptc']['ms'])
-    require(bool(ratios), 'no completed application comparisons')
-    date = authority['finished_at'][:10]
-    return f'''<!-- application-benchmarks:start -->
-**Edge kernels · {date}**, compiler `{authority['source_fingerprint'][:12]}`, {authority['machine']['summary']}:
-Scriptw takes **{min(ratios):.1f}–{max(ratios):.1f}× Scriptc time** across {len(ratios)} completed comparisons.
-These use plain request/response records; networking and Web APIs are outside the workload.
-[Application charts and failed attempts](docs/rust-rewrite/benchmarks.md#application-workloads) ·
-[Data](docs/rust-rewrite/applications-current.json).
-<!-- application-benchmarks:end -->'''
-
-
 def replace_section(text, section, name):
     start, end = f'<!-- {name}:start -->', f'<!-- {name}:end -->'
     require(text.count(start) == text.count(end) == 1 and text.index(start) < text.index(end),
@@ -718,7 +701,7 @@ def verified_campaign(authority, directory):
     return files, portable, rows, react, references, failures(files, authority, portable, react)
 
 
-def application_outputs(authority, directory, readme, details, preview_dir=None):
+def application_outputs(authority, directory, details, preview_dir=None):
     """Every generated application output, keyed by the path it is written to."""
     files, portable, rows, react, references, failed = verified_campaign(authority, directory)
     import matplotlib
@@ -740,8 +723,6 @@ def application_outputs(authority, directory, readme, details, preview_dir=None)
             preview = preview_dir / (stem + '.png')
         selected = [row for row in references if row['case'] in names]
         outputs[assets / (stem + '.svg')] = reference_chart(report, selected, title, boundary, preview)
-    outputs[readme] = replace_section(readme.read_text(), readme_section(authority, rows),
-                                      'application-benchmarks').encode()
     section = details_section(authority, rows, react, references, failed)
     section = section.replace('docs/rust-rewrite/', '').replace('(CONTRIBUTING.md', '(../../CONTRIBUTING.md')
     outputs[details] = replace_section(details.read_text(), section, 'application-benchmarks-details').encode()
@@ -753,8 +734,7 @@ def main():
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--authority', type=Path, default=AUTHORITY,
                         help='application authority JSON; its archive and assets/applications-current/ sit beside it')
-    parser.add_argument('--readme', type=Path, default=ROOT / 'README.md')
-    parser.add_argument('--details', type=Path, default=ROOT / 'docs/rust-rewrite/benchmarks.md')
+    parser.add_argument('--details', type=Path, default=ROOT / 'docs/rust-rewrite/benchmark-archive.md')
     parser.add_argument('--preview-dir', type=Path)
     parser.add_argument('--rsc-json', '--rsc-current', type=Path,
                         help='render only current retained-module RSC charts from a v1, v2 or v3 report')
@@ -785,7 +765,7 @@ def main():
         return
     authority_path = args.authority.resolve()
     authority = json.loads(authority_path.read_text())
-    outputs = application_outputs(authority, authority_path.parent, args.readme, args.details, args.preview_dir)
+    outputs = application_outputs(authority, authority_path.parent, args.details, args.preview_dir)
     for path, value in outputs.items():
         if args.check:
             require(path.is_file() and path.read_bytes() == value, 'generated output differs: ' + str(path))
@@ -794,7 +774,7 @@ def main():
             path.write_bytes(value)
     rows = [path for path in outputs if path.parent.name == 'applications-current'
             and path.stem not in ('react-server', 'react-browser')]
-    print(f'Verified {len(rows)} application cards, two host reference charts, README and details')
+    print(f'Verified {len(rows)} archived application cards, two host reference charts and benchmark details')
 
 
 if __name__ == '__main__':

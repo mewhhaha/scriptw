@@ -19,7 +19,7 @@ SPEC.loader.exec_module(bench)
 
 
 class RuntimeComparisonTests(unittest.TestCase):
-    def test_runtime_summary_is_compact_and_detail_renderer_keeps_the_charts(self):
+    def test_archived_runtime_details_keep_the_results_and_charts(self):
         authority = {'date': '2026-11-02'}
         report = {'source_fingerprint': 'a' * 64}
         node = {'versions': {'node': 'v24.12.0', 'v8': 'v8-test'}}
@@ -34,31 +34,26 @@ class RuntimeComparisonTests(unittest.TestCase):
                 'scriptc': {'block_median_ms': [2.0, 2.0], 'status': 'ok', 'ms': 2.0, 'rss_mib': 2.0},
                 'v8': {'block_median_ms': [0.5, 0.5], 'status': 'ok', 'ms': 0.5, 'rss_mib': 2.0},
             }})
-        summary = renderer.readme_section(authority, report, node, rows)
-        self.assertIn('17/17 workloads', summary)
-        self.assertIn('benchmarks.md#runtime-comparison', summary)
-        self.assertIn('execution-current.json', summary)
-        self.assertNotIn('<img', summary)
-        self.assertNotIn('## Benchmarks', summary)
         details = renderer.details_section(authority, report, node, identity, rows)
+        self.assertIn('17/17 workloads', details)
         self.assertIn('<img ', details)
         self.assertIn('src="assets/benchmarks-current/', details)
         self.assertIn('(execution-current.json)', details)
         self.assertIn('(../../CONTRIBUTING.md#benchmark-charts)', details)
 
     def test_runtime_publication_requires_unique_ordered_markers(self):
-        text = 'intro\n' + renderer.README_START + '\nold\n' + renderer.README_END + '\noutro\n'
+        text = 'intro\n' + renderer.DETAILS_START + '\nold\n' + renderer.DETAILS_END + '\noutro\n'
         replaced = renderer.replace_marked_block(
-            text, renderer.README_START, renderer.README_END, 'new section', 'README.md')
+            text, renderer.DETAILS_START, renderer.DETAILS_END, 'new section', 'benchmark-archive.md')
         self.assertEqual(replaced, 'intro\nnew section\noutro\n')
-        for invalid in ('intro\n', renderer.README_START + renderer.README_START + renderer.README_END):
-            with self.subTest(text=invalid), self.assertRaisesRegex(ValueError, 'README.md needs exactly one ordered'):
+        for invalid in ('intro\n', renderer.DETAILS_START + renderer.DETAILS_START + renderer.DETAILS_END):
+            with self.subTest(text=invalid), self.assertRaisesRegex(ValueError, 'benchmark-archive.md needs exactly one ordered'):
                 renderer.replace_marked_block(
-                    invalid, renderer.README_START, renderer.README_END, 'new', 'README.md')
-        with self.assertRaisesRegex(ValueError, 'README.md markers are reversed'):
+                    invalid, renderer.DETAILS_START, renderer.DETAILS_END, 'new', 'benchmark-archive.md')
+        with self.assertRaisesRegex(ValueError, 'benchmark-archive.md markers are reversed'):
             renderer.replace_marked_block(
-                renderer.README_END + renderer.README_START,
-                renderer.README_START, renderer.README_END, 'new', 'README.md')
+                renderer.DETAILS_END + renderer.DETAILS_START,
+                renderer.DETAILS_START, renderer.DETAILS_END, 'new', 'benchmark-archive.md')
 
     def test_every_case_has_four_processes_per_actor_block_and_reversed_order(self):
         names = [f'case{index}.js' for index in range(17)]

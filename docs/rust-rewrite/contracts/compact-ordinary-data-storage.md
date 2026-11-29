@@ -246,7 +246,7 @@ dictionaries, functions, primitives, absence and prototype places) calls the
 typed `CachedPropertyRead` hit entry with the base value and the record,
 having observed nothing and holding no temporary root. On the retained RSC
 request inline proofs of those added more P code than their hits saved
-([measurements](../benchmarks.md#site-records-in-p-2026-11-13)). The entry
+([measurements](../benchmark-archive.md#site-records-in-p-2026-11-13)). The entry
 answers from the record when the live receiver proves it and otherwise
 tail-calls `CachedPropertyReadMiss` with the same operands; it makes no other
 call and registers, resolves and allocates nothing. A record the miss kernel

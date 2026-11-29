@@ -29,85 +29,13 @@ CI releases and Test262 publication use `--release`.
 
 ## Benchmarks
 
-Compare engines within one cohort only. Full numbers, methods and limits live in
-[benchmark details](docs/rust-rewrite/benchmarks.md).
-
 ### Native cold start and edge (2026-11-29)
 
-Across six edge programs, precompiled Scriptw was **1.64× faster than the previous Scriptw build** and **4.67× faster than Node 24** from process launch on a Ryzen 7 7800X3D with a warm filesystem. With both programs loaded, Scriptw won **5/6** including fresh Store or V8 context creation and **1/6** on execution alone. In a second panel of 17 kernels, Porffor native matched the reference output on seven. Scriptw led on 1 of those seven. [Methods, React results and Porffor coverage](docs/rust-rewrite/benchmarks.md#native-cold-start-and-edge-2026-11-29)
+Precompiled Scriptw was **4.67× faster than Node 24** from process launch across six edge workloads (geometric mean, Ryzen 7 7800X3D, warm filesystem cache). With code loaded, Scriptw led in **5/6** including fresh Store or V8 context creation and **1/6** on execution alone.
 
-![Cold and loaded-program latency for six edge workloads](docs/rust-rewrite/assets/local-20261129/edge-latency.svg)
+![Scriptw and Node latency across six edge workloads](docs/rust-rewrite/assets/local-20261129/edge-latency.svg)
 
-### Cold start & edge workloads (2026-11-28, Runtime ABI 99)
-
-Local `--release` build (`2abffb5596dc`, `bac35c4b8`, `SCRWEP05`) vs **Node 24.19.0** (`V8 13.6.233.17-node.51`)
-on AMD Ryzen 7 7800X3D (CPUs 6–7, 4 GiB cap, exact stdout verified;
-[full tables](docs/rust-rewrite/benchmarks.md#2026-11-28-local-benchmarks-runtime-abi-99-scrwep05-warm-rsc-process-density-edge-react-ssr-focused-situations-and-wtime)).
-
-![CLI cold start: Scriptw vs Node 24.19.0](docs/rust-rewrite/assets/local-20261126/cli-cold-start.svg)
-
-![Edge workloads: Scriptw vs V8 (80w)](docs/rust-rewrite/assets/local-20261126/edge-kernels.svg)
-
-### Runtime kernels vs V8 (2026-11-28, Runtime ABI 99)
-
-![Runtime kernels: Scriptw speedup over Node 24 / V8 (80w)](docs/rust-rewrite/assets/local-20261126/runtime-kernels-v8.svg)
-
-### Scriptw vs Porffor 0.61.13 (2026-11-28, Runtime ABI 99)
-
-![Scriptw vs Porffor 0.61.13 runtime kernels](docs/rust-rewrite/assets/local-20261126/porffor-comparison.svg)
-
-![JS to Wasm compilation: Scriptw vs Porffor 0.61.13](docs/rust-rewrite/assets/local-20261126/porffor-compile.svg)
-
-### Wasm runtimes: Wasmtime 47 vs `../wtime` (2026-11-28, Runtime ABI 99)
-
-Benchmark-only peer comparison against `../wtime` (`wtime-runtime v0.1.17`, `Decoded` and `Register` interpreters)
-via standalone `scripts/wasm_peer_wtime/`. This November 28 cohort used Wasmtime 47 for Scriptw.
-
-![Wasm runtimes: Wasmtime 47 vs wtime](docs/rust-rewrite/assets/local-20261126/wtime-runtimes.svg)
-
-![Scriptw Portable vs Porffor on wtime Register](docs/rust-rewrite/assets/local-20261126/wtime-scriptw-vs-porffor.svg)
-
-### Process density (2026-11-28, Runtime ABI 99)
-
-![Process density: memory per added process](docs/rust-rewrite/assets/local-20261126/process-density.svg)
-
-[2026-11-28 ABI 99 density table](docs/rust-rewrite/benchmarks.md#process-density-abi-99-scrwep05-n--1-8-32) ·
-[earlier 2026-11-25 method and limits](docs/rust-rewrite/benchmarks.md#process-density) ·
-[earlier data](docs/rust-rewrite/process-density-current.json).
-
-### React Server Components (2026-11-28, Runtime ABI 99)
-
-![React 19.3.1 Server Components: Scriptw ABI 99 vs Node 24 / V8](docs/rust-rewrite/assets/local-20261126/rsc-runtime.svg)
-
-[Full 2026-11-28 ABI 99 RSC table](docs/rust-rewrite/benchmarks.md#react-1931-server-components-abi-99-warm-retained-and-scrwep05-precompiled) ·
-[earlier 2026-11-17 cloud RSC panel](docs/rust-rewrite/benchmarks.md#react-server-components) ·
-[cloud data](docs/rust-rewrite/rsc-current.json).
-
-<details>
-<summary>Earlier cloud comparison panels (2026-11-17, Xeon 4-vCPU)</summary>
-
-<!-- runtime-comparison:start -->
-**Runtime kernels · 2026-11-17**, compiler `697c47c22eb0`; Node **24.22.1**, V8 **13.6.233.17-node.58**.
-Scriptw is faster than Scriptc in **15/17 workloads** in both blocks; block execution geometric means are **0.465–0.471× Scriptc**.
-Scriptw is faster than V8 in **7/17 workloads** in both blocks; block execution geometric means are **0.778–0.787× V8**.
-Wasm is compiled before timing; Scriptw entry includes Realm bootstrap. V8 creates a fresh context before timing; entry checks outputs.
-See [measurement details and charts](docs/rust-rewrite/benchmarks.md#runtime-comparison), [data and identities](docs/rust-rewrite/execution-current.json), and [workflow](CONTRIBUTING.md#benchmark-charts).
-<!-- runtime-comparison:end -->
-
-<!-- application-benchmarks:start -->
-**Edge kernels · 2026-11-17**, compiler `697c47c22eb0`, Intel(R) Xeon(R) Processor @ 2.30GHz (4 vCPUs), two pinned CPUs for every actor, inherited 13.4 GiB cloud memory cap:
-Scriptw takes **0.9–2.6× Scriptc time** across 5 completed comparisons.
-These use plain request/response records; networking and Web APIs are outside the workload.
-[Application charts and failed attempts](docs/rust-rewrite/benchmarks.md#application-workloads) ·
-[Data](docs/rust-rewrite/applications-current.json).
-<!-- application-benchmarks:end -->
-
-Compilation vs Scriptc ([data](docs/rust-rewrite/compilation-current.json)),
-focused performance situations ([details](docs/rust-rewrite/benchmarks.md#focused-performance-situations) · [data](docs/rust-rewrite/situations-current.json)),
-and the earlier 2026-11-25 Porffor panel ([details](docs/rust-rewrite/benchmarks.md#2026-11-25-comparison-with-porffor) · [data](docs/rust-rewrite/wasm-peer-current.json))
-are archived in [benchmark details](docs/rust-rewrite/benchmarks.md).
-
-</details>
+Porffor 0.61.13 failed to compile all six edge workloads. In a separate 17-kernel suite, Scriptw led on **1 of 7** kernels where Porffor native matched Node’s output. [Full results and methods](docs/rust-rewrite/benchmarks.md) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
 
 ## Current Status
 <!-- scriptw-status:start -->
@@ -155,7 +83,7 @@ and CI checks ([current work](docs/rust-rewrite/current-inventory.md)).
   [contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
 - **Pooled stores & PGO (opt-in):** Precompiled embedders can reuse kept-resident
   GC heaps via `PooledStores::engine`
-  ([measurements](docs/rust-rewrite/benchmarks.md#pooled-gc-heaps-2026-11-19)).
+  ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)).
   Profile-guided compilation is experimental and off by default
   ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)).
 - **Implementation & compile limits:** Strings/BigInts (> `2^27 - 6 * 2^20`
