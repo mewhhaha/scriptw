@@ -7,8 +7,13 @@
 //! Only R scans the rest of an unprofiled site's chain or handles prototype
 //! holders. A write site can replace an existing writable own slot inline.
 use super::*;
+use crate::data::PooledLiteralDomain;
 use crate::emit::ControlTarget;
 use crate::gc_types::SiteRecordGlobal;
+use crate::runtime_helpers::{
+    CachedProgramPropertyRecordArguments, CachedPropertyRecordArguments,
+    CachedRuntimePropertyRecordArguments,
+};
 
 /// The key a site's record is made for.
 enum SiteKey<'a> {
@@ -49,19 +54,38 @@ impl FunctionBuilder<'_> {
         let _ = global.load(s, f);
         // Null only until the site's first use.
         f.likely(&Instruction::BrOnNonNull(0));
-        let name = s.reserve_gc_local(f).initialize(
-            match key {
-                SiteKey::Literal(name) => self.emit_interned_string_reference(name, f)?,
-                SiteKey::String(value) => value.cast_reference::<StringValue>(s, f),
-            },
-            f,
-        );
-        let made = s.helper_reference_on_stack(s.call_helper(
-            crate::runtime_helpers::CachedPropertyRecordArguments::new(&name),
-            self.runtime_helper_base()?,
-            f,
-        ));
-        name.clear(f);
+        let helper_base = self.runtime_helper_base()?;
+        let made = match key {
+            SiteKey::Literal(name) => {
+                let index = self.strings.pooled_string_index(name)?;
+                match self.strings.pooled_string_domain(index)? {
+                    PooledLiteralDomain::Runtime(index) => s.call_helper(
+                        CachedRuntimePropertyRecordArguments::new(GcIndex::Constant(
+                            index.ordinal(),
+                        )),
+                        helper_base,
+                        f,
+                    ),
+                    PooledLiteralDomain::Program(index) => s.call_helper(
+                        CachedProgramPropertyRecordArguments::new(
+                            self.current_program(),
+                            GcIndex::Literal(index),
+                        ),
+                        helper_base,
+                        f,
+                    ),
+                }
+            }
+            SiteKey::String(value) => {
+                let name = s
+                    .reserve_gc_local(f)
+                    .initialize(value.cast_reference::<StringValue>(s, f), f);
+                let made = s.call_helper(CachedPropertyRecordArguments::new(&name), helper_base, f);
+                name.clear(f);
+                made
+            }
+        };
+        let made = s.helper_reference_on_stack(made);
         global.store(made, f);
         let record = global.load(s, f).require_non_null(f);
         f.instruction(&Instruction::End);

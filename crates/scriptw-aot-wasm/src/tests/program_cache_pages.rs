@@ -8,8 +8,10 @@ use crate::gc_types::{
 
 #[test]
 fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
-    let artifact = emit_script("function read(object){return object.value;} read({value:1});")
-        .expect("record site control emits");
+    let artifact = emit_script(
+        "function read(object){return object.scriptwRecordOwnerKey;} read({scriptwRecordOwnerKey:1});",
+    )
+    .expect("record site control emits");
     expect_valid_module(&artifact, 1);
     let runtime = artifact.runtime().unwrap();
     let names = function_names_in_bytes(runtime.bytes());
@@ -22,6 +24,7 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
     let entry = index_of("helper::cached_property_read");
     let miss = index_of("helper::cached_property_read_miss");
     let maker = index_of("helper::cached_property_record");
+    let program_maker_export = format!("f{}", index_of("helper::cached_program_property_record"));
     let registered = RuntimeModuleTypes::register(crate::tests::standalone_kind())
         .finalize_globals(GlobalLedger::new(), false, 0);
     let concrete = |reference: wasm_encoder::RefType| {
@@ -113,15 +116,27 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
     // two sites.
     let mut record_globals = std::collections::BTreeSet::new();
     let mut imported_globals = 0;
+    let mut imported_functions = 0;
+    let mut program_maker_import = None;
+    let mut calls_maker = false;
     let mut stores = std::collections::BTreeMap::<u32, u32>::new();
     for payload in Parser::new(0).parse_all(&artifact.bytes) {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
-                imported_globals += imports
-                    .into_imports()
-                    .map(Result::unwrap)
-                    .filter(|import| matches!(import.ty, wasmparser::TypeRef::Global(_)))
-                    .count() as u32;
+                for import in imports.into_imports().map(Result::unwrap) {
+                    match import.ty {
+                        wasmparser::TypeRef::Global(_) => imported_globals += 1,
+                        wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_) => {
+                            if import.module == crate::runtime_artifact::RUNTIME_IMPORT_NAMESPACE
+                                && import.name == program_maker_export
+                            {
+                                program_maker_import = Some(imported_functions);
+                            }
+                            imported_functions += 1;
+                        }
+                        _ => {}
+                    }
+                }
             }
             Payload::GlobalSection(globals) => {
                 for (position, global) in globals.into_iter().enumerate() {
@@ -141,8 +156,16 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
             }
             Payload::CodeSectionEntry(body) => {
                 for operator in body.get_operators_reader().unwrap() {
-                    if let Operator::GlobalSet { global_index } = operator.unwrap() {
-                        *stores.entry(global_index).or_default() += 1;
+                    match operator.unwrap() {
+                        Operator::GlobalSet { global_index } => {
+                            *stores.entry(global_index).or_default() += 1;
+                        }
+                        Operator::Call { function_index }
+                            if Some(function_index) == program_maker_import =>
+                        {
+                            calls_maker = true;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -153,6 +176,7 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
         !record_globals.is_empty(),
         "P keeps the static read site's record in a global"
     );
+    assert!(calls_maker, "a P-local key calls R's program record helper");
     for global in &record_globals {
         assert_eq!(
             stores.get(global),

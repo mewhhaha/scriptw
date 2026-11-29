@@ -1520,6 +1520,8 @@ fn emit_script_module_with_factory(
             CachedPropertyWriteMiss, compile_cached_property_write_miss_helper;
             CachedPropertyAdd, compile_cached_property_add_helper;
             CachedPropertyRecord, compile_cached_property_record_helper;
+            CachedRuntimePropertyRecord, compile_cached_runtime_property_record_helper;
+            CachedProgramPropertyRecord, compile_cached_program_property_record_helper;
             ComputedPropertyWrite, compile_computed_property_write_helper;
         );
         register_runtime_helper!(OrdinaryPropertyFind, compile_ordinary_property_find_helper);

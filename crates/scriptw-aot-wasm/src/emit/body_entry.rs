@@ -95,6 +95,8 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::CachedPropertyWriteMiss
             | RuntimeHelperId::CachedPropertyAdd
             | RuntimeHelperId::CachedPropertyRecord
+            | RuntimeHelperId::CachedRuntimePropertyRecord
+            | RuntimeHelperId::CachedProgramPropertyRecord
             | RuntimeHelperId::ComputedPropertyWrite => {}
             // These bodies call their physical typed kernel directly. Their
             // public facades retain registered call boundaries for recursion.

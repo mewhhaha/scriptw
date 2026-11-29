@@ -1231,6 +1231,8 @@ runtime_helper_domain! {
     CachedPropertyWriteMiss / CachedPropertyWriteMissArguments / CachedPropertyWriteMissParameters / "cached_property_write_miss" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyAdd / CachedPropertyAddArguments / CachedPropertyAddParameters / "cached_property_add" { object:(Ref OrdinaryObject NonNullable),storage:(Ref CompactDataStorage NonNullable),child:(Ref CompactDataShape NonNullable),count:I32,value:Value } => Completion;
     CachedPropertyRecord / CachedPropertyRecordArguments / CachedPropertyRecordParameters / "cached_property_record" { key:(Ref StringValue NonNullable) } => (Ref OwnDataReadCache NonNullable);
+    CachedRuntimePropertyRecord / CachedRuntimePropertyRecordArguments / CachedRuntimePropertyRecordParameters / "cached_runtime_property_record" { ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
+    CachedProgramPropertyRecord / CachedProgramPropertyRecordArguments / CachedProgramPropertyRecordParameters / "cached_program_property_record" { caller_program:Program,ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
     ComputedPropertyWrite / ComputedPropertyWriteArguments / ComputedPropertyWriteParameters / "computed_property_write" { target:Value,key:Value,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     OrdinaryPropertyFind / OrdinaryPropertyFindArguments / OrdinaryPropertyFindParameters / "ordinary_property_find" { object:(Ref OrdinaryObject NonNullable),key:Key } => (Ref PropertyEntry Nullable);
     OrdinaryPropertyAppend / OrdinaryPropertyAppendArguments / OrdinaryPropertyAppendParameters / "ordinary_property_append" { object:(Ref OrdinaryObject NonNullable),key:Key,descriptor:(Ref PropertyDescriptor NonNullable) } => Void;
@@ -1451,7 +1453,9 @@ impl RuntimeHelperId {
             Self::CachedPropertyWrite => HelperOwner::Runtime,
             Self::CachedPropertyWriteMiss => HelperOwner::Runtime,
             Self::CachedPropertyAdd => HelperOwner::Runtime,
-            Self::CachedPropertyRecord => HelperOwner::Runtime,
+            Self::CachedPropertyRecord
+            | Self::CachedRuntimePropertyRecord
+            | Self::CachedProgramPropertyRecord => HelperOwner::Runtime,
             Self::ComputedPropertyWrite => HelperOwner::Runtime,
             Self::OrdinaryPropertyFind => HelperOwner::Runtime,
             Self::OrdinaryPropertyAppend => HelperOwner::Runtime,
@@ -1650,7 +1654,9 @@ impl RuntimeHelperId {
             Self::CachedPropertyWrite => true,
             Self::CachedPropertyWriteMiss => true,
             Self::CachedPropertyAdd => true,
-            Self::CachedPropertyRecord => true,
+            Self::CachedPropertyRecord
+            | Self::CachedRuntimePropertyRecord
+            | Self::CachedProgramPropertyRecord => true,
             Self::ComputedPropertyWrite => true,
             Self::OrdinaryPropertyFind => true,
             Self::OrdinaryPropertyAppend => true,
