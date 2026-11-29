@@ -120,8 +120,9 @@ def scan(pattern, files):
     if batch:
         batches.append(batch)
     for batch in batches:
+        # GNU and macOS grep both spell the filename terminator --null.
         # The original per-file content scans suppressed grep read errors.
-        output = grep(["-nHZI", "-E", pattern, "--", *batch], ignore_read_errors=True)
+        output = grep(["--null", "-nHI", "-E", pattern, "--", *batch], ignore_read_errors=True)
         position = 0
         while position < len(output):
             boundary = output.index(b"\0", position)

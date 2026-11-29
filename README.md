@@ -6,7 +6,7 @@ Programs and builtins compile to real Wasm; WebAssembly is the sole output targe
 
 ## Try it
 
-The native runtime uses the pinned `wtime-aot-host` backend and requires Rust 1.99 or newer.
+Download the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.1) or build from this checkout. The native runtime uses the pinned `wtime-aot-host` backend and requires Rust 1.99 or newer.
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw

@@ -1,9 +1,9 @@
 {
   "files": [
     {
-      "bytes": 85241,
+      "bytes": 91099,
       "path": "Cargo.lock",
-      "sha256": "23fb0fb6c5cf990cdd14249630aa10bd43baa6198214411d05958081e8acd9c4"
+      "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
     },
     {
       "bytes": 6675,
@@ -1088,7 +1088,7 @@
       "version": "1.0.23"
     }
   ],
-  "provider_data_sha256": "0f112293c1bf7fc962f0ceaf91ace0df94f5c126c8567749a1e0653d4728b2d3",
+  "provider_data_sha256": "03dd5b352d9e381bbed4f8a08cd8a4bd4630da8fce01f68f987b07cca13c07bc",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

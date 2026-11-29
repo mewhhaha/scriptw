@@ -23,7 +23,7 @@
       "ianaCountry": "IS"
     }
   ],
-  "providerDataSha256": "9bf520174e4bdf6fe45443e45cb6fba492a23dcfc1552b6e71ccf3d0c635b547",
+  "providerDataSha256": "b5f2ec4f2699e57478c42d9c8d4d7c93202c91467c6786b7c332b3a423a9fdcf",
   "recipe": {
     "domain": "scriptw-intl-named-time-zones-v1",
     "iana": "2026a",
@@ -113,8 +113,8 @@
       },
       {
         "path": "Cargo.lock",
-        "bytes": 85241,
-        "sha256": "23fb0fb6c5cf990cdd14249630aa10bd43baa6198214411d05958081e8acd9c4"
+        "bytes": 91099,
+        "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
       },
       {
         "path": "crates/scriptw-intl/Cargo.toml",
@@ -566,7 +566,7 @@
     {
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
       "bytes": 565,
-      "sha256": "2d6a185d4b59d2fa05ca7b9545f7b850873d7a5a2bf6aafb1311fcb3e45ed165"
+      "sha256": "b4cfe7f85333fc15f72343823df836045e8591b73d4e12453109ceb824d3b06e"
     }
   ]
 }

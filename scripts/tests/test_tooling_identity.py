@@ -1,6 +1,7 @@
 """Identity checks ignore local recovery files but still reject product drift."""
 
 from pathlib import Path
+import errno
 import hashlib
 import importlib.util
 import os
@@ -324,16 +325,23 @@ class IdentityTests(unittest.TestCase):
         self.assertEqual(result.stderr.count("sample.dat:1:"), 2)
 
     def test_nul_filename_records_preserve_unusual_names(self):
-        for name in ("-leading.json", "colon:name.json", "new\nline.json", "bad-\udcff.json"):
+        raw_name = os.fsdecode(b"bad-\xff.json")
+        for name in ("-leading.json", "colon:name.json", "new\nline.json", raw_name):
             with self.subTest(name=name):
                 path = self.root / name
-                path.write_bytes((RETIRED_NAME + " runtime\n").encode())
+                line = (RETIRED_NAME + " runtime\n").encode()
+                try:
+                    path.write_bytes(b"clean\n" + line)
+                except OSError as error:
+                    if name == raw_name and error.errno == errno.EILSEQ:
+                        self.skipTest("filesystem rejects non-UTF-8 filenames")
+                    raise
                 result = subprocess.run(
                     ["bash", str(SCRIPT)], cwd=self.root,
                     capture_output=True, timeout=10,
                 )
                 self.assertEqual(result.returncode, 1)
-                self.assertIn(os.fsencode(name) + b":1:", result.stderr)
+                self.assertEqual(result.stderr, b"check-scriptw-identity: " + os.fsencode(name) + b":2:" + line)
                 path.unlink()
 
     def test_url_exception_uses_content_and_only_the_word_scan(self):

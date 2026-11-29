@@ -80,9 +80,9 @@
     "profile_sha256": "fcb074bd730a2c73a58a3c11a040a46efb959b35dc8e4a0457d955a7d9d722fe",
     "sources": [
       {
-        "bytes": 85241,
+        "bytes": 91099,
         "path": "Cargo.lock",
-        "sha256": "23fb0fb6c5cf990cdd14249630aa10bd43baa6198214411d05958081e8acd9c4"
+        "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
       },
       {
         "bytes": 6675,
@@ -277,7 +277,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "440937d68e94d81262d392082dd43143671b53280a765e5154f646c120c978e2"
+        "sha256": "6f1197367954ec5a2f1ca3bc7c2f06ff2618def3ddd1f1b01a45509c579a08be"
       },
       {
         "bytes": 4610,
@@ -297,7 +297,7 @@
       {
         "bytes": 21807,
         "path": "crates/scriptw-intl/data/iana-tzdb-2026a/manifest.json",
-        "sha256": "e1aaa644549f48efd3476d25e45b3b49e76eff5df24b0a132e2195d41d68ac40"
+        "sha256": "a27e1ee63f8b7deef654535c82e6079dd0a450cf21195cb834064dbd066a5136"
       },
       {
         "bytes": 51680,
@@ -512,7 +512,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "d4be22d761b053a53034000236b1221ba67ef9b277e44e129d5e2e5de0feafae"
+        "sha256": "0a51c0cd2ce42b38c49b2855fcd0aa6548c0536f02c18392d19b47be39a09555"
       },
       {
         "bytes": 8582,
@@ -722,7 +722,7 @@
       {
         "bytes": 565,
         "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-        "sha256": "2d6a185d4b59d2fa05ca7b9545f7b850873d7a5a2bf6aafb1311fcb3e45ed165"
+        "sha256": "b4cfe7f85333fc15f72343823df836045e8591b73d4e12453109ceb824d3b06e"
       },
       {
         "bytes": 5089,
@@ -851,7 +851,7 @@
       }
     ]
   },
-  "kernel_sha256": "e3be21a6c9ccf272a742ab14da4c72b031ac312d8326bd2a82a8e963721614ee",
+  "kernel_sha256": "d9c8f895f79036eed698fbd1141a7d36820dac8a18dbce032e7ce4985ec9e715",
   "language_region_selector_count": 0,
   "normative_source": "https://tc39.es/ecma402/#sec-calendarsoflocale",
   "ordering": "calendar preference order; canonical BCP47 aliases; stable uniqueness; runtime filter against actual checked DateTime AvailableCalendars",
