@@ -93,13 +93,13 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 
 ## Compared with other compilers
 
-**Porffor** (0.61.13, compiled to native) starts faster on the small programs it compiles correctly: 1.9 ms against Scriptw's 5.4 ms for an empty program. It failed to compile all six edge workloads. On a 17-kernel suite its output matched Node's on 7 kernels, where it was faster on 6 and Scriptw on 1. Scriptw matched Node on all 17.
+**Porffor** (0.61.13) and Scriptw both compiled to Wasm for this comparison. On the same wtime AOT engine, Porffor had lower fresh-process latency on **10 of 13** kernels with matching output. Scriptw led on **9 of 13** with code loaded and a fresh tenant, and **10 of 13** on execution alone. Scriptw matched Node on all 17 kernels and six edge workloads. None of Porffor's six edge outputs qualified for timing.
 
-![Fresh-process latency on the seven kernels where Scriptw, Node 24 and Porffor all produced matching output](docs/rust-rewrite/assets/local-20261129/native-kernels.svg)
+![Scriptw and Porffor Wasm on wtime AOT across process launch, fresh tenant and execution](docs/rust-rewrite/assets/local-20261129/wasm-kernels.svg)
 
 **Scriptc** (compiled to Wasm, same Wasmtime host) was last measured on 2026-11-17 against an older Scriptw. Scriptw was faster on 15 of 17 kernels, taking about 0.47× Scriptc's time. On the five edge workloads Scriptc completed, Scriptw took 0.9–2.6× its time.
 
-[Porffor results](docs/rust-rewrite/benchmarks.md) · [Scriptc results](docs/rust-rewrite/benchmark-archive.md#runtime-comparison) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
+[Porffor Wasm results](docs/rust-rewrite/benchmarks.md#wasm-comparison) · [Scriptc results](docs/rust-rewrite/benchmark-archive.md#runtime-comparison) · [Past benchmark runs](docs/rust-rewrite/benchmark-archive.md)
 
 ## Limits
 

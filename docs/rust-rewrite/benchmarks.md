@@ -37,6 +37,39 @@ The loaded-code table starts with the same program already attached to Scriptw�
 | query | 979.87 | 1,111.45 | 775.26 | 671.49 |
 | router | 412.78 | 680.60 | 257.10 | 215.02 |
 
+### Wasm comparison
+
+Scriptw v0.1.0-preview.1 (`8b6920a85`) and Porffor 0.61.13 both targeted Wasm and ran in one Rust harness on wtime AOT `0ba716ae` with Speed compilation. The harness admitted Scriptw's precompiled Wasm runtime and program through its standard `.swep` embedding path, and admitted Porffor's precompiled Wasm program and output adapter as wtime modules. Independently emitted Scriptw Wasm matched the program bytes embedded in every measured `.swep`. Porffor used its default `-O1` and a `print` adapter based on `console.log(String(value))`. Node 24.19.0 supplied the JavaScript output reference. [Samples, artifact hashes and harness source](assets/local-20261129/wasm-kernels.json.xz)
+
+![Latency ratios for 13 matching Wasm kernels on wtime AOT](assets/local-20261129/wasm-kernels.svg)
+
+| Timing boundary | Scriptw wins | Geometric mean across 13 kernels |
+| --- | ---: | --- |
+| Fresh process, launch to exit | 3 / 13 | Porffor 1.32× faster |
+| Loaded code, fresh tenant through execution | 9 / 13 | Scriptw 2.78× faster |
+| Execution in a ready instance | 10 / 13 | Scriptw 11.26× faster |
+
+Both sides precompiled before timing. The parent measured launch through exit and output capture. With code loaded, the harness timed fresh state, Store setup, import binding, and instantiation through evaluation. The execution column starts at the entry call. The harness checked every warmup and sample against the reference bytes outside the guest-entry timer. Fresh-process results are medians of 30 launches after four warmups. Loaded results are medians of eight process medians, each with 21 observations after 10 warmups. Actors alternated order and used CPU 3 on an AMD Ryzen 7 7800X3D with a warm filesystem cache.
+
+| Kernel | Fresh process Scriptw · ms | Porffor · ms | Fresh tenant Scriptw · µs | Porffor · µs | Execution Scriptw · µs | Porffor · µs |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| dynamic-string-4096 | 4.011 | 2.785 | 126.210 | 460.774 | 37.035 | 442.519 |
+| folded-string-4096 | 3.970 | 2.985 | 130.494 | 663.947 | 38.950 | 642.293 |
+| join-empty-1024 | 3.954 | 2.959 | 112.010 | 587.543 | 14.750 | 567.538 |
+| join-mixed-1024 | 4.047 | 2.333 | 134.195 | 47.140 | 42.735 | 29.745 |
+| join-singleton-1024 | 3.960 | 4.267 | 103.969 | 1625.415 | 14.560 | 1601.005 |
+| join-small-1024 | 4.020 | 4.339 | 102.100 | 1684.854 | 14.205 | 1656.005 |
+| numeric-loop-10000 | 4.005 | 2.326 | 101.645 | 28.740 | 13.225 | 12.329 |
+| numeric-loop-50000 | 3.966 | 2.390 | 100.469 | 56.970 | 13.220 | 39.710 |
+| objects | 4.023 | 3.280 | 134.109 | 804.907 | 46.085 | 781.562 |
+| sort-reverse-128 | 4.044 | 2.437 | 109.120 | 130.294 | 19.420 | 112.565 |
+| sort-reverse-512 | 4.000 | 4.071 | 120.029 | 1632.970 | 25.245 | 1604.690 |
+| sort-sorted-512 | 3.992 | 2.397 | 116.924 | 36.139 | 24.530 | 19.220 |
+| to-sorted-512 | 4.069 | 4.005 | 125.159 | 1699.289 | 33.235 | 1676.134 |
+| Print-only control | 2.363 | 2.377 | 12.285 | 20.865 | 0.285 | 3.554 |
+
+Scriptw matched the reference on all 17 kernels and six edge apps. Porffor emitted Wasm for all 23. Three kernels produced different output (`join-1024`, `join-4096`, `integer`) and `retained-objects` threw. On the edge fixtures, wtime rejected three of Porffor's Wasm modules (`json-api`, `nested-result`, `query`), two produced different output (`html`, `router`), and `middleware` threw. None of those six fixtures matched the reference when running Porffor's Wasm on Node's Wasm engine either. The print-only control is outside the 17-kernel denominator.
+
 ### Porffor native kernels
 
 Scriptw matched Node’s output and had lower fresh-process latency on all 17 kernels. Porffor’s native output matched on seven. **Porffor was faster on six of those seven**, and Scriptw was faster on `join-empty-1024`. Porffor produced different output on eight kernels and exited with an error on two. Each timing is the median of 30 launches on CPU 7 after four warmups, with the launch order rotated. The table reports times for executions that matched the reference output.

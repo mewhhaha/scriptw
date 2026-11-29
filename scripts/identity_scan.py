@@ -48,6 +48,7 @@ EXTERNAL_COMPARATOR_FILES = frozenset({
     "scripts/tests/test_benchmark_density.py",
     "docs/rust-rewrite/process-density-current.json",
     "docs/rust-rewrite/assets/local-20261129/native-kernels.svg",
+    "docs/rust-rewrite/assets/local-20261129/wasm-kernels.svg",
     "docs/rust-rewrite/assets/local-20261126/edge-kernels.svg",
     f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg",
     f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg",
