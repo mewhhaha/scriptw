@@ -54,7 +54,7 @@ The full 17-kernel manifest ran in a separate cohort on CPU 7. All 17 Scriptw ou
 | dynamic-string-4096 | 10.815 | 3.784 | 65.766 |
 | join-empty-1024 | 10.660 | 20.281 | 63.863 |
 
-![Fresh-process medians on all seven kernels with matching native Porffor output](assets/local-20261129/porffor-native.svg)
+![Fresh-process medians on all seven kernels with matching native Porffor output](assets/local-20261129/native-kernels.svg)
 
 ### Native loading and package size
 
