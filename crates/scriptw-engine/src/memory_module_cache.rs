@@ -257,15 +257,21 @@ mod tests {
                     .expect("small image range is ordered")
                     .checked_mul(4)
                     .expect("small image size can be multiplied");
-                let mut data = vec![1, 1]; // One passive data segment.
+                // Instance initialization consumes the active data segment.
+                let mut memory = vec![1, 0]; // One memory with no declared maximum.
+                push_leb128(&mut memory, data_bytes.div_ceil(65_536));
+                let mut data = vec![1, 0, 0x41, 0, 0x0b]; // Active segment at i32 offset zero.
                 push_leb128(&mut data, data_bytes);
                 data.extend(std::iter::repeat_n(0xa5, data_bytes));
                 let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+                wasm.push(5); // Memory section.
+                push_leb128(&mut wasm, memory.len());
+                wasm.extend_from_slice(&memory);
                 wasm.push(11); // Data section.
                 push_leb128(&mut wasm, data.len());
                 wasm.extend_from_slice(&data);
                 WasmtimeModule::new(small_module().engine(), &wasm)
-                    .expect("passive-data binary module should compile")
+                    .expect("active-data binary module should compile")
             })
             .clone()
     }
