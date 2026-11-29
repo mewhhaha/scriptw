@@ -4,7 +4,7 @@ use crate::wasm_shared_resource::NativeMemoryBuffer;
 use scriptw_ir::foreign::{
     ForeignFunctionDeclaration, ForeignFunctionMode, ForeignResultType, ForeignValueType,
 };
-use wasmtime::{ArrayRef, ArrayRefPre, ArrayType, Caller, ExternType, FuncType, Val};
+use wasmtime::{ArrayRef, ArrayRefPre, ArrayType, Caller, ExternType, FuncType, Rooted, Val};
 
 /// A foreign ABI value. Strings and bytes transfer by value. Memory views share
 /// native pages with their source.
@@ -34,19 +34,110 @@ impl ForeignValue {
     }
 }
 
-pub(super) fn copy_array(
-    store: &mut impl AsContextMut<Data = WasmStoreState>,
+/// Arguments to a synchronous foreign function that can inspect or transfer
+/// individual values with the caller's Store. The guest data stays in that
+/// Store until the callback requests it.
+pub struct ForeignArguments<'a> {
+    types: &'a [ForeignValueType],
+    values: &'a [Val],
+}
+
+impl ForeignArguments<'_> {
+    fn get(&self, index: usize, expected: ForeignValueType) -> wasmtime::Result<&Val> {
+        if self.types.get(index) != Some(&expected) {
+            return Err(wasmtime::Error::msg(
+                "foreign argument has wrong declared type",
+            ));
+        }
+        self.values
+            .get(index)
+            .ok_or_else(|| wasmtime::Error::msg("foreign argument is missing"))
+    }
+
+    /// Read the numeric argument at `index` without coercion.
+    pub fn number(&self, index: usize) -> wasmtime::Result<f64> {
+        let Val::F64(bits) = self.get(index, ForeignValueType::Number)? else {
+            return Err(wasmtime::Error::msg("foreign number has wrong storage"));
+        };
+        Ok(f64::from_bits(*bits))
+    }
+
+    /// Read the code-unit count before allocating any host string storage.
+    pub fn utf16_len(
+        &self,
+        store: &impl AsContext<Data = WasmStoreState>,
+        index: usize,
+    ) -> wasmtime::Result<usize> {
+        let array = transfer_array(store, self.get(index, ForeignValueType::StringUtf16)?)?;
+        Ok(usize::try_from(array.len(store)?)?)
+    }
+
+    /// Inspect a string's exact UTF-16 code units, including lone surrogates.
+    /// The callback cannot use this Store while its code-unit slice is live.
+    pub fn with_utf16<T>(
+        &self,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+        index: usize,
+        read: impl FnOnce(&[u16]) -> T,
+    ) -> wasmtime::Result<T> {
+        let array = transfer_array(store, self.get(index, ForeignValueType::StringUtf16)?)?;
+        array.with_i16_slice(store, read)
+    }
+
+    /// Read the byte count before allocating the receiving buffer.
+    pub fn bytes_len(
+        &self,
+        store: &impl AsContext<Data = WasmStoreState>,
+        index: usize,
+    ) -> wasmtime::Result<usize> {
+        let array = transfer_array(store, self.get(index, ForeignValueType::Bytes)?)?;
+        Ok(usize::try_from(array.len(store)?)?)
+    }
+
+    /// Copy the guest byte sequence directly into its final owned buffer.
+    pub fn copy_bytes(
+        &self,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+        index: usize,
+    ) -> wasmtime::Result<Vec<u8>> {
+        let array = transfer_array(store, self.get(index, ForeignValueType::Bytes)?)?;
+        let length = usize::try_from(array.len(&*store)?)?;
+        copy_byte_array(store, array, length)
+    }
+}
+
+fn transfer_array(
+    store: &impl AsContext<Data = WasmStoreState>,
     value: &Val,
-    units: bool,
-) -> wasmtime::Result<ForeignValue> {
+) -> wasmtime::Result<Rooted<ArrayRef>> {
     let Val::AnyRef(Some(reference)) = value else {
         return Err(wasmtime::Error::msg(
             "foreign transfer value is not a GC array",
         ));
     };
-    let array = reference
-        .as_array(&*store)?
-        .ok_or_else(|| wasmtime::Error::msg("foreign transfer value is not an array"))?;
+    reference
+        .as_array(store)?
+        .ok_or_else(|| wasmtime::Error::msg("foreign transfer value is not an array"))
+}
+
+fn copy_byte_array(
+    store: &mut impl AsContextMut<Data = WasmStoreState>,
+    array: Rooted<ArrayRef>,
+    length: usize,
+) -> wasmtime::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(length)?;
+    data.resize(length, 0);
+    array.copy_to_i8_slice(store, &mut data)?;
+    Ok(data)
+}
+
+pub(super) fn copy_array(
+    store: &mut impl AsContextMut<Data = WasmStoreState>,
+    value: &Val,
+    units: bool,
+) -> wasmtime::Result<ForeignValue> {
+    let array = transfer_array(store, value)?;
     let length = usize::try_from(array.len(&*store)?)?;
     if units {
         let mut data = Vec::new();
@@ -55,11 +146,7 @@ pub(super) fn copy_array(
         array.copy_to_i16_slice(&mut *store, &mut data)?;
         Ok(ForeignValue::StringUtf16(data))
     } else {
-        let mut data = Vec::new();
-        data.try_reserve_exact(length)?;
-        data.resize(length, 0);
-        array.copy_to_i8_slice(&mut *store, &mut data)?;
-        Ok(ForeignValue::Bytes(data))
+        Ok(ForeignValue::Bytes(copy_byte_array(store, array, length)?))
     }
 }
 
@@ -177,6 +264,31 @@ impl EmbeddedRuntime {
             + Sync
             + 'static,
     {
+        self.register_foreign_borrowed(linker, module, name, move |caller, supplied| {
+            let values = arguments(caller, supplied.types, supplied.values)?;
+            callback(caller, values)
+        })
+    }
+
+    /// Register a synchronous foreign function whose callback controls when
+    /// argument arrays are read or copied. Types and caller authority are
+    /// checked using the same declared ABI as [Self::register_foreign].
+    pub fn register_foreign_borrowed<F>(
+        &self,
+        linker: &mut WasmtimeLinker<WasmStoreState>,
+        module: &str,
+        name: &str,
+        callback: F,
+    ) -> Result<(), EngineError>
+    where
+        F: Fn(
+                &mut Caller<'_, WasmStoreState>,
+                ForeignArguments<'_>,
+            ) -> wasmtime::Result<ForeignValue>
+            + Send
+            + Sync
+            + 'static,
+    {
         if !WasmtimeEngine::same(linker.engine(), &self.engine) {
             return Err(EngineError::new(
                 "foreign Linker belongs to a different Engine",
@@ -197,8 +309,11 @@ impl EmbeddedRuntime {
                 signature,
                 move |mut caller, inputs, outputs| {
                     check_foreign_caller(&caller, &authority)?;
-                    let values = arguments(&mut caller, declaration.parameters(), inputs)?;
-                    let value = callback(&mut caller, values)?;
+                    let arguments = ForeignArguments {
+                        types: declaration.parameters(),
+                        values: inputs,
+                    };
+                    let value = callback(&mut caller, arguments)?;
                     if !value.matches(declaration.result()) {
                         return Err(wasmtime::Error::msg(
                             "foreign callback returned a value outside its declared result type",

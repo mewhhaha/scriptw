@@ -106,6 +106,107 @@ print('transfer-ok');
 }
 
 #[test]
+fn host_arguments_and_borrowed_foreign_transfers_preserve_values_and_ownership() {
+    let declarations = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "dd:transfer",
+        vec![ForeignFunctionDeclaration::new(
+            "consume",
+            "transfer",
+            "consume",
+            vec![
+                ForeignValueType::Number,
+                ForeignValueType::StringUtf16,
+                ForeignValueType::Bytes,
+            ],
+            ForeignResultType::Number,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let program = artifact(
+        r#"
+import {consume} from 'dd:transfer';
+export const identity = {};
+export function invoke(n, text, bytes, bool, nil, missing, value) {
+  if (arguments.length !== 7 || this !== identity || value !== identity ||
+      !Object.is(n, -0) || bool !== true || nil !== null || missing !== undefined ||
+      !(bytes instanceof Uint8Array)) throw 'host arguments';
+  const result = consume(n, text, bytes);
+  bytes[0] = 99;
+  return result;
+}
+export function wide() {
+  return arguments.length * 10 + arguments[16];
+}
+export function loneSurrogate() {
+  return consume(1, '\ud800', new Uint8Array(0));
+}
+"#,
+        declarations,
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &program).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign_borrowed(&mut linker, "transfer", "consume", |caller, arguments| {
+            assert!(arguments.number(2).is_err());
+            if arguments.number(0)? == 1.0 {
+                assert_eq!(arguments.utf16_len(caller, 1)?, 1);
+                assert!(arguments.with_utf16(caller, 1, |units| units == [0xd800])?);
+                assert_eq!(arguments.bytes_len(caller, 2)?, 0);
+                return Ok(ForeignValue::Number(1.0));
+            }
+            assert_eq!(arguments.number(0)?.to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(arguments.utf16_len(caller, 1)?, 4);
+            let text = arguments
+                .with_utf16(caller, 1, String::from_utf16)?
+                .unwrap();
+            assert_eq!(text, "a😀\0");
+            assert_eq!(arguments.bytes_len(caller, 2)?, 3);
+            assert_eq!(arguments.copy_bytes(caller, 2)?, [0, 128, 255]);
+            Ok(ForeignValue::Number(42.0))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    let identity = normal(instance.get_export(&mut store, "identity").unwrap());
+    let invoke = normal(instance.get_export(&mut store, "invoke").unwrap());
+    let wide = normal(instance.get_export(&mut store, "wide").unwrap());
+    let lone = normal(instance.get_export(&mut store, "loneSurrogate").unwrap());
+    let bytes = [0, 128, 255];
+    let args = [
+        HostArgument::Number(-0.0),
+        HostArgument::String("a😀\0"),
+        HostArgument::Bytes(&bytes),
+        HostArgument::Boolean(true),
+        HostArgument::Null,
+        HostArgument::Undefined,
+        HostArgument::Value(&identity),
+    ];
+    for _ in 0..2 {
+        let result = instance
+            .call_with_host_arguments(&mut store, &invoke, Some(&identity), &args)
+            .unwrap();
+        assert_eq!(normal(result).as_number(), Some(42.0));
+        assert_eq!(bytes, [0, 128, 255]);
+        store.gc(None).unwrap();
+    }
+    let result = instance
+        .call_with_host_arguments(&mut store, &wide, None, &[HostArgument::Number(2.0); 17])
+        .unwrap();
+    assert_eq!(normal(result).as_number(), Some(172.0));
+    assert_eq!(
+        normal(instance.call(&mut store, &lone, None, &[]).unwrap()).as_number(),
+        Some(1.0)
+    );
+}
+
+#[test]
 fn retained_exports_preserve_live_bindings_receivers_proxies_throws_and_gc_roots() {
     let artifact = artifact(
         r#"

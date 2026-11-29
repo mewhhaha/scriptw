@@ -77,9 +77,9 @@ mod host_memory_imports;
 mod pooled_stores;
 pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
-    EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignCompleter,
-    ForeignValue, JsCompletion, JsPromiseState, JsValue, JsValueKind, NativeCompilationPolicy,
-    PrecompiledEmbeddedProgram, WasmStoreState,
+    EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignArguments,
+    ForeignCompleter, ForeignValue, HostArgument, JsCompletion, JsPromiseState, JsValue,
+    JsValueKind, NativeCompilationPolicy, PrecompiledEmbeddedProgram, WasmStoreState,
 };
 pub use pooled_stores::{
     PooledStoreReset, PooledStores, MAX_POOLED_KEEP_RESIDENT_BYTES, MAX_POOLED_STORES,

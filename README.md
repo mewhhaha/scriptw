@@ -17,7 +17,8 @@ SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js
 
 Rust applications can [embed Scriptw](docs/rust-rewrite/contracts/foreign-modules.md)
 in their own Engine, Store and Linker with synchronous and async host
-functions (two `CompilationJobs` by default). For production servers or direct
+functions (two `CompilationJobs` by default). Embedders can inspect borrowed
+UTF-16 and batch host-supplied JavaScript arguments. For production servers or direct
 precompiled CLI execution, precompile once with `scriptw precompile app.mjs -o app.swep`
 and run `scriptw run app.swep` or load the native image without a compiler on the
 same Scriptw build and CPU features
