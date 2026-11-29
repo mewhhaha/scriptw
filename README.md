@@ -13,7 +13,7 @@ Scriptw is an experimental compiler, written in Rust, that turns JavaScript into
 - **Correctness.** It passes the whole pinned Test262 suite apart from four tests we believe are faulty and the tests that need runtime `eval` ([details below](#conformance)).
 - **Fast starts.** Compile once, then launch or create a fresh tenant with no parsing or warmup. This suits edge functions, CLIs and short-lived requests.
 
-It is pre-1.0 and runs on one backend, a vendored Wasmtime 47 with Wasm GC. See the [limits](#limits) before depending on it.
+Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host with Wasm GC. [Limits](#limits)
 
 ## Get started
 
@@ -103,7 +103,7 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 
 ## Limits
 
-- **One backend.** Scriptw needs Wasm GC, typed function references, exception handling, tail calls, multi-memory and threads, through vendored Wasmtime 47. Browsers, bare WASI and other Wasm engines are unverified.
+- **One backend.** Scriptw builds use a pinned Git revision of `wtime-aot-host`. Browsers, bare WASI and other Wasm engines are unverified.
 - **No runtime `eval`.** `eval` and `new Function` are unsupported in standalone Wasm ([runtime requirements](docs/rust-rewrite/runtime-requirements.md)).
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).

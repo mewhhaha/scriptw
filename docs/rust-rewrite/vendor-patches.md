@@ -3,6 +3,10 @@
 These are applied Rust dependency patches. Cargo's `[patch.crates-io]` entries
 and lockfile select the actual packages; notes alone do not enable a patch.
 
+The Scriptw CLI and embedding library use a pinned Git revision of
+`wtime-aot-host`. The vendored Wasmtime 47 crate is selected by the standalone
+WASIp1 benchmark and its `wasmtime-wasi` dependency.
+
 | Package | Applied patch notes | Contract / evidence owner |
 | --- | --- | --- |
 | Boa Engine 0.21.1 | [PATCHES.md](../../vendor/boa_engine-0.21.1/PATCHES.md) | Debug/differential oracle only; the patch notes bind its evidence and retained controls. |
