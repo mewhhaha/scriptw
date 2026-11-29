@@ -33,9 +33,7 @@ pub fn portable_execution_metadata() -> &'static [u8] {
     &[]
 }
 
-// The target Rust compiler defines each immutable data array with the same
-// symbol and exact type as its generated declaration. The linked archive owns
-// its storage for the process lifetime. No initializer enters crate metadata.
+// The linked archive owns the immutable arrays declared by the generated bindings.
 #[inline(never)]
 pub fn intl_metadata() -> &'static [u8] {
     #[cfg(scriptw_runtime_image)]
@@ -47,13 +45,9 @@ pub fn intl_metadata() -> &'static [u8] {
 
 #[inline(never)]
 pub fn package() -> &'static [u8] {
-    #[cfg(scriptw_shared_intl_pages)]
-    // SAFETY: the target archive defines this immutable, page-aligned array.
-    return unsafe { &SCRIPTW_RUNTIME_PACKAGE.0 };
-    #[cfg(all(scriptw_runtime_image, not(scriptw_shared_intl_pages)))]
-    // SAFETY: Cargo's checked producer and target compiler define this exact
-    // immutable array in the linked data archive, with no mutable alias.
-    return unsafe { &SCRIPTW_RUNTIME_PACKAGE };
+    #[cfg(scriptw_runtime_image)]
+    // SAFETY: the archive owns this immutable array for the process lifetime.
+    return unsafe { SCRIPTW_RUNTIME_PACKAGE.as_slice() };
     #[cfg(not(scriptw_runtime_image))]
     &[]
 }

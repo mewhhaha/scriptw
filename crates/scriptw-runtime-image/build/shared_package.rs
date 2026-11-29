@@ -1,15 +1,48 @@
 //! Share whole read-only pages of identical Intl data across the two profiles.
 //! The logical package bytes and the producer's manifests retain their original layout.
-use super::parts::PAGE_ALIGNMENT;
+use super::parts::{Alignment, PAGE_ALIGNMENT};
 use sha2::{Digest, Sha256};
+use std::fmt::Write;
 use std::ops::Range;
 use std::path::Path;
 
+const PORTABLE_UNSHARED: &str = "portable-unshared.bin";
+
 pub(super) struct SharedPages {
-    pub host_offset: usize,
-    pub portable_prefix: usize,
-    pub length: usize,
-    pub padding: usize,
+    host_offset: usize,
+    portable_prefix: usize,
+    length: usize,
+    padding: usize,
+    compact_length: u64,
+}
+
+impl SharedPages {
+    pub(super) fn object_input<'a>(
+        &self,
+        symbol: &str,
+        name: &'a str,
+        alignment: Alignment,
+        length: u64,
+    ) -> (&'a str, Alignment, u64) {
+        match symbol {
+            "SCRIPTW_RUNTIME_PACKAGE" => (name, Alignment::Page, length),
+            "SCRIPTW_RUNTIME_PORTABLE_PACKAGE" => {
+                (PORTABLE_UNSHARED, Alignment::Page, self.compact_length)
+            }
+            _ => (name, alignment, length),
+        }
+    }
+
+    pub(super) fn append_bindings(&self, declarations: &mut String) {
+        for (key, value) in [
+            ("HOST_INTL_OFFSET", self.host_offset),
+            ("SHARED_INTL_LENGTH", self.length),
+            ("PORTABLE_PREFIX", self.portable_prefix),
+            ("PORTABLE_PADDING", self.padding),
+        ] {
+            writeln!(declarations, "const {key}: usize = {value};").unwrap();
+        }
+    }
 }
 
 fn intl_range(out: &Path, prefix: &str) -> Range<usize> {
@@ -26,7 +59,10 @@ fn intl_range(out: &Path, prefix: &str) -> Range<usize> {
     usize::try_from(start).unwrap()..usize::try_from(end).unwrap()
 }
 
-pub(super) fn prepare(out: &Path) -> Option<SharedPages> {
+pub(super) fn prepare(out: &Path, native_host_only: bool) -> Option<SharedPages> {
+    if native_host_only || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return None;
+    }
     let host = std::fs::read(out.join("scriptw-runtime-package.bin")).unwrap();
     let portable = std::fs::read(out.join("scriptw-runtime-portable-package.bin")).unwrap();
     let a = intl_range(out, "scriptw-runtime");
@@ -48,11 +84,14 @@ pub(super) fn prepare(out: &Path) -> Option<SharedPages> {
     digest.update(&host[host_offset..end]);
     digest.update(&compact[padding + portable_prefix..]);
     assert_eq!(digest.finalize(), Sha256::digest(&portable));
-    std::fs::write(out.join("portable-unshared.bin"), compact).expect("write compact link input");
+    let compact_length = u64::try_from(compact.len()).expect("link input length fits u64");
+    std::fs::write(out.join(PORTABLE_UNSHARED), compact).expect("write compact link input");
+    println!("cargo:rustc-cfg=scriptw_shared_intl_pages");
     Some(SharedPages {
         host_offset,
         portable_prefix,
         length,
         padding,
+        compact_length,
     })
 }

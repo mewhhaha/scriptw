@@ -924,7 +924,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## Third-party Rust crate inventory
 
-Resolved from `cargo metadata --locked --format-version 1` (252 third-party
+Resolved from `cargo metadata --locked --format-version 1` (272 third-party
 packages across the workspace lock graph, excluding local `scriptw-*` workspace crates).
 
 | Crate | Version | License | Source |
@@ -933,6 +933,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | allocator-api2 | 0.2.22 | MIT OR Apache-2.0 | https://github.com/zakarumych/allocator-api2 |
 | ambient-authority | 0.0.2 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/ambient-authority |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
+| arbitrary | 1.5.0 | MIT OR Apache-2.0 | https://github.com/rust-fuzz/arbitrary/ |
 | arrayvec | 0.7.8 | MIT OR Apache-2.0 | https://github.com/bluss/arrayvec |
 | async-trait | 0.1.92 | MIT OR Apache-2.0 | https://github.com/dtolnay/async-trait |
 | autocfg | 1.5.1 | Apache-2.0 OR MIT | https://github.com/cuviper/autocfg |
@@ -963,9 +964,20 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | cpp_demangle | 0.5.1 | MIT OR Apache-2.0 | https://github.com/gimli-rs/cpp_demangle |
 | cpufeatures | 0.2.17 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | cpufeatures | 0.3.1 | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
+| cranelift-assembler-x64 | 0.134.4 | Apache-2.0 WITH LLVM-exception | https://crates.io/crates/cranelift-assembler-x64/0.134.4 |
+| cranelift-assembler-x64-meta | 0.134.4 | Apache-2.0 WITH LLVM-exception | https://crates.io/crates/cranelift-assembler-x64-meta/0.134.4 |
 | cranelift-bforest | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | cranelift-bitset | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-codegen | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-codegen-meta | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-codegen-shared | 0.134.4 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-control | 0.134.4 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | cranelift-entity | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-frontend | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-isle | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime/tree/main/cranelift/isle |
+| cranelift-native | 0.134.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| cranelift-srcgen | 0.134.4 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| crc32fast | 1.5.6 | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast |
 | crossbeam-deque | 0.8.8 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
 | crossbeam-epoch | 0.9.21 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
 | crossbeam-utils | 0.8.23 | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
@@ -984,6 +996,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | fast-float2 | 0.2.4 | MIT OR Apache-2.0 | https://github.com/Alexhuszagh/fast-float-rust |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | https://github.com/smol-rs/fastrand |
 | find-msvc-tools | 0.1.16 | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
+| fnv | 1.0.7 | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
 | foldhash | 0.2.0 | Zlib | https://github.com/orlp/foldhash |
 | form_urlencoded | 1.2.3 | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | fs-set-times | 0.20.3 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/fs-set-times |
@@ -1031,6 +1044,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-lifetimes |
 | io-lifetimes | 3.0.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-lifetimes |
 | ipnet | 2.12.2 | MIT OR Apache-2.0 | https://github.com/krisprice/ipnet |
+| itertools | 0.14.0 | MIT OR Apache-2.0 | https://github.com/rust-itertools/itertools |
 | itoa | 1.0.19 | MIT OR Apache-2.0 | https://github.com/dtolnay/itoa |
 | jiff-tzdb | 0.1.6 | Unlicense OR MIT | https://github.com/BurntSushi/jiff |
 | leb128 | 0.2.7 | MIT OR Apache-2.0 | https://github.com/gimli-rs/leb128 |
@@ -1070,6 +1084,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | rand_core | 0.10.1 | MIT OR Apache-2.0 | https://github.com/rust-random/rand_core |
 | rayon | 1.12.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
 | rayon-core | 1.13.0 | MIT OR Apache-2.0 | https://github.com/rayon-rs/rayon |
+| regalloc2 | 0.15.3 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/regalloc2 |
 | regex-automata | 0.4.19 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | regex-syntax | 0.8.12 | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | regress | 0.10.5 | MIT OR Apache-2.0 | `vendor/regress-0.10.5` |
@@ -1099,6 +1114,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | synstructure | 0.13.2 | MIT | https://github.com/mystor/synstructure |
 | synstructure | 0.14.0 | MIT | https://github.com/mystor/synstructure |
 | target-lexicon | 0.13.6 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/target-lexicon |
+| termcolor | 1.4.1 | Unlicense OR MIT | https://github.com/BurntSushi/termcolor |
 | thiserror | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
@@ -1121,13 +1137,16 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | wasi | 0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi |
 | wasip2 | 1.0.4+wasi-0.2.12 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi-rs |
 | wasm-encoder | 0.245.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder |
+| wasm-encoder | 0.252.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasm-encoder |
 | wasmparser | 0.245.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser |
 | wasmparser | 0.252.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmparser |
+| wasmprinter | 0.252.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wasmprinter |
 | wasmtime | 47.0.0 | Apache-2.0 WITH LLVM-exception | `vendor/wasmtime-47.0.0` |
 | wasmtime-environ | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-component-macro | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-component-util | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-core | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://crates.io/crates/wasmtime-internal-core/47.0.0 |
+| wasmtime-internal-cranelift | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-fiber | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-jit-debug | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wasmtime-internal-jit-icache-coherence | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
@@ -1140,6 +1159,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | wiggle | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wiggle-generate | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
 | wiggle-macro | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime |
+| winapi-util | 0.1.11 | Unlicense OR MIT | https://github.com/BurntSushi/winapi-util |
 | windows-link | 0.2.1 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-sys | 0.59.0 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | windows-sys | 0.60.2 | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
@@ -1184,7 +1204,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 
 ## Deduplicated crate and vendored license texts
 
-Collected and deduplicated across `vendor/*` and resolved Cargo crate sources (103 unique license/notice texts). Every third-party crate in the inventory above is explicitly attributed below to either its shipped license/notice file(s) or, for crates published without a top-level license file, the canonical SPDX license text(s) for its declared license expression.
+Collected and deduplicated across `vendor/*` and resolved Cargo crate sources (107 unique license/notice texts). Every third-party crate in the inventory above is explicitly attributed below to either its shipped license/notice file(s) or, for crates published without a top-level license file, the canonical SPDX license text(s) for its declared license expression.
 
 ### License Text 1: Apache-2.0 (`36f211a730ca`)
 
@@ -1396,7 +1416,7 @@ Applies to (8): `vendor/temporal_rs-0.1.0/LICENSE-Apache`; r-efi 5.3.0 (declared
 
 ### License Text 2: Apache-2.0 (`769f80b5bcb4`)
 
-Applies to (69): addr2line 0.26.1 (LICENSE-APACHE); ambient-authority 0.0.2 (LICENSE-APACHE); arrayvec 0.7.8 (LICENSE-APACHE); autocfg 1.5.1 (LICENSE-APACHE); bitflags 2.13.2 (LICENSE-APACHE); bumpalo 3.20.4 (LICENSE-APACHE); cap-fs-ext 4.0.3 (LICENSE-APACHE); cap-primitives 4.0.3 (LICENSE-APACHE); cap-std 4.0.3 (LICENSE-APACHE); cc 1.12.0 (LICENSE-APACHE); cfg-if 1.0.5 (LICENSE-APACHE); core_detect 1.0.0 (LICENSE-APACHE); cpp_demangle 0.5.1 (LICENSE-APACHE); crossbeam-deque 0.8.8 (LICENSE-APACHE); crossbeam-epoch 0.9.21 (LICENSE-APACHE); crossbeam-utils 0.8.23 (LICENSE-APACHE); displaydoc 0.2.7 (LICENSE-APACHE); either 1.19.0 (LICENSE-APACHE); embedded-io 0.4.0 (LICENSE-APACHE); embedded-io 0.6.1 (LICENSE-APACHE); equivalent 1.0.3 (LICENSE-APACHE); errno 0.3.15 (LICENSE-APACHE); fastrand 2.5.0 (LICENSE-APACHE); find-msvc-tools 0.1.16 (LICENSE-APACHE); form_urlencoded 1.2.3 (LICENSE-APACHE); fs-set-times 0.20.3 (LICENSE-APACHE); gimli 0.33.0 (LICENSE-APACHE); hashbrown 0.16.1 (LICENSE-APACHE); hashbrown 0.17.2 (LICENSE-APACHE); heck 0.5.0 (LICENSE-APACHE); id-arena 2.3.0 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.2 (LICENSE-APACHE); indexmap 2.14.2 (LICENSE-APACHE); io-extras 0.19.0 (LICENSE-APACHE); io-lifetimes 2.0.4 (LICENSE-APACHE); io-lifetimes 3.0.1 (LICENSE-APACHE); leb128 0.2.7 (LICENSE-APACHE); leb128fmt 0.1.0 (LICENSE-APACHE); linux-raw-sys 0.12.1 (LICENSE-APACHE); log 0.4.35 (LICENSE-APACHE); num-bigint 0.4.8 (LICENSE-APACHE); num-integer 0.1.47 (LICENSE-APACHE); num-traits 0.2.19 (LICENSE-APACHE); object 0.39.1 (LICENSE-APACHE); once_cell 1.21.4 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); postcard 1.2.0 (LICENSE-APACHE); rayon 1.12.0 (LICENSE-APACHE); rayon-core 1.13.0 (LICENSE-APACHE); regex-automata 0.4.19 (LICENSE-APACHE); regex-syntax 0.8.12 (LICENSE-APACHE); rustc-demangle 0.1.28 (LICENSE-APACHE); rustix 1.1.6 (LICENSE-APACHE); rustix-linux-procfs 0.1.1 (LICENSE-APACHE); scopeguard 1.2.0 (LICENSE-APACHE); smallvec 1.16.6 (LICENSE-APACHE); socket2 0.6.5 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); url 2.5.9 (LICENSE-APACHE); version_check 0.9.5 (LICENSE-APACHE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE); wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE); wasmparser 0.252.0 (LICENSE-APACHE); wit-bindgen 0.57.1 (LICENSE-APACHE); wit-parser 0.252.0 (LICENSE-APACHE); wtime-decode 0.1.17 (LICENSE-APACHE); wtime-types 0.1.17 (LICENSE-APACHE); wtime-validate 0.1.17 (LICENSE-APACHE)
+Applies to (74): addr2line 0.26.1 (LICENSE-APACHE); ambient-authority 0.0.2 (LICENSE-APACHE); arbitrary 1.5.0 (LICENSE-APACHE); arrayvec 0.7.8 (LICENSE-APACHE); autocfg 1.5.1 (LICENSE-APACHE); bitflags 2.13.2 (LICENSE-APACHE); bumpalo 3.20.4 (LICENSE-APACHE); cap-fs-ext 4.0.3 (LICENSE-APACHE); cap-primitives 4.0.3 (LICENSE-APACHE); cap-std 4.0.3 (LICENSE-APACHE); cc 1.12.0 (LICENSE-APACHE); cfg-if 1.0.5 (LICENSE-APACHE); core_detect 1.0.0 (LICENSE-APACHE); cpp_demangle 0.5.1 (LICENSE-APACHE); crossbeam-deque 0.8.8 (LICENSE-APACHE); crossbeam-epoch 0.9.21 (LICENSE-APACHE); crossbeam-utils 0.8.23 (LICENSE-APACHE); displaydoc 0.2.7 (LICENSE-APACHE); either 1.19.0 (LICENSE-APACHE); embedded-io 0.4.0 (LICENSE-APACHE); embedded-io 0.6.1 (LICENSE-APACHE); equivalent 1.0.3 (LICENSE-APACHE); errno 0.3.15 (LICENSE-APACHE); fastrand 2.5.0 (LICENSE-APACHE); find-msvc-tools 0.1.16 (LICENSE-APACHE); fnv 1.0.7 (LICENSE-APACHE); form_urlencoded 1.2.3 (LICENSE-APACHE); fs-set-times 0.20.3 (LICENSE-APACHE); gimli 0.33.0 (LICENSE-APACHE); hashbrown 0.16.1 (LICENSE-APACHE); hashbrown 0.17.2 (LICENSE-APACHE); heck 0.5.0 (LICENSE-APACHE); id-arena 2.3.0 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.2 (LICENSE-APACHE); indexmap 2.14.2 (LICENSE-APACHE); io-extras 0.19.0 (LICENSE-APACHE); io-lifetimes 2.0.4 (LICENSE-APACHE); io-lifetimes 3.0.1 (LICENSE-APACHE); itertools 0.14.0 (LICENSE-APACHE); leb128 0.2.7 (LICENSE-APACHE); leb128fmt 0.1.0 (LICENSE-APACHE); linux-raw-sys 0.12.1 (LICENSE-APACHE); log 0.4.35 (LICENSE-APACHE); num-bigint 0.4.8 (LICENSE-APACHE); num-integer 0.1.47 (LICENSE-APACHE); num-traits 0.2.19 (LICENSE-APACHE); object 0.39.1 (LICENSE-APACHE); once_cell 1.21.4 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); postcard 1.2.0 (LICENSE-APACHE); rayon 1.12.0 (LICENSE-APACHE); rayon-core 1.13.0 (LICENSE-APACHE); regex-automata 0.4.19 (LICENSE-APACHE); regex-syntax 0.8.12 (LICENSE-APACHE); rustc-demangle 0.1.28 (LICENSE-APACHE); rustix 1.1.6 (LICENSE-APACHE); rustix-linux-procfs 0.1.1 (LICENSE-APACHE); scopeguard 1.2.0 (LICENSE-APACHE); smallvec 1.16.6 (LICENSE-APACHE); socket2 0.6.5 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); url 2.5.9 (LICENSE-APACHE); version_check 0.9.5 (LICENSE-APACHE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE); wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE); wasm-encoder 0.252.0 (LICENSE-APACHE); wasmparser 0.252.0 (LICENSE-APACHE); wasmprinter 0.252.0 (LICENSE-APACHE); wit-bindgen 0.57.1 (LICENSE-APACHE); wit-parser 0.252.0 (LICENSE-APACHE); wtime-decode 0.1.17 (LICENSE-APACHE); wtime-types 0.1.17 (LICENSE-APACHE); wtime-validate 0.1.17 (LICENSE-APACHE)
 
 ```text
                               Apache License
@@ -2411,7 +2431,7 @@ Applies to (1): calendrical_calculations 0.2.4 (LICENSE)
 
 ### License Text 7: Apache-2.0 (`c5accbbd8546`)
 
-Applies to (1): cobs 0.3.0 (LICENSE-APACHE)
+Applies to (2): cobs 0.3.0 (LICENSE-APACHE); crc32fast 1.5.6 (LICENSE-APACHE)
 
 ```text
                                  Apache License
@@ -5106,7 +5126,7 @@ limitations under the License.
 
 ### License Text 23: Apache-2.0 WITH LLVM-exception (`c97b46182557`)
 
-Applies to (47): `vendor/cranelift-codegen-0.134.0/LICENSE`; `vendor/cranelift-frontend-0.134.0/LICENSE`; `vendor/regalloc2-0.15.2/LICENSE`; `vendor/wasmtime-internal-cache-47.0.0/LICENSE`; `vendor/wasmtime-internal-cranelift-47.0.0/LICENSE`; ambient-authority 0.0.2 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-fs-ext 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-primitives 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-std 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cranelift-bforest 0.134.0 (LICENSE); cranelift-bitset 0.134.0 (declared `Apache-2.0 WITH LLVM-exception`); cranelift-entity 0.134.0 (LICENSE); fs-set-times 0.20.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-extras 0.19.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-lifetimes 2.0.4 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-lifetimes 3.0.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); linux-raw-sys 0.12.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); pulley-interpreter 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); pulley-macros 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); rustix 1.1.6 (LICENSE-Apache-2.0_WITH_LLVM-exception); rustix-linux-procfs 0.1.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); target-lexicon 0.13.6 (LICENSE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasip2 1.0.4+wasi-0.2.12 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasm-encoder 0.245.1 (declared `Apache-2.0 WITH LLVM-exception`); wasmparser 0.245.1 (declared `Apache-2.0 WITH LLVM-exception`); wasmparser 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasmtime 47.0.0 (`vendor/wasmtime-47.0.0/LICENSE`); wasmtime-environ 47.0.0 (LICENSE); wasmtime-internal-component-macro 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-component-util 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-core 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-fiber 47.0.0 (LICENSE); wasmtime-internal-jit-debug 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-jit-icache-coherence 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-unwinder 47.0.0 (LICENSE); wasmtime-internal-versioned-export-macros 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-wit-bindgen 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-wasi 47.0.0 (LICENSE); wasmtime-wasi-io 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wast 35.0.2 (declared `Apache-2.0 WITH LLVM-exception`); wiggle 47.0.0 (LICENSE); wiggle-generate 47.0.0 (LICENSE); wiggle-macro 47.0.0 (LICENSE); winx 0.36.4 (LICENSE); wit-bindgen 0.57.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); wit-parser 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception)
+Applies to (61): `vendor/cranelift-codegen-0.134.0/LICENSE`; `vendor/cranelift-frontend-0.134.0/LICENSE`; `vendor/regalloc2-0.15.2/LICENSE`; `vendor/wasmtime-internal-cache-47.0.0/LICENSE`; `vendor/wasmtime-internal-cranelift-47.0.0/LICENSE`; ambient-authority 0.0.2 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-fs-ext 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-primitives 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cap-std 4.0.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); cranelift-assembler-x64 0.134.4 (declared `Apache-2.0 WITH LLVM-exception`); cranelift-assembler-x64-meta 0.134.4 (declared `Apache-2.0 WITH LLVM-exception`); cranelift-bforest 0.134.0 (LICENSE); cranelift-bitset 0.134.0 (declared `Apache-2.0 WITH LLVM-exception`); cranelift-codegen 0.134.0 (LICENSE); cranelift-codegen-meta 0.134.0 (LICENSE); cranelift-codegen-shared 0.134.4 (LICENSE); cranelift-control 0.134.4 (LICENSE); cranelift-entity 0.134.0 (LICENSE); cranelift-frontend 0.134.0 (LICENSE); cranelift-isle 0.134.0 (declared `Apache-2.0 WITH LLVM-exception`); cranelift-native 0.134.0 (LICENSE); cranelift-srcgen 0.134.4 (declared `Apache-2.0 WITH LLVM-exception`); fs-set-times 0.20.3 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-extras 0.19.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-lifetimes 2.0.4 (LICENSE-Apache-2.0_WITH_LLVM-exception); io-lifetimes 3.0.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); linux-raw-sys 0.12.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); pulley-interpreter 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); pulley-macros 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); regalloc2 0.15.3 (LICENSE); rustix 1.1.6 (LICENSE-Apache-2.0_WITH_LLVM-exception); rustix-linux-procfs 0.1.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); target-lexicon 0.13.6 (LICENSE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasip2 1.0.4+wasi-0.2.12 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasm-encoder 0.245.1 (declared `Apache-2.0 WITH LLVM-exception`); wasm-encoder 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasmparser 0.245.1 (declared `Apache-2.0 WITH LLVM-exception`); wasmparser 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasmprinter 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception); wasmtime 47.0.0 (`vendor/wasmtime-47.0.0/LICENSE`); wasmtime-environ 47.0.0 (LICENSE); wasmtime-internal-component-macro 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-component-util 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-core 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-cranelift 47.0.0 (LICENSE); wasmtime-internal-fiber 47.0.0 (LICENSE); wasmtime-internal-jit-debug 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-jit-icache-coherence 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-unwinder 47.0.0 (LICENSE); wasmtime-internal-versioned-export-macros 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-internal-wit-bindgen 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wasmtime-wasi 47.0.0 (LICENSE); wasmtime-wasi-io 47.0.0 (declared `Apache-2.0 WITH LLVM-exception`); wast 35.0.2 (declared `Apache-2.0 WITH LLVM-exception`); wiggle 47.0.0 (LICENSE); wiggle-generate 47.0.0 (LICENSE); wiggle-macro 47.0.0 (LICENSE); winx 0.36.4 (LICENSE); wit-bindgen 0.57.1 (LICENSE-Apache-2.0_WITH_LLVM-exception); wit-parser 0.252.0 (LICENSE-Apache-2.0_WITH_LLVM-exception)
 
 ```text
                                  Apache License
@@ -5785,7 +5805,7 @@ MIT OR Apache-2.0
 
 ### License Text 30: MIT (`30fefc3a7d6a`)
 
-Applies to (59): `vendor/boa_engine-0.21.1` (declared `MIT`); allocator-api2 0.2.22 (LICENSE-MIT); ambient-authority 0.0.2 (LICENSE-MIT); anyhow 1.0.105 (LICENSE-MIT); async-trait 0.1.92 (LICENSE-MIT); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `MIT`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `MIT`); boa_interner 0.21.1 (declared `MIT`); boa_macros 0.21.1 (declared `MIT`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `MIT`); boa_string 0.21.1 (declared `MIT`); cap-fs-ext 4.0.3 (LICENSE-MIT); cap-primitives 4.0.3 (LICENSE-MIT); cap-std 4.0.3 (LICENSE-MIT); displaydoc 0.2.7 (LICENSE-MIT); erased-serde 0.4.11 (LICENSE-MIT); fast-float2 0.2.4 (LICENSE-MIT); fastrand 2.5.0 (LICENSE-MIT); fs-set-times 0.20.3 (LICENSE-MIT); io-extras 0.19.0 (LICENSE-MIT); io-lifetimes 2.0.4 (LICENSE-MIT); io-lifetimes 3.0.1 (LICENSE-MIT); itoa 1.0.19 (LICENSE-MIT); leb128fmt 0.1.0 (LICENSE-MIT); linux-raw-sys 0.12.1 (LICENSE-MIT); once_cell 1.21.4 (LICENSE-MIT); paste 1.0.15 (LICENSE-MIT); pin-project-lite 0.2.18 (LICENSE-MIT); proc-macro2 1.0.107 (LICENSE-MIT); quote 1.0.47 (LICENSE-MIT); r-efi 5.3.0 (declared `MIT`); r-efi 6.0.0 (declared `MIT`); rustc-hash 2.1.3 (LICENSE-MIT); rustix 1.1.6 (LICENSE-MIT); rustix-linux-procfs 0.1.1 (LICENSE-MIT); rustversion 1.0.23 (LICENSE-MIT); semver 1.0.28 (LICENSE-MIT); serde 1.0.229 (LICENSE-MIT); serde_core 1.0.229 (LICENSE-MIT); serde_derive 1.0.229 (LICENSE-MIT); serde_json 1.0.154 (LICENSE-MIT); syn 2.0.119 (LICENSE-MIT); syn 3.0.10 (LICENSE-MIT); thiserror 1.0.69 (LICENSE-MIT); thiserror 2.0.21 (LICENSE-MIT); thiserror-impl 1.0.69 (LICENSE-MIT); thiserror-impl 2.0.21 (LICENSE-MIT); typeid 1.0.3 (LICENSE-MIT); unicode-ident 1.0.27 (LICENSE-MIT); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT); wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT); wasm-encoder 0.245.1 (declared `MIT`); wasmparser 0.245.1 (declared `MIT`); wasmparser 0.252.0 (LICENSE-MIT); wit-bindgen 0.57.1 (LICENSE-MIT); wit-parser 0.252.0 (LICENSE-MIT); wtime-aot 0.1.17 (declared `MIT`); wtime-aot-host 0.1.17 (declared `MIT`); zmij 1.0.23 (LICENSE-MIT)
+Applies to (61): `vendor/boa_engine-0.21.1` (declared `MIT`); allocator-api2 0.2.22 (LICENSE-MIT); ambient-authority 0.0.2 (LICENSE-MIT); anyhow 1.0.105 (LICENSE-MIT); async-trait 0.1.92 (LICENSE-MIT); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `MIT`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `MIT`); boa_interner 0.21.1 (declared `MIT`); boa_macros 0.21.1 (declared `MIT`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `MIT`); boa_string 0.21.1 (declared `MIT`); cap-fs-ext 4.0.3 (LICENSE-MIT); cap-primitives 4.0.3 (LICENSE-MIT); cap-std 4.0.3 (LICENSE-MIT); displaydoc 0.2.7 (LICENSE-MIT); erased-serde 0.4.11 (LICENSE-MIT); fast-float2 0.2.4 (LICENSE-MIT); fastrand 2.5.0 (LICENSE-MIT); fs-set-times 0.20.3 (LICENSE-MIT); io-extras 0.19.0 (LICENSE-MIT); io-lifetimes 2.0.4 (LICENSE-MIT); io-lifetimes 3.0.1 (LICENSE-MIT); itoa 1.0.19 (LICENSE-MIT); leb128fmt 0.1.0 (LICENSE-MIT); linux-raw-sys 0.12.1 (LICENSE-MIT); once_cell 1.21.4 (LICENSE-MIT); paste 1.0.15 (LICENSE-MIT); pin-project-lite 0.2.18 (LICENSE-MIT); proc-macro2 1.0.107 (LICENSE-MIT); quote 1.0.47 (LICENSE-MIT); r-efi 5.3.0 (declared `MIT`); r-efi 6.0.0 (declared `MIT`); rustc-hash 2.1.3 (LICENSE-MIT); rustix 1.1.6 (LICENSE-MIT); rustix-linux-procfs 0.1.1 (LICENSE-MIT); rustversion 1.0.23 (LICENSE-MIT); semver 1.0.28 (LICENSE-MIT); serde 1.0.229 (LICENSE-MIT); serde_core 1.0.229 (LICENSE-MIT); serde_derive 1.0.229 (LICENSE-MIT); serde_json 1.0.154 (LICENSE-MIT); syn 2.0.119 (LICENSE-MIT); syn 3.0.10 (LICENSE-MIT); thiserror 1.0.69 (LICENSE-MIT); thiserror 2.0.21 (LICENSE-MIT); thiserror-impl 1.0.69 (LICENSE-MIT); thiserror-impl 2.0.21 (LICENSE-MIT); typeid 1.0.3 (LICENSE-MIT); unicode-ident 1.0.27 (LICENSE-MIT); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT); wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT); wasm-encoder 0.245.1 (declared `MIT`); wasm-encoder 0.252.0 (LICENSE-MIT); wasmparser 0.245.1 (declared `MIT`); wasmparser 0.252.0 (LICENSE-MIT); wasmprinter 0.252.0 (LICENSE-MIT); wit-bindgen 0.57.1 (LICENSE-MIT); wit-parser 0.252.0 (LICENSE-MIT); wtime-aot 0.1.17 (declared `MIT`); wtime-aot-host 0.1.17 (declared `MIT`); zmij 1.0.23 (LICENSE-MIT)
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -5873,7 +5893,41 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 33: MIT (`92c666480f81`)
+### License Text 33: MIT (`66a2ea9ed607`)
+
+Applies to (1): arbitrary 1.5.0 (LICENSE-MIT)
+
+```text
+MIT License
+
+Copyright (c) 2019 Manish Goregaokar
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### License Text 34: MIT (`92c666480f81`)
 
 Applies to (1): arrayvec 0.7.8 (LICENSE-MIT)
 
@@ -5905,7 +5959,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 34: MIT (`99afaa30c178`)
+### License Text 35: MIT (`99afaa30c178`)
 
 Applies to (1): autocfg 1.5.1 (LICENSE-MIT)
 
@@ -5937,7 +5991,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 35: MIT (`14435fbcd271`)
+### License Text 36: MIT (`14435fbcd271`)
 
 Applies to (7): bitflags 2.13.2 (LICENSE-MIT); log 0.4.35 (LICENSE-MIT); num-bigint 0.4.8 (LICENSE-MIT); num-integer 0.1.47 (LICENSE-MIT); num-traits 0.2.19 (LICENSE-MIT); regex-automata 0.4.19 (LICENSE-MIT); regex-syntax 0.8.12 (LICENSE-MIT)
 
@@ -5969,7 +6023,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 36: MIT (`5ff5253f2cb9`)
+### License Text 37: MIT (`5ff5253f2cb9`)
 
 Applies to (1): block-buffer 0.10.4 (LICENSE-MIT)
 
@@ -6001,7 +6055,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 37: MIT (`5662394bebb1`)
+### License Text 38: MIT (`5662394bebb1`)
 
 Applies to (1): bumpalo 3.20.4 (LICENSE-MIT)
 
@@ -6033,7 +6087,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 38: MIT (`51f778ffff2c`)
+### License Text 39: MIT (`51f778ffff2c`)
 
 Applies to (1): bytes 1.12.2 (LICENSE)
 
@@ -6065,7 +6119,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 39: MIT (`84e1bbfebd74`)
+### License Text 40: MIT (`84e1bbfebd74`)
 
 Applies to (6): cc 1.12.0 (LICENSE-MIT); cfg-if 1.0.5 (LICENSE-MIT); find-msvc-tools 0.1.16 (LICENSE-MIT); id-arena 2.3.0 (LICENSE-MIT); rustc-demangle 0.1.28 (LICENSE-MIT); socket2 0.6.5 (LICENSE-MIT)
 
@@ -6097,7 +6151,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 40: MIT (`1038b7737a0a`)
+### License Text 41: MIT (`1038b7737a0a`)
 
 Applies to (1): chacha20 0.10.2 (LICENSE-MIT)
 
@@ -6129,7 +6183,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 41: MIT (`b6d626830309`)
+### License Text 42: MIT (`b6d626830309`)
 
 Applies to (1): cobs 0.3.0 (LICENSE-MIT)
 
@@ -6155,7 +6209,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 42: MIT (`a8d7d8157c71`)
+### License Text 43: MIT (`a8d7d8157c71`)
 
 Applies to (1): combine 4.6.9 (LICENSE)
 
@@ -6183,7 +6237,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License Text 43: MIT (`ee3c852dd133`)
+### License Text 44: MIT (`ee3c852dd133`)
 
 Applies to (1): constant_time_eq 0.6.2 (LICENSE-MIT0)
 
@@ -6204,7 +6258,7 @@ TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 44: MIT (`57895cdbc8fe`)
+### License Text 45: MIT (`57895cdbc8fe`)
 
 Applies to (1): core_detect 1.0.0 (LICENSE-MIT)
 
@@ -6236,7 +6290,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 45: MIT (`9ebf8c4cc0b7`)
+### License Text 46: MIT (`9ebf8c4cc0b7`)
 
 Applies to (1): core_maths 0.1.1 (LICENSE)
 
@@ -6264,7 +6318,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 46: MIT (`903ee1f5fb43`)
+### License Text 47: MIT (`903ee1f5fb43`)
 
 Applies to (1): cow-utils 0.1.3 (LICENSE)
 
@@ -6292,7 +6346,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 47: MIT (`033a9383ff21`)
+### License Text 48: MIT (`033a9383ff21`)
 
 Applies to (4): cpp_demangle 0.5.1 (LICENSE-MIT); gimli 0.33.0 (LICENSE-MIT); heck 0.5.0 (LICENSE-MIT); leb128 0.2.7 (LICENSE-MIT)
 
@@ -6324,7 +6378,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 48: MIT (`6334e52844d6`)
+### License Text 49: MIT (`6334e52844d6`)
 
 Applies to (1): cpufeatures 0.2.17 (LICENSE-MIT)
 
@@ -6356,7 +6410,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 49: MIT (`ea753cf1e3ec`)
+### License Text 50: MIT (`ea753cf1e3ec`)
 
 Applies to (1): cpufeatures 0.3.1 (LICENSE-MIT)
 
@@ -6388,7 +6442,35 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 50: MIT (`5a7d13c6710c`)
+### License Text 51: MIT (`9599127e421e`)
+
+Applies to (1): crc32fast 1.5.6 (LICENSE-MIT)
+
+```text
+MIT License
+
+Copyright (c) 2018 Sam Rijs, Alex Crichton and contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### License Text 52: MIT (`5a7d13c6710c`)
 
 Applies to (3): crossbeam-deque 0.8.8 (LICENSE-MIT); crossbeam-epoch 0.9.21 (LICENSE-MIT); crossbeam-utils 0.8.23 (LICENSE-MIT)
 
@@ -6422,7 +6504,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 51: MIT (`692b1604961d`)
+### License Text 53: MIT (`692b1604961d`)
 
 Applies to (1): crypto-common 0.1.7 (LICENSE-MIT)
 
@@ -6454,7 +6536,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 52: MIT (`9c5127ab88e8`)
+### License Text 54: MIT (`9c5127ab88e8`)
 
 Applies to (1): digest 0.10.7 (LICENSE-MIT)
 
@@ -6486,9 +6568,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 53: MIT (`fdd1c2117bcf`)
+### License Text 55: MIT (`fdd1c2117bcf`)
 
-Applies to (1): either 1.19.0 (LICENSE-MIT)
+Applies to (2): either 1.19.0 (LICENSE-MIT); itertools 0.14.0 (LICENSE-MIT)
 
 ```text
 Copyright (c) 2015
@@ -6518,7 +6600,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 54: MIT (`4b108061dfd8`)
+### License Text 56: MIT (`4b108061dfd8`)
 
 Applies to (1): embedded-io 0.4.0 (LICENSE-MIT)
 
@@ -6550,7 +6632,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 55: MIT (`ccb6d4349ee0`)
+### License Text 57: MIT (`ccb6d4349ee0`)
 
 Applies to (1): embedded-io 0.6.1 (LICENSE-MIT)
 
@@ -6582,7 +6664,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 56: MIT (`7dc2f6402447`)
+### License Text 58: MIT (`7dc2f6402447`)
 
 Applies to (6): encoding_rs 0.8.44 (LICENSE-MIT); multiversion_no_op 1.0.0 (LICENSE-MIT); utf16_iter 1.1.0 (LICENSE-MIT); utf8_iter 1.1.0 (LICENSE-MIT); utf_types 1.0.0 (LICENSE-MIT); write16 1.0.0 (LICENSE-MIT)
 
@@ -6614,7 +6696,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 57: MIT (`4428cd87371a`)
+### License Text 59: MIT (`4428cd87371a`)
 
 Applies to (1): equivalent 1.0.3 (LICENSE-MIT)
 
@@ -6646,7 +6728,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 58: MIT (`7f91c2a4eddb`)
+### License Text 60: MIT (`7f91c2a4eddb`)
 
 Applies to (1): errno 0.3.15 (LICENSE-MIT)
 
@@ -6678,7 +6760,39 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 59: MIT (`33ed9a8ecf55`)
+### License Text 61: MIT (`c48b7333c00b`)
+
+Applies to (1): fnv 1.0.7 (LICENSE-MIT)
+
+```text
+Copyright (c) 2017 Contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+### License Text 62: MIT (`33ed9a8ecf55`)
 
 Applies to (1): form_urlencoded 1.2.3 (LICENSE-MIT)
 
@@ -6710,7 +6824,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 60: MIT (`b420d8add23b`)
+### License Text 63: MIT (`b420d8add23b`)
 
 Applies to (7): futures 0.3.34 (LICENSE-MIT); futures-channel 0.3.34 (LICENSE-MIT); futures-core 0.3.34 (LICENSE-MIT); futures-io 0.3.34 (LICENSE-MIT); futures-sink 0.3.34 (LICENSE-MIT); futures-task 0.3.34 (LICENSE-MIT); futures-util 0.3.34 (LICENSE-MIT)
 
@@ -6743,7 +6857,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 61: MIT (`ad4fcfaf8d5b`)
+### License Text 64: MIT (`ad4fcfaf8d5b`)
 
 Applies to (1): generic-array 0.14.7 (LICENSE)
 
@@ -6771,7 +6885,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 62: MIT (`73af2019a565`)
+### License Text 65: MIT (`73af2019a565`)
 
 Applies to (1): getrandom 0.3.4 (LICENSE-MIT)
 
@@ -6804,7 +6918,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 63: MIT (`94b1870d380c`)
+### License Text 66: MIT (`94b1870d380c`)
 
 Applies to (1): getrandom 0.4.3 (LICENSE-MIT)
 
@@ -6837,7 +6951,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 64: MIT (`ae9791f02f2b`)
+### License Text 67: MIT (`ae9791f02f2b`)
 
 Applies to (2): hashbrown 0.16.1 (LICENSE-MIT); hashbrown 0.17.2 (LICENSE-MIT)
 
@@ -6869,7 +6983,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 65: MIT (`7a8093fb4a93`)
+### License Text 68: MIT (`7a8093fb4a93`)
 
 Applies to (3): idna 1.1.0 (LICENSE-MIT); percent-encoding 2.3.2 (LICENSE-MIT); url 2.5.9 (LICENSE-MIT)
 
@@ -6901,7 +7015,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 66: MIT (`0d8a0aecbcba`)
+### License Text 69: MIT (`0d8a0aecbcba`)
 
 Applies to (1): idna_adapter 1.2.2 (LICENSE-MIT)
 
@@ -6933,7 +7047,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 67: MIT (`4f2ac128e429`)
+### License Text 70: MIT (`4f2ac128e429`)
 
 Applies to (1): indexmap 2.14.2 (LICENSE-MIT)
 
@@ -6965,7 +7079,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 68: MIT (`c935506fff2e`)
+### License Text 71: MIT (`c935506fff2e`)
 
 Applies to (1): ipnet 2.12.2 (LICENSE-MIT)
 
@@ -6979,9 +7093,9 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 69: MIT (`154c1af2b38e`)
+### License Text 72: MIT (`154c1af2b38e`)
 
-Applies to (2): jiff-tzdb 0.1.6 (LICENSE-MIT); memchr 2.8.3 (LICENSE-MIT)
+Applies to (3): jiff-tzdb 0.1.6 (LICENSE-MIT); memchr 2.8.3 (LICENSE-MIT); termcolor 1.4.1 (LICENSE-MIT)
 
 ```text
 The MIT License (MIT)
@@ -7007,7 +7121,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License Text 70: MIT (`c96302294382`)
+### License Text 73: MIT (`c96302294382`)
 
 Applies to (1): libc 0.2.191 (LICENSE-MIT)
 
@@ -7039,7 +7153,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 71: MIT (`5f5535fee8ec`)
+### License Text 74: MIT (`5f5535fee8ec`)
 
 Applies to (1): libm 0.2.16 (LICENSE.txt)
 
@@ -7304,7 +7418,7 @@ have been licensed under extremely permissive terms.
 Copyright notices are retained in src/* files where relevant.
 ```
 
-### License Text 72: MIT (`917d5dc3470e`)
+### License Text 75: MIT (`917d5dc3470e`)
 
 Applies to (1): mach2 0.6.0 (LICENSE-MIT)
 
@@ -7336,7 +7450,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 73: MIT (`ace289579c42`)
+### License Text 76: MIT (`ace289579c42`)
 
 Applies to (1): maybe-owned 0.3.4 (LICENSE-MIT)
 
@@ -7368,7 +7482,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 74: MIT (`70441a45ee4a`)
+### License Text 77: MIT (`70441a45ee4a`)
 
 Applies to (1): memfd 0.6.6 (LICENSE-MIT)
 
@@ -7391,7 +7505,7 @@ DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE,
 OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 75: MIT (`c804065b0956`)
+### License Text 78: MIT (`c804065b0956`)
 
 Applies to (1): mio 1.2.5 (LICENSE)
 
@@ -7417,7 +7531,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License Text 76: MIT (`3526044d67fd`)
+### License Text 79: MIT (`3526044d67fd`)
 
 Applies to (1): object 0.39.1 (LICENSE-MIT)
 
@@ -7449,7 +7563,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 77: MIT (`ec5d7c323662`)
+### License Text 80: MIT (`ec5d7c323662`)
 
 Applies to (4): phf 0.13.1 (LICENSE); phf_generator 0.13.1 (LICENSE); phf_macros 0.13.1 (LICENSE); phf_shared 0.13.1 (LICENSE)
 
@@ -7476,7 +7590,7 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 78: MIT (`2e707360a574`)
+### License Text 81: MIT (`2e707360a574`)
 
 Applies to (1): postcard 1.2.0 (LICENSE-MIT)
 
@@ -7508,7 +7622,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 79: MIT (`cc367a7134c2`)
+### License Text 82: MIT (`cc367a7134c2`)
 
 Applies to (1): rand 0.10.4 (LICENSE-MIT)
 
@@ -7541,7 +7655,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 80: MIT (`704f0e5f1c84`)
+### License Text 83: MIT (`704f0e5f1c84`)
 
 Applies to (1): rand_core 0.10.1 (LICENSE-MIT)
 
@@ -7573,7 +7687,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 81: MIT (`9e0027807b0c`)
+### License Text 84: MIT (`9e0027807b0c`)
 
 Applies to (2): rayon 1.12.0 (LICENSE-MIT); rayon-core 1.13.0 (LICENSE-MIT)
 
@@ -7605,7 +7719,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 82: MIT (`f5dde30c57d7`)
+### License Text 85: MIT (`f5dde30c57d7`)
 
 Applies to (1): regress 0.10.5 (`vendor/regress-0.10.5/LICENSE-MIT`)
 
@@ -7633,7 +7747,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 83: MIT (`1a6aa2616e74`)
+### License Text 86: MIT (`1a6aa2616e74`)
 
 Applies to (1): scopeguard 1.2.0 (LICENSE-MIT)
 
@@ -7665,7 +7779,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 84: MIT (`4031faf6212e`)
+### License Text 87: MIT (`4031faf6212e`)
 
 Applies to (1): sha2 0.10.9 (LICENSE-MIT)
 
@@ -7699,7 +7813,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 85: MIT (`cc5ba5589dfb`)
+### License Text 88: MIT (`cc5ba5589dfb`)
 
 Applies to (1): shlex 2.0.1 (LICENSE-MIT)
 
@@ -7727,7 +7841,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-### License Text 86: MIT (`1847e0e06981`)
+### License Text 89: MIT (`1847e0e06981`)
 
 Applies to (1): simdutf8 0.1.5 (LICENSE-MIT)
 
@@ -7753,7 +7867,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 87: MIT (`21a2121221d2`)
+### License Text 90: MIT (`21a2121221d2`)
 
 Applies to (1): siphasher 1.0.4 (LICENSE-MIT)
 
@@ -7777,7 +7891,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 88: MIT (`12c7116c4425`)
+### License Text 91: MIT (`12c7116c4425`)
 
 Applies to (1): slab 0.4.12 (LICENSE)
 
@@ -7809,7 +7923,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 89: MIT (`7f194ae45c25`)
+### License Text 92: MIT (`7f194ae45c25`)
 
 Applies to (1): smallvec 1.16.6 (LICENSE-MIT)
 
@@ -7841,7 +7955,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 90: MIT (`5e05b024f653`)
+### License Text 93: MIT (`5e05b024f653`)
 
 Applies to (1): stable_deref_trait 1.2.1 (LICENSE-MIT)
 
@@ -7873,7 +7987,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 91: MIT (`95a6a71a30f3`)
+### License Text 94: MIT (`95a6a71a30f3`)
 
 Applies to (1): static_assertions 1.1.0 (LICENSE-MIT)
 
@@ -7901,7 +8015,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 92: MIT (`3a036676ec8c`)
+### License Text 95: MIT (`3a036676ec8c`)
 
 Applies to (2): synstructure 0.13.2 (LICENSE); synstructure 0.14.0 (LICENSE)
 
@@ -7915,7 +8029,7 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 93: MIT (`3e1bef82aa0d`)
+### License Text 96: MIT (`3e1bef82aa0d`)
 
 Applies to (1): tokio 1.54.1 (LICENSE)
 
@@ -7943,7 +8057,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 94: MIT (`c1e08ee9a728`)
+### License Text 97: MIT (`c1e08ee9a728`)
 
 Applies to (3): tracing 0.1.44 (LICENSE); tracing-attributes 0.1.31 (LICENSE); tracing-core 0.1.36 (LICENSE)
 
@@ -7975,7 +8089,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 95: MIT (`87ebb37988ef`)
+### License Text 98: MIT (`87ebb37988ef`)
 
 Applies to (1): typenum 1.20.1 (LICENSE-MIT)
 
@@ -8003,7 +8117,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-### License Text 96: MIT (`ed2fda479dac`)
+### License Text 99: MIT (`ed2fda479dac`)
 
 Applies to (1): version_check 0.9.5 (LICENSE-MIT)
 
@@ -8029,7 +8143,35 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 97: MIT (`d9a1b1e30d63`)
+### License Text 100: MIT (`739620ea44ad`)
+
+Applies to (1): winapi-util 0.1.11 (LICENSE-MIT)
+
+```text
+The MIT License (MIT)
+
+Copyright (c) 2017 Andrew Gallant
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### License Text 101: MIT (`d9a1b1e30d63`)
 
 Applies to (22): windows-link 0.2.1 (license-mit); windows-sys 0.59.0 (license-mit); windows-sys 0.60.2 (license-mit); windows-sys 0.61.2 (license-mit); windows-targets 0.52.6 (license-mit); windows-targets 0.53.5 (license-mit); windows_aarch64_gnullvm 0.52.6 (license-mit); windows_aarch64_gnullvm 0.53.1 (license-mit); windows_aarch64_msvc 0.52.6 (license-mit); windows_aarch64_msvc 0.53.1 (license-mit); windows_i686_gnu 0.52.6 (license-mit); windows_i686_gnu 0.53.1 (license-mit); windows_i686_gnullvm 0.52.6 (license-mit); windows_i686_gnullvm 0.53.1 (license-mit); windows_i686_msvc 0.52.6 (license-mit); windows_i686_msvc 0.53.1 (license-mit); windows_x86_64_gnu 0.52.6 (license-mit); windows_x86_64_gnu 0.53.1 (license-mit); windows_x86_64_gnullvm 0.52.6 (license-mit); windows_x86_64_gnullvm 0.53.1 (license-mit); windows_x86_64_msvc 0.52.6 (license-mit); windows_x86_64_msvc 0.53.1 (license-mit)
 
@@ -8057,7 +8199,7 @@ Applies to (22): windows-link 0.2.1 (license-mit); windows-sys 0.59.0 (license-m
     SOFTWARE
 ```
 
-### License Text 98: MIT (`4ea3b8639d42`)
+### License Text 102: MIT (`4ea3b8639d42`)
 
 Applies to (3): wtime-decode 0.1.17 (LICENSE-MIT); wtime-types 0.1.17 (LICENSE-MIT); wtime-validate 0.1.17 (LICENSE-MIT)
 
@@ -8089,7 +8231,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### License Text 99: Unicode-3.0 (`cde87abe221f`)
+### License Text 103: Unicode-3.0 (`cde87abe221f`)
 
 Applies to (37): `vendor/icu_calendar-2.0.6/LICENSE`; databake 0.2.1 (LICENSE); databake-derive 0.2.2 (LICENSE); icu_calendar 2.3.0 (LICENSE); icu_calendar_data 2.3.0 (LICENSE); icu_collator 2.3.1 (LICENSE); icu_collator_data 2.3.0 (LICENSE); icu_collections 2.3.0 (LICENSE); icu_list 2.3.0 (LICENSE); icu_list_data 2.3.0 (LICENSE); icu_locale 2.3.1 (LICENSE); icu_locale_core 2.4.0 (LICENSE); icu_locale_data 2.3.0 (LICENSE); icu_locale_fallback 2.3.0 (LICENSE); icu_locale_fallback_data 2.3.0 (LICENSE); icu_normalizer 2.3.0 (LICENSE); icu_normalizer_data 2.3.0 (LICENSE); icu_pattern 0.5.1 (LICENSE); icu_properties 2.3.0 (LICENSE); icu_properties_data 2.3.0 (LICENSE); icu_provider 2.3.1 (LICENSE); icu_provider_adapters 2.3.0 (LICENSE); icu_provider_blob 2.3.0 (LICENSE); icu_segmenter 2.3.0 (LICENSE); icu_segmenter_data 2.3.0 (LICENSE); litemap 0.8.3 (LICENSE); potential_utf 0.1.6 (LICENSE); tinystr 0.8.5 (LICENSE); tzif 0.4.1 (LICENSE); writeable 0.6.4 (LICENSE); yoke 0.8.4 (LICENSE); yoke-derive 0.8.4 (LICENSE); zerofrom 0.1.8 (LICENSE); zerofrom-derive 0.1.8 (LICENSE); zerotrie 0.2.5 (LICENSE); zerovec 0.11.9 (LICENSE); zerovec-derive 0.11.7 (LICENSE)
 
@@ -8142,7 +8284,7 @@ Portions of ICU4X may have been adapted from ICU4C and/or ICU4J.
 ICU 1.8.1 to ICU 57.1 © 1995-2016 International Business Machines Corporation and others.
 ```
 
-### License Text 100: Unicode-3.0 (`361d79129578`)
+### License Text 104: Unicode-3.0 (`361d79129578`)
 
 Applies to (1): unicode-ident 1.0.27 (LICENSE-UNICODE)
 
@@ -8188,9 +8330,9 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 ```
 
-### License Text 101: Unlicense / Public Domain (`ca2abdf69588`)
+### License Text 105: Unlicense / Public Domain (`ca2abdf69588`)
 
-Applies to (9): `vendor/boa_engine-0.21.1` (declared `Unlicense`); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `Unlicense`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `Unlicense`); boa_interner 0.21.1 (declared `Unlicense`); boa_macros 0.21.1 (declared `Unlicense`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `Unlicense`); boa_string 0.21.1 (declared `Unlicense`); jiff-tzdb 0.1.6 (UNLICENSE); memchr 2.8.3 (UNLICENSE)
+Applies to (11): `vendor/boa_engine-0.21.1` (declared `Unlicense`); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `Unlicense`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `Unlicense`); boa_interner 0.21.1 (declared `Unlicense`); boa_macros 0.21.1 (declared `Unlicense`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `Unlicense`); boa_string 0.21.1 (declared `Unlicense`); jiff-tzdb 0.1.6 (UNLICENSE); memchr 2.8.3 (UNLICENSE); termcolor 1.4.1 (UNLICENSE); winapi-util 0.1.11 (UNLICENSE)
 
 ```text
 This is free and unencumbered software released into the public domain.
@@ -8219,9 +8361,9 @@ OTHER DEALINGS IN THE SOFTWARE.
 For more information, please refer to <http://unlicense.org/>
 ```
 
-### License Text 102: Unlicense / Public Domain (`65314a6c9668`)
+### License Text 106: Unlicense / Public Domain (`65314a6c9668`)
 
-Applies to (2): jiff-tzdb 0.1.6 (COPYING); memchr 2.8.3 (COPYING)
+Applies to (4): jiff-tzdb 0.1.6 (COPYING); memchr 2.8.3 (COPYING); termcolor 1.4.1 (COPYING); winapi-util 0.1.11 (COPYING)
 
 ```text
 This project is dual-licensed under the Unlicense and MIT licenses.
@@ -8229,7 +8371,7 @@ This project is dual-licensed under the Unlicense and MIT licenses.
 You may use this code under the terms of either license.
 ```
 
-### License Text 103: Zlib (`b1181a40b2a7`)
+### License Text 107: Zlib (`b1181a40b2a7`)
 
 Applies to (1): foldhash 0.2.0 (LICENSE)
 

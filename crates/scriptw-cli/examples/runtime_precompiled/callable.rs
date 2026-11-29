@@ -121,13 +121,13 @@ impl NativePolicy {
     }
 
     fn consumer_engine(self, perf_map: bool) -> Result<wasmtime::Engine, String> {
+        if perf_map {
+            return Err("retained instruction counting requires a native perf map, which wtime-aot-host does not provide for precompiled modules".into());
+        }
         let mut config = wasmtime::Config::new();
         configure_producer(&mut config)?;
         self.configure(&mut config);
         config.enable_compiler(false);
-        if perf_map {
-            config.profiler(wasmtime::ProfilingStrategy::PerfMap);
-        }
         let engine = wasmtime::Engine::new(&config).map_err(|e| e.to_string())?;
         if engine.get_cranelift_opt_level().is_some() {
             return Err("retained consumer unexpectedly enabled a compiler".into());
@@ -159,9 +159,11 @@ impl NativePolicy {
 }
 
 fn native_configuration(engine: &wasmtime::Engine) -> Value {
-    json!({"cranelift_opt_level":engine.get_cranelift_opt_level().map(|value|format!("{value:?}")),
+    let optimization = engine.get_cranelift_opt_level();
+    // wtime compiles for the host running this executable.
+    json!({"cranelift_opt_level":optimization.map(|value|format!("{value:?}")),
         "register_allocation":engine.get_cranelift_regalloc_algorithm().map(|value|format!("{value:?}")),
-        "parallel_compilation":engine.get_parallel_compilation(),"target":engine.get_target()})
+        "parallel_compilation":engine.get_parallel_compilation(),"target":optimization.map(|_| env!("SCRIPTW_PERF_TARGET"))})
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -777,13 +779,18 @@ mod tests {
             assert!(consumer["register_allocation"].is_null());
             assert_eq!(consumer["parallel_compilation"], false);
             assert!(consumer["target"].is_null());
+            assert!(policy.consumer_engine(true).is_err());
             assert_eq!(policy.name(), name);
             assert_eq!(
                 policy.shared_configuration()["native_compilation_mode"],
                 name
             );
-            let mut actual = json!({"cranelift_opt_level":optimization,"register_allocation":allocator,
-                "parallel_compilation":false,"target":env!("SCRIPTW_PERF_TARGET")});
+            let mut config = wasmtime::Config::new();
+            configure_producer(&mut config).unwrap();
+            policy.configure(&mut config);
+            let mut actual = native_configuration(&wasmtime::Engine::new(&config).unwrap());
+            assert_eq!(actual["cranelift_opt_level"], optimization);
+            assert_eq!(actual["register_allocation"], allocator);
             policy.validate_producer_configuration(&actual).unwrap();
             actual["register_allocation"] = json!("other");
             assert!(policy.validate_producer_configuration(&actual).is_err());

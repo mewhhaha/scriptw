@@ -5,11 +5,17 @@ use super::{HOST_INTL_OFFSET, PORTABLE_PADDING, PORTABLE_PREFIX, SHARED_INTL_LEN
 use rustix::mm::{mmap, mmap_anonymous, munmap, MapFlags, ProtFlags};
 use std::sync::OnceLock;
 
+impl<const N: usize> super::PageAligned<N> {
+    pub(super) fn as_slice(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 pub(super) fn portable() -> &'static [u8] {
     static VIEW: OnceLock<&'static [u8]> = OnceLock::new();
     VIEW.get_or_init(|| {
         // SAFETY: these arrays are immutable symbols owned by our linked data archive.
-        let compact = unsafe { &super::SCRIPTW_RUNTIME_PORTABLE_PACKAGE.0[..] };
+        let compact = unsafe { super::SCRIPTW_RUNTIME_PORTABLE_PACKAGE.as_slice() };
         let shared = &super::package()[HOST_INTL_OFFSET..HOST_INTL_OFFSET + SHARED_INTL_LENGTH];
         let (head, tail) = compact.split_at(PORTABLE_PADDING + PORTABLE_PREFIX);
         mapped(compact, shared).unwrap_or_else(|| {
@@ -80,3 +86,6 @@ fn mapped(compact: &'static [u8], shared: &'static [u8]) -> Option<&'static [u8]
         )
     })
 }
+
+#[cfg(test)]
+mod tests;

@@ -179,10 +179,11 @@ def validate_identity(row, host_sha):
     require(all(isinstance(row.get(field), str) and row[field] for field in IDENTITY_FIELDS),
             'missing compiled source identity')
     shared = row.get('shared_configuration', {})
+    backend = (shared.get('runtime_backend'), shared.get('wasmtime_version'), shared.get('target'))
     require(shared.get('consumer_compiler_enabled') is False
             and shared.get('runtime_policy') == 'scriptw-required-wasmtime-experimental-v1'
             and shared.get('collector') == 'copying' and shared.get('gc_initial_bytes') == 33554432
-            and shared.get('wasmtime_version') == '47.0.0' and shared.get('target') == 'generic',
+            and backend in (('wtime-aot-host', None, 'host'), (None, '47.0.0', 'generic')),
             'unexpected required experimental runtime baseline')
 
 

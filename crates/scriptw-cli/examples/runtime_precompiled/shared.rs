@@ -110,11 +110,6 @@ fn configure_producer(config: &mut wasmtime::Config) -> Result<(), String> {
     config.cranelift_opt_level(wasmtime::OptLevel::SpeedAndSize);
     config.cranelift_regalloc_algorithm(wasmtime::RegallocAlgorithm::Backtracking);
     config.wasm_backtrace_details(wasmtime::WasmBacktraceDetails::Disable);
-    // Explicit Cargo TARGET also disables inference of host CPU extensions,
-    // exactly as in the immutable Cargo runtime-image producer.
-    config
-        .target(env!("SCRIPTW_PERF_TARGET"))
-        .map_err(|e| e.to_string())?;
     config.parallel_compilation(false);
     Ok(())
 }
@@ -188,8 +183,8 @@ fn configure_fresh_store_consumer(
 
 fn shared_configuration() -> Value {
     json!({"native_compilation_mode":"size-optimized", "register_allocation":"backtracking",
-        "target":"generic", "target_triple":env!("SCRIPTW_PERF_TARGET"),
-        "wasm_backtrace_details":"disable", "wasmtime_version":"47.0.0",
+        "target":"host", "target_triple":env!("SCRIPTW_PERF_TARGET"),
+        "wasm_backtrace_details":"disable", "runtime_backend":"wtime-aot-host",
         "runtime_policy":"scriptw-required-wasmtime-experimental-v1",
         "consumer_compiler_enabled":false, "collector":"copying",
         "gc_initial_bytes":33554432u64, "worker_stack_bytes":WORKER_STACK_BYTES,

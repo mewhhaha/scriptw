@@ -67,6 +67,8 @@ name = "compiler_precompiled_baseline"
 test = true
 
 [dev-dependencies]
+# The standalone WASIp1 comparison runs on the engine used by wasmtime-wasi.
+wasmtime-wasi-engine = { package = "wasmtime", version = "=47.0.0", default-features = false, features = ["cranelift"] }
 wasmtime-wasi = { version = "=47.0.0", default-features = false, features = ["p1"] }
 
 # Contains audited unsafe code, so it cannot inherit the workspace
