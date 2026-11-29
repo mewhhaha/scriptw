@@ -1,7 +1,8 @@
 //! Actual shared throwing-tail ABI, R/P domains and ordered error publication.
 use super::*;
 use crate::gc_types::{
-    GcHeapType, GcNullability, GlobalLedger, NativeErrorObject, RuntimeModuleTypes, StringValue,
+    GcHeapType, GcNullability, GlobalLedger, NativeErrorObject, RealmRecord, RuntimeModuleTypes,
+    StringValue,
 };
 use scriptw_ir::NativeErrorKind;
 
@@ -123,7 +124,14 @@ fn caller_sets_throw(
     assert!(!sites.is_empty(), "actual caller reaches the tail");
     let mut kinds = Vec::new();
     for site in sites {
-        let Operator::I32Const { value: kind } = ops[site - 6] else {
+        assert!(
+            matches!(ops[site - 1], Operator::I32Const { .. }),
+            "the caller supplies an R message ordinal"
+        );
+        let realm_is_refined = matches!(ops[site - 2], Operator::RefAsNonNull);
+        let realm = site - if realm_is_refined { 3 } else { 2 };
+        assert!(matches!(ops[realm], Operator::LocalGet { .. }));
+        let Operator::I32Const { value: kind } = ops[realm - 1] else {
             panic!("closed kind immediate");
         };
         assert!(NativeErrorKind::ALL
@@ -133,10 +141,6 @@ fn caller_sets_throw(
             assert_eq!(kind, expected as i32);
         }
         kinds.push(kind);
-        assert!(
-            matches!(&ops[site-6..site], [Operator::I32Const {value},Operator::LocalGet {..},Operator::LocalGet {..},Operator::LocalGet {..},Operator::LocalGet {..},Operator::RefAsNonNull] if *value==kind),
-            "closed kind immediate, full prototype Value and nonnull String message cross the ABI"
-        );
         // The kind store; the target already holds 0 on every path here,
         // so `Function::store_constant` elides its store.
         assert!(
@@ -152,7 +156,7 @@ fn caller_sets_throw(
 #[test]
 fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_completion() {
     let artifact = emit_script(
-        "var key='program-only-error-key'; try { null[key]; } catch(error) { error.message; }",
+        "try { var {'program-only-error-key': value} = null; } catch(error) { error.message; }",
     )
     .unwrap();
     expect_valid_module(&artifact, 0);
@@ -161,7 +165,7 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
     Validator::new_with_features(WasmFeatures::all())
         .validate_all(bytes)
         .unwrap();
-    let helper = named(bytes, "helper::runtime_error_for_throw");
+    let helper = named(bytes, "helper::runtime_error_in_realm");
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
         crate::RuntimeSourceCompilationProfile::Portable,
     ))
@@ -172,10 +176,8 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
         actual.params(),
         [
             wasmparser::ValType::I32,
+            reference::<RealmRecord>(schema),
             wasmparser::ValType::I32,
-            wasmparser::ValType::I64,
-            wasmparser::ValType::Ref(wasmparser::RefType::EQREF),
-            reference::<StringValue>(schema)
         ]
     );
     assert_eq!(
@@ -228,6 +230,17 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
         .flat_map(|(_, ops)| caller_sets_throw(&ops, program_helper, None))
         .collect::<Vec<_>>();
     assert!(kinds.contains(&(NativeErrorKind::TypeError as i32)));
+    let helper_body = body(bytes, helper);
+    for shared in [
+        "helper::realm_ensure_errors",
+        "helper::pooled_string_resolve",
+        "helper::runtime_error_for_throw",
+    ] {
+        assert_eq!(
+            calls(&helper_body, named(bytes, shared)).len(),
+            NativeErrorKind::ALL.len()
+        );
+    }
     let runtime_caller = body(bytes, named(bytes, "helper::lexical_binding_uninitialized"));
     caller_sets_throw(
         &runtime_caller,

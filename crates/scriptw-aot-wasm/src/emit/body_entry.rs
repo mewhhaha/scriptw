@@ -134,6 +134,9 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::RealmEnsureIntl
             | RuntimeHelperId::FunctionCall
             | RuntimeHelperId::ProxyCall
+            | RuntimeHelperId::LocalCall0
+            | RuntimeHelperId::LocalCall1
+            | RuntimeHelperId::LocalCall2
             | RuntimeHelperId::ArrayIteratorStepValue
             | RuntimeHelperId::ArrayIteratorElision
             | RuntimeHelperId::ArrayIteratorClose
@@ -227,6 +230,7 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::ProgramLiteralResolve
             | RuntimeHelperId::RuntimeErrorObject
             | RuntimeHelperId::RuntimeErrorForThrow
+            | RuntimeHelperId::RuntimeErrorInRealm
             | RuntimeHelperId::PooledStringResolve
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString

@@ -1,4 +1,5 @@
 use super::*;
+use crate::data::PooledLiteralDomain;
 use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
     CompletionLocals, Environment, EnvironmentSchema, FunctionContext, FunctionContextSchema,
@@ -8,7 +9,8 @@ use crate::module::ThrowDiagnosticRole;
 use crate::operations::PropertyKeyLocals;
 use crate::runtime_helpers::{
     HelperParameters, RuntimeErrorForThrowArguments, RuntimeErrorForThrowParameters,
-    RuntimeErrorObjectArguments, RuntimeErrorObjectParameters,
+    RuntimeErrorInRealmArguments, RuntimeErrorInRealmParameters, RuntimeErrorObjectArguments,
+    RuntimeErrorObjectParameters,
 };
 use scriptw_ir::NativeErrorKind;
 
@@ -278,17 +280,8 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         // A native error is being thrown.
         function.rarely_reached();
-        let schema = self.runtime_schema();
         let realm = self.emit_execution_realm(function);
-        let prototype = schema.reserve_value_local(function);
-        self.emit_load_non_array_realm_intrinsic(
-            &realm,
-            prototype_slot(kind),
-            &prototype,
-            function,
-        );
-        self.emit_throw_runtime_error_with_prototype(kind, message, &prototype, result, function)?;
-        prototype.clear(function);
+        self.emit_throw_runtime_error_in_realm(kind, message, &realm, result, function)?;
         realm.clear(function);
         Ok(())
     }
@@ -304,16 +297,93 @@ impl FunctionBuilder<'_> {
         let realm = schema
             .reserve_gc_local(function)
             .initialize(self.emit_current_function_realm(function), function);
-        let prototype = schema.reserve_value_local(function);
-        self.emit_load_non_array_realm_intrinsic(
-            &realm,
-            prototype_slot(kind),
-            &prototype,
-            function,
-        );
-        self.emit_throw_runtime_error_with_prototype(kind, message, &prototype, result, function)?;
-        prototype.clear(function);
+        self.emit_throw_runtime_error_in_realm(kind, message, &realm, result, function)?;
         realm.clear(function);
+        Ok(())
+    }
+
+    /// The Realm belongs to the caller's operation or callable context. R
+    /// chooses its corresponding intrinsic and its own diagnostic string.
+    pub(crate) fn compile_runtime_error_in_realm_helper(&mut self) -> Result<Function, EmitError> {
+        self.strings.require_runtime_only()?;
+        let mut function = self.begin_helper_body(RuntimeHelperId::RuntimeErrorInRealm);
+        let schema = self.runtime_schema();
+        let parameters = self.helper_parameters::<RuntimeErrorInRealmParameters>(&mut function);
+        let base = self.runtime_helper_base()?;
+        for kind in NativeErrorKind::ALL {
+            parameters.kind.emit_is(kind, &mut function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            let prototype = schema.reserve_value_local(&mut function);
+            self.emit_load_non_array_realm_intrinsic(
+                &parameters.realm,
+                prototype_slot(kind),
+                &prototype,
+                &mut function,
+            );
+            let message = schema.reserve_gc_local(&mut function).initialize(
+                schema.resolve_pooled_string_reference(
+                    parameters.message_ordinal,
+                    base,
+                    &mut function,
+                ),
+                &mut function,
+            );
+            let _ = schema.helper_reference_on_stack(schema.call_helper(
+                RuntimeErrorForThrowArguments::new(kind, &prototype, &message),
+                base,
+                &mut function,
+            ));
+            prototype.clear(&mut function);
+            message.clear(&mut function);
+            function.instruction(&Instruction::Return);
+            function.instruction(&Instruction::End);
+        }
+        function.instruction(&Instruction::Unreachable);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_throw_runtime_error_in_realm(
+        &mut self,
+        kind: NativeErrorKind,
+        message: RuntimeErrorMessage,
+        realm: &GcLocal<RealmRecord>,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let ordinal = self.strings.runtime_error_string_index(message)?;
+        if let PooledLiteralDomain::Runtime(index) = self.strings.pooled_string_domain(ordinal)? {
+            let error = schema
+                .call_helper(
+                    RuntimeErrorInRealmArguments::new(
+                        kind,
+                        realm,
+                        crate::gc_types::GcIndex::Constant(index.ordinal()),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .bind(
+                    schema,
+                    schema.reserve_gc_local::<NativeErrorObject, _>(function),
+                    function,
+                );
+            self.complete_native_error_throw(error, result, function);
+        } else {
+            let prototype = schema.reserve_value_local(function);
+            self.emit_load_non_array_realm_intrinsic(
+                realm,
+                prototype_slot(kind),
+                &prototype,
+                function,
+            );
+            self.emit_throw_runtime_error_with_prototype(
+                kind, message, &prototype, result, function,
+            )?;
+            prototype.clear(function);
+        }
         Ok(())
     }
 
@@ -343,13 +413,23 @@ impl FunctionBuilder<'_> {
                 schema.reserve_gc_local::<NativeErrorObject, _>(function),
                 function,
             );
+        self.complete_native_error_throw(error, result, function);
+        message.clear(function);
+        Ok(())
+    }
+
+    fn complete_native_error_throw(
+        &self,
+        error: GcLocal<NativeErrorObject>,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
         let value = schema.reserve_value_local(function);
         value.set_reference(&error, schema, function);
         result.set_throw(&value, function);
         value.clear(function);
         error.clear(function);
-        message.clear(function);
-        Ok(())
     }
 
     pub(crate) fn emit_throw_current_function_realm_type_error(

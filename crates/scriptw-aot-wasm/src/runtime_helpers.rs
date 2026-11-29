@@ -1378,6 +1378,10 @@ runtime_helper_domain! {
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
+    RuntimeErrorInRealm / RuntimeErrorInRealmArguments / RuntimeErrorInRealmParameters / "runtime_error_in_realm" { kind:NativeErrorKind,realm:(Ref RealmRecord NonNullable),message_ordinal:I32 } => (Ref NativeErrorObject NonNullable);
+    LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1475,7 +1479,9 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => HelperOwner::Runtime,
-            Self::ProxyCall => HelperOwner::Runtime,
+            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => {
+                HelperOwner::Runtime
+            }
             Self::ProxyConstruct => HelperOwner::Runtime,
             Self::StringEquality => HelperOwner::Runtime,
             Self::IntegerDecimalString => HelperOwner::Runtime,
@@ -1553,7 +1559,7 @@ impl RuntimeHelperId {
             Self::RegExpProgramCandidate => HelperOwner::Hook(ProgramHook::RegExpProgramCandidate),
             Self::ProgramLiteralResolve => HelperOwner::Hook(ProgramHook::ProgramLiteralResolve),
             Self::RuntimeErrorObject => HelperOwner::Runtime,
-            Self::RuntimeErrorForThrow => HelperOwner::Runtime,
+            Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => HelperOwner::Runtime,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => HelperOwner::Runtime,
             Self::PooledStringsInitialize => HelperOwner::Runtime,
             Self::ObjectSetPrototypeOf => HelperOwner::Runtime,
@@ -1672,7 +1678,7 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => true,
-            Self::ProxyCall => true,
+            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => true,
             Self::ProxyConstruct => true,
             Self::StringEquality => true,
             Self::IntegerDecimalString => true,
@@ -1765,7 +1771,7 @@ impl RuntimeHelperId {
             Self::RegExpProgramCandidate => true,
             Self::ProgramLiteralResolve => true,
             Self::RuntimeErrorObject => true,
-            Self::RuntimeErrorForThrow => true,
+            Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => true,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => true,
             Self::PooledStringsInitialize => true,
             Self::ObjectSetPrototypeOf => true,

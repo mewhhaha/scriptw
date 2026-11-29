@@ -221,7 +221,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // reads/writes, dead statement-list completion elimination, and try/catch cold hints.
 // ABI 99 adds compact R-owned StringConcatChecked and StringAppendValue helpers and
 // ScriptBodyChunk / FunctionBodyChunk signatures for statement-boundary body splitting.
-const LAYOUT_VERSION: u32 = 99;
+// ABI 100 shares built-in Realm errors and fixed-arity continuing calls through R.
+const LAYOUT_VERSION: u32 = 100;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

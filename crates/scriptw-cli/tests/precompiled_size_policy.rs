@@ -98,6 +98,74 @@ print(events.join(','));
 }
 
 #[test]
+fn size_policy_preserves_dynamic_call_receivers_and_argument_order() {
+    let dir =
+        Directory(std::env::temp_dir().join(format!("scriptw-size-calls-{}", std::process::id())));
+    fs::create_dir(&dir.0).unwrap();
+    fs::write(
+        dir.0.join("app.js"),
+        r#"
+'use strict';
+const events = [];
+const sentinel = {};
+function fixed(a, b) {
+  events.push('fixed');
+  return this.label + ':' + a + ':' + b;
+}
+const proxy = new Proxy(function () {
+  events.push('argv');
+  return this.label + ':' + arguments[0] + ':' + arguments[1] + ':' + arguments.length;
+}, {
+  apply(target, receiver, list) {
+    events.push('proxy');
+    return Reflect.apply(target, receiver, list);
+  }
+});
+let active = fixed;
+const receiver = { label: 'r', get method() { events.push('get'); return active; } };
+function replace() { events.push('replace'); active = proxy; return 4; }
+function arg(n) { events.push('arg:' + n); return n; }
+function fail() { events.push('fail'); throw sentinel; }
+print(receiver.method());
+print(receiver.method(replace()));
+print(receiver.method(arg(5), arg(6)));
+try { receiver.method(fail(), arg(7)); }
+catch (thrown) { print(thrown === sentinel); }
+print(events.join(','));
+"#,
+    )
+    .unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        cmd.current_dir(&dir.0)
+            .env("SCRIPTW_CACHE_DIR", dir.0.join("cache"))
+            .args(["--jobs", "1"]);
+        cmd
+    };
+    succeeded(
+        cli()
+            .args([
+                "precompile",
+                "--policy",
+                "size",
+                "--native-only",
+                "app.js",
+                "-o",
+                "app.swep",
+            ])
+            .output()
+            .unwrap(),
+    );
+    let output = succeeded(cli().args(["run", "app.swep"]).output().unwrap());
+    let expected = concat!(
+        "r:undefined:undefined\nr:4:undefined\nr:5:6:2\ntrue\n",
+        "get,fixed,get,replace,fixed,get,arg:5,arg:6,proxy,argv,get,fail\n",
+        "run outcome: RunOutcome { backend_used: WasmAot, note: \"wasm-aot completion: undefined(undefined)\" }\n",
+    );
+    assert_eq!(String::from_utf8(output).unwrap(), expected);
+}
+
+#[test]
 fn size_optimizer_keeps_the_portable_program_and_rejects_invalid_native_input_before_publication() {
     let dir =
         Directory(std::env::temp_dir().join(format!("scriptw-size-policy-{}", std::process::id())));

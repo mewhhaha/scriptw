@@ -1471,7 +1471,15 @@ fn emit_script_module_with_factory(
                 helper_bodies.insert(RuntimeHelperId::$id, builder.$compile()?);
             })+ };
         }
-        register_runtime_helper!(RuntimeErrorForThrow, compile_runtime_error_for_throw_helper);
+        register_runtime_helper!(
+            RuntimeErrorForThrow, compile_runtime_error_for_throw_helper;
+            RuntimeErrorInRealm, compile_runtime_error_in_realm_helper
+        );
+        register_runtime_helper!(
+            LocalCall0, compile_local_call_0_helper;
+            LocalCall1, compile_local_call_1_helper;
+            LocalCall2, compile_local_call_2_helper
+        );
         register_runtime_helper!(
             GlobalLexicalDeclarationCheck,
             compile_global_lexical_declaration_check_helper
