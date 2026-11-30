@@ -106,8 +106,41 @@ fn profiled_layout_reorders_native_functions_and_checks_the_optimized_wasm() {
     assert_eq!(run("packed.swep"), expected);
 
     let prior = fs::read(dir.0.join("packed.swep")).unwrap();
+    let write_outline = |digest| {
+        let profile = serde_json::json!({
+            "format": "scriptw-native-outline-v1",
+            "wasm_sha256": digest,
+            "functions": [],
+        });
+        fs::write(dir.0.join("outline.json"), profile.to_string()).unwrap();
+    };
+    write_outline(digest);
+    succeeded(build(&[
+        "-o",
+        "packed.swep",
+        "--native-layout",
+        "profile.json",
+        "--native-outline",
+        "outline.json",
+    ]));
+    assert_eq!(fs::read(dir.0.join("packed.swep")).unwrap(), prior);
+
+    let stale = "0".repeat(64);
+    write_outline(&stale);
+    let result = build(&[
+        "-o",
+        "packed.swep",
+        "--native-layout",
+        "profile.json",
+        "--native-outline",
+        "outline.json",
+    ]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("different compiler input Wasm"));
+    assert_eq!(fs::read(dir.0.join("packed.swep")).unwrap(), prior);
+
     for (digest, order, error) in [
-        (&"0".repeat(64)[..], &[1, 0][..], "does not match"),
+        (stale.as_str(), &[1, 0][..], "does not match"),
         (digest, &[1, 1][..], "duplicate native layout ordinal"),
         (digest, &[u32::MAX][..], "exceeds defined function count"),
     ] {

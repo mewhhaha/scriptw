@@ -38,6 +38,7 @@ For edge deployment, add `--native-only` to `precompile` to omit the portable Wa
 Add `--policy size` to use the shared ECMAScript runtime for generic property access paths.
 Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code.
 On x86-64, `--native-layout-map` exports function locations for profiling, and `--native-layout` applies a first-use order during precompilation. [Native layout profiles](docs/rust-rewrite/benchmarks.md#native-layout-profiles)
+On Linux x86-64, `--native-outline` can share repeated native instructions at profiled cold sites. [Native outlining profiles](docs/rust-rewrite/benchmarks.md#native-outlining-profiles)
 The optimizer runs during precompilation. [Deployment details](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)
 
 Going further:

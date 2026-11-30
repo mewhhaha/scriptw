@@ -352,7 +352,8 @@ impl EmbeddedRuntime {
 
     /// Precompile x86-64 native P and return its file-offset map for sampling.
     /// An optional profile orders defined functions and their local read-only
-    /// data. It must identify the exact Wasm passed to the native compiler.
+    /// data, and can share repeated native instructions in cold code. It must
+    /// identify the exact Wasm passed to the native compiler.
     pub fn precompile_with_native_layout(
         engine: &wasmtime::Engine,
         artifact: &Artifact,

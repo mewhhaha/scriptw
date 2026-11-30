@@ -387,7 +387,8 @@ impl EmbeddedRuntime {
                 program = program.with_native_size_view(optimized);
             }
             if let Some(layout) = layout {
-                program = program.with_defined_order(layout.prepare(program.bytes)?);
+                let (order, outline) = layout.prepare(program.bytes)?;
+                program = program.with_native_layout(order, outline);
             }
             let modules = wasm_runtime_link::compile_modules(
                 engine,

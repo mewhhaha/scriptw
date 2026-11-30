@@ -142,6 +142,56 @@ On the 7.87 MB React SSR worker, ordering 95 functions from startup and restored
 
 An embedding build with an applied execution profile reached 7.42 MB installed and 1.53 MB compressed for upload. The compact compiler routes static reads recorded with zero executions through the shared property lookup. Profiling this smaller image's native layout separately gave 8.86 ms to the first checked response after a cold snapshot restore in another 45-pair run. A separate fixture also verified getter side effects on requests that reached a site omitted from the training runs.
 
+#### Packing code and data used by the first response
+
+The first-use placement profile works at whole-function granularity. In the
+React SSR worker, 92 functions with observed native blocks contained 3.52 MB
+of code before branch relaxation. The blocks observed during startup and
+the first response accounted for 805 KB. The largest function occupied 187
+mapped pages and touched 13 in the cold-start traces.
+
+An experimental x86-64 compiler placed observed basic blocks at the front of
+their functions. It preserved the 1,703-byte React response from fresh
+initialization, after snapshot restore, and across 25 retained renders. Across
+60 paired launches from sealed, evicted Btrfs files using the actual prefetch
+API, process reads fell from 1,220,608 to 1,134,592 bytes for fresh initialization
+and from 987,136 to 901,120 bytes after restore. The median paired restored
+launch was 1.2% faster. The fresh launch and steady render confidence intervals
+included parity. Branch distances increased the logical file size by 8 KiB.
+
+An external page-layout experiment put the observed executable and read-only
+pages together in the file while keeping their runtime addresses stable.
+Across 30 paired launches through the prefetch and React execution path with
+a mapping adapter, the exact page layout cut process reads to 667,648 bytes
+from fresh initialization and 425,984 bytes after restore. The adapter issued
+206 mapping runs, up from three. Launch-time intervals included parity and
+every response matched. Grouping 16 KiB at a time reduced mapping runs to 79
+and yielded 884,736 fresh and 634,880 restored bytes read.
+
+Combining basic-block placement and exact page packing cut reads to **524,288
+bytes fresh and 360,448 bytes restored**, down 57% and 63% from the original
+function layout. The combined prototype needed 181 mapping runs and spent about
+0.4–0.5 ms more attaching the module than the block-only build. Paired launch
+intervals included parity. The results support moving hot block fragments and
+referenced data at link time so the worker can keep contiguous runtime mappings.
+
+### Native outlining profiles
+
+On Linux x86-64, pass `--native-outline outline.json` to share repeated
+instruction sequences at selected native sites. Builds can apply both an
+outline profile and a first-use layout. Benchmark both with representative
+requests, since sharing code can cause more pages to be read during startup.
+
+The JSON uses `format: "scriptw-native-outline-v1"`, `wasm_sha256` from
+the layout map, and a `functions` array. Each function has `defined_ordinal`,
+`body_sha256` for its assembler output before branch relaxation, and `sites`
+as ascending `[start, end, group]` triples with exclusive end offsets.
+Use offline compiler instrumentation to collect native instruction spans and
+body digests. The native compiler validates each span and emits one shared
+sequence for sites in the same group. Keep the compiler, target features, and
+optimization settings identical when building from a profile. Capture a new
+snapshot and prefetch plan for the resulting image.
+
 ### Btrfs compression for the mapped worker
 
 The same 7,418,765-byte profiled native image can be mapped directly from Btrfs

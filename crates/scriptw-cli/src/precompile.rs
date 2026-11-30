@@ -1,5 +1,7 @@
 //! `scriptw precompile`: the embedder's precompiled image, produced ahead of
 //! deployment through the same API an embedder calls.
+mod native_outline;
+
 use scriptw_engine::{
     configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedRuntime, Engine,
     ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, NativeFunctionPlacement,
@@ -43,6 +45,7 @@ struct PrecompileArgs {
     size_optimizer: Option<PathBuf>,
     native_layout: Option<PathBuf>,
     native_layout_map: Option<PathBuf>,
+    native_outline: Option<PathBuf>,
     output: PathBuf,
     /// An execution profile of this same program and compiler to build
     /// with (feature `profile-experiments` only).
@@ -58,6 +61,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut size_optimizer = None;
     let mut native_layout = None;
     let mut native_layout_map = None;
+    let mut native_outline = None;
     let mut output = None;
     #[cfg(feature = "profile-experiments")]
     let mut profile = None;
@@ -105,6 +109,9 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
             "--native-layout-map" if native_layout_map.is_none() => {
                 native_layout_map = Some(layout_path(argument, args.next())?);
             }
+            "--native-outline" if native_outline.is_none() => {
+                native_outline = Some(layout_path(argument, args.next())?);
+            }
             "--module" if !force_module => force_module = true,
             "--native-only" if !native_only => native_only = true,
             "--policy"
@@ -114,7 +121,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
             | "--native-only"
             | "--size-optimizer"
             | "--native-layout"
-            | "--native-layout-map" => {
+            | "--native-layout-map"
+            | "--native-outline" => {
                 return Err(format!("{argument} may only be specified once"));
             }
             #[cfg(feature = "profile-experiments")]
@@ -133,6 +141,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         size_optimizer,
         native_layout,
         native_layout_map,
+        native_outline,
         source,
         output: output.ok_or_else(|| "precompile needs -o IMAGE".to_string())?,
         #[cfg(feature = "profile-experiments")]
@@ -176,6 +185,39 @@ fn read_native_layout(path: &Path) -> Result<NativeFunctionPlacement, String> {
             .map_err(|error| error.to_string())
     };
     read().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn load_outline(
+    path: &Path,
+    placement: Option<NativeFunctionPlacement>,
+) -> Result<NativeFunctionPlacement, String> {
+    let profile = native_outline::read_native_outline(path)?;
+    let mut functions: Vec<_> = profile
+        .functions
+        .into_iter()
+        .map(|function| wasmtime::NativeOutlineFunction {
+            defined_ordinal: function.defined_ordinal,
+            body_sha256: function.body_sha256,
+            sites: function
+                .sites
+                .into_iter()
+                .map(|[start, end, group]| wasmtime::NativeOutlineSite { start, end, group })
+                .collect(),
+        })
+        .collect();
+    functions.sort_unstable_by_key(|function| function.defined_ordinal);
+    let load = || {
+        let outline = wasmtime::NativeOutlinePlan::new(functions)?;
+        let placement = match placement {
+            Some(placement) => placement,
+            None => NativeFunctionPlacement::new(profile.wasm_sha256, Vec::new())
+                .map_err(|error| error.to_string())?,
+        };
+        placement
+            .with_outline(profile.wasm_sha256, outline)
+            .map_err(|error| error.to_string())
+    };
+    load().map_err(|error| format!("{}: {error}", path.display()))
 }
 
 fn hex_digest(digest: [u8; 32]) -> String {
@@ -224,6 +266,7 @@ pub(super) fn command(
         size_optimizer,
         native_layout,
         native_layout_map,
+        native_outline,
         output,
         ..
     } = arguments;
@@ -238,6 +281,10 @@ pub(super) fn command(
         .as_deref()
         .map(read_native_layout)
         .transpose()?;
+    let placement = match native_outline {
+        Some(path) => Some(load_outline(&path, placement)?),
+        None => placement,
+    };
     let source = super::read_source(&path)?;
     let compiler = Engine::new(RealmBuilder::new().build());
     let options = CompileOptions {

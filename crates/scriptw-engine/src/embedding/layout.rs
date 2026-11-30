@@ -3,11 +3,12 @@ use crate::EngineError;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
-/// First-use order of defined functions in one exact native compiler input.
+/// Native function placement and optional outlining for one exact compiler input.
 /// The digest covers the Wasm after any explicitly selected size optimizer.
 pub struct NativeFunctionPlacement {
     wasm_sha256: [u8; 32],
     defined_order: Vec<u32>,
+    outline: Option<wasmtime::NativeOutlinePlan>,
 }
 
 impl NativeFunctionPlacement {
@@ -21,7 +22,24 @@ impl NativeFunctionPlacement {
         Ok(Self {
             wasm_sha256,
             defined_order,
+            outline: None,
         })
+    }
+
+    /// Add a plan for sharing repeated native instructions in cold code.
+    /// Its Wasm digest must match the placement profile's digest.
+    pub fn with_outline(
+        mut self,
+        wasm_sha256: [u8; 32],
+        outline: wasmtime::NativeOutlinePlan,
+    ) -> Result<Self, EngineError> {
+        if wasm_sha256 != self.wasm_sha256 {
+            return Err(EngineError::new(
+                "native layout and outline profiles identify different compiler input Wasm",
+            ));
+        }
+        self.outline = Some(outline);
+        Ok(self)
     }
 }
 
@@ -48,17 +66,21 @@ pub(super) struct NativeLayoutBuild<'a> {
 }
 
 impl<'a> NativeLayoutBuild<'a> {
-    pub(super) fn prepare(&mut self, bytes: &[u8]) -> Result<&'a [u32], EngineError> {
+    pub(super) fn prepare(
+        &mut self,
+        bytes: &[u8],
+    ) -> Result<(&'a [u32], Option<&'a wasmtime::NativeOutlinePlan>), EngineError> {
         self.wasm_sha256 = Sha256::digest(bytes).into();
         if let Some(placement) = self.placement {
             if placement.wasm_sha256 != self.wasm_sha256 {
                 return Err(EngineError::new(
-                    "native layout profile does not match the compiler input Wasm",
+                    "native layout or outline profile does not match the compiler input Wasm",
                 ));
             }
-            return Ok(&placement.defined_order);
+            let outline = placement.outline.as_ref().filter(|plan| !plan.is_empty());
+            return Ok((&placement.defined_order, outline));
         }
-        Ok(&[])
+        Ok((&[], None))
     }
 
     pub(super) fn record(&mut self, program: &wasmtime::Module) -> Result<(), EngineError> {

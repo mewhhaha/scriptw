@@ -10,7 +10,7 @@ build = "../scriptw-cli/build.rs"
 scriptw-engine = { path = "../scriptw-engine", default-features = false }
 serde_json = "1.0"
 sha2 = "0.10.9"
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "89f1335b762ac7f184646d54137644791d2d8c1e" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "88dd46d15c59e20b9498715dda4f1a939183169f" }
 
 [features]
 # Enables the same excluded mapping diagnostic as the producer host.

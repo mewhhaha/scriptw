@@ -76,6 +76,7 @@ pub(super) struct WasmProgramRef<'a> {
     pub(super) compilation_policy: Option<&'a WasmCompilationPolicy>,
     store_context_restore: wasmtime::StoreContextRestore,
     defined_order: &'a [u32],
+    native_outline: Option<&'a wasmtime::NativeOutlinePlan>,
     profile_verified: bool,
 }
 
@@ -134,6 +135,7 @@ impl<'a> WasmProgramRef<'a> {
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
             defined_order: &[],
+            native_outline: None,
             profile_verified: false,
         }
     }
@@ -145,6 +147,7 @@ impl<'a> WasmProgramRef<'a> {
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
             defined_order: &[],
+            native_outline: None,
             profile_verified: false,
         }
     }
@@ -166,8 +169,13 @@ impl<'a> WasmProgramRef<'a> {
         self
     }
 
-    pub(super) fn with_defined_order(mut self, order: &'a [u32]) -> Self {
+    pub(super) fn with_native_layout(
+        mut self,
+        order: &'a [u32],
+        outline: Option<&'a wasmtime::NativeOutlinePlan>,
+    ) -> Self {
         self.defined_order = order;
+        self.native_outline = outline;
         self
     }
 
@@ -180,6 +188,7 @@ impl<'a> WasmProgramRef<'a> {
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
             defined_order: &[],
+            native_outline: None,
             profile_verified: true,
         }
     }
@@ -868,20 +877,30 @@ pub(super) fn compile_modules(
                 })?
             }
             WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
-                if !program.defined_order.is_empty() =>
+                if !program.defined_order.is_empty() || program.native_outline.is_some() =>
             {
-                // Physical placement is an explicit build request. Native
-                // caches for stock placement cannot satisfy it.
+                // Native caches for stock code cannot satisfy explicit
+                // placement or outlining requests.
                 let module = crate::on_native_compilation_thread(compilation_jobs(), || {
-                    WasmtimeModule::new_with_store_context_restore_and_layout(
-                        engine,
-                        bytes,
-                        program.store_context_restore,
-                        program.defined_order,
-                    )
+                    if let Some(outline) = program.native_outline {
+                        WasmtimeModule::new_with_store_context_restore_layout_and_outline(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                            outline,
+                        )
+                    } else {
+                        WasmtimeModule::new_with_store_context_restore_and_layout(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                        )
+                    }
                 })?
                 .map_err(|error| {
-                    EngineError::new(format!("cannot compile native layout: {error:#}"))
+                    EngineError::new(format!("cannot compile profiled native program: {error:#}"))
                 })?;
                 (module, WasmModuleMemoryCacheOutcome::Bypassed)
             }
