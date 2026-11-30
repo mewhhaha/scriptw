@@ -133,6 +133,23 @@ file's logical bytes and the Scriptw loader are the same. Btrfs decompresses
 file extents as they are read, and the OS can share the decoded pages between
 processes. [Btrfs defragment options](https://btrfs.readthedocs.io/en/stable/btrfs-filesystem.html#man-filesystem-cmd-defragment)
 
+### Prefetch a sealed native image
+
+Profile file offsets in the executable and read-only data mappings of the
+final native image. Use representative startup and first requests. Group the
+sampled offsets into ranges of bytes relative to the start of the file. Bind
+the ranges to the expected fs-verity digest in trusted deployment metadata.
+Cap the end of the last range at the logical file length when it comes from
+a page trace. A new image has a new layout and needs its own profile.
+
+Use `NativeImagePrefetch::new(expected_digest, ranges)` with a vector of
+`Range<u64>` values, then pass the plan and the deployment file to
+`PrecompiledEmbeddedProgram::from_fs_verity_with_prefetch`. Scriptw verifies
+the descriptor's digest and bounds before asking Linux to read those
+ranges. Usual verified demand paging serves pages reached on other requests.
+
+### Attach and run the image
+
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
 

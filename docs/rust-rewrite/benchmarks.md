@@ -166,3 +166,26 @@ interval of 1.044–1.094. With the worker file warm, fresh process timings were
 comparable for both paths. The embedding host used the same fs-verity
 admission and native mappings in all four cases.
 [Deployment steps](contracts/foreign-modules.md#precompiled-execution)
+
+### Prefetch from the first-request profile
+
+`from_fs_verity_with_prefetch` starts reading measured file ranges during
+admission. A second paired run used the same profiled React image and the
+same host for both arms. Separate 4 KiB traces supplied ranges for a restored
+request and for fresh initialization followed by a request.
+
+| Cold worker to exact HTML | Demand paging | Profiled prefetch | Process storage reads before → after |
+| --- | ---: | ---: | ---: |
+| Uncompressed, snapshot restore | 10.43 ms | 7.01 ms | 7.22 → 1.45 MB |
+| Uncompressed, fresh initialization | 11.38 ms | 7.85 ms | 7.22 → 2.26 MB |
+| Btrfs zstd level 15, snapshot restore | 9.38 ms | 7.32 ms | 2.02 → 0.99 MB |
+| Btrfs zstd level 15, fresh initialization | 10.36 ms | 8.54 ms | 2.02 → 1.22 MB |
+
+Each row covers 40 randomized pairs across three verified inodes per filesystem
+mode. The worker began with zero pages resident. The shared runtime and snapshot
+were warm. Prefetch cut restored and fresh Btrfs launch latency by 20.9% and
+18.1% by paired medians. With an already-resident Btrfs worker file, each launch
+took about 0.8% longer. In the 25-response run, Btrfs reads rose to 1.90 MB as
+later requests reached pages outside the first-response trace. Steady renders
+remained around 375 µs. The full HTML and both late getter results matched.
+[Use a prefetch profile](contracts/foreign-modules.md#prefetch-a-sealed-native-image)

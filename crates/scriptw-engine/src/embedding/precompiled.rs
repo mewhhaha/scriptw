@@ -16,6 +16,8 @@ mod foreign_facts;
 mod tests;
 #[cfg(all(target_os = "linux", not(miri)))]
 mod verity;
+#[cfg(all(target_os = "linux", not(miri)))]
+pub use verity::NativeImagePrefetch;
 
 /// The normal required Wasmtime runtime, with its native compiler disabled.
 /// Apply fuel/deadline settings separately; configuring compiler options after
@@ -228,35 +230,6 @@ impl PrecompiledEmbeddedProgram {
             Self::check_file_runtime(&frame)?;
             (ImageBacking::Owned(Arc::new(bytes)), frame)
         };
-        Ok(Self::admitted(backing, frame))
-    }
-
-    /// Load an already verified deployment image by its Linux fs-verity
-    /// SHA-256 digest. The kernel protects the retained file and checks its
-    /// pages on read. Scriptw verifies the expected digest on that descriptor,
-    /// checks the envelope and runtime compatibility, and skips the full-file
-    /// BLAKE3 scan.
-    ///
-    /// # Safety
-    ///
-    /// The same native provenance requirements as [`Self::from_bytes`] apply.
-    /// The caller must obtain the expected fs-verity digest from a trusted
-    /// deployment authority that checked this exact producer artifact once.
-    /// An image and a digest supplied by the same untrusted party grant no
-    /// authority to execute native code.
-    #[cfg(all(target_os = "linux", not(miri)))]
-    pub unsafe fn from_fs_verity(
-        file: std::fs::File,
-        expected_sha256: [u8; 32],
-    ) -> Result<Self, EngineError> {
-        let metadata = file
-            .metadata()
-            .map_err(|error| EngineError::new(format!("precompiled file metadata: {error}")))?;
-        let len = Self::file_length(&metadata)?;
-        let verified = verity::VerifiedImage::open(file, len, &expected_sha256)?;
-        let frame = envelope::decode_verity(&verified)?;
-        Self::check_file_runtime(&frame)?;
-        let backing = ImageBacking::File(Arc::new(verified.into_bytes()));
         Ok(Self::admitted(backing, frame))
     }
 

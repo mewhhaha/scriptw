@@ -75,6 +75,8 @@ use execution_profile::ResolvedExecutionProfile;
 pub use execution_profile::{ExecutionProfile, ExecutionProfileUse, ProfileError, ProfileMismatch};
 mod host_memory_imports;
 mod pooled_stores;
+#[cfg(all(target_os = "linux", not(miri)))]
+pub use embedding::NativeImagePrefetch;
 pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
     EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignCompleter,

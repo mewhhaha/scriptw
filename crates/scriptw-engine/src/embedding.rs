@@ -26,6 +26,8 @@ pub use async_host::ForeignCompleter;
 pub use foreign_host::ForeignValue;
 use layout::NativeLayoutBuild;
 pub use layout::{NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap};
+#[cfg(all(target_os = "linux", not(miri)))]
+pub use precompiled::NativeImagePrefetch;
 pub use precompiled::{
     configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
 };
