@@ -1361,11 +1361,24 @@ struct WasmNativeCompilationPlan {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct WasmModuleMemoryCacheKey {
-    native_compilation_mode: WasmNativeCompilationMode,
-    runtime_image_policy: WasmRuntimeImagePolicy,
-    store_context_restore: wasmtime::StoreContextRestore,
-    wasm_sha256: [u8; 32],
+enum WasmModuleMemoryCacheKey {
+    Execution {
+        native_compilation_mode: WasmNativeCompilationMode,
+        runtime_image_policy: WasmRuntimeImagePolicy,
+        store_context_restore: wasmtime::StoreContextRestore,
+        wasm_sha256: [u8; 32],
+    },
+    PrecompiledRuntime(scriptw_aot_wasm::RuntimeArtifactKey),
+}
+
+#[cfg(test)]
+impl WasmModuleMemoryCacheKey {
+    fn wasm_sha256(self) -> Option<[u8; 32]> {
+        match self {
+            Self::Execution { wasm_sha256, .. } => Some(wasm_sha256),
+            Self::PrecompiledRuntime(_) => None,
+        }
+    }
 }
 
 /// Image storage is an explicit experimental variable. Ordinary execution
@@ -1577,7 +1590,7 @@ fn wasm_module_memory_cache_key(
     source: WasmModuleSource<'_>,
     native_compilation_mode: WasmNativeCompilationMode,
 ) -> WasmModuleMemoryCacheKey {
-    WasmModuleMemoryCacheKey {
+    WasmModuleMemoryCacheKey::Execution {
         native_compilation_mode,
         runtime_image_policy: source.runtime_image_policy(),
         store_context_restore: match source {
@@ -1658,12 +1671,10 @@ fn compile_wasm_module_with_digest(
 
 fn memory_cached_wasm_module(
     engine: &WasmtimeEngine,
-    source: WasmModuleSource<'_>,
-    native_compilation_mode: WasmNativeCompilationMode,
+    key: WasmModuleMemoryCacheKey,
     runtime: Option<WasmModuleMemoryCacheKey>,
     create: impl FnOnce() -> Result<WasmtimeModule, EngineError>,
 ) -> Result<(WasmtimeModule, WasmModuleMemoryCacheOutcome), EngineError> {
-    let key = wasm_module_memory_cache_key(source, native_compilation_mode);
     let modules = memory_wasm_modules();
     {
         let mut modules = modules
@@ -1714,7 +1725,12 @@ fn wasm_module_for_execution_with_factory(
         | (WasmModuleMemoryCachePolicy::RetainRuntime, WasmModuleSource::Runtime(_))
         | (WasmModuleMemoryCachePolicy::RetainRuntime, WasmModuleSource::CargoRuntime(..))
         | (WasmModuleMemoryCachePolicy::RetainRuntime, WasmModuleSource::DiagnosticRuntime(_)) => {
-            memory_cached_wasm_module(engine, source, native_compilation_mode, runtime, create)
+            memory_cached_wasm_module(
+                engine,
+                wasm_module_memory_cache_key(source, native_compilation_mode),
+                runtime,
+                create,
+            )
         }
         (
             WasmModuleMemoryCachePolicy::RetainRuntime,

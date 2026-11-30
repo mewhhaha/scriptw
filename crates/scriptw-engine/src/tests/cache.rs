@@ -1266,7 +1266,7 @@ fn module_memory_cache_separates_native_compilation_modes() {
     let size_optimized_key =
         wasm_module_memory_cache_key(source, WasmNativeCompilationMode::SizeOptimized);
 
-    assert_eq!(fast_key.wasm_sha256, size_optimized_key.wasm_sha256);
+    assert_eq!(fast_key.wasm_sha256(), size_optimized_key.wasm_sha256());
     assert_ne!(fast_key, size_optimized_key);
 }
 

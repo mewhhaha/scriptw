@@ -73,10 +73,61 @@ impl FunctionBuilder<'_> {
     /// definition path, which can establish the missing transitions.
     fn emit_json_private_object_shape(
         &mut self,
+        scratch: &JsonParseObjectScratch,
         window: &JsonParseObjectWindow,
         f: &mut Function,
     ) -> Result<GcLocal<CompactDataShape, Nullable>, EmitError> {
         let s = self.runtime_schema();
+        let result = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        let resolved = self.open_frame(ControlFrameKind::Block, f);
+        let transition_lookup = self.open_frame(ControlFrameKind::Block, f);
+        scratch.previous_shape.load(s, f).is_null(f);
+        self.emit_branch_if_to_target(transition_lookup, f);
+        let prior = s
+            .reserve_gc_local(f)
+            .initialize(scratch.previous_shape.load(s, f).require_non_null(f), f);
+        let keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&prior, s, f)
+                .reference(),
+            f,
+        );
+        s.array_type::<CompactShapeKeys>().length(&keys, s, f);
+        window.count.load(f);
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(transition_lookup, f);
+        let ordinal = s.reserve_i32_local(f);
+        ordinal.set_constant(0, f);
+        let matched = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        ordinal.load(f);
+        window.count.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(matched, f);
+        let actual = window.key(ordinal, s, f);
+        let _ = actual.load(s, f);
+        s.array_type::<CompactShapeKeys>()
+            .read(&keys, ordinal, s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(transition_lookup, f);
+        actual.clear(f);
+        self.emit_json_next_key_index(ordinal, f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        result.replace(prior.load(s, f).nullable(), f);
+        s.release_i32_local(ordinal, f);
+        keys.clear(f);
+        prior.clear(f);
+        self.emit_branch_to_target(resolved, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
         let root = s
             .reserve_gc_local(f)
             .initialize(s.empty_compact_storage(f), f);
@@ -87,9 +138,6 @@ impl FunctionBuilder<'_> {
             f,
         );
         root.clear(f);
-        let result = s
-            .reserve_gc_local::<CompactDataShape, Nullable>(f)
-            .initialize_null(s, f);
         let item = s.reserve_i32_local(f);
         let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
@@ -204,6 +252,8 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(offset, f);
         s.release_i32_local(item, f);
         shape.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         Ok(result)
     }
 
@@ -358,7 +408,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let window = scratch.window(index, s, f);
-        let shape = self.emit_json_private_object_shape(&window, f)?;
+        let shape = self.emit_json_private_object_shape(scratch, &window, f)?;
         shape.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_replay_private_object(container, &window, f)?;
@@ -367,6 +417,9 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(f)
             .initialize(shape.load(s, f).require_non_null(f), f);
         self.emit_json_publish_private_object(container, &known, &window, f);
+        scratch
+            .previous_shape
+            .replace(known.load(s, f).nullable(), f);
         known.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

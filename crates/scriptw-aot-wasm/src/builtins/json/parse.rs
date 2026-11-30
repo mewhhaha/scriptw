@@ -52,12 +52,11 @@ impl FunctionBuilder<'_> {
         let container = s.reserve_value_local(f);
         let done = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.skip_whitespace(s, f);
         expect_value.load(f);
         self.open_frame(ControlFrameKind::If, f);
+        cursor.peek_non_whitespace(unit, s, f);
         cursor.at.load(f);
         start.store(f);
-        cursor.peek(unit, s, f);
         for (code, array) in [(91, true), (123, false)] {
             unit.load(f);
             f.instruction(&Instruction::I32Const(code));
@@ -108,6 +107,7 @@ impl FunctionBuilder<'_> {
         }
         self.emit_json_parse_primitive(
             &cursor,
+            unit,
             realm,
             RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT,
             value,
@@ -210,8 +210,7 @@ impl FunctionBuilder<'_> {
             .field(JsonParseFrameSchema::STATE)
             .read(&frame, s, f)
             .store(state, f);
-        cursor.skip_whitespace(s, f);
-        cursor.peek(unit, s, f);
+        cursor.peek_non_whitespace(unit, s, f);
         let delivery = JsonParseDelivery {
             current: &current,
             record: &record,
@@ -258,18 +257,21 @@ impl FunctionBuilder<'_> {
                     json_i32(expect_value, 1, f)
                 }
                 JsonParseFrameState::ObjectKey => {
-                    let key = self.emit_json_parse_string(
+                    let key = self.emit_json_parse_object_key(
                         &cursor,
+                        unit,
+                        &object_scratch,
+                        &frame,
                         realm,
-                        RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT,
                         f,
                     )?;
                     s.struct_type::<JsonParseFrame>()
                         .field(JsonParseFrameSchema::KEY)
                         .write(&frame, GcOperand::nullable_reference(&key, s), s, f);
                     key.clear(f);
-                    cursor.skip_whitespace(s, f);
+                    cursor.peek_non_whitespace(unit, s, f);
                     cursor.expect_unit(
+                        unit,
                         58,
                         realm,
                         RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT,
@@ -333,9 +335,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        cursor.skip_whitespace(s, f);
-        cursor.at.load(f);
-        cursor.end.load(f);
+        cursor.peek_non_whitespace(unit, s, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(-1));
         f.instruction(&Instruction::I32Ne);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_bad_text(realm, RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT, f)?;
@@ -465,14 +467,18 @@ impl FunctionBuilder<'_> {
             .initialize(pending.value().cast_reference::<StringValue>(s, f), f);
         let realm = self.emit_execution_realm(f);
         let cursor = JsonCursor::open(&text, s, f);
+        let unit = s.reserve_i32_local(f);
         // No whitespace/container is accepted: the primitive grammar must consume all units.
+        cursor.peek(unit, s, f);
         self.emit_json_parse_primitive(
             &cursor,
+            unit,
             &realm,
             RuntimeErrorMessage::INVALID_JSON_RAWJSON_TEXT,
             &value,
             f,
         )?;
+        s.release_i32_local(unit, f);
         cursor.at.load(f);
         cursor.end.load(f);
         f.instruction(&Instruction::I32Ne);

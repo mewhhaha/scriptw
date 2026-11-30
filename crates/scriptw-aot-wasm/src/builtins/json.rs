@@ -15,6 +15,7 @@ mod parse_cursor;
 mod parse_frame_state;
 mod parse_number;
 mod parse_object;
+mod parse_object_key;
 mod parse_string;
 mod quote;
 mod reviver;

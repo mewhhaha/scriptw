@@ -790,8 +790,7 @@ mod native_mode_cohort_tests {
         for native in [&first, &second, &first] {
             let (module, _) = memory_cached_wasm_module(
                 native,
-                source,
-                WasmNativeCompilationMode::Fast,
+                wasm_module_memory_cache_key(source, WasmNativeCompilationMode::Fast),
                 None,
                 || compile_wasm_module(native, bytes),
             )

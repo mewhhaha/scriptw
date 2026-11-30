@@ -166,6 +166,26 @@ print(good.map(function (t) { return JSON.stringify(JSON.parse(t)); }).join(' ')
     );
 }
 
+#[test]
+fn repeated_keys_keep_grammar_and_fall_back_on_shape_changes() {
+    assert_json_parse_output(
+        r#"
+var rows = JSON.parse('[{"id":1,"enabled":true},{"id":2,"enabled":false},{"id":3,"enabled":true},{"enabled":false,"id":4},{"id":5,"id":6,"enabled":true},{"i\\u0064":7,"enabled":false},{"id2":8,"enabled":true}]');
+print(rows.map(x => Object.keys(x).join('+') + ':' + x.id).join(','));
+var escaped = '{"a\\u0000b":1}';
+var prefix = '[' + [escaped, escaped, escaped].join(',') + ',';
+try { JSON.parse(prefix + '{"a' + String.fromCharCode(0) + 'b":2}]'); }
+catch (e) { print(e.constructor.name); }
+print(JSON.parse(prefix + escaped + ']')[3]['a' + String.fromCharCode(0) + 'b']);
+"#,
+        &[
+            "id+enabled:1,id+enabled:2,id+enabled:3,enabled+id:4,id+enabled:6,id+enabled:7,id2+enabled:undefined",
+            "SyntaxError",
+            "1",
+        ],
+    );
+}
+
 /// A reviver sees the same objects, the CreateDataProperty order and each primitive's source text.
 #[test]
 fn reviver_walks_compact_objects_and_sees_exact_sources() {

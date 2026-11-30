@@ -63,16 +63,18 @@ impl<'a> JsonCursor<'a> {
         self.at.store(f);
     }
 
-    /// Advances over JSONWhiteSpace (U+0020, U+0009, U+000A, U+000D).
+    /// Advances over JSONWhiteSpace and returns the next code unit, or -1.
     /// Every JSON token starts above U+0020, so compact JSON exits on one check.
-    pub(super) fn skip_whitespace(&self, s: &RuntimeSchema, f: &mut Function) {
-        let unit = s.reserve_i32_local(f);
+    pub(super) fn peek_non_whitespace(&self, unit: I32Local, s: &RuntimeSchema, f: &mut Function) {
         f.instruction(&Instruction::Block(BlockType::Empty));
         f.instruction(&Instruction::Loop(BlockType::Empty));
         self.at.load(f);
         self.end.load(f);
         f.instruction(&Instruction::I32GeU);
-        f.instruction(&Instruction::BrIf(1));
+        f.instruction(&Instruction::If(BlockType::Empty));
+        unit.set_constant(-1, f);
+        f.instruction(&Instruction::Br(2));
+        f.instruction(&Instruction::End);
         s.array_type::<CodeUnitArray>()
             .read(&self.units, self.at, s, f)
             .store(unit, f);
@@ -101,21 +103,18 @@ impl<'a> JsonCursor<'a> {
         f.instruction(&Instruction::Br(0));
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
-        s.release_i32_local(unit, f);
     }
 
     pub(super) fn expect_unit(
         &self,
+        actual: I32Local,
         expected: i32,
         realm: &GcLocal<RealmRecord>,
         message: RuntimeErrorMessage,
         builder: &mut FunctionBuilder<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let s = builder.runtime_schema();
-        let unit = s.reserve_i32_local(f);
-        self.peek(unit, s, f);
-        unit.load(f);
+        actual.load(f);
         f.instruction(&Instruction::I32Const(expected));
         f.instruction(&Instruction::I32Ne);
         builder.open_frame(ControlFrameKind::If, f);
@@ -123,7 +122,6 @@ impl<'a> JsonCursor<'a> {
         builder.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.advance(f);
-        s.release_i32_local(unit, f);
         Ok(())
     }
 

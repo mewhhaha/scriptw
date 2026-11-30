@@ -193,7 +193,7 @@ impl MemoryWasmModuleCache {
     pub(super) fn contains_wasm_sha256(&self, wasm_sha256: &[u8; 32]) -> bool {
         self.entries
             .iter()
-            .any(|entry| entry.key.wasm_sha256 == *wasm_sha256)
+            .any(|entry| entry.key.wasm_sha256().as_ref() == Some(wasm_sha256))
     }
 }
 
@@ -211,7 +211,7 @@ mod tests {
     use std::sync::OnceLock;
 
     fn key(identity: u8) -> WasmModuleMemoryCacheKey {
-        WasmModuleMemoryCacheKey {
+        WasmModuleMemoryCacheKey::Execution {
             native_compilation_mode: WasmNativeCompilationMode::Fast,
             runtime_image_policy: crate::WasmRuntimeImagePolicy::EmbeddedBuild,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
@@ -437,8 +437,8 @@ mod tests {
         assert_state(&cache, &[2, 1], bytes * 2);
         cache.retain_compiled(key(3), winner);
         assert_state(&cache, &[1, 3], bytes * 2);
-        assert!(cache.contains_wasm_sha256(&key(1).wasm_sha256));
-        assert!(!cache.contains_wasm_sha256(&key(2).wasm_sha256));
+        assert!(cache.contains_wasm_sha256(&[1; 32]));
+        assert!(!cache.contains_wasm_sha256(&[2; 32]));
     }
 
     #[test]

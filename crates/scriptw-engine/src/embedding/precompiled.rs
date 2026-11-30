@@ -488,8 +488,8 @@ impl EmbeddedRuntime {
     }
 
     /// Attach precompiled P and the matching Cargo R to an actual Engine whose
-    /// compiler is disabled. This never consults a native disk cache or compiles
-    /// a replacement on admission/deserialization failure.
+    /// compiler is disabled. The bounded memory cache can reuse the admitted
+    /// Cargo R across workers on this Engine. Each P is attached separately.
     pub fn from_precompiled(
         engine: &wasmtime::Engine,
         image: &PrecompiledEmbeddedProgram,
@@ -513,10 +513,10 @@ impl EmbeddedRuntime {
             let (runtime, intl) = match image.facts.runtime {
                 ProgramRuntimeRequirement::CargoMinimalPortable { key } => {
                     let started = Instant::now();
-                    let (module, intl) =
+                    let (module, intl, cache) =
                         wasm_runtime_link::precompiled_minimal_runtime(engine, key, image.mode)?;
                     loading.runtime = started.elapsed();
-                    loading.runtime_cache = Some(WasmRuntimeModuleCacheOutcome::Bypassed);
+                    loading.runtime_cache = Some(cache.into());
                     (Some(module), intl)
                 }
                 ProgramRuntimeRequirement::Standalone => {
