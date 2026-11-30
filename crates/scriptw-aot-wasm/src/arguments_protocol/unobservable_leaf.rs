@@ -256,7 +256,7 @@ mod tests {
             "function make({value}) { return value; }",
             "function* make(value) { return value; }",
             "async function make(value) { return value; }",
-            "class make { constructor(value) { return {value}; } }",
+            "class make { constructor(value) { return {value: arguments[0]}; } }",
             "function make(value) { return {[value]: 1}; }",
             "function make(value) { return {...value}; }",
             "function make(value) { return {method() { return value; }}; }",
