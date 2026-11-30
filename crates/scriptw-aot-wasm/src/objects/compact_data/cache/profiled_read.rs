@@ -426,6 +426,51 @@ mod tests {
         guards
     }
 
+    // The fixture's loop writes inline to all three compact array backings.
+    // Match the backing element types from Wasm rather than freezing type IDs.
+    fn loop_inline_write_counts(artifact: &WasmArtifact) -> [usize; 3] {
+        use wasmparser::{
+            CompositeInnerType, Operator, Parser, Payload, RefType, StorageType, ValType,
+        };
+
+        let mut array_lanes = Vec::new();
+        let mut functions = artifact.function_sizes.iter();
+        let mut writes = [0; 3];
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::TypeSection(section) => {
+                    for group in section {
+                        array_lanes.extend(group.unwrap().into_types().map(|ty| {
+                            let CompositeInnerType::Array(array) = ty.composite_type.inner else {
+                                return None;
+                            };
+                            match array.0.element_type {
+                                StorageType::I8 => Some(0),
+                                StorageType::Val(ValType::I64) => Some(1),
+                                StorageType::Val(ValType::Ref(RefType::EQREF)) => Some(2),
+                                _ => None,
+                            }
+                        }));
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let function = functions.next().unwrap();
+                    if function.name.starts_with("js::loop#") {
+                        for operator in body.get_operators_reader().unwrap() {
+                            if let Operator::ArraySet { array_type_index } = operator.unwrap() {
+                                if let Some(lane) = array_lanes[array_type_index as usize] {
+                                    writes[lane] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        writes
+    }
+
     fn expected(kind: ReadSpecialisation) -> Vec<ProofStep> {
         let layout = |layout| match layout {
             CompactStorageLayout::Array => CompactLayout::Array,
@@ -574,10 +619,31 @@ mod tests {
         // it runs on every iteration, along with the two forms of static write.
         let source =
             "function loop(o) { do { o.x = o.y; o.y += 1; } while (o.y < 8); } loop({x:0,y:0});";
-        let normal_loop = emit_program(source, ProfileMode::None, false);
-        let compact_loop = emit_program(source, ProfileMode::None, true);
-        assert!(normal_loop.site_map().read_sites().next().is_some());
-        assert_eq!(compact_loop.bytes, normal_loop.bytes);
+        let (normal_loop, normal_steps) =
+            capture(|| emit_program(source, ProfileMode::None, false));
+        let (compact_loop, compact_steps) =
+            capture(|| emit_program(source, ProfileMode::None, true));
+        assert_eq!(compact_loop.site_map(), normal_loop.site_map());
+        let read_sites = normal_loop.site_map().read_sites().count();
+        assert!(read_sites > 0);
+        for steps in [normal_steps, compact_steps] {
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|step| **step == ProofStep::InlineCompactRead)
+                    .count(),
+                read_sites
+            );
+        }
+        let write_sites = normal_loop
+            .site_map()
+            .sites()
+            .iter()
+            .filter(|site| site.kind() == crate::profile::SiteKind::PropertyWrite)
+            .count();
+        assert!(write_sites > 0);
+        assert_eq!(loop_inline_write_counts(&normal_loop), [write_sites; 3]);
+        assert_eq!(loop_inline_write_counts(&compact_loop), [write_sites; 3]);
     }
 
     #[test]

@@ -64,58 +64,12 @@ pub(super) fn compile_program_helper_bodies(
         depth_overflow.compile_source_depth_overflow_helper()?,
     );
 
-    let compact_array_body = if string_pool.has_compact_array_recipes() {
-        let mut builder = FunctionBuilder::new_runtime_operation_helper(
-            schema,
-            RuntimeHelperId::CompactArrayLiteral,
-            string_pool,
-            function_metas,
-            uses_heap,
-            runtime_bootstrap_plan.clone(),
-            runtime_helper_base,
-        );
-        builder.compile_compact_array_literal_helper()?
-    } else {
-        let mut body = Function::new(LocalDeclarations::from_types([]));
-        body.instruction(&Instruction::Unreachable);
-        body.instruction(&Instruction::End);
-        body
-    };
-    helper_bodies.insert(RuntimeHelperId::CompactArrayLiteral, compact_array_body);
-    let array_prototype_read = if function_metas.property_access
-        == ProgramPropertyAccess::SharedOutsideLoops
-        && string_pool.has_intrinsic_property_layout(
-            crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
-        )? {
-        let mut builder = FunctionBuilder::new_runtime_operation_helper(
-            schema,
-            RuntimeHelperId::ArrayPrototypeDataRead,
-            string_pool,
-            function_metas,
-            uses_heap,
-            runtime_bootstrap_plan.clone(),
-            runtime_helper_base,
-        );
-        builder.compile_array_prototype_data_read_helper()?
-    } else {
-        let mut body = Function::new(LocalDeclarations::from_types([]));
-        body.instruction(&Instruction::Unreachable);
-        body.instruction(&Instruction::End);
-        body
-    };
-    helper_bodies.insert(
-        RuntimeHelperId::ArrayPrototypeDataRead,
-        array_prototype_read,
-    );
-    for helper in [
-        RuntimeHelperId::LiteralAccessRuntime,
-        RuntimeHelperId::LiteralAccessProgram,
-    ] {
-        let body = if function_metas.property_access == ProgramPropertyAccess::SharedOutsideLoops
-            && (helper == RuntimeHelperId::LiteralAccessRuntime
-                || string_pool.has_program_literals())
-        {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+    compact_program_helpers::compile_compact_program_helpers(
+        string_pool,
+        function_metas,
+        helper_bodies,
+        |helper| {
+            FunctionBuilder::new_runtime_operation_helper(
                 schema,
                 helper,
                 string_pool,
@@ -123,24 +77,9 @@ pub(super) fn compile_program_helper_bodies(
                 uses_heap,
                 runtime_bootstrap_plan.clone(),
                 runtime_helper_base,
-            );
-            match helper {
-                RuntimeHelperId::LiteralAccessRuntime => {
-                    builder.compile_runtime_literal_access_helper()?
-                }
-                RuntimeHelperId::LiteralAccessProgram => {
-                    builder.compile_program_literal_access_helper()?
-                }
-                _ => unreachable!(),
-            }
-        } else {
-            let mut body = Function::new(LocalDeclarations::from_types([]));
-            body.instruction(&Instruction::Unreachable);
-            body.instruction(&Instruction::End);
-            body
-        };
-        helper_bodies.insert(helper, body);
-    }
+            )
+        },
+    )?;
     for operation in crate::modules::ModuleRuntimeOperation::ALL {
         let body = if function_metas.module_graph().is_some() {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(

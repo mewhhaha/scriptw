@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use super::*;
 use wasm_encoder::{
     ArrayType, BlockType, CompositeInnerType, CompositeType, FieldType, FunctionSection,

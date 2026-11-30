@@ -14,6 +14,7 @@ mod array_iterator_helpers;
 mod import_indices;
 mod metadata;
 use import_indices::claim_optional_host_import_function_index;
+mod compact_program_helpers;
 mod native_program;
 mod program_entries;
 mod program_helper_bodies;
