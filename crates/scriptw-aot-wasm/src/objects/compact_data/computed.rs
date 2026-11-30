@@ -237,11 +237,11 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let first = self.open_frame(ControlFrameKind::Block, f);
         let symbol = s
             .reserve_non_null_gc_local(f)
             .initialize(key.value().cast_reference::<SymbolValue>(s, f), f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let first = self.open_frame(ControlFrameKind::Block, f);
         let slots = s.reserve_non_null_gc_local(f).initialize(
             storage.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
                 s,
