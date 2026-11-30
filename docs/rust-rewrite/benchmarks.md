@@ -298,13 +298,58 @@ intervals included parity. The separate late-property worker shrank from
 304,013 to 299,917 bytes and matched all 66 responses, including both
 post-training getter calls.
 
-The ten largest native functions and their detached cold fragments still
-occupy about 2.26 MB. The HTML renderer alone occupies about 654 KB. A broader
-typed-value lowering for locals and calls could reduce repeated value moves
-and GC root traffic across those functions. It requires changes to Wasm
-lowering and native register allocation, with evaluation-order and moving-GC
-checks. The measured 6.52 MB remains the installed size of the direct-mapped
-worker.
+### Typed values and native register allocation
+
+Scriptw carries an exact i32 value along the Wasm branch that proved it.
+A subsequent read can use that constant. The emitter drops the proof on
+writes and at control-flow joins where the value can differ. On its own the
+source change saved 20,031 optimized Wasm bytes and 20,480 installed bytes
+in the packed worker.
+
+Wtime assigns a shared register or stack location to values joined by a
+branch when their live ranges are disjoint. It builds precise GC maps from
+the final locations and retains the original allocation if the search or
+stack frame reaches its limit. On the same React Wasm, allocation alone
+saved 225,280 installed bytes and removed 150,882 bytes of stack moves.
+The ten largest native bodies and their detached fragments fell from
+2,262,703 to 2,163,565 bytes. Across 13 paired runs, the release native
+compile-and-serialize step used 3.1% more CPU. Peak RSS rose about 1%.
+[Wtime allocation](https://github.com/mewhhaha/wtime/commit/7bf3848927d409ac48d32e6e08cb878b35c51e8d)
+
+Release compiler `9fe5cd173` saved 217,088 installed bytes (3.3%)
+on the unchanged 113,442-byte React SSR bundle with startup packing and
+outlining. Both builds returned the exact 1,703-byte HTML. Each cold mode
+used 60 randomized pairs with the sealed Btrfs worker file evicted and the
+shared runtime warm. Transfer uses Zstd 1.5.7 level 19 with one thread.
+
+| React SSR | Same-bundle control | Both changes |
+| --- | ---: | ---: |
+| Installed worker | 6,521,741 B | 6,304,653 B |
+| Transfer with zstd -19 | 1,570,593 B | 1,473,162 B |
+| Cold launch from fresh initialization | 8.16 ms | 8.02 ms |
+| Cold launch after snapshot restore | 7.26 ms | 7.17 ms |
+| Fresh storage reads | 1,024,000 B | 1,044,480 B |
+| Restored storage reads | 827,392 B | 925,696 B |
+| Storage reads through 25 renders | 2,039,808 B | 2,179,072 B |
+| Retained render | 357 µs | 349 µs |
+
+The paired ratios and 95% intervals were 0.987 (0.9758–0.9949) for
+fresh launch, 0.987 (0.9789–0.9964) after restore, and
+0.977 (0.9734–0.9800) for retained render. All 66 responses
+from the separate late-property worker matched, including the getters
+first reached after training. The first late getter used 7.47 → 8.22 µs of
+CPU. The late-property worker fell from 299,917 to 295,821 bytes.
+
+In a separate 60-pair replay, the allocator alone produced a 6,296,461-byte
+worker. Adding the Wasm change increased installed size by 8,192 bytes and
+first-response storage reads by 4.9% fresh and 5.6% restored. Reads through
+25 renders fell by 5.8%. All paired timing intervals included parity in
+that comparison.
+
+A four-lane expression ABI reduced optimized Wasm by 21,206 bytes and kept
+the installed worker at 6,521,741 bytes. Encoding a throw in the value tag
+increased the installed worker by 98,304 bytes. Both ABI trials stayed in
+the experiment. The measured release uses the existing runtime ABI.
 
 ### Native outlining profiles
 

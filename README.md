@@ -37,7 +37,7 @@ A precompiled image runs on the same Scriptw build and CPU features that produce
 For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
 Add `--policy size` to use the shared ECMAScript runtime for generic property access paths.
 With an execution profile, the size policy also moves first-use cache setup for property reads that never ran during training into the shared runtime. [Profile-guided lowering results](docs/rust-rewrite/benchmarks.md#profile-guided-lowering)
-Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code.
+Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code. [Typed-value and register allocation results](docs/rust-rewrite/benchmarks.md#typed-values-and-native-register-allocation)
 On x86-64, `--native-layout-map` exports function locations for profiling, and `--native-layout` applies a first-use order during precompilation. [Native layout profiles](docs/rust-rewrite/benchmarks.md#native-layout-profiles)
 On Linux x86-64, `--native-startup` packs first-use code next to the Store metadata. [Startup layout profiles](docs/rust-rewrite/benchmarks.md#startup-layout-profiles)
 On Linux x86-64, `--native-outline` can share repeated native instructions at profiled cold sites. [Native outlining profiles](docs/rust-rewrite/benchmarks.md#native-outlining-profiles)
