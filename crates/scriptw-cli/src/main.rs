@@ -197,7 +197,8 @@ Commands:
   build wasm [--module] <file>          compile JavaScript directly to Wasm (`.mjs` or
                                         `--module` selects the ES module goal)
   precompile [--policy speed|fast|size] [--module] [--native-only]
-             [--size-optimizer PATH] <file> -o <image>
+             [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
+             <file> -o <image>
                                         compile JavaScript to the embedding API's
                                         precompiled native image (default policy:
                                         speed; global --jobs sets compiler threads);
@@ -208,6 +209,8 @@ Commands:
                                         from the image to reduce its size.
                                         --size-optimizer uses a trusted wasm-opt on the
                                         native compiler input before writing the image.
+                                        --native-layout places profiled x86-64 functions first.
+                                        --native-layout-map writes their file ranges and build digests.
                                         Run it with `scriptw run <image.swep>` or load it
                                         with PrecompiledEmbeddedProgram::from_file
                                         on the same Scriptw build and CPU features.

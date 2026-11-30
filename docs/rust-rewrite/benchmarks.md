@@ -129,3 +129,13 @@ For `numeric-loop-50000`, attaching the runtime and program to a new Engine took
 | nested-result | 21,994 | 1,180 | 0 |
 
 RSS and fault counts are medians from 16 fresh processes per workload.
+
+### Native layout profiles
+
+On x86-64, profile an ordinary precompiled image of the same program and build settings. Add `--native-layout-map worker-map.json` to `scriptw precompile` to record the image SHA-256, the SHA-256 of the final Wasm native compiler input, and the file ranges of its defined functions.
+
+Check the image digest against the file you profiled. Convert sampled instruction addresses to file offsets using the worker's executable mapping, then match them to ranges in `worker-map.json`. Each range starts at `file_offset` and extends for `span` bytes. Keep each `defined_ordinal` once, ordered by first use across the startup or request paths you want to prioritize.
+
+Save the order as a JSON object with `format` set to `scriptw-native-layout-v1`, `wasm_sha256` copied from the map, and `defined_order` set to the array of ordinals. Rebuild with `--native-layout profile.json` and the same input, policy, and optional size optimizer. The compiler places the selected functions and their local read-only data early in their respective file sections. A changed compiler input requires a new profile. Capture a fresh snapshot from the resulting image when deploying it with saved state.
+
+On the 8.04 MB React SSR prototype, ordering 67 functions by first use in the restored request lowered median storage reads from 2.65 MB to 2.53 MB with the worker file evicted. In a second run of 45 paired processes, launch through the first checked HTML was 6.4% faster and the first render inside the process was 35.6% faster. Reordering code alone gave a comparable result. Reordering only function-local data left storage reads unchanged. All tested layouts had the same installed size and produced the same 1,703-byte HTML.

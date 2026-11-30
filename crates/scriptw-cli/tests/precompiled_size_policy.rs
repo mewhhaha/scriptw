@@ -25,6 +25,103 @@ fn succeeded(output: Output) -> Vec<u8> {
     output.stdout
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn profiled_layout_reorders_native_functions_and_checks_the_optimized_wasm() {
+    let dir = Directory(
+        std::env::temp_dir().join(format!("scriptw-native-layout-{}", std::process::id())),
+    );
+    fs::create_dir(&dir.0).unwrap();
+    fs::write(
+        dir.0.join("app.js"),
+        "function double(x) { return 2 * x; } print(double(21));",
+    )
+    .unwrap();
+    let optimizer = dir.0.join("wasm-opt");
+    fs::write(&optimizer, "#!/bin/sh\ncat\n").unwrap();
+    fs::set_permissions(&optimizer, fs::Permissions::from_mode(0o700)).unwrap();
+    let cli = || {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        cmd.current_dir(&dir.0)
+            .env("SCRIPTW_CACHE_DIR", dir.0.join("cache"))
+            .args(["--jobs", "1"]);
+        cmd
+    };
+    let build = |extra: &[&str]| {
+        cli()
+            .args([
+                "precompile",
+                "--native-only",
+                "--policy",
+                "size",
+                "--size-optimizer",
+                "./wasm-opt",
+                "app.js",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    succeeded(build(&[
+        "-o",
+        "stock.swep",
+        "--native-layout-map",
+        "stock.json",
+    ]));
+    let load_map = |name| {
+        serde_json::from_slice::<serde_json::Value>(&fs::read(dir.0.join(name)).unwrap()).unwrap()
+    };
+    let stock = load_map("stock.json");
+    let write_profile = |digest: &str, order: &[u32]| {
+        let profile = serde_json::json!({
+            "format": "scriptw-native-layout-v1",
+            "wasm_sha256": digest,
+            "defined_order": order,
+        });
+        fs::write(dir.0.join("profile.json"), profile.to_string()).unwrap();
+    };
+    let digest = stock["wasm_sha256"].as_str().unwrap();
+    let offset = |map: &serde_json::Value, ordinal: usize| {
+        let row = &map["functions"][ordinal];
+        assert_eq!(row["defined_ordinal"], ordinal as u64);
+        row["file_offset"].as_u64().unwrap()
+    };
+    assert!(offset(&stock, 0) < offset(&stock, 1));
+    write_profile(digest, &[1, 0]);
+    succeeded(build(&[
+        "-o",
+        "packed.swep",
+        "--native-layout",
+        "profile.json",
+        "--native-layout-map",
+        "packed.json",
+    ]));
+    let packed = load_map("packed.json");
+    assert_eq!(packed["wasm_sha256"], stock["wasm_sha256"]);
+    assert_ne!(packed["image_sha256"], stock["image_sha256"]);
+    assert!(offset(&packed, 1) < offset(&packed, 0));
+    let run = |name| succeeded(cli().args(["run", name]).output().unwrap());
+    let expected = run("stock.swep");
+    assert!(expected.starts_with(b"42\n"));
+    assert_eq!(run("packed.swep"), expected);
+
+    let prior = fs::read(dir.0.join("packed.swep")).unwrap();
+    for (digest, order, error) in [
+        (&"0".repeat(64)[..], &[1, 0][..], "does not match"),
+        (digest, &[1, 1][..], "duplicate native layout ordinal"),
+        (digest, &[u32::MAX][..], "exceeds defined function count"),
+    ] {
+        write_profile(digest, order);
+        let result = build(&["-o", "packed.swep", "--native-layout", "profile.json"]);
+        assert!(!result.status.success());
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains(error),
+            "{result:?}"
+        );
+        assert_eq!(fs::read(dir.0.join("packed.swep")).unwrap(), prior);
+    }
+}
+
 #[test]
 fn size_policy_preserves_static_property_effects_and_strict_assignment_errors() {
     let dir = Directory(

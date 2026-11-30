@@ -17,12 +17,15 @@ pub use benchmark_module_images::{
 
 mod async_host;
 mod foreign_host;
+mod layout;
 mod operations;
 mod precompiled;
 mod values;
 use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
 pub use foreign_host::ForeignValue;
+use layout::NativeLayoutBuild;
+pub use layout::{NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap};
 pub use precompiled::{
     configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
 };
@@ -192,7 +195,7 @@ impl EmbeddedRuntime {
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
     /// resolving source files or installing a Rust foreign-closure registry.
     pub fn compile(engine: &wasmtime::Engine, artifact: &Artifact) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, false, None)
+        Self::compile_with_profile(engine, artifact, false, None, None)
     }
 
     /// Like [`Self::compile`], but admits a `NativeHost` artifact emitted by
@@ -203,7 +206,7 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
     ) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, true, None)
+        Self::compile_with_profile(engine, artifact, true, None, None)
     }
 
     /// Compiles a `NativeHost` artifact into serialized native program bytes
@@ -298,6 +301,7 @@ impl EmbeddedRuntime {
         artifact: &Artifact,
         allow_native_host: bool,
         size_optimizer: Option<&std::path::Path>,
+        layout: Option<&mut NativeLayoutBuild<'_>>,
     ) -> Result<Self, EngineError> {
         run_on_sized_stack(|| {
             let foreign = artifact.foreign_modules()?;
@@ -379,6 +383,9 @@ impl EmbeddedRuntime {
                 .map_err(EngineError::new)?;
             if let Some(optimized) = &optimized {
                 program = program.with_native_size_view(optimized);
+            }
+            if let Some(layout) = layout {
+                program = program.with_defined_order(layout.prepare(program.bytes)?);
             }
             let modules = wasm_runtime_link::compile_modules(
                 engine,

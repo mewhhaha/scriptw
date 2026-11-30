@@ -1,0 +1,84 @@
+//! Compile-time profile data for the native program's file layout.
+use crate::EngineError;
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+/// First-use order of defined functions in one exact native compiler input.
+/// The digest covers the Wasm after any explicitly selected size optimizer.
+pub struct NativeFunctionPlacement {
+    wasm_sha256: [u8; 32],
+    defined_order: Vec<u32>,
+}
+
+impl NativeFunctionPlacement {
+    pub fn new(wasm_sha256: [u8; 32], defined_order: Vec<u32>) -> Result<Self, EngineError> {
+        let mut seen = HashSet::with_capacity(defined_order.len());
+        if let Some(ordinal) = defined_order.iter().find(|ordinal| !seen.insert(**ordinal)) {
+            return Err(EngineError::new(format!(
+                "duplicate native layout ordinal {ordinal}"
+            )));
+        }
+        Ok(Self {
+            wasm_sha256,
+            defined_order,
+        })
+    }
+}
+
+/// File ranges from one precompiled program, for translating sampled PCs to
+/// the original defined-function ordinals. A range includes trailing alignment.
+pub struct NativeLayoutFunction {
+    pub defined_ordinal: u32,
+    pub file_offset: usize,
+    pub span: usize,
+}
+
+/// Build receipt for training a first-use layout. Match `image_sha256` before
+/// using the offsets, then bind the resulting order to `wasm_sha256`.
+pub struct NativeLayoutMap {
+    pub image_sha256: [u8; 32],
+    pub wasm_sha256: [u8; 32],
+    pub functions: Vec<NativeLayoutFunction>,
+}
+
+pub(super) struct NativeLayoutBuild<'a> {
+    pub placement: Option<&'a NativeFunctionPlacement>,
+    pub wasm_sha256: [u8; 32],
+    pub functions: Vec<NativeLayoutFunction>,
+}
+
+impl<'a> NativeLayoutBuild<'a> {
+    pub(super) fn prepare(&mut self, bytes: &[u8]) -> Result<&'a [u32], EngineError> {
+        self.wasm_sha256 = Sha256::digest(bytes).into();
+        if let Some(placement) = self.placement {
+            if placement.wasm_sha256 != self.wasm_sha256 {
+                return Err(EngineError::new(
+                    "native layout profile does not match the compiler input Wasm",
+                ));
+            }
+            return Ok(&placement.defined_order);
+        }
+        Ok(&[])
+    }
+
+    pub(super) fn record(&mut self, program: &wasmtime::Module) -> Result<(), EngineError> {
+        let functions = program.functions();
+        if functions.len() == 0 {
+            return Ok(());
+        }
+        let text_offset = (program.text().as_ptr() as usize)
+            .checked_sub(program.image_range().start as usize)
+            .ok_or_else(|| EngineError::new("native text precedes the program mapping"))?;
+        // Native P starts at file offset zero. Wtime enumerates functions in
+        // defined-ordinal order regardless of their native addresses.
+        self.functions = functions
+            .enumerate()
+            .map(|(ordinal, function)| NativeLayoutFunction {
+                defined_ordinal: ordinal as u32,
+                file_offset: text_offset + function.offset,
+                span: function.len,
+            })
+            .collect();
+        Ok(())
+    }
+}

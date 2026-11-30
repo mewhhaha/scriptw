@@ -79,7 +79,8 @@ pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
     EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignCompleter,
     ForeignValue, JsCompletion, JsPromiseState, JsValue, JsValueKind, NativeCompilationPolicy,
-    PrecompiledEmbeddedProgram, PrecompiledProgramFormat, WasmStoreState,
+    NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, PrecompiledEmbeddedProgram,
+    PrecompiledProgramFormat, WasmStoreState,
 };
 pub use pooled_stores::{
     PooledStoreReset, PooledStores, MAX_POOLED_KEEP_RESIDENT_BYTES, MAX_POOLED_STORES,

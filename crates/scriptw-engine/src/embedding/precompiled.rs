@@ -343,6 +343,7 @@ impl EmbeddedRuntime {
             artifact,
             PrecompiledProgramFormat::PortableAndNative,
             None,
+            None,
         )
     }
 
@@ -353,13 +354,19 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
     ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
-        Self::precompile_image(engine, artifact, PrecompiledProgramFormat::NativeOnly, None)
+        Self::precompile_image(
+            engine,
+            artifact,
+            PrecompiledProgramFormat::NativeOnly,
+            None,
+            None,
+        )
     }
 
     /// Use the supplied trusted Binaryen `wasm-opt` binary to optimize the
     /// native compiler input, then share repeated typed allocations and x86-64
-    /// context restoration in the program. Any portable Wasm in the resulting deployment
-    /// image is the canonical, unchanged program with its original metadata.
+    /// context restoration in the program. Any portable Wasm in the resulting
+    /// deployment image is the canonical program with its original metadata.
     /// The deployment host needs only the matching Scriptw and wtime build.
     pub fn precompile_with_size_optimizer(
         engine: &wasmtime::Engine,
@@ -367,7 +374,34 @@ impl EmbeddedRuntime {
         wasm_opt: &Path,
         format: PrecompiledProgramFormat,
     ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
-        Self::precompile_image(engine, artifact, format, Some(wasm_opt))
+        Self::precompile_image(engine, artifact, format, Some(wasm_opt), None)
+    }
+
+    /// Precompile x86-64 native P and return its file-offset map for sampling.
+    /// An optional profile orders defined functions and their local read-only
+    /// data. It must identify the exact Wasm passed to the native compiler.
+    pub fn precompile_with_native_layout(
+        engine: &wasmtime::Engine,
+        artifact: &Artifact,
+        wasm_opt: Option<&Path>,
+        format: PrecompiledProgramFormat,
+        placement: Option<&NativeFunctionPlacement>,
+    ) -> Result<(PrecompiledEmbeddedProgram, NativeLayoutMap), EngineError> {
+        if !cfg!(target_arch = "x86_64") {
+            return Err(EngineError::new("native layout requires x86-64"));
+        }
+        let mut build = NativeLayoutBuild {
+            placement,
+            wasm_sha256: [0; 32],
+            functions: Vec::new(),
+        };
+        let image = Self::precompile_image(engine, artifact, format, wasm_opt, Some(&mut build))?;
+        let map = NativeLayoutMap {
+            image_sha256: image.image_sha256(),
+            wasm_sha256: build.wasm_sha256,
+            functions: build.functions,
+        };
+        Ok((image, map))
     }
 
     fn precompile_image(
@@ -375,6 +409,7 @@ impl EmbeddedRuntime {
         artifact: &Artifact,
         format: PrecompiledProgramFormat,
         size_optimizer: Option<&Path>,
+        mut layout: Option<&mut NativeLayoutBuild<'_>>,
     ) -> Result<PrecompiledEmbeddedProgram, EngineError> {
         run_on_sized_stack(|| {
             // Precompiled execution does not attach a collection session.
@@ -408,7 +443,16 @@ impl EmbeddedRuntime {
             if let Some(key) = &key {
                 admission::cargo_runtime(key.as_bytes())?;
             }
-            let runtime = Self::compile_with_profile(engine, artifact, false, size_optimizer)?;
+            let runtime = Self::compile_with_profile(
+                engine,
+                artifact,
+                false,
+                size_optimizer,
+                layout.as_deref_mut(),
+            )?;
+            if let Some(layout) = layout {
+                layout.record(&runtime.modules.program)?;
+            }
             let native = runtime.modules.program.serialize().map_err(|error| {
                 EngineError::new(format!(
                     "precompiled program serialization failed: {error:#}"

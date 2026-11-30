@@ -2,8 +2,8 @@
 //! deployment through the same API an embedder calls.
 use scriptw_engine::{
     configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedRuntime, Engine,
-    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, PrecompiledProgramFormat,
-    RealmBuilder,
+    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, NativeFunctionPlacement,
+    PrecompiledProgramFormat, RealmBuilder,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -41,6 +41,8 @@ struct PrecompileArgs {
     module: bool,
     native_only: bool,
     size_optimizer: Option<PathBuf>,
+    native_layout: Option<PathBuf>,
+    native_layout_map: Option<PathBuf>,
     output: PathBuf,
     /// An execution profile of this same program and compiler to build
     /// with (feature `profile-experiments` only).
@@ -54,6 +56,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut force_module = false;
     let mut native_only = false;
     let mut size_optimizer = None;
+    let mut native_layout = None;
+    let mut native_layout_map = None;
     let mut output = None;
     #[cfg(feature = "profile-experiments")]
     let mut profile = None;
@@ -95,9 +99,22 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
                     .ok_or_else(|| "--size-optimizer needs a trusted wasm-opt path".to_owned())?;
                 size_optimizer = Some(PathBuf::from(path));
             }
+            "--native-layout" if native_layout.is_none() => {
+                native_layout = Some(layout_path(argument, args.next())?);
+            }
+            "--native-layout-map" if native_layout_map.is_none() => {
+                native_layout_map = Some(layout_path(argument, args.next())?);
+            }
             "--module" if !force_module => force_module = true,
             "--native-only" if !native_only => native_only = true,
-            "--policy" | "-o" | "--output" | "--module" | "--native-only" | "--size-optimizer" => {
+            "--policy"
+            | "-o"
+            | "--output"
+            | "--module"
+            | "--native-only"
+            | "--size-optimizer"
+            | "--native-layout"
+            | "--native-layout-map" => {
                 return Err(format!("{argument} may only be specified once"));
             }
             #[cfg(feature = "profile-experiments")]
@@ -114,11 +131,64 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         module: force_module || super::is_module_path(&source),
         native_only,
         size_optimizer,
+        native_layout,
+        native_layout_map,
         source,
         output: output.ok_or_else(|| "precompile needs -o IMAGE".to_string())?,
         #[cfg(feature = "profile-experiments")]
         profile,
     })
+}
+
+fn layout_path(flag: &str, value: Option<&String>) -> Result<PathBuf, String> {
+    value
+        .filter(|path| !path.is_empty() && !path.starts_with('-'))
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{flag} needs a file path"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacementFile {
+    format: String,
+    wasm_sha256: String,
+    defined_order: Vec<u32>,
+}
+
+fn read_native_layout(path: &Path) -> Result<NativeFunctionPlacement, String> {
+    let read = || {
+        let profile: PlacementFile =
+            serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        if profile.format != "scriptw-native-layout-v1" {
+            return Err("unsupported native layout profile format".into());
+        }
+        let mut digest = [0; 32];
+        let text = profile.wasm_sha256.as_bytes();
+        if text.len() != 64 || !text.iter().all(u8::is_ascii_hexdigit) {
+            return Err("wasm_sha256 must be 64 hexadecimal digits".into());
+        }
+        for (byte, pair) in digest.iter_mut().zip(text.chunks_exact(2)) {
+            let pair = std::str::from_utf8(pair).expect("validated ASCII hexadecimal digits");
+            *byte = u8::from_str_radix(pair, 16).expect("validated pair of hexadecimal digits");
+        }
+        NativeFunctionPlacement::new(digest, profile.defined_order)
+            .map_err(|error| error.to_string())
+    };
+    read().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn hex_digest(digest: [u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn publication_location(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    Some(
+        fs::canonicalize(parent.unwrap_or_else(|| Path::new(".")))
+            .ok()?
+            .join(path.file_name()?),
+    )
 }
 
 /// The execution profile `--profile` names, decoded.
@@ -152,9 +222,22 @@ pub(super) fn command(
         module,
         native_only,
         size_optimizer,
+        native_layout,
+        native_layout_map,
         output,
         ..
     } = arguments;
+    if native_layout_map.as_ref().is_some_and(|map| {
+        map == &output
+            || publication_location(map)
+                .is_some_and(|location| Some(location) == publication_location(&output))
+    }) {
+        return Err("the native layout map and image need distinct output paths".into());
+    }
+    let placement = native_layout
+        .as_deref()
+        .map(read_native_layout)
+        .transpose()?;
     let source = super::read_source(&path)?;
     let compiler = Engine::new(RealmBuilder::new().build());
     let options = CompileOptions {
@@ -181,19 +264,52 @@ pub(super) fn command(
     configure_wasm_runtime(&mut config, policy.native(), jobs);
     let engine = wasmtime::Engine::new(&config)
         .map_err(|error| format!("cannot create the Wasmtime Engine: {error:#}"))?;
-    let image = match (size_optimizer.as_deref(), native_only) {
-        (Some(wasm_opt), native_only) => {
-            let format = if native_only {
-                PrecompiledProgramFormat::NativeOnly
-            } else {
-                PrecompiledProgramFormat::PortableAndNative
-            };
-            EmbeddedRuntime::precompile_with_size_optimizer(&engine, &artifact, wasm_opt, format)
+    let format = if native_only {
+        PrecompiledProgramFormat::NativeOnly
+    } else {
+        PrecompiledProgramFormat::PortableAndNative
+    };
+    let image = if placement.is_some() || native_layout_map.is_some() {
+        let (image, map) = EmbeddedRuntime::precompile_with_native_layout(
+            &engine,
+            &artifact,
+            size_optimizer.as_deref(),
+            format,
+            placement.as_ref(),
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(map_path) = native_layout_map {
+            let functions: Vec<_> = map
+                .functions
+                .iter()
+                .map(|function| {
+                    serde_json::json!({
+                        "defined_ordinal": function.defined_ordinal,
+                        "file_offset": function.file_offset,
+                        "span": function.span,
+                    })
+                })
+                .collect();
+            let receipt = serde_json::json!({
+                "format": "scriptw-native-layout-map-v1",
+                "image_sha256": hex_digest(map.image_sha256),
+                "wasm_sha256": hex_digest(map.wasm_sha256),
+                "functions": functions,
+            });
+            let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+            publish(&map_path, &bytes)?;
         }
-        (None, true) => EmbeddedRuntime::precompile_native_only(&engine, &artifact),
-        (None, false) => EmbeddedRuntime::precompile(&engine, &artifact),
-    }
-    .map_err(|error| error.to_string())?;
+        image
+    } else {
+        match (size_optimizer.as_deref(), native_only) {
+            (Some(wasm_opt), _) => EmbeddedRuntime::precompile_with_size_optimizer(
+                &engine, &artifact, wasm_opt, format,
+            ),
+            (None, true) => EmbeddedRuntime::precompile_native_only(&engine, &artifact),
+            (None, false) => EmbeddedRuntime::precompile(&engine, &artifact),
+        }
+        .map_err(|error| error.to_string())?
+    };
     publish(&output, image.as_bytes())?;
     println!(
         "precompiled image: {} ({} bytes, {} policy, {} compilation job(s))",
@@ -313,6 +429,8 @@ mod tests {
                 module: false,
                 native_only: false,
                 size_optimizer: None,
+                native_layout: None,
+                native_layout_map: None,
                 output: "app.swep".into(),
                 #[cfg(feature = "profile-experiments")]
                 profile: None,
@@ -351,6 +469,16 @@ mod tests {
             &["--module", "--module", "app.js", "-o", "a"],
             &["--native-only", "--native-only", "app.js", "-o", "a"],
             &["--size-optimizer", "--native-only", "app.js", "-o", "a"],
+            &["--native-layout", "--native-only", "app.js", "-o", "a"],
+            &[
+                "--native-layout-map",
+                "a.json",
+                "--native-layout-map",
+                "b.json",
+                "app.js",
+                "-o",
+                "a",
+            ],
             &["--jobs", "2", "app.js", "-o", "a"],
             &["app.js", "-o", "a", "--profile"],
             &["app.js", "-o", "a", "--profile", ""],

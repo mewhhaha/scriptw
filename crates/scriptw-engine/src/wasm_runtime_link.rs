@@ -75,6 +75,7 @@ pub(super) struct WasmProgramRef<'a> {
     pub(super) runtime: Option<ProgramRuntimeRef<'a>>,
     pub(super) compilation_policy: Option<&'a WasmCompilationPolicy>,
     store_context_restore: wasmtime::StoreContextRestore,
+    defined_order: &'a [u32],
     profile_verified: bool,
 }
 
@@ -132,6 +133,7 @@ impl<'a> WasmProgramRef<'a> {
             runtime: None,
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
             profile_verified: false,
         }
     }
@@ -142,6 +144,7 @@ impl<'a> WasmProgramRef<'a> {
             runtime: runtime.map(ProgramRuntimeRef::Raw),
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
             profile_verified: false,
         }
     }
@@ -163,6 +166,11 @@ impl<'a> WasmProgramRef<'a> {
         self
     }
 
+    pub(super) fn with_defined_order(mut self, order: &'a [u32]) -> Self {
+        self.defined_order = order;
+        self
+    }
+
     // Only compiler output and cache entries whose physical profile was
     // inspected during decode can enter through this constructor.
     pub(super) fn admitted(bytes: &'a [u8], runtime: Option<&'a ProgramRuntime>) -> Self {
@@ -171,6 +179,7 @@ impl<'a> WasmProgramRef<'a> {
             runtime: runtime.map(ProgramRuntime::as_ref),
             compilation_policy: None,
             store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
             profile_verified: true,
         }
     }
@@ -857,6 +866,24 @@ pub(super) fn compile_modules(
                         }
                     }
                 })?
+            }
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
+                if !program.defined_order.is_empty() =>
+            {
+                // Physical placement is an explicit build request. Native
+                // caches for stock placement cannot satisfy it.
+                let module = crate::on_native_compilation_thread(compilation_jobs(), || {
+                    WasmtimeModule::new_with_store_context_restore_and_layout(
+                        engine,
+                        bytes,
+                        program.store_context_restore,
+                        program.defined_order,
+                    )
+                })?
+                .map_err(|error| {
+                    EngineError::new(format!("cannot compile native layout: {error:#}"))
+                })?;
+                (module, WasmModuleMemoryCacheOutcome::Bypassed)
             }
             WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..) => {
                 wasm_module_for_execution(
