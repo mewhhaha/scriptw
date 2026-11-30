@@ -1,5 +1,5 @@
 use super::*;
-pub(super) fn module(
+pub(crate) fn module(
     engine: &WasmtimeEngine,
     mode: WasmNativeCompilationMode,
     bytes: &[u8],
