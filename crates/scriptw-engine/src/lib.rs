@@ -1361,6 +1361,7 @@ struct WasmNativeCompilationPlan {
 struct WasmModuleMemoryCacheKey {
     native_compilation_mode: WasmNativeCompilationMode,
     runtime_image_policy: WasmRuntimeImagePolicy,
+    store_context_restore: wasmtime::StoreContextRestore,
     wasm_sha256: [u8; 32],
 }
 
@@ -1530,7 +1531,7 @@ fn largest_wasm_code_body_size(bytes: &[u8]) -> Option<usize> {
 #[derive(Clone, Copy)]
 enum WasmModuleSource<'a> {
     Program(&'a [u8]),
-    ProgramWithDigest(&'a [u8], [u8; 32]),
+    ProgramWithDigest(&'a [u8], [u8; 32], wasmtime::StoreContextRestore),
     Runtime(&'a scriptw_aot_wasm::RuntimeArtifact),
     DiagnosticRuntime(&'a scriptw_aot_wasm::RuntimeArtifact),
     CargoRuntime(
@@ -1542,7 +1543,7 @@ enum WasmModuleSource<'a> {
 impl<'a> WasmModuleSource<'a> {
     fn bytes(self) -> &'a [u8] {
         match self {
-            Self::Program(bytes) | Self::ProgramWithDigest(bytes, _) => bytes,
+            Self::Program(bytes) | Self::ProgramWithDigest(bytes, ..) => bytes,
             Self::Runtime(runtime) | Self::DiagnosticRuntime(runtime) => runtime.bytes(),
             Self::CargoRuntime(runtime, _) => runtime.bytes(),
         }
@@ -1560,7 +1561,7 @@ impl<'a> WasmModuleSource<'a> {
 
     fn runtime_image_policy(self) -> WasmRuntimeImagePolicy {
         match self {
-            Self::Program(_) | Self::ProgramWithDigest(_, _) | Self::Runtime(_) => {
+            Self::Program(_) | Self::ProgramWithDigest(..) | Self::Runtime(_) => {
                 WasmRuntimeImagePolicy::EmbeddedBuild
             }
             Self::DiagnosticRuntime(_) => WasmRuntimeImagePolicy::MatchedDiagnostic,
@@ -1576,9 +1577,13 @@ fn wasm_module_memory_cache_key(
     WasmModuleMemoryCacheKey {
         native_compilation_mode,
         runtime_image_policy: source.runtime_image_policy(),
+        store_context_restore: match source {
+            WasmModuleSource::ProgramWithDigest(_, _, restore) => restore,
+            _ => wasmtime::StoreContextRestore::Inline,
+        },
         wasm_sha256: match source {
             WasmModuleSource::Program(bytes) => Sha256::digest(bytes).into(),
-            WasmModuleSource::ProgramWithDigest(_, digest) => digest,
+            WasmModuleSource::ProgramWithDigest(_, digest, _) => digest,
             WasmModuleSource::Runtime(runtime) | WasmModuleSource::DiagnosticRuntime(runtime) => {
                 runtime.wasm_sha256()
             }
@@ -1591,30 +1596,35 @@ fn compile_wasm_module(
     engine: &WasmtimeEngine,
     bytes: &[u8],
 ) -> Result<WasmtimeModule, EngineError> {
-    compile_wasm_module_with_digest(engine, bytes, None)
+    compile_wasm_module_with_digest(engine, bytes, None, wasmtime::StoreContextRestore::Inline)
 }
 
 fn compile_wasm_module_with_digest(
     engine: &WasmtimeEngine,
     bytes: &[u8],
     wasm_sha256: Option<[u8; 32]>,
+    store_context_restore: wasmtime::StoreContextRestore,
 ) -> Result<WasmtimeModule, EngineError> {
     enum Failure {
         CompilationThread(EngineError),
         Wasmtime(wasmtime::Error),
     }
     let compile = || {
-        on_native_compilation_thread(compilation_jobs(), || WasmtimeModule::new(engine, bytes))
-            .map_err(Failure::CompilationThread)?
-            .map_err(Failure::Wasmtime)
+        on_native_compilation_thread(compilation_jobs(), || {
+            WasmtimeModule::new_with_store_context_restore(engine, bytes, store_context_restore)
+        })
+        .map_err(Failure::CompilationThread)?
+        .map_err(Failure::Wasmtime)
     };
     // A cached module is mapped on the calling thread; only a miss needs the
     // compiler's stack and workers.
     match native_module_cache() {
-        Some(cache) => match wasm_sha256 {
-            Some(digest) => cache.load_or_compile_with_digest(engine, digest, compile),
-            None => cache.load_or_compile(engine, bytes, compile),
-        },
+        Some(cache) => cache.load_or_compile_with_digest(
+            engine,
+            wasm_sha256.unwrap_or_else(|| Sha256::digest(bytes).into()),
+            store_context_restore,
+            compile,
+        ),
         None => compile(),
     }
     .map_err(|failure| {
@@ -1675,15 +1685,16 @@ fn wasm_module_for_execution(
     memory_cache_policy: WasmModuleMemoryCachePolicy,
     native_compilation_mode: WasmNativeCompilationMode,
     runtime: Option<WasmModuleMemoryCacheKey>,
+    store_context_restore: wasmtime::StoreContextRestore,
 ) -> Result<(WasmtimeModule, WasmModuleMemoryCacheOutcome), EngineError> {
     let digest: [u8; 32] = Sha256::digest(bytes).into();
     wasm_module_for_execution_with_factory(
         engine,
-        WasmModuleSource::ProgramWithDigest(bytes, digest),
+        WasmModuleSource::ProgramWithDigest(bytes, digest, store_context_restore),
         memory_cache_policy,
         native_compilation_mode,
         runtime,
-        || compile_wasm_module_with_digest(engine, bytes, Some(digest)),
+        || compile_wasm_module_with_digest(engine, bytes, Some(digest), store_context_restore),
     )
 }
 
@@ -1704,7 +1715,7 @@ fn wasm_module_for_execution_with_factory(
         }
         (
             WasmModuleMemoryCachePolicy::RetainRuntime,
-            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(_, _),
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..),
         )
         | (WasmModuleMemoryCachePolicy::BypassRetention, _) => {
             Ok((create()?, WasmModuleMemoryCacheOutcome::Bypassed))

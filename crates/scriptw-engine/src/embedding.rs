@@ -378,7 +378,7 @@ impl EmbeddedRuntime {
                 .transpose()
                 .map_err(EngineError::new)?;
             if let Some(optimized) = &optimized {
-                program.bytes = optimized.as_bytes();
+                program = program.with_native_size_view(optimized);
             }
             let modules = wasm_runtime_link::compile_modules(
                 engine,

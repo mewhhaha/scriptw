@@ -357,7 +357,8 @@ impl EmbeddedRuntime {
     }
 
     /// Use the supplied trusted Binaryen `wasm-opt` binary to optimize the
-    /// native compiler input. Any portable Wasm in the resulting deployment
+    /// native compiler input, then share repeated typed allocations and x86-64
+    /// context restoration in the program. Any portable Wasm in the resulting deployment
     /// image is the canonical, unchanged program with its original metadata.
     /// The deployment host needs only the matching Scriptw and wtime build.
     pub fn precompile_with_size_optimizer(

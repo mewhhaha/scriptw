@@ -12,7 +12,7 @@ use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wasmtime::{Engine, Module};
+use wasmtime::{Engine, Module, StoreContextRestore};
 
 const KEY_DOMAIN: &[u8] = b"scriptw-native-module-v1";
 
@@ -40,6 +40,7 @@ impl NativeModuleCache {
     /// cannot be loaded (absent, truncated, not this Engine's native code) is
     /// a miss, and the freshly compiled module replaces it. Failing to store
     /// the result never fails the compilation.
+    #[cfg(test)]
     pub(crate) fn load_or_compile<E>(
         &self,
         engine: &Engine,
@@ -47,18 +48,19 @@ impl NativeModuleCache {
         compile: impl FnOnce() -> Result<Module, E>,
     ) -> Result<Module, E> {
         let wasm_sha256: [u8; 32] = Sha256::digest(wasm).into();
-        self.load_or_compile_with_digest(engine, wasm_sha256, compile)
+        self.load_or_compile_with_digest(engine, wasm_sha256, StoreContextRestore::Inline, compile)
     }
 
-    /// Same as [`Self::load_or_compile`], reusing an already-computed SHA-256
-    /// digest of the Wasm bytes to avoid hashing the same module twice.
+    /// The native image `compile` produces for this exact Wasm digest, Engine
+    /// and context-restore policy. A failed load is a miss.
     pub(crate) fn load_or_compile_with_digest<E>(
         &self,
         engine: &Engine,
         wasm_sha256: [u8; 32],
+        restore: StoreContextRestore,
         compile: impl FnOnce() -> Result<Module, E>,
     ) -> Result<Module, E> {
-        let key = entry_key_for_digest(engine, &wasm_sha256);
+        let key = entry_key_for_digest(engine, &wasm_sha256, restore);
         if let Some(module) = self.load(engine, &key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(module);
@@ -112,10 +114,18 @@ impl NativeModuleCache {
 /// agree on it accept each other's images.
 #[cfg(test)]
 fn entry_key(engine: &Engine, wasm: &[u8]) -> [u8; 32] {
-    entry_key_for_digest(engine, &Sha256::digest(wasm).into())
+    entry_key_for_digest(
+        engine,
+        &Sha256::digest(wasm).into(),
+        StoreContextRestore::Inline,
+    )
 }
 
-fn entry_key_for_digest(engine: &Engine, wasm_sha256: &[u8; 32]) -> [u8; 32] {
+fn entry_key_for_digest(
+    engine: &Engine,
+    wasm_sha256: &[u8; 32],
+    restore: StoreContextRestore,
+) -> [u8; 32] {
     struct Sha256Hasher(Sha256);
 
     impl Hasher for Sha256Hasher {
@@ -129,7 +139,10 @@ fn entry_key_for_digest(engine: &Engine, wasm_sha256: &[u8; 32]) -> [u8; 32] {
     }
 
     let mut hasher = Sha256Hasher(Sha256::new());
-    hasher.0.update(KEY_DOMAIN);
+    match restore {
+        StoreContextRestore::Inline => hasher.0.update(KEY_DOMAIN),
+        StoreContextRestore::Shared => hasher.0.update(b"scriptw-native-module-shared-context-v1"),
+    }
     hasher.0.update(wasm_sha256);
     // Last, because its length is whatever the `Hash` implementations write.
     engine.precompile_compatibility_hash().hash(&mut hasher);
@@ -285,6 +298,14 @@ mod tests {
         // The module version carries the native compiler fingerprint.
         assert_ne!(key, entry_key(&engine("b", OptLevel::None), &wasm));
         assert_ne!(key, entry_key(&engine("a", OptLevel::Speed), &wasm));
+        assert_ne!(
+            key,
+            entry_key_for_digest(
+                &engine_a,
+                &Sha256::digest(&wasm).into(),
+                StoreContextRestore::Shared
+            )
+        );
 
         // Distinct keys are distinct entries: neither Engine nor Wasm reads
         // the other's module.

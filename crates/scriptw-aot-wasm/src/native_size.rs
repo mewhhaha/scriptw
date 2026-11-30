@@ -7,6 +7,7 @@ use std::path::Path;
 use wasm_encoder::{Module, NameMap, NameSection, RawSection};
 use wasmparser::{CustomSectionReader, Encoding, KnownCustom, Name, Parser, Payload, Validator};
 
+mod allocation;
 mod process;
 
 const VALUE_ARRAY_HELPER_PREFIX: &str = "helper::value_array_";
@@ -53,6 +54,14 @@ pub fn optimize_native_program_for_size(
         return Err(
             "wasm-opt changed the source compilation or foreign module requirements".into(),
         );
+    }
+    if let Some(outlined) = allocation::outline(&output)? {
+        validator.reset();
+        let outlined_types = validator
+            .validate_all(&outlined)
+            .map_err(|error| format!("invalid allocation-outlined Wasm: {error}"))?;
+        check_interface(&new_types, &outlined_types)?;
+        return Ok(NativeSizeOptimizedProgram(outlined));
     }
     Ok(NativeSizeOptimizedProgram(output))
 }

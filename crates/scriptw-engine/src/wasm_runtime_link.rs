@@ -74,6 +74,7 @@ pub(super) struct WasmProgramRef<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) runtime: Option<ProgramRuntimeRef<'a>>,
     pub(super) compilation_policy: Option<&'a WasmCompilationPolicy>,
+    store_context_restore: wasmtime::StoreContextRestore,
     profile_verified: bool,
 }
 
@@ -130,6 +131,7 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: None,
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
             profile_verified: false,
         }
     }
@@ -139,12 +141,25 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: runtime.map(ProgramRuntimeRef::Raw),
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
             profile_verified: false,
         }
     }
 
     pub(super) fn with_compilation_policy(mut self, policy: &'a WasmCompilationPolicy) -> Self {
         self.compilation_policy = Some(policy);
+        self
+    }
+
+    pub(super) fn with_native_size_view(
+        mut self,
+        optimized: &'a scriptw_aot_wasm::NativeSizeOptimizedProgram,
+    ) -> Self {
+        self.bytes = optimized.as_bytes();
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.store_context_restore = wasmtime::StoreContextRestore::Shared;
+        }
         self
     }
 
@@ -155,6 +170,7 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: runtime.map(ProgramRuntime::as_ref),
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
             profile_verified: true,
         }
     }
@@ -832,6 +848,7 @@ pub(super) fn compile_modules(
                                             engine,
                                             bytes,
                                             Some(runtime.wasm_sha256()),
+                                            wasmtime::StoreContextRestore::Inline,
                                         ),
                                     }
                                 }
@@ -841,8 +858,15 @@ pub(super) fn compile_modules(
                     }
                 })?
             }
-            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(_, _) => {
-                wasm_module_for_execution(engine, bytes, policy, mode, runtime_key)?
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..) => {
+                wasm_module_for_execution(
+                    engine,
+                    bytes,
+                    policy,
+                    mode,
+                    runtime_key,
+                    program.store_context_restore,
+                )?
             }
         };
         if trace {
@@ -858,7 +882,7 @@ pub(super) fn compile_modules(
                 loading.runtime = started.elapsed();
                 loading.runtime_cache = Some(result.1.into());
             }
-            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(_, _) => {
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..) => {
                 loading.program = started.elapsed()
             }
         }

@@ -214,6 +214,7 @@ mod tests {
         WasmModuleMemoryCacheKey {
             native_compilation_mode: WasmNativeCompilationMode::Fast,
             runtime_image_policy: crate::WasmRuntimeImagePolicy::EmbeddedBuild,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
             wasm_sha256: [identity; 32],
         }
     }
