@@ -247,9 +247,64 @@ from the 12.49 MB baseline, with compressed transfers around 1.55–1.66 MB.
 The most aggressive experimental sharing cut the image further at the cost
 of 22% more retained-render CPU. Register allocation changes saved 16–20 KiB
 on the checked outlined image, and a packed GC table reduced the separate
-backend prototype by 116 KiB. Those experiments put the measured practical
-size near 7 MB for this native representation. Reaching 1–2 MB installed
-would require a substantially different lowering of the remaining code.
+backend prototype by 116 KiB.
+
+### Profile-guided lowering
+
+In a size build with an execution profile, Scriptw emits one shared-runtime
+call for each static property read with a recorded count of zero. The shared
+runtime creates the site's cache on first use. The cache belongs to one
+program instance, and the call preserves getter, proxy and exception
+behavior. The React training run recorded zero executions at 2,293 of 2,647
+static reads.
+
+Wtime's compact Store lowering can also reuse a nearby conditional branch
+with the same condition and cold trap destination. A taken trap can execute
+one extra branch. This runs after outline validation, so the same native
+outlines work with either branch encoding. [Wtime lowering](https://github.com/mewhhaha/wtime/commit/9f065dc67d3c4b60b1af7e174cbbd4f284bb912b)
+
+| React SSR with startup packing and outlining | Installed bytes |
+| --- | ---: |
+| Same-bundle control | 6,886,285 |
+| Shared first-use property lowering | 6,615,949 |
+| Shared property lowering and compact trap branches | **6,521,741** |
+
+The two changes saved 364,544 installed bytes (5.3%). Binaryen 133's optimized
+Wasm fell from 2,512,139 to 2,434,497 bytes. The worker used newly collected
+execution, startup and outline profiles. Applying the trap change with the
+same profiles saved a further 94,208 installed bytes. The shared ECMAScript
+runtime and the optional snapshot are separate from these worker sizes.
+
+The release compiler at `ee1f47081` rebuilt the worker from the exact
+113,442-byte React SSR bundle. It returned the same 1,703 bytes of HTML
+from fresh initialization, after snapshot restore and across retained
+requests. Each measurement used 60 randomized pairs with the sealed Btrfs
+worker file evicted. The shared runtime stayed warm. Transfer sizes use
+Zstd 1.5.7 at level 19 with one compression thread in both arms.
+
+| React SSR measurement | Same-bundle control | Both lowering changes |
+| --- | ---: | ---: |
+| Transfer with zstd -19 | 1,657,120 B | 1,570,593 B |
+| Cold launch through fresh initialization | 8.06 ms | 7.93 ms |
+| Cold launch through snapshot restore | 7.44 ms | 7.31 ms |
+| Fresh storage reads | 1,064,960 B | 1,024,000 B |
+| Restored storage reads | 913,408 B | 827,392 B |
+| Retained render | 358 µs | 355 µs |
+
+The paired timing ratios and 95% intervals were 0.981 (0.9759–1.0021)
+for fresh launch, 0.980 (0.9687–1.0005) after restore, and
+0.991 (0.9860–0.9947) for retained render. Both cold-launch
+intervals included parity. The separate late-property worker shrank from
+304,013 to 299,917 bytes and matched all 66 responses, including both
+post-training getter calls.
+
+The ten largest native functions and their detached cold fragments still
+occupy about 2.26 MB. The HTML renderer alone occupies about 654 KB. A broader
+typed-value lowering for locals and calls could reduce repeated value moves
+and GC root traffic across those functions. It requires changes to Wasm
+lowering and native register allocation, with evaluation-order and moving-GC
+checks. The measured 6.52 MB remains the installed size of the direct-mapped
+worker.
 
 ### Native outlining profiles
 
