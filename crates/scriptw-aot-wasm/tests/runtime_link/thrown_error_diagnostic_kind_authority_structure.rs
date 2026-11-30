@@ -126,12 +126,37 @@ fn diagnostic_publication_follows_object_creation_and_precedes_throw_completion(
     assert_before(
         global_prototype_path,
         "self.emit_execution_realm(function)",
-        "prototype_slot(kind)",
+        "self.emit_throw_runtime_error_in_realm(kind,message,&realm,result,function)?",
+    );
+    let realm_helper = bounded(
+        &source,
+        "pub(crate)fncompile_runtime_error_in_realm_helper(",
+        "fnemit_throw_runtime_error_in_realm(",
     );
     assert_before(
-        global_prototype_path,
+        realm_helper,
+        "parameters.kind.emit_is(kind,&mutfunction)",
+        "self.emit_load_non_array_realm_intrinsic(&parameters.realm,prototype_slot(kind)",
+    );
+    assert_before(
+        realm_helper,
         "prototype_slot(kind)",
-        "self.emit_throw_runtime_error_with_prototype(kind,message,&prototype,result,function)?",
+        "RuntimeErrorForThrowArguments::new(kind,&prototype,&message)",
+    );
+    let realm_path = bounded(
+        &source,
+        "fnemit_throw_runtime_error_in_realm(",
+        "pub(crate)fnemit_throw_runtime_error_with_prototype(",
+    );
+    assert_before(
+        realm_path,
+        "RuntimeErrorInRealmArguments::new(kind,realm,",
+        "self.complete_native_error_throw(error,result,function)",
+    );
+    assert_before(
+        realm_path,
+        "prototype_slot(kind)",
+        "self.emit_throw_runtime_error_with_prototype(kind,message,&prototype,result,function,)?",
     );
     let resolved_prototype_path = bounded(
         &source,
@@ -146,6 +171,16 @@ fn diagnostic_publication_follows_object_creation_and_precedes_throw_completion(
     assert_before(
         resolved_prototype_path,
         "RuntimeErrorForThrowArguments::new(kind,prototype,&message)",
+        "self.complete_native_error_throw(error,result,function)",
+    );
+    let completion = bounded(
+        resolved_prototype_path,
+        "fncomplete_native_error_throw(",
+        "error.clear(function)",
+    );
+    assert_before(
+        completion,
+        "value.set_reference(&error,schema,function)",
         "result.set_throw(&value,function)",
     );
     assert!(!resolved_prototype_path.contains("emit_execution_realm"));

@@ -1,18 +1,55 @@
 //! `scriptw precompile`: the embedder's precompiled image, produced ahead of
-//! deployment through the same `EmbeddedRuntime::precompile` an embedder calls.
+//! deployment through the same API an embedder calls.
+mod native_outline;
+mod native_startup;
+mod profile_digest;
+
 use scriptw_engine::{
     configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedRuntime, Engine,
-    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, RealmBuilder,
+    ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, NativeFunctionPlacement,
+    NativeStartupLayoutMap, PrecompiledProgramFormat, RealmBuilder,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PrecompilePolicy {
+    #[default]
+    Speed,
+    Fast,
+    Size,
+}
+
+impl PrecompilePolicy {
+    fn native(self) -> NativeCompilationPolicy {
+        match self {
+            Self::Speed | Self::Size => NativeCompilationPolicy::Speed,
+            Self::Fast => NativeCompilationPolicy::Fast,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Speed => "speed",
+            Self::Fast => "fast",
+            Self::Size => "size",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 struct PrecompileArgs {
-    policy: NativeCompilationPolicy,
+    policy: PrecompilePolicy,
     source: String,
     module: bool,
+    native_only: bool,
+    size_optimizer: Option<PathBuf>,
+    native_layout: Option<PathBuf>,
+    native_layout_map: Option<PathBuf>,
+    native_outline: Option<PathBuf>,
+    native_startup: Option<PathBuf>,
+    native_startup_map: Option<PathBuf>,
     output: PathBuf,
     /// An execution profile of this same program and compiler to build
     /// with (feature `profile-experiments` only).
@@ -24,6 +61,13 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut policy = None;
     let mut source = None;
     let mut force_module = false;
+    let mut native_only = false;
+    let mut size_optimizer = None;
+    let mut native_layout = None;
+    let mut native_layout_map = None;
+    let mut native_outline = None;
+    let mut native_startup = None;
+    let mut native_startup_map = None;
     let mut output = None;
     #[cfg(feature = "profile-experiments")]
     let mut profile = None;
@@ -32,14 +76,15 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         match argument.as_str() {
             "--policy" if policy.is_none() => {
                 policy = Some(match args.next().map(String::as_str) {
-                    Some("speed") => NativeCompilationPolicy::Speed,
-                    Some("fast") => NativeCompilationPolicy::Fast,
+                    Some("speed") => PrecompilePolicy::Speed,
+                    Some("fast") => PrecompilePolicy::Fast,
+                    Some("size") => PrecompilePolicy::Size,
                     Some(value) => {
                         return Err(format!(
-                            "unknown --policy value: {value} (expected speed or fast)"
+                            "unknown --policy value: {value} (expected speed, fast, or size)"
                         ))
                     }
-                    None => return Err("--policy needs speed or fast".into()),
+                    None => return Err("--policy needs speed, fast, or size".into()),
                 });
             }
             "-o" | "--output" if output.is_none() => {
@@ -57,8 +102,41 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
                     .ok_or_else(|| "--profile needs an execution profile path".to_owned())?;
                 profile = Some(PathBuf::from(path));
             }
+            "--size-optimizer" if size_optimizer.is_none() => {
+                let path = args
+                    .next()
+                    .filter(|path| !path.is_empty() && !path.starts_with('-'))
+                    .ok_or_else(|| "--size-optimizer needs a trusted wasm-opt path".to_owned())?;
+                size_optimizer = Some(PathBuf::from(path));
+            }
+            "--native-layout" if native_layout.is_none() => {
+                native_layout = Some(layout_path(argument, args.next())?);
+            }
+            "--native-layout-map" if native_layout_map.is_none() => {
+                native_layout_map = Some(layout_path(argument, args.next())?);
+            }
+            "--native-outline" if native_outline.is_none() => {
+                native_outline = Some(layout_path(argument, args.next())?);
+            }
+            "--native-startup" if native_startup.is_none() => {
+                native_startup = Some(layout_path(argument, args.next())?);
+            }
+            "--native-startup-map" if native_startup_map.is_none() => {
+                native_startup_map = Some(layout_path(argument, args.next())?);
+            }
             "--module" if !force_module => force_module = true,
-            "--policy" | "-o" | "--output" | "--module" => {
+            "--native-only" if !native_only => native_only = true,
+            "--policy"
+            | "-o"
+            | "--output"
+            | "--module"
+            | "--native-only"
+            | "--size-optimizer"
+            | "--native-layout"
+            | "--native-layout-map"
+            | "--native-outline"
+            | "--native-startup"
+            | "--native-startup-map" => {
                 return Err(format!("{argument} may only be specified once"));
             }
             #[cfg(feature = "profile-experiments")]
@@ -73,11 +151,136 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     Ok(PrecompileArgs {
         policy: policy.unwrap_or_default(),
         module: force_module || super::is_module_path(&source),
+        native_only,
+        size_optimizer,
+        native_layout,
+        native_layout_map,
+        native_outline,
+        native_startup,
+        native_startup_map,
         source,
         output: output.ok_or_else(|| "precompile needs -o IMAGE".to_string())?,
         #[cfg(feature = "profile-experiments")]
         profile,
     })
+}
+
+fn layout_path(flag: &str, value: Option<&String>) -> Result<PathBuf, String> {
+    value
+        .filter(|path| !path.is_empty() && !path.starts_with('-'))
+        .map(PathBuf::from)
+        .ok_or_else(|| format!("{flag} needs a file path"))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlacementFile {
+    format: String,
+    wasm_sha256: String,
+    defined_order: Vec<u32>,
+}
+
+fn read_native_layout(path: &Path) -> Result<NativeFunctionPlacement, String> {
+    let read = || {
+        let profile: PlacementFile =
+            serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
+                .map_err(|error| error.to_string())?;
+        if profile.format != "scriptw-native-layout-v1" {
+            return Err("unsupported native layout profile format".into());
+        }
+        let digest = profile_digest::parse_sha256(&profile.wasm_sha256, "wasm_sha256")?;
+        NativeFunctionPlacement::new(digest, profile.defined_order)
+            .map_err(|error| error.to_string())
+    };
+    read().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn load_outline(
+    path: &Path,
+    placement: Option<NativeFunctionPlacement>,
+) -> Result<NativeFunctionPlacement, String> {
+    let profile = native_outline::read_native_outline(path)?;
+    let mut functions: Vec<_> = profile
+        .functions
+        .into_iter()
+        .map(|function| wasmtime::NativeOutlineFunction {
+            defined_ordinal: function.defined_ordinal,
+            body_sha256: function.body_sha256,
+            sites: function
+                .sites
+                .into_iter()
+                .map(|[start, end, group]| wasmtime::NativeOutlineSite { start, end, group })
+                .collect(),
+        })
+        .collect();
+    functions.sort_unstable_by_key(|function| function.defined_ordinal);
+    let load = || {
+        let outline = wasmtime::NativeOutlinePlan::new(functions)?;
+        let placement = match placement {
+            Some(placement) => placement,
+            None => NativeFunctionPlacement::new(profile.wasm_sha256, Vec::new())
+                .map_err(|error| error.to_string())?,
+        };
+        placement
+            .with_outline(profile.wasm_sha256, outline)
+            .map_err(|error| error.to_string())
+    };
+    load().map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn hex_digest(digest: [u8; 32]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn load_startup(path: &Path) -> Result<wasmtime::NativeStartupPlan, String> {
+    let profile = native_startup::read_native_startup(path)?;
+    let mut functions: Vec<_> = profile
+        .functions
+        .into_iter()
+        .map(|function| wasmtime::NativeStartupFunction {
+            defined_ordinal: function.defined_ordinal,
+            block_count: function.block_count,
+            hot_blocks: function.hot_blocks,
+        })
+        .collect();
+    functions.sort_unstable_by_key(|function| function.defined_ordinal);
+    wasmtime::NativeStartupPlan::new(profile.wasm_sha256, functions, profile.metadata_adjacent)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn publish_startup_map(path: &Path, map: NativeStartupLayoutMap) -> Result<(), String> {
+    let functions: Vec<_> = map
+        .layout
+        .functions
+        .into_iter()
+        .map(|function| {
+            serde_json::json!({
+                "defined_ordinal": function.defined_ordinal,
+                "entry": function.entry,
+                "cold": function.cold,
+                "local_rodata": function.local_rodata,
+                "blocks": function.blocks,
+            })
+        })
+        .collect();
+    let receipt = serde_json::json!({
+        "format": "scriptw-native-startup-map-v1",
+        "image_sha256": hex_digest(map.image_sha256),
+        "wasm_sha256": hex_digest(map.wasm_sha256),
+        "store_metadata": map.layout.store_metadata,
+        "functions": functions,
+    });
+    let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+    publish(path, &bytes)
+}
+
+fn publication_location(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
+    Some(
+        fs::canonicalize(parent.unwrap_or_else(|| Path::new(".")))
+            .ok()?
+            .join(path.file_name()?),
+    )
 }
 
 /// The execution profile `--profile` names, decoded.
@@ -109,9 +312,35 @@ pub(super) fn command(
         policy,
         source: path,
         module,
+        native_only,
+        size_optimizer,
+        native_layout,
+        native_layout_map,
+        native_outline,
+        native_startup,
+        native_startup_map,
         output,
         ..
     } = arguments;
+    if native_layout_map.is_some() && (native_startup.is_some() || native_startup_map.is_some()) {
+        return Err("use --native-startup-map to record ranges for a startup layout".into());
+    }
+    if native_layout_map.as_ref().or(native_startup_map.as_ref()).is_some_and(|map| {
+        map == &output
+            || publication_location(map)
+                .is_some_and(|location| Some(location) == publication_location(&output))
+    }) {
+        return Err("the native layout map and image need distinct output paths".into());
+    }
+    let placement = native_layout
+        .as_deref()
+        .map(read_native_layout)
+        .transpose()?;
+    let placement = match native_outline {
+        Some(path) => Some(load_outline(&path, placement)?),
+        None => placement,
+    };
+    let startup = native_startup.as_deref().map(load_startup).transpose()?;
     let source = super::read_source(&path)?;
     let compiler = Engine::new(RealmBuilder::new().build());
     let options = CompileOptions {
@@ -126,27 +355,84 @@ pub(super) fn command(
         compiler.compile_script(&source, options)
     }
     .map_err(|error| error.to_string())?;
-    let artifact = compiler
-        .emit_wasm(&unit)
-        .map_err(|error| error.to_string())?;
+    let artifact = match policy {
+        PrecompilePolicy::Size => compiler.emit_wasm_compact(&unit),
+        PrecompilePolicy::Speed | PrecompilePolicy::Fast => compiler.emit_wasm(&unit),
+    }
+    .map_err(|error| error.to_string())?;
     drop(unit);
     drop(compiler);
     let jobs = CompilationJobs::current();
     let mut config = wasmtime::Config::new();
-    configure_wasm_runtime(&mut config, policy, jobs);
+    configure_wasm_runtime(&mut config, policy.native(), jobs);
     let engine = wasmtime::Engine::new(&config)
         .map_err(|error| format!("cannot create the Wasmtime Engine: {error:#}"))?;
-    let image =
-        EmbeddedRuntime::precompile(&engine, &artifact).map_err(|error| error.to_string())?;
+    let format = if native_only {
+        PrecompiledProgramFormat::NativeOnly
+    } else {
+        PrecompiledProgramFormat::PortableAndNative
+    };
+    let image = if startup.is_some() || native_startup_map.is_some() {
+        let (image, map) = EmbeddedRuntime::precompile_with_native_startup_layout(
+            &engine,
+            &artifact,
+            size_optimizer.as_deref(),
+            format,
+            placement.as_ref(),
+            startup.as_ref(),
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(map_path) = native_startup_map {
+            publish_startup_map(&map_path, map)?;
+        }
+        image
+    } else if placement.is_some() || native_layout_map.is_some() {
+        let (image, map) = EmbeddedRuntime::precompile_with_native_layout(
+            &engine,
+            &artifact,
+            size_optimizer.as_deref(),
+            format,
+            placement.as_ref(),
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(map_path) = native_layout_map {
+            let functions: Vec<_> = map
+                .functions
+                .iter()
+                .map(|function| {
+                    serde_json::json!({
+                        "defined_ordinal": function.defined_ordinal,
+                        "file_offset": function.file_offset,
+                        "span": function.span,
+                    })
+                })
+                .collect();
+            let receipt = serde_json::json!({
+                "format": "scriptw-native-layout-map-v1",
+                "image_sha256": hex_digest(map.image_sha256),
+                "wasm_sha256": hex_digest(map.wasm_sha256),
+                "functions": functions,
+            });
+            let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+            publish(&map_path, &bytes)?;
+        }
+        image
+    } else {
+        match (size_optimizer.as_deref(), native_only) {
+            (Some(wasm_opt), _) => EmbeddedRuntime::precompile_with_size_optimizer(
+                &engine, &artifact, wasm_opt, format,
+            ),
+            (None, true) => EmbeddedRuntime::precompile_native_only(&engine, &artifact),
+            (None, false) => EmbeddedRuntime::precompile(&engine, &artifact),
+        }
+        .map_err(|error| error.to_string())?
+    };
     publish(&output, image.as_bytes())?;
     println!(
         "precompiled image: {} ({} bytes, {} policy, {} compilation job(s))",
         output.display(),
         image.as_bytes().len(),
-        match policy {
-            NativeCompilationPolicy::Speed => "speed",
-            NativeCompilationPolicy::Fast => "fast",
-        },
+        policy.label(),
         jobs.get()
     );
     Ok(())
@@ -255,9 +541,13 @@ mod tests {
         assert_eq!(
             parse(&strings(&["app.js", "-o", "app.swep"])).unwrap(),
             PrecompileArgs {
-                policy: NativeCompilationPolicy::Speed,
+                policy: PrecompilePolicy::Speed,
                 source: "app.js".into(),
                 module: false,
+                native_only: false,
+                size_optimizer: None,
+                native_layout: None,
+                native_layout_map: None,
                 output: "app.swep".into(),
                 #[cfg(feature = "profile-experiments")]
                 profile: None,
@@ -276,10 +566,14 @@ mod tests {
         ]));
         assert_eq!(
             parsed.as_ref().map(|args| args.policy),
-            Ok(NativeCompilationPolicy::Fast)
+            Ok(PrecompilePolicy::Fast)
         );
         assert_eq!(parsed.map(|args| args.module), Ok(true));
         assert!(parse(&strings(&["app.mjs", "-o", "a"])).unwrap().module);
+        assert_eq!(
+            parse(&strings(&["--policy", "size", "app.js", "-o", "a"])).map(|args| args.policy),
+            Ok(PrecompilePolicy::Size)
+        );
         for invalid in [
             &["app.js"][..],
             &["-o", "a"],
@@ -287,9 +581,21 @@ mod tests {
             &["app.js", "-o", ""],
             &["app.js", "-o", "a", "-o", "b"],
             &["app.js", "other.js", "-o", "a"],
-            &["--policy", "size", "app.js", "-o", "a"],
+            &["--policy", "small", "app.js", "-o", "a"],
             &["--policy", "fast", "--policy", "fast", "app.js", "-o", "a"],
             &["--module", "--module", "app.js", "-o", "a"],
+            &["--native-only", "--native-only", "app.js", "-o", "a"],
+            &["--size-optimizer", "--native-only", "app.js", "-o", "a"],
+            &["--native-layout", "--native-only", "app.js", "-o", "a"],
+            &[
+                "--native-layout-map",
+                "a.json",
+                "--native-layout-map",
+                "b.json",
+                "app.js",
+                "-o",
+                "a",
+            ],
             &["--jobs", "2", "app.js", "-o", "a"],
             &["app.js", "-o", "a", "--profile"],
             &["app.js", "-o", "a", "--profile", ""],

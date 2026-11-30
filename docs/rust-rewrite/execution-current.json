@@ -97,7 +97,7 @@
   },
   "renderer": {
     "matplotlib": "3.11.2",
-    "script_sha256": "d860c74fb2eb4415b5f1e7f531ed7166c0080bb5f6e81ffbedeaa5d06c518ba2",
+    "script_sha256": "7ebe5aa80a7a4c478fa425da8eae408d5d63b3b071b331d930d7af13c41bc243",
     "shared_renderer_sha256": "679c42803b48b75a24699b8609046e5e13ebbfaab3d1359409ca8f6d0f6035df"
   },
   "chart_panels": [

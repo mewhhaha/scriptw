@@ -263,7 +263,7 @@ fn module_state_storage_and_anchor_projections_are_borrowed_and_exhaustive() {
     let clear = bounded(
         ENTRY,
         "    pub(super) fn clear_body_entry_roots(",
-        "    /// Starts the body of `helper`",
+        "\n    }\n",
     );
     for retained_root in [
         "context.clear(function)",

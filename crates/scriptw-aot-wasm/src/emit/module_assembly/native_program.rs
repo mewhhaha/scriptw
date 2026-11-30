@@ -79,6 +79,7 @@ pub(crate) fn emit_runtime_global_script_module(
         Some(NativeProgramFactory::GlobalScript(program)),
         Some(validated),
         crate::profile::ProfileUse::None,
+        ProgramPropertyAccess::Inline,
     )
 }
 
@@ -96,5 +97,6 @@ pub(crate) fn emit_runtime_direct_eval_module(
         Some(NativeProgramFactory::DirectEval(program)),
         Some(validated),
         crate::profile::ProfileUse::None,
+        ProgramPropertyAccess::Inline,
     )
 }

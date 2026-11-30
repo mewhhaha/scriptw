@@ -60,11 +60,14 @@ fn arguments_type(body: &[Operator<'_>], locals: &[ValType]) -> u32 {
             if *value != WasmRuntimeValueTag::Arguments as i32 {
                 return None;
             }
+            // Transport of an already tagged Value may now use its known
+            // Arguments tag as a literal too. Only the original publication
+            // loads the concrete allocation root.
             let ValType::Ref(reference) = locals[*local_index as usize] else {
-                panic!("Arguments publication reads a GC root");
+                return None;
             };
             let HeapType::Concrete(UnpackedIndex::Module(index)) = reference.heap_type() else {
-                panic!("Arguments publication retains a concrete allocation type");
+                return None;
             };
             Some(index)
         })

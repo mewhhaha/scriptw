@@ -109,12 +109,17 @@ fn identifiers_use_two_actual_tags_and_a_bounded_call_free_number_predicate() {
             .windows(8)
             .enumerate()
             .find_map(|(index, window)| {
-                if matches!(window,
-                [Operator::LocalGet { .. }, Operator::I32Const { value: left }, Operator::I32Eq,
-                 Operator::LocalGet { .. }, Operator::I32Const { value: right }, Operator::I32Eq,
-                 Operator::I32And, Operator::If { .. }]
-                if *left == WasmRuntimeValueTag::Number as i32 && *right == *left)
-                {
+                let [Operator::LocalGet { local_index: left_tag }, Operator::I32Const { value: left }, Operator::I32Eq,
+                     right_tag, Operator::I32Const { value: right }, Operator::I32Eq, Operator::I32And, Operator::If { .. }] = window else { return None; };
+                let number = WasmRuntimeValueTag::Number as i32;
+                // Only the loop's literal RHS has a statically known tag.
+                // Both parameters of the source comparison still need separate checks.
+                let valid_right = match right_tag {
+                    Operator::LocalGet { local_index } => local_index != left_tag,
+                    Operator::I32Const { value } => name == "hot" && *value == number,
+                    _ => false,
+                };
+                if *left == number && *right == number && valid_right {
                     let branches = arms(&operators, index + 8);
                     return branches.0.iter().any(&matches).then_some(branches);
                 }

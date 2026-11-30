@@ -17,14 +17,23 @@ pub use benchmark_module_images::{
 
 mod async_host;
 mod foreign_host;
+mod layout;
 mod operations;
 mod precompiled;
 mod values;
 use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
 pub use foreign_host::{ForeignArguments, ForeignValue};
+use layout::NativeLayoutBuild;
+pub use layout::{
+    NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
+};
 pub use operations::HostArgument;
-pub use precompiled::{configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram};
+#[cfg(all(target_os = "linux", not(miri)))]
+pub use precompiled::NativeImagePrefetch;
+pub use precompiled::{
+    configure_precompiled_wasm_runtime, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
+};
 use values::{embedded_error, retained_completion};
 pub use values::{EmbeddedEvaluation, JsCompletion, JsPromiseState, JsValue, JsValueKind};
 
@@ -201,7 +210,7 @@ impl EmbeddedRuntime {
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
     /// resolving source files or installing a Rust foreign-closure registry.
     pub fn compile(engine: &wasmtime::Engine, artifact: &Artifact) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, false)
+        Self::compile_with_profile(engine, artifact, false, None, None)
     }
 
     /// Like [`Self::compile`], but admits a `NativeHost` artifact emitted by
@@ -212,7 +221,7 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
     ) -> Result<Self, EngineError> {
-        Self::compile_with_profile(engine, artifact, true)
+        Self::compile_with_profile(engine, artifact, true, None, None)
     }
 
     /// Compiles a `NativeHost` artifact into serialized native program bytes
@@ -306,6 +315,8 @@ impl EmbeddedRuntime {
         engine: &wasmtime::Engine,
         artifact: &Artifact,
         allow_native_host: bool,
+        size_optimizer: Option<&std::path::Path>,
+        layout: Option<&mut NativeLayoutBuild<'_>>,
     ) -> Result<Self, EngineError> {
         run_on_sized_stack(|| {
             let foreign = artifact.foreign_modules()?;
@@ -377,15 +388,31 @@ impl EmbeddedRuntime {
                 }
             }
             let profile_sites = profile_sites.finish();
-            let program = artifact.program();
+            let mut program = artifact.program();
             let intl = wasm_runtime_link::intl_kernel_for(program)?;
-            let modules = wasm_runtime_link::compile_modules(
+            // Program requirements and compiler metadata belong to the canonical
+            // Wasm. Only the AOT compiler and its cache see the derived view.
+            let optimized = size_optimizer
+                .map(|tool| scriptw_aot_wasm::optimize_native_program_for_size(program.bytes, tool))
+                .transpose()
+                .map_err(EngineError::new)?;
+            if let Some(optimized) = &optimized {
+                program = program.with_native_size_view(optimized);
+            }
+            let mut startup = None;
+            if let Some(layout) = layout {
+                let (order, outline) = layout.prepare(program.bytes)?;
+                program = program.with_native_layout(order, outline);
+                startup = layout.startup.as_mut();
+            }
+            let modules = wasm_runtime_link::compile_modules_with_startup(
                 engine,
                 program,
                 WasmModuleMemoryCachePolicy::BypassRetention,
                 true,
                 mode,
                 WasmRuntimeImagePolicy::EmbeddedBuild,
+                startup,
             )?;
             let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
             runtime.profile_sites = profile_sites;

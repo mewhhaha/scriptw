@@ -2,14 +2,14 @@
   "conditional_projection": "valid UTF16 pairs decode normally; isolated surrogates become U+FFFD only for ICU template selection; output uses indexed original strings",
   "files": [
     {
-      "bytes": 100787,
+      "bytes": 101448,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "aa6bbf2810c87ae67975d5c906a9704de959413ab6d46c848644c875d65f2c54"
+      "sha256": "88cf8e740f556a7045083c214b12e992bb61028907c6c5aceab5384a603cd80a"
     },
     {
-      "bytes": 106403,
+      "bytes": 106615,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
+      "sha256": "d683d55814d91c57a8d4cb4885b3bf80d60f4eb80f7a0509f68c51e757783595"
     },
     {
       "bytes": 33961,
@@ -162,9 +162,9 @@
       "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
     },
     {
-      "bytes": 21618,
+      "bytes": 21662,
       "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-      "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
+      "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
     },
     {
       "bytes": 80452,
@@ -343,7 +343,7 @@
       }
     ]
   },
-  "provider_data_sha256": "0e24259a73c404dff33afffa25183ffa8943ba836d58851764e1e00e9e2c8942",
+  "provider_data_sha256": "729de6ddd3658dd4efeafccba5fabd29e3f1f3e252d7d0e6fff08089fac6d132",
   "purpose": "pinned ICU list templates, conditional DFA and exact UTF16/indexed parts kernel",
   "schema_version": 1,
   "source_archive_sha256": "00f9713233ad24e17e1a61674f7721a8925c4cb0542a2cacde70dad5208fd43b"

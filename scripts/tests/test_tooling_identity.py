@@ -452,7 +452,7 @@ class IdentityTests(unittest.TestCase):
             ("README.md",
              f"![x](docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-comparison.svg)\n"
              f"![y](docs/rust-rewrite/assets/local-20261126/{RETIRED_NAME}-compile.svg)\n"),
-            ("docs/rust-rewrite/benchmarks.md",
+            ("docs/rust-rewrite/benchmark-archive.md",
              f"![x](assets/{RETIRED_NAME}-current/runtime.svg)\n"
              f"| `scriptw build wasm` vs `{cli} wasm` |\n"),
         )

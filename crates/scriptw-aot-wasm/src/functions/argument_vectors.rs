@@ -219,6 +219,97 @@ impl ArgumentListConstruction {
     }
 }
 
+// The typed parameter and call rows agree on the source order of snapshots.
+macro_rules! value_array_factories {
+    ($(($len:literal, $id:ident, $args:ident, $params:ident, [$($field:ident),+])),+ $(,)?) => {
+        impl FunctionBuilder<'_> {
+            pub(crate) const VALUE_ARRAY_FACTORIES: [RuntimeHelperId; 6] = [$(RuntimeHelperId::$id),+];
+
+            pub(crate) fn compile_value_array_factory(&mut self, helper: RuntimeHelperId) -> Function {
+                use crate::runtime_helpers::HelperParameters;
+                let mut function = self.begin_helper_body(helper);
+                let schema = self.runtime_schema();
+                match helper {
+                    $(RuntimeHelperId::$id => {
+                        let params = self.helper_parameters::<crate::runtime_helpers::$params>(&mut function);
+                        schema.array_type::<ValueArray>().fixed(
+                            [$(GcOperand::reference(&params.$field, schema)),+],
+                            &mut function,
+                        );
+                        params.release(&mut function);
+                    }),+
+                    _ => unreachable!("expected a fixed argument vector factory"),
+                }
+                function.instruction(&Instruction::End);
+                self.finish_function(function)
+            }
+
+            fn emit_value_array_factory<'a>(
+                &self, mut stored: impl ExactSizeIterator<Item = &'a GcLocal<StoredValue>>,
+                function: &mut Function,
+            ) -> GcLocal<ValueArray> {
+                let schema = self.runtime_schema();
+                let base = self.runtime_helper_base().expect("compact source body has a helper plan");
+                let result = match stored.len() {
+                    $($len => {
+                        $(let $field = stored.next().expect("fixed arity snapshot");)+
+                        schema.call_helper(crate::runtime_helpers::$args::new($($field),+), base, function)
+                    }),+,
+                    _ => unreachable!("expected one to six argument snapshots"),
+                };
+                schema.reserve_gc_local(function).initialize(
+                    schema.helper_reference_on_stack(result), function,
+                )
+            }
+        }
+    };
+}
+
+value_array_factories!(
+    (
+        1,
+        ValueArray1,
+        ValueArray1Arguments,
+        ValueArray1Parameters,
+        [first]
+    ),
+    (
+        2,
+        ValueArray2,
+        ValueArray2Arguments,
+        ValueArray2Parameters,
+        [first, second]
+    ),
+    (
+        3,
+        ValueArray3,
+        ValueArray3Arguments,
+        ValueArray3Parameters,
+        [first, second, third]
+    ),
+    (
+        4,
+        ValueArray4,
+        ValueArray4Arguments,
+        ValueArray4Parameters,
+        [first, second, third, fourth]
+    ),
+    (
+        5,
+        ValueArray5,
+        ValueArray5Arguments,
+        ValueArray5Parameters,
+        [first, second, third, fourth, fifth]
+    ),
+    (
+        6,
+        ValueArray6,
+        ValueArray6Arguments,
+        ValueArray6Parameters,
+        [first, second, third, fourth, fifth, sixth]
+    ),
+);
+
 impl FunctionBuilder<'_> {
     pub(crate) fn compile_argument_list_append_helper(&mut self) -> Result<Function, EmitError> {
         use crate::runtime_helpers::HelperParameters;
@@ -935,17 +1026,30 @@ impl FunctionBuilder<'_> {
     }
 
     /// Publishes rooted immutable snapshots after argument evaluation finishes.
-    pub(crate) fn emit_argument_vector_from_snapshots<'a>(
+    pub(crate) fn emit_argument_vector_from_snapshots<'a, I>(
         &self,
-        stored: impl IntoIterator<Item = &'a GcLocal<StoredValue>>,
+        stored: I,
         function: &mut Function,
-    ) -> GcLocal<ValueArray> {
+    ) -> GcLocal<ValueArray>
+    where
+        I: IntoIterator<Item = &'a GcLocal<StoredValue>>,
+        I::IntoIter: ExactSizeIterator,
+    {
         let schema = self.runtime_schema();
+        let stored = stored.into_iter();
+        if self.functions.property_access
+            == crate::planning::ProgramPropertyAccess::SharedOutsideLoops
+            && self
+                .planned_entry()
+                .and_then(|entry| entry.source_body_owner())
+                == Some(crate::function_layout::SourceBodyOwner::Program)
+            && (1..=6).contains(&stored.len())
+        {
+            return self.emit_value_array_factory(stored, function);
+        }
         schema.reserve_gc_local(function).initialize(
             schema.array_type::<ValueArray>().fixed(
-                stored
-                    .into_iter()
-                    .map(|value| GcOperand::reference(value, schema)),
+                stored.map(|value| GcOperand::reference(value, schema)),
                 function,
             ),
             function,

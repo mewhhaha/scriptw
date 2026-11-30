@@ -3,7 +3,7 @@
 Frozen README from commit `40ff4b4ba` (2026-11-03), moved here when the
 project overview was simplified. Dates, claims and results below describe their
 recorded builds. Current summaries live in the [README](../../README.md);
-[benchmark details](benchmarks.md) retain the full published charts and boundaries.
+[benchmark archive](benchmark-archive.md) retains the full published charts and boundaries.
 This archive is not a running changelog.
 
 Scriptw is an experimental JavaScript-to-WebAssembly compiler written in Rust.

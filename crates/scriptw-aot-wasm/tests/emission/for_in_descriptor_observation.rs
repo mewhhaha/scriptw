@@ -1,6 +1,7 @@
 //! ForIn consumes descriptor predicates without materializing an ordinary snapshot.
 use crate::{
     ordinary_receiver_definition::concrete_if_arms,
+    own_descriptor_predicates::assert_scalar_array_and_exotic_lookup,
     property_read_plans::{calls, Module},
     scalar_masked_rows::type_group_sizes,
 };
@@ -58,17 +59,7 @@ fn for_in_reads_flags_without_cloning_descriptors_and_keeps_exotic_lookup() {
         program.function_type(imported),
         runtime.function_type(advance_index)
     );
-    for (helper, expected) in [(ordinary, 1), (exotic, 1)] {
-        assert_eq!(
-            advance
-                .iter()
-                .filter(|op| matches!(op,
-                Operator::Call { function_index } if *function_index == helper))
-                .count(),
-            expected,
-            "only Array-header and exotic lookup retain descriptor helper calls",
-        );
-    }
+    assert_scalar_array_and_exotic_lookup(&runtime, advance);
     let object = runtime.witness_type(GcSnapshotLayout::Object);
     let compact = runtime.witness_type(GcSnapshotLayout::CompactStorage);
     let shape = runtime.witness_type(GcSnapshotLayout::CompactShape);
@@ -127,18 +118,6 @@ fn for_in_reads_flags_without_cloning_descriptors_and_keeps_exotic_lookup() {
         Operator::StructGet { struct_type_index, field_index }
             if *struct_type_index == descriptor && *field_index != GcSnapshotField::DescriptorFlags.index())),
         "ordinary scalar queries never decode values or accessors");
-    // Packed Array indices and Array length still materialize descriptors in
-    // their storage lookup. Scalar observation must not add either of the two
-    // data/accessor snapshot constructions to either ordinary-storage branch.
-    assert_eq!(
-        advance
-            .iter()
-            .filter(|op| matches!(op,
-            Operator::StructNew { struct_type_index } if *struct_type_index == descriptor))
-            .count(),
-        2,
-        "only the packed-index and Array-length storage lookups create descriptors",
-    );
     assert!(
         !advance.iter().any(|op| matches!(op,
             Operator::StructGet { struct_type_index, field_index }

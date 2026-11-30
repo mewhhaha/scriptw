@@ -30,7 +30,11 @@ fn body_operators(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     panic!("missing encoded body {index}");
 }
 
-fn assert_number_bypasses_conversion(body: &[Operator<'_>], conversion: u32) {
+fn assert_number_bypasses_conversion(
+    body: &[Operator<'_>],
+    conversion: u32,
+    known_tag: Option<WasmRuntimeValueTag>,
+) {
     let calls = body
         .iter()
         .enumerate()
@@ -48,14 +52,21 @@ fn assert_number_bypasses_conversion(body: &[Operator<'_>], conversion: u32) {
     let guards = body
         .windows(4)
         .enumerate()
-        .filter_map(|(position, operators)| match operators {
-            [
-                Operator::LocalGet { .. },
-                Operator::I32Const { value },
-                Operator::I32Ne,
-                Operator::If { .. },
-            ] if *value == WasmRuntimeValueTag::Number as i32 => Some(position + 3),
-            _ => None,
+        .filter_map(|(position, operators)| {
+            let [actual_tag, Operator::I32Const { value }, Operator::I32Ne, Operator::If { .. }] =
+                operators
+            else {
+                return None;
+            };
+            // A proven tag is now a literal. The Dynamic fixtures still need
+            // a live tag read on the actual path that bypasses conversion.
+            let reads_acquired_tag = match actual_tag {
+                Operator::LocalGet { .. } => true,
+                Operator::I32Const { value } => known_tag.is_some_and(|tag| *value == tag as i32),
+                _ => false,
+            };
+            (reads_acquired_tag && *value == WasmRuntimeValueTag::Number as i32)
+                .then_some(position + 3)
         })
         .filter(|&guard| guard < call)
         .collect::<Vec<_>>();
@@ -155,11 +166,19 @@ function property(record) { return record.value++; }
             let runtime = artifact.runtime().expect("update conversions link R");
             let linked = linked_bodies(&artifact);
             let imports = runtime_function_imports(&artifact.bytes, runtime.bytes());
-            for (name, helper) in [
-                ("number", "helper::value_to_number"),
-                ("primitive", "helper::value_to_number"),
-                ("dynamic", "helper::value_to_numeric"),
-                ("property", "helper::value_to_numeric"),
+            for (name, helper, known_tag) in [
+                (
+                    "number",
+                    "helper::value_to_number",
+                    Some(WasmRuntimeValueTag::Number),
+                ),
+                (
+                    "primitive",
+                    "helper::value_to_number",
+                    Some(WasmRuntimeValueTag::String),
+                ),
+                ("dynamic", "helper::value_to_numeric", None),
+                ("property", "helper::value_to_numeric", None),
             ] {
                 let definition = linked.unique(helper).index;
                 let targets = imports
@@ -179,7 +198,7 @@ function property(record) { return record.value++; }
                     .collect::<Vec<_>>();
                 assert_eq!(bodies.len(), 1, "one actual source definition for {name}");
                 let body = body_operators(&artifact.bytes, bodies[0].index);
-                assert_number_bypasses_conversion(&body, targets[0]);
+                assert_number_bypasses_conversion(&body, targets[0], known_tag);
             }
         })
         .expect("emission worker starts")

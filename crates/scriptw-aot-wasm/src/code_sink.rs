@@ -13,6 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use wasm_encoder::{Catch, Instruction, ValType};
 
+mod exact_i32_guard;
+use exact_i32_guard::GuardInstructionHistory;
+
 #[cfg(any(test, debug_assertions))]
 mod gc_local_writes;
 
@@ -557,6 +560,8 @@ pub(crate) struct Function {
     frame_facts: Vec<FrameFacts>,
     /// The constant the previous instruction pushed, for the next store.
     pushed_constant: Option<KnownValue>,
+    /// Adjacent instructions that can prove an exact i32 on a branch edge.
+    guard_history: GuardInstructionHistory,
     /// Whether some instruction emitted so far writes the local, by Wasm
     /// local index (parameters excluded: they hold their arguments).
     written: Vec<bool>,
@@ -610,6 +615,7 @@ impl Clone for Function {
             facts: self.facts.clone(),
             frame_facts: self.frame_facts.clone(),
             pushed_constant: self.pushed_constant,
+            guard_history: self.guard_history,
             written: self.written.clone(),
             open_loops: self.open_loops,
             pending_non_null: self.pending_non_null,
@@ -653,6 +659,7 @@ impl Function {
             facts: Some(LocalFacts::default()),
             frame_facts: vec![FrameFacts::default()],
             pushed_constant: None,
+            guard_history: GuardInstructionHistory::default(),
             written: Vec::new(),
             open_loops: 0,
             pending_non_null: false,
@@ -780,6 +787,10 @@ impl Function {
         enclosing_depth: usize,
         closing: Option<FrameKind>,
     ) {
+        let tested = self.guard_history.observe(instruction).filter(|tested| {
+            self.local_type(tested.local) == Some(ValType::I32)
+                && !self.free_locals.contains(tested.local)
+        });
         let pushed = self.pushed_constant.take();
         if let Some(value) = KnownValue::pushed_by(instruction) {
             self.pushed_constant = Some(value);
@@ -807,10 +818,23 @@ impl Function {
                     self.facts = Some(LocalFacts::default());
                 }
             }
-            Instruction::If(_) => self.frame_facts.push(FrameFacts {
-                label: None,
-                other_arm: self.facts.clone(),
-            }),
+            Instruction::If(_) => {
+                let mut other_arm = self.facts.clone();
+                if let Some(tested) = tested {
+                    let equal_arm = if tested.equal_on_true {
+                        &mut self.facts
+                    } else {
+                        &mut other_arm
+                    };
+                    if let Some(facts) = equal_arm {
+                        facts.set(tested.local, LocalFact::Is(KnownValue::I32(tested.value)));
+                    }
+                }
+                self.frame_facts.push(FrameFacts {
+                    label: None,
+                    other_arm,
+                });
+            }
             Instruction::TryTable(_, catches) => {
                 // A handler can be entered from anywhere in the body.
                 let anywhere = Some(LocalFacts::default());
@@ -868,8 +892,21 @@ impl Function {
                 let current = self.facts.take();
                 self.join_facts_at(enclosing_depth, *label, &current);
             }
-            Instruction::BrIf(label)
-            | Instruction::BrOnNull(label)
+            Instruction::BrIf(label) => {
+                let mut taken = self.facts.clone();
+                if let Some(tested) = tested {
+                    let equal_arm = if tested.equal_on_true {
+                        &mut taken
+                    } else {
+                        &mut self.facts
+                    };
+                    if let Some(facts) = equal_arm {
+                        facts.set(tested.local, LocalFact::Is(KnownValue::I32(tested.value)));
+                    }
+                }
+                self.join_facts_at(enclosing_depth, *label, &taken);
+            }
+            Instruction::BrOnNull(label)
             | Instruction::BrOnNonNull(label)
             | Instruction::BrOnCast {
                 relative_depth: label,
@@ -1250,6 +1287,22 @@ impl Function {
                 "stack switching cannot establish a checked escape fact"
             );
         }
+        // A small exact constant carries the typed scalar directly. It
+        // cannot take more bytes than any local.get encoding.
+        let replacement = match *instruction {
+            Instruction::LocalGet(local) if !self.free_locals.contains(local) => self
+                .facts
+                .as_ref()
+                .and_then(|facts| facts.get(local))
+                .and_then(|fact| match fact {
+                    LocalFact::Is(KnownValue::I32(value)) if (-64..=63).contains(&value) => {
+                        Some(Instruction::I32Const(value))
+                    }
+                    _ => None,
+                }),
+            _ => None,
+        };
+        let instruction = replacement.as_ref().unwrap_or(instruction);
         // Facts follow the instruction only once it is admitted, so a
         // rejected instruction changes nothing.
         let enclosing_depth = self.frames.len();
@@ -1586,6 +1639,7 @@ impl Function {
         // The immediate is relocated when the program is linked, so it is no
         // constant a following store could make a fact of.
         self.pushed_constant = None;
+        self.guard_history = GuardInstructionHistory::default();
     }
 
     pub(crate) fn program_literal_index(&mut self, value: crate::gc_types::ProgramLiteralIndex) {
@@ -1598,6 +1652,7 @@ impl Function {
         self.instruction(&Instruction::I32Const(value.ordinal() as i32));
         // Relocated at link time, like the count above.
         self.pushed_constant = None;
+        self.guard_history = GuardInstructionHistory::default();
     }
 
     pub(crate) fn literal_operands(&self) -> &[crate::program_literal_operands::FunctionSite] {

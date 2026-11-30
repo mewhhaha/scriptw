@@ -116,7 +116,7 @@ those of the libcall; a `nofunc` operand keeps its trap.
 ## GC access code
 
 These change the code for GC struct and array accesses and type tests
-([measurements](../../docs/rust-rewrite/benchmarks.md#gc-access-code-2026-11-14));
+([measurements](../../docs/rust-rewrite/benchmark-archive.md#gc-access-code-2026-11-14));
 Wasm semantics and trap codes are unchanged.
 
 - `src/translate/code_translator.rs`, `src/func_environ{.rs,/gc.rs}`:

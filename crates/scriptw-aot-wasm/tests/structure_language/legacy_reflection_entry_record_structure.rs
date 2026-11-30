@@ -536,7 +536,10 @@ fn entry_records_are_constructed_only_by_insertion_or_first_use_of_a_builtin_row
                     "gc_types/layouts.rs"
                         | "gc_types/stored_undefined.rs"
                         | "gc_types/compact_shapes.rs"
-                        // A unit test's own two-type module, not the runtime schema.
+                        // Re-emits each existing allocation's type in the native-only view.
+                        | "native_size/allocation.rs"
+                        // Unit tests supply their own Wasm struct types.
+                        | "native_size/allocation_tests.rs"
                         | "native_program_template/tests/program_owned_payload.rs"
                 ),
                 "raw struct.new in {}",

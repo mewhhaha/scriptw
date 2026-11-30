@@ -80,11 +80,11 @@ class Publication(unittest.TestCase):
             with self.subTest(index=index), self.assertRaises(ValueError):
                 self.publish(report)
 
-    def test_benchmarks_markdown_quotes_the_published_report(self):
+    def test_benchmark_archive_quotes_the_published_report(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             m.tables(args(report=PUBLISHED))
-        document = (ROOT / 'docs/rust-rewrite/benchmarks.md').read_text()
+        document = (ROOT / 'docs/rust-rewrite/benchmark-archive.md').read_text()
         for line in output.getvalue().splitlines():
             with self.subTest(line=line):
                 self.assertIn(line, document)

@@ -8,7 +8,7 @@ commands and resource policy. [Acceptance](conformance-acceptance.md) and
 
 ## Next work
 
-Use the [21 focused programs and scores](benchmarks.md#focused-performance-situations)
+Use the [21 focused programs and scores](benchmark-archive.md#focused-performance-situations)
 to measure these hills individually; [the runner](../../CONTRIBUTING.md#focused-performance-situations)
 accepts `--case <file.js>`.
 
@@ -93,7 +93,7 @@ accepts `--case <file.js>`.
     builder, guarded routes such as `Math.imul` in tail position).
   - **Measured:** the RSC request is 13% fewer Callgrind instructions, and 20 of
     the 21 situations are faster in a local A/B
-    ([batch results](benchmarks.md#performance-batch-2026-11-23)).
+    ([batch results](benchmark-archive.md#performance-batch-2026-11-23)).
   - **Landed since (ABI 95–99):** GC pretenure window, cached funcref code
     addresses, SIMD GC leaf kernels, 8-register Tail ABI, in-Wasm `WeakMap`,
     `SCRWEP05` BLAKE3 cold load, copying-GC first-nursery watermark fast reset,
@@ -115,7 +115,7 @@ accepts `--case <file.js>`.
 
   Owner: RSC compiler/runtime.
 - Process startup and density: the 2026-11-25
-  [density panel](benchmarks.md#process-density) adds 1.7 MiB of PSS per
+  [density panel](benchmark-archive.md#process-density) adds 1.7 MiB of PSS per
   print-only Scriptw process (5.2× as many processes as Node 24 in 16 GiB) and
   measures a warm `scriptw run` at 7.1–8.2 ms against 24–29 ms for Node 24.
   Porffor native stays at 0.3 MiB and 2.6–3.0 ms: it has no engine, runtime
@@ -133,10 +133,10 @@ accepts `--case <file.js>`.
   Owner: CLI and engine embedding.
 - Retained RSC requests: the 1 ms goal is met, and against Node 24
   `--jitless` the sync request is ahead and the async request level
-  ([runs](benchmarks.md#branch-hints-the-async-requests-extra-work-and-node-2026-11-16)).
+  ([runs](benchmark-archive.md#branch-hints-the-async-requests-extra-work-and-node-2026-11-16)).
   The published 2026-11-17 panel has Speed at 0.269/0.294 ms sync/async, Fast
   at 0.675/0.777 ms and Node 24 with its JIT at 0.166/0.178 ms (Speed 1.6×
-  Node; [panel](benchmarks.md#react-server-components)). Remaining per-request
+  Node; [panel](benchmark-archive.md#react-server-components)). Remaining per-request
   cost, largest first, on the last attributed request (2,815,221 sync and
   3,046,837 async Callgrind instructions): register allocator spills and
   reloads (about 490K), read record hits (`cached_property_read`, 224K, now led
@@ -151,7 +151,7 @@ accepts `--case <file.js>`.
   native preparation). The panel has no hardware counters or CPU isolation; a
   quiet-machine campaign would tighten it. The single-reference value ABI
   experiment stays rejected
-  ([results](benchmarks.md#single-reference-value-experiment-2026-11-10)):
+  ([results](benchmark-archive.md#single-reference-value-experiment-2026-11-10)):
   measure conversion, classification and transport together before another
   representation change. Owner: RSC compiler/runtime.
 - Profile-guided compilation: collection, the `.swprof` codec, admission and
@@ -179,7 +179,7 @@ accepts `--case <file.js>`.
   faster null fill in the vendored runtime), Realm creation's remaining 7
   eager constructors and 39 prototypes, and the host's per-Store
   instantiation and Linker registration outside the timer (about 2.3M
-  instructions) ([measurement](benchmarks.md#fresh-entries-and-compile-time-2026-11-17)).
+  instructions) ([measurement](benchmark-archive.md#fresh-entries-and-compile-time-2026-11-17)).
   Owner: AOT runtime bootstrap.
 - Lazy P literals (ABI 89) cut a React SSR fresh entry by about 4.7M
   instructions but add about 10K (0.45%) to each retained RSC request: every P
@@ -199,7 +199,7 @@ accepts `--case <file.js>`.
   `singleton-dispatch` (`5.21×`), `control-empty` (`1.04 µs` vs `0.22 µs`), and
   `typeof-dispatch` (`4.17×`); `for-in-wide` is `2.51×` faster than V8
   (`0.40×`) and React SSR is `0.592 ms` vs V8 `0.406 ms` (`1.46×`)
-  ([situations](benchmarks.md#focused-performance-situations)). Owner: RSC
+  ([situations](benchmark-archive.md#focused-performance-situations)). Owner: RSC
   compiler/runtime.
 - Close the remaining execution-deadline gaps. A deadline now removes access
   to the Store's GC heap and private linear memory instead of relying on epoch
@@ -212,7 +212,7 @@ accepts `--case <file.js>`.
 - Shorten typed funcref reads from GC structs further. Each `struct.get` of an
   `ExecutableCode` entry now reads the interned table inline (bounds check,
   entry load, registered-type compare) and calls Wasmtime only for a subtype
-  or a bad id ([host-side costs](benchmarks.md#host-side-costs-2026-11-13)).
+  or a bad id ([host-side costs](benchmark-archive.md#host-side-costs-2026-11-13)).
   A funcref table shared by R and P with an `i32` entry index and
   `call_indirect` would drop the type compare and the extra loads; it changes
   the `ExecutableCode` layout, publication, host-created code and the runtime
@@ -222,7 +222,7 @@ accepts `--case <file.js>`.
   535 KB async; StoredValue boxes are 30% of the objects) with about 1.67 MB
   live; the existing larger-capacity profiles trade resident memory for fewer
   collections. The per-copy ephemeron search and `memmove` calls are gone
-  ([host-side costs](benchmarks.md#host-side-costs-2026-11-13)); what remains
+  ([host-side costs](benchmark-archive.md#host-side-costs-2026-11-13)); what remains
   is copying the same long-lived startup graph every time. A nursery with a
   card-marking store barrier would stop that. A sync request makes about
   12,200 reference stores into existing objects (13,200 async), 4% of them
@@ -248,7 +248,7 @@ accepts `--case <file.js>`.
   the object is built when another use needs it, method calls on other
   receivers are admitted, and ABI 99 eliminates the 6-object activation cell on
   admitted `StrictArgumentsProjection` bodies via `captured_binding_hops`
-  ([measurement](benchmarks.md#arguments-reads-and-instruction-attribution-2026-11-15)).
+  ([measurement](benchmark-archive.md#arguments-reads-and-instruction-attribution-2026-11-15)).
   Still refused: passing `arguments` to `apply`, and a `try` statement.
   Preserve actual count, the unchanged vector and complete fallback.
   Owner: arguments binding and source-call planning.
@@ -289,7 +289,7 @@ accepts `--case <file.js>`.
 
 - V8 execution and process-memory parity remain open. On 2026-11-17 Scriptw
   is faster than V8 in 7 of the 17 kernels and than Scriptc in 15
-  ([panel](benchmarks.md#runtime-comparison)). The 2026-11-01 calibrated
+  ([panel](benchmark-archive.md#runtime-comparison)). The 2026-11-01 calibrated
   30-case [screen](performance-gaps-20261101.json) has no repeated wall/worker-CPU flags, but all
   30 peak-RSS checks regress by roughly 4.25–5.28 MiB. A zero-trip probe locates
   4.39 MiB of extra clean host-executable residency; anonymous memory differs
@@ -537,7 +537,7 @@ accepts `--case <file.js>`.
   code units the largest), R hot-callee renumbering below index 128 (about
   80 KB) and R's 15 duplicate bodies (14.9 KB, needs index aliasing in
   `function_layout.rs`). Measured E-1 results are in
-  [benchmarks](benchmarks.md#emitter-batch-e-1-2026-11-21). Owner: emitter.
+  [benchmarks](benchmark-archive.md#emitter-batch-e-1-2026-11-21). Owner: emitter.
 - E-1 verification scope (the batch review's M2). Before E-1 landed, the
   debug-verifier Test262 run covered 30 directories through
   `built-ins/Proxy` (12,267 cases, no Bug or Crash). Not yet run with the

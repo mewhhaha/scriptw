@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render the README's current three-runtime comparison from inert evidence."""
+"""Render the archived three-runtime comparison from inert evidence."""
 import argparse
 import hashlib
 import importlib.util
@@ -16,8 +16,6 @@ AUTHORITY = ROOT / 'docs/rust-rewrite/performance-gaps-20261101.json'
 DATA = ROOT / 'docs/rust-rewrite/execution-current.json'
 ASSETS = ROOT / 'docs/rust-rewrite/assets/benchmarks-current'
 RUNTIMES = ('scriptw', 'scriptc', 'v8')
-README_START = '<!-- runtime-comparison:start -->'
-README_END = '<!-- runtime-comparison:end -->'
 DETAILS_START = '<!-- runtime-comparison-details:start -->'
 DETAILS_END = '<!-- runtime-comparison-details:end -->'
 
@@ -135,18 +133,6 @@ def comparison_summaries(rows):
     return summaries
 
 
-def readme_section(authority, report, node, rows):
-    scriptc, v8 = comparison_summaries(rows)
-    return f'''{README_START}
-**Runtime kernels · {authority['date']}**, compiler `{report['source_fingerprint'][:12]}`; Node **{node['versions']['node']}**, V8 **{node['versions']['v8']}**.
-{scriptc}
-{v8}
-Wasm is compiled before timing; Scriptw entry includes Realm bootstrap. V8 creates a fresh context before timing; entry checks outputs.
-See [measurement details and charts](docs/rust-rewrite/benchmarks.md#runtime-comparison), [data and identities](docs/rust-rewrite/execution-current.json), and [workflow](CONTRIBUTING.md#benchmark-charts).
-<!-- runtime-comparison:end -->
-'''
-
-
 def details_section(authority, report, node, identity, rows):
     return f'''{DETAILS_START}
 ## Runtime comparison
@@ -216,23 +202,17 @@ def main():
             preview = args.preview_dir / (Path(row['file']).stem + '.png')
         outputs[ASSETS / (Path(row['file']).stem + '.svg')] = render(report, row, RUNTIMES, preview=preview)
     outputs[DATA] = (json.dumps(report, indent=2, ensure_ascii=False) + '\n').encode()
-    readme = ROOT / 'README.md'
-    readme_text = readme.read_text()
-    detail_path = ROOT / 'docs/rust-rewrite/benchmarks.md'
-    detail_text = detail_path.read_text()
-    outputs[readme] = replace_marked_block(
-        readme_text, README_START, README_END,
-        readme_section(authority, report, node, rows), 'README.md').encode()
+    detail_path = ROOT / 'docs/rust-rewrite/benchmark-archive.md'
     outputs[detail_path] = replace_marked_block(
-        detail_text, DETAILS_START, DETAILS_END,
-        details_section(authority, report, node, identity, rows), 'benchmarks.md').encode()
+        detail_path.read_text(), DETAILS_START, DETAILS_END,
+        details_section(authority, report, node, identity, rows), detail_path.name).encode()
     for path, encoded in outputs.items():
         if args.check:
             assert path.read_bytes() == encoded, f'generated output differs: {path.relative_to(ROOT)}'
         else:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(encoded)
-    print(f'Verified {len(rows)} current cards and README from {report["source_fingerprint"]}')
+    print(f'Verified {len(rows)} archived kernel cards and benchmark details from {report["source_fingerprint"]}')
 
 
 if __name__ == '__main__':

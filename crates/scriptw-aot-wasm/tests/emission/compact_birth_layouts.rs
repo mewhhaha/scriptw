@@ -8,21 +8,26 @@ fn shape_slot(body: &[Operator<'_>]) -> i32 {
     let mut sites = Vec::new();
     // Trace the real paged-table id operand back to its emitted constant.
     for (index, ops) in body.windows(3).enumerate() {
-        let [Operator::LocalGet { local_index }, Operator::I32Const { value: 6 }, Operator::I32ShrU] =
-            ops
-        else {
+        let [operand, Operator::I32Const { value: 6 }, Operator::I32ShrU] = ops else {
             continue;
         };
-        let site = body[..index]
-            .windows(2)
-            .rev()
-            .find_map(|ops| match ops {
-                [Operator::I32Const { value }, Operator::LocalSet {
-                    local_index: target,
-                }] if target == local_index => Some(*value),
-                _ => None,
-            })
-            .expect("the real table id has a constant definition");
+        let site = match operand {
+            Operator::I32Const { value } => *value,
+            Operator::LocalGet { local_index } => body[..index]
+                .windows(2)
+                .rev()
+                .find_map(|ops| match ops {
+                    [definition, Operator::LocalSet {
+                        local_index: target,
+                    }] if target == local_index => Some(match definition {
+                        Operator::I32Const { value } => *value,
+                        _ => panic!("the real table id's reaching write is constant"),
+                    }),
+                    _ => None,
+                })
+                .expect("the real table id has a constant definition"),
+            _ => continue,
+        };
         sites.push(site);
     }
     assert_eq!(sites.len(), 1, "one actual birth-layout table lookup");

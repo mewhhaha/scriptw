@@ -1,14 +1,21 @@
 //! Static read and assignment sites in P.
 //!
-//! Each site keeps its record in a global of the module that compiles it, so
-//! the site reaches the record with one global read; R allocates the record
-//! on the site's first use and alone fills it. Sites on compact ordinary
+//! Sites normally keep their records in module globals. Profiled cold reads
+//! keep theirs in the ProgramInstance table and delegate lookup to R. R makes
+//! each record on the site's first use and fills it. Sites on compact ordinary
 //! objects can answer the first two records' own slot or closed tail inline.
 //! Only R scans the rest of an unprofiled site's chain or handles prototype
 //! holders. A write site can replace an existing writable own slot inline.
+#[cfg(test)]
+use super::proof_trace::ProofStep;
 use super::*;
-use crate::emit::ControlTarget;
+use crate::data::PooledLiteralDomain;
+use crate::emit::{ControlTarget, ProgramSiteKind};
 use crate::gc_types::SiteRecordGlobal;
+use crate::runtime_helpers::{
+    CachedProgramPropertyRecordArguments, CachedPropertyRecordArguments,
+    CachedRuntimePropertyRecordArguments, SharedStaticPropertyReadArguments,
+};
 
 /// The key a site's record is made for.
 enum SiteKey<'a> {
@@ -19,6 +26,16 @@ enum SiteKey<'a> {
 }
 
 impl FunctionBuilder<'_> {
+    /// Tests and updates of source loops can follow the end of their
+    /// `continue` target. The enclosing Wasm loop still marks repeated work.
+    pub(crate) fn inline_static_property_probe(&self) -> bool {
+        self.functions.property_access == crate::planning::ProgramPropertyAccess::Inline
+            || self
+                .control_stack
+                .iter()
+                .any(|frame| matches!(frame, ControlFrameKind::Loop))
+    }
+
     /// The site's record, from its global; the site's first use asks R to
     /// make it for the site's key and keeps it in the global.
     fn emit_site_record(
@@ -39,19 +56,38 @@ impl FunctionBuilder<'_> {
         let _ = global.load(s, f);
         // Null only until the site's first use.
         f.likely(&Instruction::BrOnNonNull(0));
-        let name = s.reserve_gc_local(f).initialize(
-            match key {
-                SiteKey::Literal(name) => self.emit_interned_string_reference(name, f)?,
-                SiteKey::String(value) => value.cast_reference::<StringValue>(s, f),
-            },
-            f,
-        );
-        let made = s.helper_reference_on_stack(s.call_helper(
-            crate::runtime_helpers::CachedPropertyRecordArguments::new(&name),
-            self.runtime_helper_base()?,
-            f,
-        ));
-        name.clear(f);
+        let helper_base = self.runtime_helper_base()?;
+        let made = match key {
+            SiteKey::Literal(name) => {
+                let index = self.strings.pooled_string_index(name)?;
+                match self.strings.pooled_string_domain(index)? {
+                    PooledLiteralDomain::Runtime(index) => s.call_helper(
+                        CachedRuntimePropertyRecordArguments::new(GcIndex::Constant(
+                            index.ordinal(),
+                        )),
+                        helper_base,
+                        f,
+                    ),
+                    PooledLiteralDomain::Program(index) => s.call_helper(
+                        CachedProgramPropertyRecordArguments::new(
+                            self.current_program(),
+                            GcIndex::Literal(index),
+                        ),
+                        helper_base,
+                        f,
+                    ),
+                }
+            }
+            SiteKey::String(value) => {
+                let name = s
+                    .reserve_gc_local(f)
+                    .initialize(value.cast_reference::<StringValue>(s, f), f);
+                let made = s.call_helper(CachedPropertyRecordArguments::new(&name), helper_base, f);
+                name.clear(f);
+                made
+            }
+        };
+        let made = s.helper_reference_on_stack(made);
         global.store(made, f);
         let record = global.load(s, f).require_non_null(f);
         f.instruction(&Instruction::End);
@@ -73,26 +109,56 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let (global, site) =
-            self.next_profiled_site_record(crate::profile::SiteKind::PropertyRead)?;
-        // A site whose base may be ordinary already proves an own compact slot
-        // or a closed-tail absence inline, right after the guard: guarding
-        // those kinds too would only repeat the proof.
+        let site = self.next_profiled_site(crate::profile::SiteKind::PropertyRead)?;
+        // An inlined ordinary probe also proves own compact and closed-tail
+        // hits. When P delegates that probe, its profiled guards still apply.
+        let cold = self.functions.suppress_static_read_probe(&site);
+        let inline_ordinary = may_be_ordinary && self.inline_static_property_probe() && !cold;
         let specialisation = self.functions.read_specialisation(&site).filter(|kind| {
-            !(may_be_ordinary
+            !(inline_ordinary
                 && matches!(
                     kind,
                     crate::profile::ReadSpecialisation::OwnCompact(_)
                         | crate::profile::ReadSpecialisation::AbsentClosedTail(_)
                 ))
         });
+        if cold && specialisation.is_none() {
+            let slot = self
+                .next_program_site(ProgramSiteKind::OwnDataRecord)?
+                .index();
+            let key = self.strings.pooled_string_index(name)?;
+            let (ordinal, runtime_key) = match self.strings.pooled_string_domain(key)? {
+                PooledLiteralDomain::Runtime(index) => (GcIndex::Constant(index.ordinal()), 1),
+                PooledLiteralDomain::Program(index) => (GcIndex::Literal(index), 0),
+            };
+            let result = s.reserve_completion(f);
+            s.call_helper(
+                SharedStaticPropertyReadArguments::new(
+                    base,
+                    slot,
+                    ordinal,
+                    GcIndex::Constant(runtime_key),
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .store(&result, f);
+            self.emit_propagate_pending_throw(&result, &[result.value()], f);
+            value.copy_from(result.value(), f);
+            result.clear(f);
+            return Ok(());
+        }
+        let global = self.profiled_site_global(&site)?;
         let record = self.emit_site_record(global, SiteKey::Literal(name), f)?;
-        let done = (may_be_ordinary || specialisation.is_some())
+        let done = (inline_ordinary || specialisation.is_some())
             .then(|| self.open_frame(ControlFrameKind::Block, f));
         if let (Some(specialisation), Some(done)) = (specialisation, done) {
             self.emit_profiled_read(specialisation, base, &record, value, done, f)?;
         }
-        if let (true, Some(done)) = (may_be_ordinary, done) {
+        if let (true, Some(done)) = (inline_ordinary, done) {
+            proof_step!(ProofStep::InlineCompactRead);
             let miss = self.open_frame(ControlFrameKind::Block, f);
             self.emit_compact_record_hit(base, &record, value, miss, f);
             self.emit_branch_to_target(done, f);
@@ -139,26 +205,31 @@ impl FunctionBuilder<'_> {
         succeeded: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let stored = self.open_frame(ControlFrameKind::Block, f);
+        let hit = self.inline_static_property_probe().then(|| {
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let stored = self.open_frame(ControlFrameKind::Block, f);
+            (done, stored)
+        });
         let record = self.emit_static_write_record_hit(
             global,
             SiteKey::String(key.value()),
             target,
             receiver,
             value,
-            stored,
+            hit.map(|(_, stored)| stored),
             f,
         )?;
         self.emit_static_write_call(&record, target, receiver, value, succeeded, f)?;
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        // The [[Set]] of an existing writable own data property or a created
-        // data property on an extensible ordinary object is true.
-        succeeded.set_scalar(crate::gc_types::ScalarValue::Boolean(true), f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        if let Some((done, _)) = hit {
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            // The [[Set]] of an existing writable own data property or a created
+            // data property on an extensible ordinary object is true.
+            succeeded.set_scalar(crate::gc_types::ScalarValue::Boolean(true), f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        }
         record.clear(f);
         Ok(())
     }
@@ -171,13 +242,13 @@ impl FunctionBuilder<'_> {
     /// ToObject of an object and ToPropertyKey of the site's String key
     /// observe nothing. Otherwise falls through with the site's record for
     /// the complete PutValue.
-    pub(crate) fn emit_static_assignment_hit(
+    pub(crate) fn emit_static_assignment_record(
         &mut self,
         global: SiteRecordGlobal,
         name: &str,
         base: &ValueLocals,
         value: &ValueLocals,
-        done: ControlTarget,
+        done: Option<ControlTarget>,
         f: &mut Function,
     ) -> Result<GcLocal<OwnDataReadCache>, EmitError> {
         self.emit_static_write_record_hit(
@@ -201,10 +272,13 @@ impl FunctionBuilder<'_> {
         target: &ValueLocals,
         receiver: &ValueLocals,
         value: &ValueLocals,
-        done: ControlTarget,
+        done: Option<ControlTarget>,
         f: &mut Function,
     ) -> Result<GcLocal<OwnDataReadCache>, EmitError> {
         let record = self.emit_site_record(global, key, f)?;
+        let Some(done) = done else {
+            return Ok(record);
+        };
         let miss = self.open_frame(ControlFrameKind::Block, f);
         self.emit_own_compact_record_store(target, receiver, value, &record, miss, f);
         self.emit_branch_to_target(done, f);

@@ -64,24 +64,22 @@ pub(super) fn compile_program_helper_bodies(
         depth_overflow.compile_source_depth_overflow_helper()?,
     );
 
-    let compact_array_body = if string_pool.has_compact_array_recipes() {
-        let mut builder = FunctionBuilder::new_runtime_operation_helper(
-            schema,
-            RuntimeHelperId::CompactArrayLiteral,
-            string_pool,
-            function_metas,
-            uses_heap,
-            runtime_bootstrap_plan.clone(),
-            runtime_helper_base,
-        );
-        builder.compile_compact_array_literal_helper()?
-    } else {
-        let mut body = Function::new(LocalDeclarations::from_types([]));
-        body.instruction(&Instruction::Unreachable);
-        body.instruction(&Instruction::End);
-        body
-    };
-    helper_bodies.insert(RuntimeHelperId::CompactArrayLiteral, compact_array_body);
+    compact_program_helpers::compile_compact_program_helpers(
+        string_pool,
+        function_metas,
+        helper_bodies,
+        |helper| {
+            FunctionBuilder::new_runtime_operation_helper(
+                schema,
+                helper,
+                string_pool,
+                function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            )
+        },
+    )?;
     for operation in crate::modules::ModuleRuntimeOperation::ALL {
         let body = if function_metas.module_graph().is_some() {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -151,5 +149,25 @@ pub(super) fn compile_program_helper_bodies(
         RuntimeHelperId::NativeDirectEvalFactory,
         factory.compile_native_direct_eval_factory()?,
     );
+    for helper in FunctionBuilder::VALUE_ARRAY_FACTORIES {
+        let body = if function_metas.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                schema,
+                helper,
+                string_pool,
+                function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            );
+            builder.compile_value_array_factory(helper)
+        } else {
+            let mut body = Function::new(LocalDeclarations::from_types([]));
+            body.instruction(&Instruction::Unreachable);
+            body.instruction(&Instruction::End);
+            body
+        };
+        helper_bodies.insert(helper, body);
+    }
     Ok(())
 }

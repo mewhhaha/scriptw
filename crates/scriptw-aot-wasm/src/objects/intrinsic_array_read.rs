@@ -1,12 +1,16 @@
 //! Static Array prototype DATA reads use the live, already-resolved group.
 //! Every guard is reloaded before use; a miss retains the ordinary Get path.
 use super::*;
-use crate::data::RNamedDataProperty;
+use crate::data::{RNamedDataProperty, RPropertyLayoutSpan};
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, GcNullability, IntrinsicPropertyStorage,
+    ArrayObject, ArrayObjectSchema, EqRefLocal, GcIndex, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
 };
 use crate::intrinsics::IntrinsicPropertyLayoutId;
+use crate::planning::ProgramPropertyAccess;
+use crate::runtime_helpers::{
+    ArrayPrototypeDataReadArguments, ArrayPrototypeDataReadParameters, RuntimeHelperId,
+};
 
 impl FunctionBuilder<'_> {
     fn intrinsic_array_read_plan(
@@ -50,7 +54,40 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let handled = self.emit_intrinsic_array_data_read(plan, receiver, output, f);
+        let s = self.runtime_schema();
+        let handled = s.reserve_i32_local(f);
+        handled.set_constant(0, f);
+        let group = GcIndex::Constant(plan.group().index());
+        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+            let miss = self.open_frame(ControlFrameKind::Block, f);
+            let stored = s.reserve_gc_local(f).initialize(
+                s.helper_reference_on_stack(s.call_helper(
+                    ArrayPrototypeDataReadArguments::new(receiver.reference(), group),
+                    self.runtime_helper_base()?,
+                    f,
+                ))
+                .non_null_or_branch(self.local_branch_label(miss), f),
+                f,
+            );
+            s.struct_type::<StoredValue>()
+                .read_into(&stored, output, s, f);
+            stored.clear(f);
+            handled.set_constant(1, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        } else {
+            self.emit_intrinsic_array_data_read(
+                plan.span(),
+                receiver.reference(),
+                group,
+                |stored, f| {
+                    s.struct_type::<StoredValue>()
+                        .read_into(stored, output, s, f);
+                    handled.set_constant(1, f);
+                },
+                f,
+            );
+        }
         handled.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -59,7 +96,7 @@ impl FunctionBuilder<'_> {
         self.compile_ordinary_property_read_from_locals(target, key, receiver, output, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.runtime_schema().release_i32_local(handled, f);
+        s.release_i32_local(handled, f);
         Ok(())
     }
 
@@ -90,27 +127,47 @@ impl FunctionBuilder<'_> {
         Ok(true)
     }
 
+    /// A program-local proof. A miss returns null without running JavaScript.
+    pub(crate) fn compile_array_prototype_data_read_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let span = self
+            .strings
+            .intrinsic_property_layout_span(IntrinsicPropertyLayoutId::ArrayPrototype)?;
+        let mut f = self.begin_helper_body(RuntimeHelperId::ArrayPrototypeDataRead);
+        let p = self.helper_parameters::<ArrayPrototypeDataReadParameters>(&mut f);
+        let s = self.runtime_schema();
+        let result = s
+            .reserve_gc_local::<StoredValue, Nullable>(&mut f)
+            .initialize_null(s, &mut f);
+        self.emit_intrinsic_array_data_read(
+            span,
+            &p.receiver,
+            p.group.into(),
+            |stored, f| result.replace(stored.load(s, f).nullable(), f),
+            &mut f,
+        );
+        let _ = result.load(s, &mut f);
+        result.clear(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
     fn emit_intrinsic_array_data_read(
         &mut self,
-        plan: RNamedDataProperty,
-        receiver: &ValueLocals,
-        output: &ValueLocals,
+        span: RPropertyLayoutSpan,
+        receiver: &EqRefLocal,
+        group: GcIndex,
+        hit: impl FnOnce(&GcLocal<StoredValue>, &mut Function),
         f: &mut Function,
-    ) -> I32Local {
+    ) {
         let s = self.runtime_schema();
-        let handled = s.reserve_i32_local(f);
-        handled.set_constant(0, f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
-        receiver.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<ArrayObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, f);
-        let array = s
-            .reserve_gc_local(f)
-            .initialize(receiver.cast_reference::<ArrayObject>(s, f), f);
+        let array = s.reserve_gc_local(f).initialize(
+            receiver.sealed_reference_or_branch::<ArrayObject>(s, self.local_branch_label(exit), f),
+            f,
+        );
         let header = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::OBJECT)
                 .read(&array, s, f)
@@ -173,14 +230,14 @@ impl FunctionBuilder<'_> {
             .read(&storage, s, f)
             .store(word, f);
         word.load(f);
-        f.instruction(&Instruction::I32Const(plan.span().address() as i32));
+        f.instruction(&Instruction::I32Const(span.address() as i32));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(exit, f);
         s.field(IntrinsicPropertyStorageSchema::COUNT)
             .read(&storage, s, f)
             .store(word, f);
         word.load(f);
-        f.instruction(&Instruction::I32Const(plan.span().count() as i32));
+        f.instruction(&Instruction::I32Const(span.count() as i32));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(exit, f);
         let cache = s.reserve_gc_local(f).initialize(
@@ -194,10 +251,9 @@ impl FunctionBuilder<'_> {
         let cache_ref = s
             .reserve_gc_local(f)
             .initialize(cache.load(s, f).require_non_null(f), f);
-        word.set_constant(plan.group().index() as i32, f);
         let value = s.reserve_gc_local(f).initialize(
             s.array_type::<IntrinsicPropertyValueCache>()
-                .read(&cache_ref, word, s, f)
+                .read(&cache_ref, group, s, f)
                 .reference(),
             f,
         );
@@ -208,9 +264,7 @@ impl FunctionBuilder<'_> {
         let stored = s
             .reserve_gc_local(f)
             .initialize(value.load(s, f).cast_subtype::<StoredValue>(s, f), f);
-        s.struct_type::<StoredValue>()
-            .read_into(&stored, output, s, f);
-        handled.set_constant(1, f);
+        hit(&stored, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         // Clear even on a guard miss. No calls or allocations can observe a
@@ -230,6 +284,5 @@ impl FunctionBuilder<'_> {
         array.clear(f);
         s.release_i32_local(word, f);
         s.release_i32_local(length, f);
-        handled
     }
 }

@@ -74,6 +74,9 @@ pub(super) struct WasmProgramRef<'a> {
     pub(super) bytes: &'a [u8],
     pub(super) runtime: Option<ProgramRuntimeRef<'a>>,
     pub(super) compilation_policy: Option<&'a WasmCompilationPolicy>,
+    store_context_restore: wasmtime::StoreContextRestore,
+    defined_order: &'a [u32],
+    native_outline: Option<&'a wasmtime::NativeOutlinePlan>,
     profile_verified: bool,
 }
 
@@ -130,6 +133,9 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: None,
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
+            native_outline: None,
             profile_verified: false,
         }
     }
@@ -139,12 +145,37 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: runtime.map(ProgramRuntimeRef::Raw),
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
+            native_outline: None,
             profile_verified: false,
         }
     }
 
     pub(super) fn with_compilation_policy(mut self, policy: &'a WasmCompilationPolicy) -> Self {
         self.compilation_policy = Some(policy);
+        self
+    }
+
+    pub(super) fn with_native_size_view(
+        mut self,
+        optimized: &'a scriptw_aot_wasm::NativeSizeOptimizedProgram,
+    ) -> Self {
+        self.bytes = optimized.as_bytes();
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.store_context_restore = wasmtime::StoreContextRestore::Shared;
+        }
+        self
+    }
+
+    pub(super) fn with_native_layout(
+        mut self,
+        order: &'a [u32],
+        outline: Option<&'a wasmtime::NativeOutlinePlan>,
+    ) -> Self {
+        self.defined_order = order;
+        self.native_outline = outline;
         self
     }
 
@@ -155,6 +186,9 @@ impl<'a> WasmProgramRef<'a> {
             bytes,
             runtime: runtime.map(ProgramRuntime::as_ref),
             compilation_policy: None,
+            store_context_restore: wasmtime::StoreContextRestore::Inline,
+            defined_order: &[],
+            native_outline: None,
             profile_verified: true,
         }
     }
@@ -752,6 +786,31 @@ pub(super) fn compile_modules(
     mode: WasmNativeCompilationMode,
     runtime_image_policy: WasmRuntimeImagePolicy,
 ) -> Result<WasmModules, EngineError> {
+    compile_modules_with_startup(
+        engine,
+        program,
+        memory_cache_policy,
+        bypass_retention,
+        mode,
+        runtime_image_policy,
+        None,
+    )
+}
+
+pub(super) struct NativeStartupCompile<'a> {
+    pub plan: Option<&'a wasmtime::NativeStartupPlan>,
+    pub layout: Option<wasmtime::NativeStartupLayout>,
+}
+
+pub(super) fn compile_modules_with_startup(
+    engine: &WasmtimeEngine,
+    program: WasmProgramRef<'_>,
+    memory_cache_policy: WasmModuleMemoryCachePolicy,
+    bypass_retention: bool,
+    mode: WasmNativeCompilationMode,
+    runtime_image_policy: WasmRuntimeImagePolicy,
+    mut startup: Option<&mut NativeStartupCompile<'_>>,
+) -> Result<WasmModules, EngineError> {
     if let Some(runtime) = program.runtime {
         if !program.profile_verified {
             let profile =
@@ -832,6 +891,7 @@ pub(super) fn compile_modules(
                                             engine,
                                             bytes,
                                             Some(runtime.wasm_sha256()),
+                                            wasmtime::StoreContextRestore::Inline,
                                         ),
                                     }
                                 }
@@ -841,8 +901,68 @@ pub(super) fn compile_modules(
                     }
                 })?
             }
-            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(_, _) => {
-                wasm_module_for_execution(engine, bytes, policy, mode, runtime_key)?
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
+                if startup.is_some() =>
+            {
+                let request = startup
+                    .as_deref_mut()
+                    .expect("checked startup build request");
+                let plan = request.plan;
+                let (module, map) =
+                    crate::on_native_compilation_thread(compilation_jobs(), || {
+                        let empty = wasmtime::NativeOutlinePlan::default();
+                        WasmtimeModule::new_with_store_startup_layout(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                            program.native_outline.unwrap_or(&empty),
+                            plan,
+                        )
+                    })?
+                    .map_err(|error| {
+                        EngineError::new(format!("cannot compile native startup layout: {error:#}"))
+                    })?;
+                request.layout = Some(map);
+                (module, WasmModuleMemoryCacheOutcome::Bypassed)
+            }
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
+                if !program.defined_order.is_empty() || program.native_outline.is_some() =>
+            {
+                // Native caches for stock code cannot satisfy explicit
+                // placement or outlining requests.
+                let module = crate::on_native_compilation_thread(compilation_jobs(), || {
+                    if let Some(outline) = program.native_outline {
+                        WasmtimeModule::new_with_store_context_restore_layout_and_outline(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                            outline,
+                        )
+                    } else {
+                        WasmtimeModule::new_with_store_context_restore_and_layout(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                        )
+                    }
+                })?
+                .map_err(|error| {
+                    EngineError::new(format!("cannot compile profiled native program: {error:#}"))
+                })?;
+                (module, WasmModuleMemoryCacheOutcome::Bypassed)
+            }
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..) => {
+                wasm_module_for_execution(
+                    engine,
+                    bytes,
+                    policy,
+                    mode,
+                    runtime_key,
+                    program.store_context_restore,
+                )?
             }
         };
         if trace {
@@ -858,7 +978,7 @@ pub(super) fn compile_modules(
                 loading.runtime = started.elapsed();
                 loading.runtime_cache = Some(result.1.into());
             }
-            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(_, _) => {
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..) => {
                 loading.program = started.elapsed()
             }
         }
@@ -880,7 +1000,10 @@ pub(super) fn compile_modules(
         matched_runtime_image_cache,
         loading,
     )?;
-    perf_map::record(&modules, program);
+    let startup_layout = startup
+        .as_deref()
+        .and_then(|request| request.layout.as_ref());
+    perf_map::record(&modules, program, startup_layout);
     Ok(modules)
 }
 

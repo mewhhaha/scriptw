@@ -8,6 +8,8 @@
 # Run droppings: per-case child snapshots and default-named (`latest`) runs.
 /test262/snapshots/**/*-case-*
 /test262/snapshots/**/latest-*
+# Pinned evidence consumed by the chart reconciliation tests.
+!/test262/snapshots/failed-case-replay-20261021.tar.gz
 # Cited as evidence by crates/scriptw-ir/src/lowering.rs.
 !/test262/snapshots/latest-5052292535410439978.json
 # Abandoned run families that nothing reads.

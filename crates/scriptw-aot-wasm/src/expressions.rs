@@ -558,9 +558,17 @@ impl<'a> FunctionBuilder<'a> {
         self.compile_expr_to_value(assignment.base_and_receiver(), &base_and_receiver, function)?;
         let rhs = schema.reserve_value_local(function);
         self.compile_expr_to_value(assignment.rhs(), &rhs, function)?;
-        let done = self.open_frame(ControlFrameKind::Block, function);
-        let record =
-            self.emit_static_assignment_hit(site, name, &base_and_receiver, &rhs, done, function)?;
+        let done = self
+            .inline_static_property_probe()
+            .then(|| self.open_frame(ControlFrameKind::Block, function));
+        let record = self.emit_static_assignment_record(
+            site,
+            name,
+            &base_and_receiver,
+            &rhs,
+            done,
+            function,
+        )?;
         let target_object = self.emit_coercible_target_object(
             &base_and_receiver,
             RuntimeErrorMessage::CANNOT_CONVERT_UNDEFINED_OR_NULL_TO_OBJECT,
@@ -582,8 +590,10 @@ impl<'a> FunctionBuilder<'a> {
             function,
         )?;
         succeeded.clear(function);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
+        if done.is_some() {
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        }
         // Both the inline store and the complete PutValue retire the record.
         record.clear(function);
         output.copy_from(&rhs, function);

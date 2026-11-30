@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **100**. Portable bundles and native images built under an
+The downstream runtime ABI is **104**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -215,8 +215,9 @@ materialization; adds zero-alloc packed-Array own-property attribute queries and
 preserving CFI type checks, minor-GC `WeakArrays::prepare` fast-skip, monotonic
 `gc_weak_retire_count` idle `FinalizationRegistry` sweep skipping, bulk UTF-16
 `ArrayRef` slice transfers, and an fdlibm `ln_1p` host reduction for
-`Math.acosh`. ABI 100 extends the synchronous foreign interface with native Wasm
-memory views and checks shared backing identity across growth. `LAYOUT_VERSION` in
+`Math.acosh`. ABI 104 on the DD integration branch combines native Wasm memory views and
+shared backing identity checks with the worker build’s Realm error, fixed-arity
+call, literal and static-property helpers. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

@@ -53,6 +53,7 @@ mod singleton_comparisons;
 mod string_match_call_emission;
 mod throw_guard_dedup;
 mod typeof_comparisons;
+mod value_array_factories;
 
 mod regexp_shared_recovery;
 

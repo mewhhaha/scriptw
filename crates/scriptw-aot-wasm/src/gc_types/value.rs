@@ -2396,6 +2396,15 @@ impl RuntimeSchema {
         base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
+        self.read_pooled_string_reference(GcIndex::Constant(index.ordinal()), base, function)
+    }
+
+    pub(crate) fn read_pooled_string_reference(
+        &self,
+        ordinal: GcIndex,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> GcStackReference<StringValue> {
         // A published entry is read in place. Only the first use of an
         // ordinal enters the owner, which publishes it.
         let output = self.reference_type::<StringValue>(GcNullability::NonNullable);
@@ -2403,18 +2412,13 @@ impl RuntimeSchema {
         emit_root_get(function, self.pooled_strings);
         // `array.get` traps on a null table itself, and the index push
         // between them has no effect: a `ref.as_non_null` would repeat it.
-        function.instruction(&Instruction::I32Const(index.ordinal() as i32));
+        ordinal.emit(function);
         function.instruction(&Instruction::ArrayGet(
             self.array_type::<PooledStringTable>().type_index().raw(),
         ));
         // Null only until the ordinal's first use.
         function.likely(&Instruction::BrOnNonNull(0));
-        // The ordinal is the miss call's immediate argument.
-        let _ = self.resolve_pooled_string_reference(
-            GcIndex::Constant(index.ordinal()),
-            base,
-            function,
-        );
+        let _ = self.resolve_pooled_string_reference(ordinal, base, function);
         function.instruction(&Instruction::End);
         GcStackReference::new()
     }

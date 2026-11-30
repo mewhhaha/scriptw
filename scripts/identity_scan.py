@@ -48,6 +48,7 @@ EXTERNAL_COMPARATOR_FILES = frozenset({
     "scripts/tests/test_benchmark_density.py",
     "docs/rust-rewrite/process-density-current.json",
     "docs/rust-rewrite/assets/local-20261129/native-kernels.svg",
+    "docs/rust-rewrite/assets/local-20261129/wasm-kernels.svg",
     "docs/rust-rewrite/assets/local-20261126/edge-kernels.svg",
     f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg",
     f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg",
@@ -75,7 +76,7 @@ EXTERNAL_COMPARATOR_LITERALS = {
         (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-comparison.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
         (f"docs/rust-rewrite/assets/local-20261126/{RETIRED}-compile.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
     ),
-    "docs/rust-rewrite/benchmarks.md": (
+    "docs/rust-rewrite/benchmark-archive.md": (
         (f"assets/{RETIRED}-current/runtime.svg".encode(), b"EXTERNAL_COMPARATOR_ASSET"),
         (f"`scriptw build wasm` vs `{RETIRED_CLI} wasm`".encode(), b"`scriptw build wasm` vs `EXTERNAL_COMPARATOR_CLI wasm`"),
     ),

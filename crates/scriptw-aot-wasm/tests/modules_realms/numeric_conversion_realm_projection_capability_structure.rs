@@ -165,21 +165,59 @@ fn numeric_errors_preserve_kind_and_use_the_execution_realm_error_factory() {
         "pub(crate)fnemit_throw_current_function_realm_error(",
     );
     assert!(thrown.contains("letrealm=self.emit_execution_realm(function);"));
-    assert!(thrown.contains(
-        "self.emit_load_non_array_realm_intrinsic(&realm,prototype_slot(kind),&prototype,function,"
+    assert!(thrown
+        .contains("self.emit_throw_runtime_error_in_realm(kind,message,&realm,result,function)?;"));
+
+    let realm_dispatch = bounded(
+        &errors,
+        "fnemit_throw_runtime_error_in_realm(",
+        "pub(crate)fnemit_throw_runtime_error_with_prototype(",
+    );
+    let (runtime_message, program_message) = realm_dispatch.split_once("}else{").unwrap();
+    assert!(runtime_message.contains("PooledLiteralDomain::Runtime(index)"));
+    assert!(runtime_message.contains(
+        "RuntimeErrorInRealmArguments::new(kind,realm,crate::gc_types::GcIndex::Constant(index.ordinal()),)"
     ));
-    assert!(thrown.contains(
-        "self.emit_throw_runtime_error_with_prototype(kind,message,&prototype,result,function)?;"
+    assert!(runtime_message.contains("self.complete_native_error_throw(error,result,function);"));
+    assert!(program_message.contains(
+        "self.emit_load_non_array_realm_intrinsic(realm,prototype_slot(kind),&prototype,function,"
     ));
+    assert!(program_message.contains(
+        "self.emit_throw_runtime_error_with_prototype(kind,message,&prototype,result,function,)?;"
+    ));
+
+    let realm_factory = bounded(
+        &errors,
+        "pub(crate)fncompile_runtime_error_in_realm_helper(",
+        "fnemit_throw_runtime_error_in_realm(",
+    );
+    assert!(realm_factory.contains("parameters.kind.emit_is(kind,&mutfunction);"));
+    assert!(realm_factory.contains(
+        "self.emit_load_non_array_realm_intrinsic(&parameters.realm,prototype_slot(kind),&prototype,&mutfunction,"
+    ));
+    assert!(realm_factory
+        .contains("schema.resolve_pooled_string_reference(parameters.message_ordinal,"));
+    assert!(realm_factory.contains("RuntimeErrorForThrowArguments::new(kind,&prototype,&message)"));
+
     let resolved = bounded(
         &errors,
         "pub(crate)fnemit_throw_runtime_error_with_prototype(",
-        "pub(crate)fnemit_throw_current_function_realm_type_error(",
+        "fncomplete_native_error_throw(",
     );
     assert!(resolved.contains("RuntimeErrorForThrowArguments::new(kind,prototype,&message)"));
-    assert!(resolved.contains("result.set_throw(&value,function);"));
-    assert!(!resolved.contains("load_current_realm"));
-    assert!(!resolved.contains("emit_execution_realm"));
+    assert!(resolved.contains("self.complete_native_error_throw(error,result,function);"));
+    for body in [realm_dispatch, realm_factory, resolved] {
+        assert!(!body.contains("load_current_realm"));
+        assert!(!body.contains("emit_execution_realm"));
+    }
+    let completion = bounded(
+        &errors,
+        "fncomplete_native_error_throw(",
+        "pub(crate)fnemit_throw_current_function_realm_type_error(",
+    );
+    assert!(completion.contains("value.set_reference(&error,schema,function);"));
+    assert!(completion.contains("result.set_throw(&value,function);"));
+
     let operations = normalized(OPERATIONS_SOURCE);
     for marker in [
         "self.emit_throw_runtime_error(NativeErrorKind::TypeError,RuntimeErrorMessage::CANNOT_CONVERT_SYMBOL_TO_NUMBER,result,function,)",

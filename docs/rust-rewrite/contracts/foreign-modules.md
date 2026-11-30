@@ -67,15 +67,35 @@ an eager-constructor allocation helper; foreign call signatures follow ABI v2.
 ## Precompiled execution
 
 `EmbeddedRuntime::precompile` prepares an opaque `PrecompiledEmbeddedProgram`
-from actual Portable P compiled by Wasmtime. It retains the small raw P needed
-for requirements admission, its serialized native program and the exact optional
-Cargo Minimal Portable R key. Loading requires no JavaScript source files or
-source compiler. Linked custom profiles and NativeHost programs are rejected.
+from Portable P compiled by wtime. It retains the raw Wasm for inspection, the
+serialized native program, and the optional Cargo Minimal Portable R key.
+`EmbeddedRuntime::precompile_native_only` performs the same producer checks and
+omits raw Wasm from the persisted image. Its `program_wasm()` accessor returns an
+empty slice. Both formats load without a source compiler. Both require the same
+compiler build, runtime identity, and CPU features as their producer.
+Linked custom profiles and NativeHost programs are rejected.
+
+`precompile --policy size` emits compact Portable Wasm using the shared ECMAScript
+runtime for generic static property access paths outside loops. Loop accesses and
+profile-guided read specializations can still use inline fast paths. Worker source
+and its JavaScript dependencies compile together as one program. The size policy
+uses the normal speed-oriented native compiler and can also use build-time
+`wasm-opt`. Embedders can request the same emission with `Engine::emit_wasm_compact`.
+
+`precompile --size-optimizer PATH` opts in to Binaryen's build-time Wasm size
+passes. Use a trusted Binaryen `wasm-opt` executable with the Wasm GC and
+exception handling features. The current benchmark uses Binaryen 133. Scriptw
+validates the optimizer's output and checks its typed exports, surviving imports,
+and deployment metadata before compiling it. The separate compiler input omits
+sections keyed to the original instruction layout. A full precompiled image
+retains the canonical portable Wasm and its literal relocations for inspection
+or template extraction. `--native-only` omits that portable view.
 
 Persist `PrecompiledEmbeddedProgram::as_bytes()` only with a trusted native-image
 producer. `PrecompiledEmbeddedProgram::from_bytes` is unsafe: the native payload
-must be unchanged Wasmtime serialization of the accompanying P, with matching
-compiler/runtime identity. Bounded framing, source fingerprints and checksums
+must be the unchanged native serialization produced from the validated canonical P
+or its checked size-optimized view, with matching compiler/runtime identity.
+Bounded framing, source fingerprints and checksums
 detect damage; they do not establish native-code provenance.
 
 The CLI reads a trusted image into one owned allocation. The native module
@@ -83,6 +103,52 @@ shares that allocation with `PrecompiledEmbeddedProgram::from_vec` for its
 lifetime, including the raw P and envelope. File-backed embedders can use
 `from_file` on an immutable deployed inode. The wtime Store ABI 3 calling
 convention requires rebuilding native images produced with Store ABI 2.
+
+For deployments that authenticate images before starting workers, Linux embedders
+can also use `PrecompiledEmbeddedProgram::from_fs_verity`. The deployment
+authority enables SHA-256 fs-verity, verifies the exact sealed file as trusted
+producer output, and publishes its fs-verity digest in authenticated deployment
+metadata. The worker passes that digest and the open file. Scriptw checks the
+digest on the retained descriptor and applies its normal framing and compatibility
+checks. Linux verifies file pages when they are read. This avoids a full-file
+BLAKE3 scan in each worker process. [Linux fs-verity documentation](https://docs.kernel.org/filesystems/fsverity.html)
+
+On Btrfs with Linux 6.15 or later, a deployment can compress the native file
+before sealing it. Stage a fresh copy on the deployment filesystem and apply
+the level to that copy. The commands below write an uncompressed staging copy
+first so that the defragment pass can apply the selected level.
+
+```sh
+staged=$(mktemp ./worker.XXXXXXXX)
+chattr +m "$staged"
+cat app.swep >"$staged"
+sync -d "$staged"
+chattr -m "$staged"
+btrfs filesystem defragment -f -czstd --level 15 "$staged"
+cmp app.swep "$staged"
+```
+
+Enable fs-verity and authenticate the staged inode before publishing it. The
+file's logical bytes and the Scriptw loader are the same. Btrfs decompresses
+file extents as they are read, and the OS can share the decoded pages between
+processes. [Btrfs defragment options](https://btrfs.readthedocs.io/en/stable/btrfs-filesystem.html#man-filesystem-cmd-defragment)
+
+### Prefetch a sealed native image
+
+Profile file offsets in the executable and read-only data mappings of the
+final native image. Use representative startup and first requests. Group the
+sampled offsets into ranges of bytes relative to the start of the file. Bind
+the ranges to the expected fs-verity digest in trusted deployment metadata.
+Cap the end of the last range at the logical file length when it comes from
+a page trace. A new image has a new layout and needs its own profile.
+
+Use `NativeImagePrefetch::new(expected_digest, ranges)` with a vector of
+`Range<u64>` values, then pass the plan and the deployment file to
+`PrecompiledEmbeddedProgram::from_fs_verity_with_prefetch`. Scriptw verifies
+the descriptor's digest and bounds before asking Linux to read those
+ranges. Usual verified demand paging serves pages reached on other requests.
+
+### Attach and run the image
 
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
@@ -93,7 +159,8 @@ precompiled image moves both to deployment. Produce the image once with the
 same Scriptw build the server links:
 
 ```sh
-scriptw [--jobs N] precompile [--policy speed|fast] [--module] app.mjs -o app.swep
+scriptw [--jobs N] precompile [--policy speed|fast|size] [--native-only] [--module] \
+  [--size-optimizer PATH] app.mjs -o app.swep
 scriptw run app.swep
 ```
 
@@ -196,7 +263,7 @@ allocator together. `NativeCompilationPolicy::default()` is `Speed`
 (`OptLevel::Speed`, backtracking allocator): a program compiled once and run
 many times in retained Realms. `Fast` (`OptLevel::None`, single-pass) compiles
 quickest and suits one-shot runs. In the README's dated RSC panel
-(2026-11-17, [details](../benchmarks.md#react-server-components)) a retained
+(2026-11-17, [details](../benchmark-archive.md#react-server-components)) a retained
 sync request took 0.269 ms under `Speed` against 0.675 ms under `Fast`, for
 6.7 s of native preparation against 4.2 s. Apply fuel and interruption
 settings **after** this call. The embedder then creates its
@@ -280,7 +347,7 @@ kept resident and zeroed for the next Store; `PooledStores::sequential()` is
 one Store at a time keeping 16 MiB. Pooling is off unless configured. Each first
 touch of an on-demand heap page faults (about 1–1.4 µs on the measured host),
 so a pooled heap removes most of a short entry's faults; see the
-[measurements](../benchmarks.md#pooled-gc-heaps-2026-11-19).
+[measurements](../benchmark-archive.md#pooled-gc-heaps-2026-11-19).
 
 The call also returns how the host resets a heap (`pool.reset()` says the
 same). With Linux's `PAGEMAP_SCAN` (6.7 and later) only dirty pages are

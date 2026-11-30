@@ -150,16 +150,26 @@ fn array_species_create_emitter_has_all_seven_array_callers() {
         1
     );
 
+    let callback_species = ".emit_array_species_create_with_default_flag(";
     assert_eq!(
-        CALLBACK_ITERATION_SOURCE
-            .matches("self.emit_array_species_create_with_default_flag(")
-            .count(),
+        CALLBACK_ITERATION_SOURCE.matches(callback_species).count(),
         2
     );
-    for kind in ["Map", "Filter"] {
-        assert!(CALLBACK_ITERATION_SOURCE.contains(&format!(
-            "ArrayCallbackIterationKind::{kind} => self.emit_array_species_create_with_default_flag("
-        )));
+    for (kind, length, next) in [
+        ("Map", "length", "Filter"),
+        ("Filter", "target_index", "Every"),
+    ] {
+        let arm: String = bounded(
+            CALLBACK_ITERATION_SOURCE,
+            &format!("ArrayCallbackIterationKind::{kind} =>"),
+            &format!("ArrayCallbackIterationKind::{next}"),
+        )
+        .split_whitespace()
+        .collect();
+        assert_eq!(
+            arm,
+            format!("self{callback_species}&receiver,{length},&target,Some(default_species),f,)?,")
+        );
     }
     assert_eq!(CALLBACK_ITERATION_SOURCE.matches(SPECIES_READ).count(), 0);
     // Flat and flatMap now share one physical FlattenIntoArray owner.

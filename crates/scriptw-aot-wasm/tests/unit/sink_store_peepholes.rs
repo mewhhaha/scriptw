@@ -405,3 +405,64 @@ fn a_br_table_carries_null_and_i64_facts_to_each_target() {
     function.store_constant(reference, LocalConstant::Null(STRUCT));
     assert_eq!(stores(&operators(function)), 4);
 }
+
+#[test]
+fn a_checked_i32_uses_its_bits_only_in_the_matching_arm() {
+    let mut function = body();
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::I32Eqz);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::Else);
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    let code = operators(function);
+    assert_eq!(
+        code.iter().filter(|op| op.starts_with("LocalGet")).count(),
+        3,
+        "the guard, its other arm and the merged continuation still read the local"
+    );
+    assert_eq!(code[3], "I32Const { value: 0 }");
+}
+
+#[test]
+fn a_false_not_equal_edge_loses_its_i32_proof_on_write_and_join() {
+    let mut function =
+        Function::with_parameters(LocalDeclarations::from_types([]), vec![ValType::I32; 2]);
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    function.instruction(&Instruction::I32Const(4));
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::I32Ne);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::LocalGet(1));
+    function.instruction(&Instruction::LocalTee(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    let code = operators(function);
+    assert_eq!(code[5], "I32Const { value: 4 }");
+    assert_eq!(code[10], "LocalGet { local_index: 0 }");
+    assert_eq!(code[13], "LocalGet { local_index: 0 }");
+}
+
+#[test]
+fn a_relocatable_comparison_operand_never_certifies_i32_bits() {
+    let mut function = body();
+    function.instruction(&Instruction::LocalGet(0));
+    function.program_literal_count(crate::gc_types::ProgramLiteralCount::for_test(1));
+    function.instruction(&Instruction::I32Eq);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::LocalGet(0));
+    function.instruction(&Instruction::Drop);
+    function.instruction(&Instruction::End);
+    assert_eq!(operators(function)[4], "LocalGet { local_index: 0 }");
+}

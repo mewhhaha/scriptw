@@ -208,6 +208,16 @@ require_file "$native_template_signature_fixture_source"
 if [[ "$(head -n 1 "$native_template_signature_fixture_source")" != '#![cfg(test)]' ]]; then
   fail 'native signature binary fixtures must be compiled only for tests'
 fi
+native_allocation_fixture_source="crates/scriptw-aot-wasm/src/native_size/allocation_tests.rs"
+require_file "$native_allocation_fixture_source"
+if [[ "$(head -n 1 "$native_allocation_fixture_source")" != '#![cfg(test)]' ]]; then
+  fail 'native allocation binary fixtures must be compiled only for tests'
+fi
+# The allocation pass moves existing, validated constructors into local
+# functions with their original types. Its output is compiled only as native P.
+native_allocation_rewriter="crates/scriptw-aot-wasm/src/native_size/allocation.rs"
+require_fixed_string_count "$native_allocation_rewriter" 'Instruction::StructNew(shape.ty)' 1 're-emitted Wasm allocation'
+require_fixed_string_count "$native_allocation_rewriter" 'Instruction::StructNewDefault(shape.ty)' 1 're-emitted default Wasm allocation'
 # The code sink names struct.get{,_s,_u} and array.len only as the four
 # match arms that classify the instruction after a held-back refinement
 # (refinement_is_redundant); it emits none. Only those arm lines are exempt,
@@ -219,9 +229,11 @@ gc_instruction_escapes="$(
     | grep -Fv \
       -e 'crates/scriptw-aot-wasm/src/native_program_template/tests.rs:' \
       -e 'crates/scriptw-aot-wasm/src/native_program_template/tests/program_owned_payload.rs:' \
+      -e "$native_allocation_fixture_source:" \
     | grep -Ev \
       -e '^crates/scriptw-aot-wasm/src/code_sink\.rs:[0-9]+: +(\| )?Instruction::StructGet[SU]? \{ \.\. \}$' \
       -e '^crates/scriptw-aot-wasm/src/code_sink\.rs:[0-9]+: +\| Instruction::ArrayLen$' \
+      -e '^crates/scriptw-aot-wasm/src/native_size/allocation\.rs:[0-9]+: +Instruction::StructNew(Default)?\(shape\.ty\)$' \
     || true
 )"
 if [ -n "$gc_instruction_escapes" ]; then
@@ -989,13 +1001,16 @@ for sealed_section in types globals code; do
       ! -path "$native_template_literal_fixture_source" \
       ! -path "$native_template_shared_body_fixture_source" \
       ! -path "$native_template_signature_fixture_source" \
+      ! -path "$native_allocation_fixture_source" \
       ! -path 'crates/scriptw-aot-wasm/src/native_program_template/tests/program_owned_payload.rs' \
       ! -path '*/tests.rs' ! -path '*/tests/*' \
       "${source_profile_fixture_exclusions[@]}" \
       ! -path 'crates/scriptw-aot-wasm/src/module.rs' \
       ! -path 'crates/scriptw-aot-wasm/src/branch_hints.rs' -print0
       print_wasm_external_scan_sources; } \
-      | xargs -0 grep -Fn "module.section(&${sealed_section})" || true
+      | xargs -0 grep -Fn "module.section(&${sealed_section})" \
+      | grep -Ev '^crates/scriptw-aot-wasm/src/native_size/allocation\.rs:[0-9]+:[[:space:]]+module\.section\(&code\);$' \
+      || true
   )"
   # Test-only sources (`tests.rs`, `tests/`, each proven cfg(test)-only above)
   # and inline #[cfg(test)] modules build fixture modules directly. Sources
