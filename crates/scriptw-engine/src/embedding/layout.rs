@@ -45,6 +45,7 @@ impl NativeFunctionPlacement {
 
 /// File ranges from one precompiled program, for translating sampled PCs to
 /// the original defined-function ordinals. A range includes trailing alignment.
+/// With outlining, the last physical range also includes the shared helpers.
 pub struct NativeLayoutFunction {
     pub defined_ordinal: u32,
     pub file_offset: usize,

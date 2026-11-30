@@ -188,7 +188,9 @@ the layout map, and a `functions` array. Each function has `defined_ordinal`,
 as ascending `[start, end, group]` triples with exclusive end offsets.
 Use offline compiler instrumentation to collect native instruction spans and
 body digests. The native compiler validates each span and emits one shared
-sequence for sites in the same group. Keep the compiler, target features, and
+sequence for sites in the same group. Use the layout map from the build before
+outlining for profiling. The last physical function range in an outlined image
+extends through the shared helper code. Keep the compiler, target features, and
 optimization settings identical when building from a profile. Capture a new
 snapshot and prefetch plan for the resulting image.
 
