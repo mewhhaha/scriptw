@@ -443,6 +443,7 @@ pub(crate) struct AnalysisBuilder<'a> {
     function_expr_ids: BTreeMap<String, FunctionId>,
     class_execution_ids: BTreeMap<String, FunctionId>,
     class_method_bodies: BTreeMap<FunctionId, &'a FunctionBody>,
+    class_local_candidate_owners: BTreeSet<FunctionId>,
     class_name_environment_ids: BTreeMap<String, EnvironmentId>,
     private_environment_plans: BTreeMap<PrivateEnvironmentId, PrivateEnvironmentPlan>,
     class_private_environment_ids: BTreeMap<String, PrivateEnvironmentId>,
@@ -3633,6 +3634,7 @@ impl<'a> AnalysisBuilder<'a> {
                             private_environment_id: self.current_private_environment_id(),
                         },
                     );
+                    self.record_class_local_candidate(&id, method.parameters().as_ref());
                     self.scan_owner_items(
                         &id,
                         method.parameters().as_ref(),
@@ -3946,6 +3948,7 @@ impl<'a> AnalysisBuilder<'a> {
                 private_environment_id: self.current_private_environment_id(),
             },
         );
+        self.record_class_local_candidate(&id, constructor.parameters().as_ref());
         self.scan_owner_items(
             &id,
             constructor.parameters().as_ref(),

@@ -47,7 +47,7 @@ impl<'a> AnalysisBuilder<'a> {
             return;
         }
         let owner = self.owner_plans[owner_id].clone();
-        if self.can_share_parameter_and_body_record(owner_id, &owner, parameters) {
+        if self.can_share_parameter_and_body_record(owner_id, &owner, parameters, interner) {
             return;
         }
         let activation_id = owner.activation_environment_id;
@@ -156,11 +156,15 @@ impl<'a> AnalysisBuilder<'a> {
         owner_id: &str,
         owner: &OwnerPlan,
         parameters: &[FormalParameter],
+        interner: &Interner,
     ) -> bool {
+        // Class methods and explicit base constructors carry home-object
+        // state through their callable context, independent of this record.
+        let class_callable = self.class_local_candidate_owners.contains(owner_id);
         if !self.static_module_bindings
             || !owner.strict
             || owner.execution_kind != FunctionExecutionKind::Ordinary
-            || owner.lexical_super_owner_role != LexicalSuperOwnerRole::None
+            || (owner.lexical_super_owner_role != LexicalSuperOwnerRole::None && !class_callable)
             || !owner.function_bindings.is_empty()
             || !self
                 .surrounding_with_object_environment_ids(owner_id)
@@ -184,8 +188,20 @@ impl<'a> AnalysisBuilder<'a> {
                 match init {
                     Expression::Literal(_) => {}
                     Expression::ArrayLiteral(array) if array.as_ref().is_empty() => {}
-                    Expression::Identifier(identifier)
-                        if initialized.contains(&identifier.sym()) => {}
+                    Expression::Identifier(identifier) => {
+                        if !initialized.contains(&identifier.sym()) {
+                            // Read an outer binding normally, with no assumption
+                            // about its value. Its name must be absent from all
+                            // formals and body declarations in the shared record.
+                            let name = interner.resolve_expect(identifier.sym()).to_string();
+                            if !class_callable
+                                || name == "arguments"
+                                || owner.root_bindings.contains(&name)
+                            {
+                                return false;
+                            }
+                        }
+                    }
                     _ => return false,
                 }
             }

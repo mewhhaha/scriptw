@@ -230,6 +230,29 @@ enum PlainParameters {
 }
 
 impl AnalysisBuilder<'_> {
+    /// Source methods and explicit base constructors have separate owner plans.
+    /// Their body entry holds the receiver, new.target and home object. Captured
+    /// values are retained later, including a child arrow's lexical super.
+    pub(super) fn record_class_local_candidate(
+        &mut self,
+        id: &str,
+        parameters: &[FormalParameter],
+    ) {
+        let owner = &self.owner_plans[id];
+        if self.static_module_bindings
+            && owner.strict
+            && owner.execution_kind == FunctionExecutionKind::Ordinary
+            && owner.lexical_super_owner_role == LexicalSuperOwnerRole::HomeObject
+            && parameters.iter().all(|parameter| {
+                !parameter.is_rest_param()
+                    && matches!(parameter.variable().binding(), Binding::Identifier(_))
+            })
+            && self.surrounding_with_object_environment_ids(id).is_empty()
+        {
+            self.class_local_candidate_owners.insert(id.to_owned());
+        }
+    }
+
     fn ordinary_module_owner_ids(&self) -> BTreeSet<FunctionId> {
         self.plain_module_owner_ids(
             &[
@@ -343,13 +366,23 @@ impl AnalysisBuilder<'_> {
                     .push(environment);
             }
         }
-        for id in self.ordinary_module_owner_ids() {
-            let function = &self.function_plans[&id];
-            let owner = &self.owner_plans[&function.id];
+        let ordinary_owners = self.ordinary_module_owner_ids();
+        let local_owners = ordinary_owners.iter().map(|id| (id, false)).chain(
+            self.class_local_candidate_owners
+                .iter()
+                .filter(|id| self.owner_plans[*id].body_environment_id.is_none())
+                .map(|id| (id, true)),
+        );
+        for (id, class_callable) in local_owners {
+            let function_self_binding = self
+                .function_plans
+                .get(id)
+                .and_then(FunctionPlan::activation_self_binding_name);
+            let owner = &self.owner_plans[id];
             let activation = &self.environment_plans[&owner.activation_environment_id];
             let blocks = blocks_by_owner
                 .get(id.as_str())
-                .filter(|_| function.strict)
+                .filter(|_| owner.strict)
                 .into_iter()
                 .flat_map(|blocks| blocks.iter().copied());
             let locals = std::iter::once(activation)
@@ -359,27 +392,27 @@ impl AnalysisBuilder<'_> {
                         if matches!(
                             name.as_str(),
                             LEXICAL_THIS_NAME | LEXICAL_NEW_TARGET_NAME | LEXICAL_ARGUMENTS_NAME
-                        ) {
+                        ) || (class_callable && name == LEXICAL_HOME_OBJECT_NAME)
+                        {
                             return (environment.id == owner.activation_environment_id)
                                 .then(|| name.clone());
                         }
                         if matches!(name.as_str(), "arguments" | LEXICAL_HOME_OBJECT_NAME)
                             || owner.function_bindings.contains_key(name)
-                            || function.activation_self_binding_name() == Some(name.as_str())
+                            || function_self_binding == Some(name.as_str())
                         {
                             return None;
                         }
                         let source_binding = self.source_identifiers.contains(name)
                             || self.source_names_by_storage.contains_key(name);
-                        let declaration = function.strict
+                        let declaration = owner.strict
                             || *mode == BindingMode::Var
                             || owner.parameter_names.contains(name);
                         (source_binding && declaration).then(|| name.clone())
                     })
                 })
                 .collect();
-            self.module_local_candidates
-                .insert(function.id.clone(), locals);
+            self.module_local_candidates.insert(id.clone(), locals);
         }
         // Sloppy ordinary functions keep formal parameters in environment slots
         // for mapped `arguments`, but uncaptured non-parameter `var` bindings

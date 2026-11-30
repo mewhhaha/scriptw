@@ -855,6 +855,64 @@ fn module_private_locals_do_not_inherit_arguments_storage_requirements() {
 }
 
 #[test]
+fn class_local_storage_keeps_only_captured_or_required_activation_bindings() {
+    let program = lower_module(
+        r#"
+        export class Plain {
+            #value;
+            constructor(value) { this.#value = value; }
+            get value() { return this.#value; }
+            plus(extra) { const result = this.#value + extra; return result; }
+        }
+        export class Derived extends Plain {
+            constructor(value) { super(value); }
+            get value() { return (() => super.value)(); }
+        }
+        export class Defaults {
+            constructor(first = later, later = 1) { this.first = first; }
+        }
+        export let outer = 1;
+        export class OuterDefault {
+            constructor(first = outer, second = first, third = second) { this.first = third; }
+        }
+        export class ShadowedDefault {
+            constructor(first = outer) { let outer = 2; this.first = outer + first; }
+        }
+        "#,
+    );
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+    let functions = &program.script.as_ref().unwrap().functions;
+    let find = |name| functions.iter().find(|f| f.name == name).unwrap();
+    for name in ["Plain", "Plain.value", "Plain.plus", "OuterDefault"] {
+        let function = find(name);
+        assert!(function.owned_env_bindings.is_empty(), "{function:?}");
+        assert!(function.eval_environment.is_none(), "{function:?}");
+    }
+    assert!(find("Plain").class_instance_element_plan.is_some());
+    let getter = find("Derived.value");
+    for name in [LEXICAL_HOME_OBJECT_NAME, LEXICAL_THIS_NAME] {
+        assert!(getter
+            .owned_env_bindings
+            .iter()
+            .any(|cell| cell.name == name));
+        assert!(functions.iter().any(|f| {
+            f.protocol == FunctionProtocolIr::Arrow
+                && f.captured_bindings.iter().any(|cell| cell.name == name)
+        }));
+    }
+    assert!(find("Derived").lexical_derived_activation.is_some());
+    assert!(!find("Derived").owned_env_bindings.is_empty());
+    for (name, cell_name) in [("Defaults", "later"), ("ShadowedDefault", "first")] {
+        let defaults = find(name);
+        assert!(defaults
+            .owned_env_bindings
+            .iter()
+            .any(|cell| cell.name == cell_name));
+        assert!(defaults.eval_environment.is_some());
+    }
+}
+
+#[test]
 fn module_synthetic_cells_are_omitted_for_unobserved_arguments_and_direct_entry_values() {
     let program = lower_module(
         "export function frame(row) { return row.x; } export function context() { return [this, new.target]; }",
