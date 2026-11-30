@@ -4014,6 +4014,15 @@ impl FunctionMetaRegistry {
         }
     }
 
+    /// In a profiled compact program, share the probe of a read that never ran.
+    pub(crate) fn suppress_static_read_probe(&self, site: &crate::profile::SiteRef) -> bool {
+        self.property_access == ProgramPropertyAccess::SharedOutsideLoops
+            && matches!(
+                &self.profile,
+                crate::profile::ProfileUse::Apply(profile) if profile.read_was_unexecuted(site)
+            )
+    }
+
     /// In a Collect-mode P, the counter of the site whose record is in
     /// `global`.
     pub(crate) fn profile_site_counter(

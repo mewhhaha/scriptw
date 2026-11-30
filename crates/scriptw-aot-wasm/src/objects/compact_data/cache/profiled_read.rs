@@ -580,6 +580,69 @@ mod tests {
         assert_eq!(compact_loop.bytes, normal_loop.bytes);
     }
 
+    #[test]
+    fn compact_profile_skips_only_the_observed_unexecuted_loop_read() {
+        let source = "function loopReads(o, n) {
+                          let sum = 0;
+                          do { sum += o.x + o.y; } while (--n > 0);
+                          return sum;
+                      } loopReads(globalThis.input, globalThis.count);";
+        let probes = |steps: &[ProofStep]| {
+            steps
+                .iter()
+                .filter(|step| **step == ProofStep::InlineCompactRead)
+                .count()
+        };
+        let (compact, steps) = capture(|| emit_program(source, ProfileMode::None, true));
+        let before = probes(&steps);
+        assert!(before >= 2);
+        let mut reads = compact
+            .site_map()
+            .read_sites()
+            .filter(|site| matches!(site.body(), crate::profile::SiteBody::Source(_)));
+        let cold = reads.next().expect("first loop read");
+        let active = reads.next().expect("second loop read");
+        let program = ProgramKey::new([0; 32]);
+        let mut profile = ExecutionProfile::new(
+            program,
+            compact.site_map(),
+            "test",
+            std::num::NonZeroU32::MIN,
+        );
+        let unexecuted = ReadSiteObservation {
+            executions: 0,
+            dominant: None,
+            records: 0,
+            megamorphic: false,
+        };
+        profile
+            .observe_read(
+                active,
+                ReadSiteObservation {
+                    executions: 1,
+                    ..unexecuted
+                },
+            )
+            .unwrap();
+        let admitted = AdmittedProfile::admit(&profile, &program).unwrap();
+        let observed_active = emit_program(source, ProfileMode::Apply(&admitted), true);
+        assert_eq!(observed_active.bytes, compact.bytes);
+
+        profile.observe_read(cold, unexecuted).unwrap();
+        let admitted = AdmittedProfile::admit(&profile, &program).unwrap();
+        let (profiled, steps) =
+            capture(|| emit_program(source, ProfileMode::Apply(&admitted), true));
+        assert_eq!(probes(&steps), before - 1);
+        assert_eq!(profiled.site_map(), compact.site_map());
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&profiled.bytes)
+            .expect("compact profile emitted valid Wasm");
+
+        let speed = emit_program(source, ProfileMode::None, false);
+        let speed_profiled = emit_program(source, ProfileMode::Apply(&admitted), false);
+        assert_eq!(speed_profiled.bytes, speed.bytes);
+    }
+
     /// Every specialisation compiles to a valid P, and only the profiled
     /// site's body changes.
     #[test]

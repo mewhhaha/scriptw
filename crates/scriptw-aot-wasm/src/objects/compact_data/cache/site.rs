@@ -6,6 +6,8 @@
 //! objects can answer the first two records' own slot or closed tail inline.
 //! Only R scans the rest of an unprofiled site's chain or handles prototype
 //! holders. A write site can replace an existing writable own slot inline.
+#[cfg(test)]
+use super::proof_trace::ProofStep;
 use super::*;
 use crate::data::PooledLiteralDomain;
 use crate::emit::ControlTarget;
@@ -111,7 +113,9 @@ impl FunctionBuilder<'_> {
             self.next_profiled_site_record(crate::profile::SiteKind::PropertyRead)?;
         // An inlined ordinary probe also proves own compact and closed-tail
         // hits. When P delegates that probe, its profiled guards still apply.
-        let inline_ordinary = may_be_ordinary && self.inline_static_property_probe();
+        let inline_ordinary = may_be_ordinary
+            && self.inline_static_property_probe()
+            && !self.functions.suppress_static_read_probe(&site);
         let specialisation = self.functions.read_specialisation(&site).filter(|kind| {
             !(inline_ordinary
                 && matches!(
@@ -127,6 +131,7 @@ impl FunctionBuilder<'_> {
             self.emit_profiled_read(specialisation, base, &record, value, done, f)?;
         }
         if let (true, Some(done)) = (inline_ordinary, done) {
+            proof_step!(ProofStep::InlineCompactRead);
             let miss = self.open_frame(ControlFrameKind::Block, f);
             self.emit_compact_record_hit(base, &record, value, miss, f);
             self.emit_branch_to_target(done, f);

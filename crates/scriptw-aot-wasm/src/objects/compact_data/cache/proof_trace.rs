@@ -13,6 +13,8 @@ pub(super) enum ProofStep {
     /// A profiled P read site's guard begins and ends.
     ProfiledRead,
     ProfiledReadEnd,
+    /// The generic compact read probe in a P body.
+    InlineCompactRead,
     LayoutHeader(ReceiverLayout),
     CompactStorage(CompactLayout),
     RecordScan,
