@@ -456,7 +456,7 @@ fn module_global_start_proof_excludes_eval_parameter_scopes_and_implicit_argumen
     for source in [
         "export function read() { eval(''); return external; }",
         "export function read() { return external; } export function unrelated() { eval(''); }",
-        "export function read(value = 0) { return external; }",
+        "export function read(value = later, later = 0) { return external; }",
         "export function read(...values) { return external; }",
         "export function read({value}) { return external; }",
     ] {
@@ -486,11 +486,24 @@ fn immutable_global_reads_in_split_functions_respect_lexical_shadowing() {
         "export function outer(callback = function read() { return undefined; }, undefined = 42) { return callback(); }",
     ] {
         let program = lower_module(source);
-        let (_, _, reference) = module_capture_reference(&program, "read");
-        assert_ne!(
-            reference.resolution_start(),
-            EnvironmentIdentifierResolutionStart::GlobalEnvironment,
-            "{source}",
+        let function = program
+            .script
+            .as_ref()
+            .unwrap()
+            .functions
+            .iter()
+            .find(|function| function.name == "read")
+            .unwrap();
+        let value = function_return(function).unwrap();
+        assert!(
+            match &value.expr {
+                ExprIr::Identifier(_) => true,
+                ExprIr::EnvironmentIdentifier(reference) => {
+                    reference.resolution_start() != EnvironmentIdentifierResolutionStart::GlobalEnvironment
+                }
+                _ => false,
+            },
+            "{source}: {value:?}",
         );
     }
 
@@ -627,7 +640,7 @@ fn module_owned_cells_keep_existing_storage_and_unknown_value_facts() {
         export function diagnostics() { return arguments[0]; }
         export function parameter(value) { function hold() { return value; } return value; }
         export function variable() { var value = 1; function hold() { return value; } return value; }
-        export function lexical() { let value = 2; return value; }
+        export function lexical() { let value = 2; function hold() { return value; } return value; }
     "#,
     );
     for name in ["parameter", "variable", "lexical"] {
@@ -735,7 +748,7 @@ fn module_owned_cells_admit_resolved_parameter_bindings() {
     // Each read resolves to a finalized cell even if initialization and
     // body execution use separate records.
     for source in [
-        "export function read(cell = 0) { return cell; }",
+        "export function read(cell = later, later = 0) { return cell; }",
         "export function read(...cell) { return cell; }",
         "export function read({cell = 0}) { return cell; }",
         "export function read({other, cell = other}) { return cell; }",
@@ -789,11 +802,21 @@ fn module_private_locals_do_not_inherit_arguments_storage_requirements() {
         export function diagnostics() { return arguments[0]; }
         export function parameter(value) { return value; }
         export function variable() { var value = 1; return value; }
+        export function lexical() { let value = 2; return value; }
+        export function block() { { const value = 3; return value; } }
+        export function defaulted(value = 0) { return value; }
         export function snapshot(value) { value = 9; arguments[0]; return value; }
     "#,
     );
     assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
-    for name in ["parameter", "variable", "snapshot"] {
+    for name in [
+        "parameter",
+        "variable",
+        "lexical",
+        "block",
+        "defaulted",
+        "snapshot",
+    ] {
         let functions = program
             .script
             .as_ref()
@@ -823,7 +846,7 @@ fn module_private_locals_do_not_inherit_arguments_storage_requirements() {
                     .all(|binding| binding.name != LEXICAL_ARGUMENTS_NAME),
                 "an owner's own observation keeps its arguments private: {function:?}"
             );
-            if name != "parameter" {
+            if !matches!(name, "parameter" | "defaulted") {
                 assert_eq!(value.kind, ValueKind::Number);
                 assert_eq!(value.possible_kinds, KindSet::from_kind(ValueKind::Number));
             }
@@ -918,7 +941,7 @@ fn module_synthetic_cell_pruning_retains_arguments_observers_and_dynamic_owners(
         "export function read(value) { return () => eval('arguments[0]'); }",
         "export function read(value) { const parent = () => arguments[0]; return function() { return eval('parent()'); }; }",
         "export function read(value) { return (() => ((eval))('arguments[0]'))(); }",
-        "export function read(value = 1) { return value; }",
+        "export function read(value = later, later = 1) { return value; }",
         "export async function read() { return 1; }",
         "export function* read() { yield 1; }",
     ] {

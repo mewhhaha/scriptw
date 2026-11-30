@@ -73,19 +73,20 @@ impl ProvenBindingCellIr {
             return None;
         }
         let function = analysis.function_plans.get(owner_id)?;
+        let mut environments = analysis
+            .physical_binding_environments
+            .get(storage_name)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| analysis.environment_plans.get(id))
+            .filter(|environment| {
+                environment.owner_id == owner_id
+                    && environment.owned_env_slots.contains_key(storage_name)
+            });
         let Some(capture) = function.captures.get(storage_name) else {
             // A lowered lexical storage name must identify one real current-
             // owner cell. In particular, do not guess between parameter/body
             // records or the distinct TDZ/iteration records of a loop head.
-            let mut environments = analysis
-                .physical_binding_environments
-                .get(storage_name)?
-                .iter()
-                .filter_map(|id| analysis.environment_plans.get(id))
-                .filter(|environment| {
-                    environment.owner_id == owner_id
-                        && environment.owned_env_slots.contains_key(storage_name)
-                });
             let environment = environments.next()?;
             if environments.next().is_some() || !Self::declarative(environment.kind) {
                 return None;
@@ -98,6 +99,11 @@ impl ProvenBindingCellIr {
                 origin: ProvenBindingCellOrigin::Owned,
             });
         };
+        // A default can capture an outer name that the body declares again.
+        // The name alone cannot identify which record owns this occurrence.
+        if environments.next().is_some() {
+            return None;
+        }
         let environment = analysis.environment_plans.get(&capture.environment_id)?;
         let owner = analysis.function_plans.get(&capture.owner_id)?;
         if capture.owner_id == SCRIPT_OWNER_ID
@@ -325,21 +331,29 @@ impl AnalysisBuilder<'_> {
     /// reference is a real capture that still retains a slot. The synthetic
     /// storage names are unspellable in source.
     pub(super) fn plan_module_local_candidates(&mut self) {
+        let mut blocks_by_owner: BTreeMap<&str, Vec<&EnvironmentPlan>> = BTreeMap::new();
+        for environment in self.environment_plans.values() {
+            if matches!(
+                environment.kind,
+                EnvironmentKind::Block | EnvironmentKind::SwitchCaseBlock
+            ) {
+                blocks_by_owner
+                    .entry(environment.owner_id.as_str())
+                    .or_default()
+                    .push(environment);
+            }
+        }
         for id in self.ordinary_module_owner_ids() {
             let function = &self.function_plans[&id];
             let owner = &self.owner_plans[&function.id];
-            let locals = self
-                .environment_plans
-                .values()
-                .filter(|environment| {
-                    environment.id == owner.activation_environment_id
-                        || (function.strict
-                            && environment.owner_id == id
-                            && matches!(
-                                environment.kind,
-                                EnvironmentKind::Block | EnvironmentKind::SwitchCaseBlock
-                            ))
-                })
+            let activation = &self.environment_plans[&owner.activation_environment_id];
+            let blocks = blocks_by_owner
+                .get(id.as_str())
+                .filter(|_| function.strict)
+                .into_iter()
+                .flat_map(|blocks| blocks.iter().copied());
+            let locals = std::iter::once(activation)
+                .chain(blocks)
                 .flat_map(|environment| {
                     environment.binding_modes.iter().filter_map(|(name, mode)| {
                         if matches!(

@@ -275,3 +275,23 @@ fn resolved_module_read_substitutes_only_the_canonical_immutable_global() {
         );
     }
 }
+
+#[test]
+fn split_parameter_capture_and_body_shadow_keep_separate_cells() {
+    let program = module(
+        r#"
+        let alpha = 0;
+        let outer = 42;
+        function shadowed(a = outer) { let outer = 0; return a + outer; }
+        export function run() { return alpha + shadowed(); }
+        "#,
+    );
+    let artifact = emit(&program).expect("same storage spelling can name two split records");
+    for (variant, reads) in inspect(&artifact, "shadowed") {
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            2,
+            "{variant}: both ambiguous cells preserve named resolution: {reads:?}"
+        );
+    }
+}
