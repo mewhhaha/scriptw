@@ -223,6 +223,34 @@ detached `cold` range. Capture a new snapshot and file-prefetch plan for the
 resulting image. When combining startup placement and native outlining,
 collect the outline sites and digests after applying the startup layout.
 
+The release compiler at `8cf8d3136` replayed all four configurations on the
+complete 113,442-byte React SSR bundle. Each configuration returned the same
+1,703 bytes of HTML from fresh initialization, after snapshot restore, and
+across 25 retained renders. The test evicted the sealed Btrfs worker file and
+kept the shared runtime warm. Each row used 60 paired cold launches per mode.
+
+| Native worker layout | Installed bytes | zstd -19 bytes | Fresh first HTML | Restored first HTML | Fresh reads | Restored reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole-function profile | 7,418,765 | 1,530,797 | 8.32 ms | 7.54 ms | 1,220,608 B | 987,136 B |
+| With cold outlining | 6,873,997 | 1,645,040 | 8.33 ms | 7.51 ms | 1,294,336 B | 1,056,768 B |
+| With startup packing | 7,426,957 | 1,548,318 | 8.00 ms | 7.31 ms | 995,328 B | 843,776 B |
+| With startup packing and outlining | 6,886,285 | 1,658,425 | 8.02 ms | 7.34 ms | 1,064,960 B | 913,408 B |
+
+The combined layout was 3.9% faster fresh and 2.5% faster after restore by
+paired medians. Steady renders improved from 369 to 355 µs. A cold process
+serving 25 renders read 9.0% more, with total wall time within measurement
+noise. A separate late-property fixture preserved all 66 responses, including
+both post-training getter cases, and fell from 304,013 to 295,821 bytes.
+
+The checked direct-mapped builds reached about 6.9 MB installed, down 45%
+from the 12.49 MB baseline, with compressed transfers around 1.55–1.66 MB.
+The most aggressive experimental sharing cut the image further at the cost
+of 22% more retained-render CPU. Register allocation changes saved 16–20 KiB
+on the checked outlined image, and a packed GC table reduced the separate
+backend prototype by 116 KiB. Those experiments put the measured practical
+size near 7 MB for this native representation. Reaching 1–2 MB installed
+would require a substantially different lowering of the remaining code.
+
 ### Native outlining profiles
 
 On Linux x86-64, pass `--native-outline outline.json` to share repeated
