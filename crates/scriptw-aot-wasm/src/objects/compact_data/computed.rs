@@ -12,6 +12,9 @@
 //!   receiver's chain has it, so no setter, read-only property or Proxy can
 //!   intervene; the compact define kernel adds it by shape transition or
 //!   declines without effect.
+//! - An absent Symbol on an extensible ordinary object is appended after
+//!   the live prototype walk proves that no ancestor has the key. The same
+//!   prepared own lookup carries the hash into property publication.
 //!
 //! Everything else takes the general route: a nullish base throws, ToObject
 //! boxes a primitive, ToPropertyKey converts the key (which may call user
@@ -159,8 +162,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         pending.clear(f);
         let key = self.emit_value_to_property_key_locals_or_branch(&p.key, &result, exit, f)?;
+        let try_symbol = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_computed_named_set_or_branch(&p.target, &key, &p.value, try_symbol, f)?;
+        self.emit_object_boolean_result(succeeded, &result, f);
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let general_set = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_computed_named_set_or_branch(&p.target, &key, &p.value, general_set, f)?;
+        self.emit_computed_new_symbol_set_or_branch(&p.target, &key, &p.value, general_set, f)?;
         self.emit_object_boolean_result(succeeded, &result, f);
         self.emit_branch_to_target(exit, f);
         self.pop_control(ControlFrameKind::Block);
@@ -188,6 +197,69 @@ impl FunctionBuilder<'_> {
         p.release(f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(body))
+    }
+
+    fn emit_computed_new_symbol_set_or_branch(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        value: &ValueLocals,
+        general: crate::emit::ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        key.value().tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Symbol.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(general, f);
+        let object = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(general),
+                f,
+            ),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::EXTENSIBLE)
+            .read(&object, s, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(general, f);
+        let closed = s.reserve_i32_local(f);
+        closed.set_constant(0, f);
+        self.emit_chain_above_lacks_key(&object, key.value(), closed, f);
+        closed.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(general, f);
+        s.release_i32_local(closed, f);
+        // A compact shape contains only String keys, so its possible
+        // promotion below cannot precede a miss. Dictionary lookup just
+        // inspects the existing entry. Other storage keeps the generic Set.
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&object, s, f)
+                .reference(),
+            f,
+        );
+        storage.is_subtype::<CompactDataStorage>(s, f);
+        storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(general, f);
+        storage.clear(f);
+        let lookup = self.emit_prepare_ordinary_definition(&object, key, f)?;
+        lookup.current().load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(general, f);
+        let descriptor = self.emit_alloc_data_property_descriptor_with_word(
+            GcOperand::descriptor_word(super::transition::default_data_attributes()),
+            value,
+            f,
+        );
+        self.emit_publish_ordinary_definition(&lookup, &descriptor, f);
+        descriptor.clear(f);
+        lookup.release(s, f);
+        object.clear(f);
+        Ok(())
     }
 
     /// A Number key that is an array index, on a concrete Array: the packed
