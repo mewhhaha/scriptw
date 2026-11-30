@@ -301,6 +301,7 @@ fn portable_program_bytes_match_with_and_without_the_cargo_prefix() {
             crate::PromiseRejectionPolicy::default(),
             selection,
             crate::profile::ProfileUse::None,
+            crate::planning::ProgramPropertyAccess::Inline,
         )
         .unwrap()
         .artifact

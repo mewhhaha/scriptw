@@ -5,6 +5,8 @@
 //! specialisation a profile selects is a guarded prefix of pure loads and
 //! tests that observes nothing and falls through to exactly the code an
 //! unprofiled build emits, so a wrong profile costs speed only.
+//! Compact builds can also delegate a read's optional inline probe when the
+//! profile explicitly recorded zero executions of that site.
 //!
 //! Sites are named by [`SiteRef`]: the body of P a site is compiled in, the
 //! kind of site and its ordinal among the sites of that kind in that body.
@@ -26,7 +28,7 @@
 //! profile.
 use crate::module::EmitError;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -696,8 +698,8 @@ impl ExecutionProfile {
     }
 }
 
-/// A profile admitted for one program: its identity checked, and its hot
-/// read sites chosen. Emission takes only this.
+/// A profile admitted for one program with its hot and unexecuted read sites.
+/// Emission takes only this.
 #[derive(Clone, Debug)]
 pub struct AdmittedProfile(Arc<Admitted>);
 
@@ -705,6 +707,7 @@ pub struct AdmittedProfile(Arc<Admitted>);
 struct Admitted {
     site_map: SiteMapDigest,
     reads: HashMap<SiteRef, ReadSpecialisation>,
+    unexecuted_reads: HashSet<SiteRef>,
 }
 
 impl AdmittedProfile {
@@ -719,9 +722,15 @@ impl AdmittedProfile {
             .hot_reads()
             .map(|(site, dominant)| (site.clone(), dominant))
             .collect();
+        let unexecuted_reads = profile
+            .reads()
+            .filter(|(_, observation)| observation.executions == 0)
+            .map(|(site, _)| site.clone())
+            .collect();
         Ok(Self(Arc::new(Admitted {
             site_map: profile.site_map,
             reads,
+            unexecuted_reads,
         })))
     }
 
@@ -736,6 +745,11 @@ impl AdmittedProfile {
 
     pub(crate) fn read_specialisation(&self, site: &SiteRef) -> Option<ReadSpecialisation> {
         self.0.reads.get(site).copied()
+    }
+
+    /// A site with an explicit zero execution count in the training run.
+    pub(crate) fn read_was_unexecuted(&self, site: &SiteRef) -> bool {
+        self.0.unexecuted_reads.contains(site)
     }
 
     /// Fails unless the site map the emitter enumerated is the one this
@@ -1000,6 +1014,21 @@ mod tests {
             admitted.require_site_map(&SiteMap::default()),
             Err(ProfileError::Mismatch(ProfileMismatch::SiteMap))
         );
+    }
+
+    #[test]
+    fn admission_distinguishes_zero_executions_from_missing_counts() {
+        let map = site_map();
+        let reads = map.read_sites().collect::<Vec<_>>();
+        let mut profile = profile(&map);
+        assert!(profile.reads.remove(reads[2]).is_some());
+        let admitted =
+            AdmittedProfile::admit(&profile, profile.program()).expect("profile matches program");
+        assert!(admitted.read_was_unexecuted(reads[3]));
+        for site in &reads[..3] {
+            assert!(!admitted.read_was_unexecuted(site));
+        }
+        assert!(admitted.require_site_map(&map).is_ok());
     }
 
     #[test]

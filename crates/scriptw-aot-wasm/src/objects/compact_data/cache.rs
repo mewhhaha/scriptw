@@ -3,12 +3,18 @@
 //! intervening code.
 //!
 //! A static read site that meets several receivers keeps a bounded chain of
-//! records from the one in its global. The miss kernel fills one record of
+//! records from the one held for that site. The miss kernel fills one record of
 //! the chain a visit: the first that proves nothing yet, a new last record
 //! while the chain is short, and otherwise the last record again. Each
 //! record's proofs stand alone, so the hit entry may answer from any of them,
 //! and no record depends on its place in the chain.
 use super::*;
+use crate::runtime_helpers::{
+    CachedProgramPropertyRecordArguments, CachedProgramPropertyRecordParameters,
+    CachedPropertyReadArguments, CachedPropertyRecordArguments,
+    CachedRuntimePropertyRecordArguments, CachedRuntimePropertyRecordParameters,
+    ProgramLiteralResolveArguments, SharedStaticPropertyReadParameters,
+};
 
 /// Records, in a unit-test build only, that a proof emitter shared by the R
 /// read entry and a profiled P read site ran.
@@ -393,6 +399,133 @@ impl FunctionBuilder<'_> {
         let record = self.emit_new_site_record(&p.key, UNVISITED_SLOT, &mut f);
         let _ = record.load(schema, &mut f);
         record.clear(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// The first use of a static site can resolve its R key and make its
+    /// record together. The site only keeps its global and the ordinal.
+    pub(crate) fn compile_cached_runtime_property_record_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::CachedRuntimePropertyRecord);
+        let p = self.helper_parameters::<CachedRuntimePropertyRecordParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let base = self.runtime_helper_base()?;
+        let name = schema.reserve_gc_local(&mut f).initialize(
+            schema.resolve_pooled_string_reference(p.ordinal, base, &mut f),
+            &mut f,
+        );
+        let _ = schema.call_helper(CachedPropertyRecordArguments::new(&name), base, &mut f);
+        name.clear(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// A P ordinal always belongs to the site owner's literal table. The
+    /// owner's resolver reads or publishes the pooled String before R makes
+    /// the record, using the same literal identity as direct source reads.
+    pub(crate) fn compile_cached_program_property_record_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::CachedProgramPropertyRecord);
+        let p = self.helper_parameters::<CachedProgramPropertyRecordParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let base = self.runtime_helper_base()?;
+        let record = schema
+            .reserve_gc_local::<OwnDataReadCache, Nullable>(&mut f)
+            .initialize_null(schema, &mut f);
+        self.emit_program_hook_dispatch::<ProgramLiteralResolveHook>(
+            |_, hook, f| {
+                let resolved =
+                    schema.call_hook(hook, ProgramLiteralResolveArguments::new(p.ordinal), f);
+                let name = schema
+                    .reserve_gc_local(f)
+                    .initialize(schema.helper_reference_on_stack(resolved), f);
+                let made = schema.call_helper(CachedPropertyRecordArguments::new(&name), base, f);
+                record.replace(schema.helper_reference_on_stack(made).nullable(), f);
+                name.clear(f);
+                Ok(())
+            },
+            // The compiler emits this call only when P declares a literal.
+            |_, f| {
+                f.instruction(&Instruction::Unreachable);
+                Ok(())
+            },
+            &mut f,
+        )?;
+        let _ = record.load(schema, &mut f).require_non_null(&mut f);
+        record.clear(&mut f);
+        self.clear_entry_program(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// Compact code can delegate the entire record lookup and first-use setup
+    /// for a cold site. Each site retains its own record chain in its owner P.
+    pub(crate) fn compile_shared_static_property_read_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::SharedStaticPropertyRead);
+        let p = self.helper_parameters::<SharedStaticPropertyReadParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let base = self.runtime_helper_base()?;
+        let records = self
+            .current_program()
+            .own_data_records_covering(p.site, schema, &mut f);
+        let table = schema.array_type::<OwnDataReadCacheTable>();
+        let record = schema.reserve_gc_local(&mut f).initialize(
+            table.read(&records, p.site, schema, &mut f).reference(),
+            &mut f,
+        );
+        record.load(schema, &mut f).is_null(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        p.runtime_key.load(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let made = schema.call_helper(
+            CachedRuntimePropertyRecordArguments::new(p.ordinal),
+            base,
+            &mut f,
+        );
+        record.replace(schema.helper_reference_on_stack(made).nullable(), &mut f);
+        f.instruction(&Instruction::Else);
+        let made = schema.call_helper(
+            CachedProgramPropertyRecordArguments::new(self.current_program(), p.ordinal),
+            base,
+            &mut f,
+        );
+        record.replace(schema.helper_reference_on_stack(made).nullable(), &mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        table.write(
+            &records,
+            p.site,
+            GcOperand::reference(&record, schema),
+            schema,
+            &mut f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        records.clear(&mut f);
+        let ready = schema
+            .reserve_gc_local(&mut f)
+            .initialize(record.load(schema, &mut f).require_non_null(&mut f), &mut f);
+        record.clear(&mut f);
+        schema.return_call_helper(
+            CachedPropertyReadArguments::new(
+                &p.target,
+                &ready,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            base,
+            &mut f,
+        );
+        ready.clear(&mut f);
+        self.clear_entry_program(&mut f);
         p.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))

@@ -186,14 +186,17 @@ fn check_guard(operators: &[Operator<'_>], types: &Types) {
         )),
         "a completed DATA hit performs no lookup, coercion or allocation"
     );
-    assert_eq!(
-        operators
-            .iter()
-            .filter(|op| tests_type(op, types.array))
-            .count(),
-        2,
-        "both the actual receiver and its live immediate prototype are Arrays"
-    );
+    let array_heap = wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(types.array));
+    let receiver = operators
+        .windows(4)
+        .position(|ops| {
+            matches!(ops,
+                [Operator::BrOnCast { relative_depth: 0, to_ref_type, .. },
+                 Operator::Drop, Operator::Br { relative_depth: 1 }, Operator::End]
+                if !to_ref_type.is_nullable() && to_ref_type.heap_type() == array_heap
+            )
+        })
+        .expect("an actual Array reaches the receiver arm and every other value exits the guard");
     assert!(operators.iter().any(|op| tests_type(op, types.dictionary)));
     let own = operators
         .iter()
@@ -212,7 +215,23 @@ fn check_guard(operators: &[Operator<'_>], types: &Types) {
         .iter()
         .position(|op| tests_type(op, types.stored))
         .unwrap();
-    assert!(own < prototype && prototype < layout && layout < cache && cache < completed);
+    assert!(
+        receiver < own
+            && own < prototype
+            && prototype < layout
+            && layout < cache
+            && cache < completed
+    );
+    assert!(
+        operators[prototype + 1..layout].windows(3).any(|ops| {
+            tests_type(&ops[0], types.array)
+                && matches!(
+                    &ops[1..],
+                    [Operator::I32Eqz, Operator::BrIf { relative_depth: 0 }]
+                )
+        }),
+        "the live immediate prototype must also be an Array before reading its intrinsic layout"
+    );
     assert!(
         operators.iter().all(
             |op| !reads_field(op, types.array, GcSnapshotField::ArrayLength)
@@ -261,34 +280,25 @@ fn named_data_hits_load_observed_values_before_materializing_the_key() {
                     .find(|&i| matches!(operators[i], Operator::If { .. }))
                     .unwrap();
                 let end = matching_end(operators, fallback);
+                // On first use, R resolves these intrinsic names and constructs
+                // the site's property record. Subsequent misses use its global.
+                let make = helpers["helper::cached_runtime_property_record"];
+                let key_ordinal = operators[fallback + 1..end].windows(5).find_map(|ops| {
+                    match ops {
+                        [Operator::GlobalGet { global_index: load }, Operator::BrOnNonNull { relative_depth: 0 },
+                         Operator::I32Const { value }, Operator::Call { function_index },
+                         Operator::GlobalSet { global_index: store }]
+                            if *function_index == make && load == store => Some(*value),
+                        _ => None,
+                    }
+                }).unwrap_or_else(|| panic!("{key} in {variant}: miss does not initialize its key's site record"));
                 let resolve = helpers["helper::pooled_string_resolve"];
-                let pooled_calls = operators
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, op)| {
-                        matches!(op, Operator::Call { function_index } if *function_index == resolve)
-                            .then_some(i)
-                    })
-                    .map(|index| {
-                        // The miss passes the pooled ordinal as the call's immediate.
-                        let sequence = &operators[index.saturating_sub(1)..=index];
-                        let [Operator::I32Const { value }, Operator::Call { .. }] = sequence else {
-                            panic!("{key} in {variant}: unresolved pooled ordinal at {index}: {sequence:?}");
-                        };
-                        (index, *value)
-                    })
-                    .collect::<Vec<_>>();
-                // This source read's miss starts with its static key operand.
-                // Other pooled strings, including receiver-binding names and
-                // diagnostics, may legitimately be resolved before admission.
-                let key_ordinal = pooled_calls
-                    .iter()
-                    .find_map(|(index, ordinal)| (fallback + 1..end).contains(index).then_some(*ordinal))
-                    .unwrap_or_else(|| panic!("{key} in {variant}: miss {fallback}..{end} has no key resolution; pooled calls {pooled_calls:?}"));
-                assert!(
-                    pooled_calls.iter().all(|(index, ordinal)| *ordinal != key_ordinal || (fallback + 1..end).contains(index)),
-                    "{key} in {variant}: key ordinal {key_ordinal} must resolve only in miss {fallback}..{end}; pooled calls {pooled_calls:?}"
-                );
+                for outside in [&operators[..fallback], &operators[end + 1..]] {
+                    assert!(!outside.windows(2).any(|ops| matches!(ops,
+                        [Operator::I32Const { value }, Operator::Call { function_index }]
+                        if *value == key_ordinal && (*function_index == make || *function_index == resolve)
+                    )), "{key} in {variant}: key ordinal {key_ordinal} must only materialize on a miss");
+                }
                 assert!(
                     ["helper::cached_property_read", "helper::object_read"]
                         .iter()

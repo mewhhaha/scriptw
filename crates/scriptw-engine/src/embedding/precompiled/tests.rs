@@ -465,6 +465,35 @@ fn precompiled_framing_rejects_corruption_truncation_overflow_and_trailing_data_
 }
 
 #[test]
+fn native_only_framing_binds_the_omitted_wasm_and_checks_the_native_payload() {
+    // These inert bytes exercise parsing without admitting executable code.
+    let facts = ProgramExecutionFacts {
+        foreign: ForeignModuleRegistry::default(),
+        runtime: ProgramRuntimeRequirement::Standalone,
+    };
+    let native_only = envelope::encode(
+        b"",
+        b"native-image",
+        &facts,
+        WasmNativeCompilationMode::Speed,
+    )
+    .unwrap();
+    let frame = envelope::decode(&native_only).unwrap();
+    assert!(frame.program.is_empty());
+    assert_eq!(&native_only[frame.native], b"native-image");
+
+    let mut damaged = native_only.clone();
+    damaged[0] ^= 1;
+    assert!(envelope::decode(&damaged).is_err());
+
+    let mut incorrect_format = native_only;
+    let footer = incorrect_format.len() - envelope::FOOTER_BYTES;
+    incorrect_format[footer..footer + 8].copy_from_slice(b"SCRWEP05");
+    resign(&mut incorrect_format);
+    assert!(envelope::decode(&incorrect_format).is_err());
+}
+
+#[test]
 fn precompiled_execution_facts_are_canonical_bounded_and_product_versioned() {
     let facts = ProgramExecutionFacts {
         foreign: ForeignModuleRegistry::default(),

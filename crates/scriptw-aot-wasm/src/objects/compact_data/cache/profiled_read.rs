@@ -364,8 +364,17 @@ mod tests {
     const PROBE: &str = "function probe(o) { return o.x; } probe({ x: 1 });";
 
     fn emit(mode: ProfileMode<'_>) -> WasmArtifact {
-        let parsed = scriptw_front::parse(PROBE, scriptw_front::ParseOptions::script()).unwrap();
-        crate::emit_with_intl_profile_and_runtime_inputs(
+        emit_program(PROBE, mode, false)
+    }
+
+    fn emit_program(source: &str, mode: ProfileMode<'_>, compact: bool) -> WasmArtifact {
+        let parsed = scriptw_front::parse(source, scriptw_front::ParseOptions::script()).unwrap();
+        let emitter = if compact {
+            crate::emit_compact_program_with_runtime_inputs
+        } else {
+            crate::emit_with_intl_profile_and_runtime_inputs
+        };
+        emitter(
             &scriptw_ir::lower(&parsed),
             PromiseRejectionPolicy::default(),
             &scriptw_intl::IntlCompilationProfile::default(),
@@ -415,6 +424,51 @@ mod tests {
             guards.push(guard);
         }
         guards
+    }
+
+    // The fixture's loop writes inline to all three compact array backings.
+    // Match the backing element types from Wasm rather than freezing type IDs.
+    fn loop_inline_write_counts(artifact: &WasmArtifact) -> [usize; 3] {
+        use wasmparser::{
+            CompositeInnerType, Operator, Parser, Payload, RefType, StorageType, ValType,
+        };
+
+        let mut array_lanes = Vec::new();
+        let mut functions = artifact.function_sizes.iter();
+        let mut writes = [0; 3];
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::TypeSection(section) => {
+                    for group in section {
+                        array_lanes.extend(group.unwrap().into_types().map(|ty| {
+                            let CompositeInnerType::Array(array) = ty.composite_type.inner else {
+                                return None;
+                            };
+                            match array.0.element_type {
+                                StorageType::I8 => Some(0),
+                                StorageType::Val(ValType::I64) => Some(1),
+                                StorageType::Val(ValType::Ref(RefType::EQREF)) => Some(2),
+                                _ => None,
+                            }
+                        }));
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let function = functions.next().unwrap();
+                    if function.name.starts_with("js::loop#") {
+                        for operator in body.get_operators_reader().unwrap() {
+                            if let Operator::ArraySet { array_type_index } = operator.unwrap() {
+                                if let Some(lane) = array_lanes[array_type_index as usize] {
+                                    writes[lane] += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        writes
     }
 
     fn expected(kind: ReadSpecialisation) -> Vec<ProofStep> {
@@ -540,6 +594,119 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn shared_property_access_preserves_loop_probes_and_applies_hot_read_guards() {
+        let ordinary = emit(ProfileMode::None);
+        let compact = emit_program(PROBE, ProfileMode::None, true);
+        assert_eq!(compact.site_map(), ordinary.site_map());
+        assert!(compact.bytes.len() < ordinary.bytes.len());
+        let reads = ordinary.site_map().read_sites().count();
+        assert!(reads > 0);
+        for kind in [
+            ReadSpecialisation::OwnCompact(CompactStorageLayout::Inline),
+            ReadSpecialisation::AbsentClosedTail(CompactStorageLayout::Inline),
+        ] {
+            let profile = marking_every_read(&ordinary, kind);
+            let (artifact, steps) =
+                capture(|| emit_program(PROBE, ProfileMode::Apply(&profile), true));
+            assert_eq!(artifact.site_map(), ordinary.site_map());
+            assert_eq!(guards(&steps), vec![expected(kind); reads]);
+        }
+
+        // The do/while condition is outside the body's continue target, yet
+        // it runs on every iteration, along with the two forms of static write.
+        let source =
+            "function loop(o) { do { o.x = o.y; o.y += 1; } while (o.y < 8); } loop({x:0,y:0});";
+        let (normal_loop, normal_steps) =
+            capture(|| emit_program(source, ProfileMode::None, false));
+        let (compact_loop, compact_steps) =
+            capture(|| emit_program(source, ProfileMode::None, true));
+        assert_eq!(compact_loop.site_map(), normal_loop.site_map());
+        let read_sites = normal_loop.site_map().read_sites().count();
+        assert!(read_sites > 0);
+        for steps in [normal_steps, compact_steps] {
+            assert_eq!(
+                steps
+                    .iter()
+                    .filter(|step| **step == ProofStep::InlineCompactRead)
+                    .count(),
+                read_sites
+            );
+        }
+        let write_sites = normal_loop
+            .site_map()
+            .sites()
+            .iter()
+            .filter(|site| site.kind() == crate::profile::SiteKind::PropertyWrite)
+            .count();
+        assert!(write_sites > 0);
+        assert_eq!(loop_inline_write_counts(&normal_loop), [write_sites; 3]);
+        assert_eq!(loop_inline_write_counts(&compact_loop), [write_sites; 3]);
+    }
+
+    #[test]
+    fn compact_profile_skips_only_the_observed_unexecuted_loop_read() {
+        let source = "function loopReads(o, n) {
+                          let sum = 0;
+                          do { sum += o.x + o.y; } while (--n > 0);
+                          return sum;
+                      } loopReads(globalThis.input, globalThis.count);";
+        let probes = |steps: &[ProofStep]| {
+            steps
+                .iter()
+                .filter(|step| **step == ProofStep::InlineCompactRead)
+                .count()
+        };
+        let (compact, steps) = capture(|| emit_program(source, ProfileMode::None, true));
+        let before = probes(&steps);
+        assert!(before >= 2);
+        let mut reads = compact
+            .site_map()
+            .read_sites()
+            .filter(|site| matches!(site.body(), crate::profile::SiteBody::Source(_)));
+        let cold = reads.next().expect("first loop read");
+        let active = reads.next().expect("second loop read");
+        let program = ProgramKey::new([0; 32]);
+        let mut profile = ExecutionProfile::new(
+            program,
+            compact.site_map(),
+            "test",
+            std::num::NonZeroU32::MIN,
+        );
+        let unexecuted = ReadSiteObservation {
+            executions: 0,
+            dominant: None,
+            records: 0,
+            megamorphic: false,
+        };
+        profile
+            .observe_read(
+                active,
+                ReadSiteObservation {
+                    executions: 1,
+                    ..unexecuted
+                },
+            )
+            .unwrap();
+        let admitted = AdmittedProfile::admit(&profile, &program).unwrap();
+        let observed_active = emit_program(source, ProfileMode::Apply(&admitted), true);
+        assert_eq!(observed_active.bytes, compact.bytes);
+
+        profile.observe_read(cold, unexecuted).unwrap();
+        let admitted = AdmittedProfile::admit(&profile, &program).unwrap();
+        let (profiled, steps) =
+            capture(|| emit_program(source, ProfileMode::Apply(&admitted), true));
+        assert_eq!(probes(&steps), before - 1);
+        assert_eq!(profiled.site_map(), compact.site_map());
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+            .validate_all(&profiled.bytes)
+            .expect("compact profile emitted valid Wasm");
+
+        let speed = emit_program(source, ProfileMode::None, false);
+        let speed_profiled = emit_program(source, ProfileMode::Apply(&admitted), false);
+        assert_eq!(speed_profiled.bytes, speed.bytes);
     }
 
     /// Every specialisation compiles to a valid P, and only the profiled

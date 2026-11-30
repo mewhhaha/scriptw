@@ -1202,6 +1202,7 @@ runtime_helper_domain! {
     ArrayPackedPush3 / ArrayPackedPush3Arguments / ArrayPackedPush3Parameters / "array_packed_push3" { receiver:Value,first:Value,second:Value,third:Value } => Completion;
     ArrayIndexedPublish / ArrayIndexedPublishArguments / ArrayIndexedPublishParameters / "array_indexed_publish" { storage:(Ref ArrayObject NonNullable),index:I64,descriptor:(Ref PropertyDescriptor NonNullable) } => Void;
     ArrayIndexedDelete / ArrayIndexedDeleteArguments / ArrayIndexedDeleteParameters / "array_indexed_delete" { storage:(Ref ArrayObject NonNullable),index:I64 } => Void;
+    ArrayPrototypeDataRead / ArrayPrototypeDataReadArguments / ArrayPrototypeDataReadParameters / "array_prototype_data_read" { receiver:EqRef,group:I32 } => (Ref StoredValue Nullable);
     ObjectRead / ObjectReadArguments / ObjectReadParameters / "object_read" { target:Value,receiver:Value,key:Key,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectWrite / ObjectWriteArguments / ObjectWriteParameters / "object_write" { target:Value,key:Key,value:Value,strict:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectDefineData / ObjectDefineDataArguments / ObjectDefineDataParameters / "object_define_data" { target:Value,key:Key,value:Value,writable:I32,enumerable:I32,configurable:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1224,13 +1225,22 @@ runtime_helper_domain! {
     DeferredIntrinsicInstall / DeferredIntrinsicInstallArguments / DeferredIntrinsicInstallParameters / "deferred_intrinsic_install" { target:Value,realm:(Ref RealmRecord NonNullable),builtin:StandardBuiltin,key:InstallationKey,writable:I32,configurable:I32 } => (Ref PropertyValue NonNullable);
     DeferredIntrinsicInstallRun / DeferredIntrinsicInstallRunArguments / DeferredIntrinsicInstallRunParameters / "deferred_intrinsic_install_run" { target:Value,realm:(Ref RealmRecord NonNullable),rows:InstallationSpan } => Void;
     NativeFunctionAllocate / NativeFunctionAllocateArguments / NativeFunctionAllocateParameters / "native_function_allocate" { prototype:Value,name:(Ref StringValue NonNullable),length_bits:I64,configurable:I32 } => (Ref OrdinaryObject NonNullable);
+    ValueArray1 / ValueArray1Arguments / ValueArray1Parameters / "value_array_1" { first:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
+    ValueArray2 / ValueArray2Arguments / ValueArray2Parameters / "value_array_2" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
+    ValueArray3 / ValueArray3Arguments / ValueArray3Parameters / "value_array_3" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
+    ValueArray4 / ValueArray4Arguments / ValueArray4Parameters / "value_array_4" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
+    ValueArray5 / ValueArray5Arguments / ValueArray5Parameters / "value_array_5" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable),fifth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
+    ValueArray6 / ValueArray6Arguments / ValueArray6Parameters / "value_array_6" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable),fifth:(Ref StoredValue NonNullable),sixth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     ArgumentListAppend / ArgumentListAppendArguments / ArgumentListAppendParameters / "argument_list_append" { values:(Ref ValueArray NonNullable),length:I32,stored:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     CachedPropertyRead / CachedPropertyReadArguments / CachedPropertyReadParameters / "cached_property_read" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    SharedStaticPropertyRead / SharedStaticPropertyReadArguments / SharedStaticPropertyReadParameters / "shared_static_property_read" { target:Value,site:I32,ordinal:I32,runtime_key:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyReadMiss / CachedPropertyReadMissArguments / CachedPropertyReadMissParameters / "cached_property_read_miss" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyWrite / CachedPropertyWriteArguments / CachedPropertyWriteParameters / "cached_property_write" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyWriteMiss / CachedPropertyWriteMissArguments / CachedPropertyWriteMissParameters / "cached_property_write_miss" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyAdd / CachedPropertyAddArguments / CachedPropertyAddParameters / "cached_property_add" { object:(Ref OrdinaryObject NonNullable),storage:(Ref CompactDataStorage NonNullable),child:(Ref CompactDataShape NonNullable),count:I32,value:Value } => Completion;
     CachedPropertyRecord / CachedPropertyRecordArguments / CachedPropertyRecordParameters / "cached_property_record" { key:(Ref StringValue NonNullable) } => (Ref OwnDataReadCache NonNullable);
+    CachedRuntimePropertyRecord / CachedRuntimePropertyRecordArguments / CachedRuntimePropertyRecordParameters / "cached_runtime_property_record" { ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
+    CachedProgramPropertyRecord / CachedProgramPropertyRecordArguments / CachedProgramPropertyRecordParameters / "cached_program_property_record" { caller_program:Program,ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
     ComputedPropertyWrite / ComputedPropertyWriteArguments / ComputedPropertyWriteParameters / "computed_property_write" { target:Value,key:Value,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     OrdinaryPropertyFind / OrdinaryPropertyFindArguments / OrdinaryPropertyFindParameters / "ordinary_property_find" { object:(Ref OrdinaryObject NonNullable),key:Key } => (Ref PropertyEntry Nullable);
     OrdinaryPropertyAppend / OrdinaryPropertyAppendArguments / OrdinaryPropertyAppendParameters / "ordinary_property_append" { object:(Ref OrdinaryObject NonNullable),key:Key,descriptor:(Ref PropertyDescriptor NonNullable) } => Void;
@@ -1378,6 +1388,12 @@ runtime_helper_domain! {
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
+    RuntimeErrorInRealm / RuntimeErrorInRealmArguments / RuntimeErrorInRealmParameters / "runtime_error_in_realm" { kind:NativeErrorKind,realm:(Ref RealmRecord NonNullable),message_ordinal:I32 } => (Ref NativeErrorObject NonNullable);
+    LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LiteralAccessProgram / LiteralAccessProgramArguments / LiteralAccessProgramParameters / "literal_access_program" { caller_program:Program,ordinal:I32 } => (Ref StringValue NonNullable);
+    LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1420,6 +1436,7 @@ impl RuntimeHelperId {
             }
             Self::ArrayIndexedPublish => HelperOwner::Runtime,
             Self::ArrayIndexedDelete => HelperOwner::Runtime,
+            Self::ArrayPrototypeDataRead => HelperOwner::Program,
             Self::ObjectRead => HelperOwner::Runtime,
             Self::ObjectWrite => HelperOwner::Runtime,
             Self::ObjectDefineData => HelperOwner::Runtime,
@@ -1441,13 +1458,21 @@ impl RuntimeHelperId {
             Self::IntrinsicConstructorAllocate => HelperOwner::Runtime,
             Self::DeferredIntrinsicInstall => HelperOwner::Runtime,
             Self::DeferredIntrinsicInstallRun => HelperOwner::Runtime,
+            Self::ValueArray1
+            | Self::ValueArray2
+            | Self::ValueArray3
+            | Self::ValueArray4
+            | Self::ValueArray5
+            | Self::ValueArray6 => HelperOwner::Program,
             Self::ArgumentListAppend => HelperOwner::Runtime,
-            Self::CachedPropertyRead => HelperOwner::Runtime,
+            Self::CachedPropertyRead | Self::SharedStaticPropertyRead => HelperOwner::Runtime,
             Self::CachedPropertyReadMiss => HelperOwner::Runtime,
             Self::CachedPropertyWrite => HelperOwner::Runtime,
             Self::CachedPropertyWriteMiss => HelperOwner::Runtime,
             Self::CachedPropertyAdd => HelperOwner::Runtime,
-            Self::CachedPropertyRecord => HelperOwner::Runtime,
+            Self::CachedPropertyRecord
+            | Self::CachedRuntimePropertyRecord
+            | Self::CachedProgramPropertyRecord => HelperOwner::Runtime,
             Self::ComputedPropertyWrite => HelperOwner::Runtime,
             Self::OrdinaryPropertyFind => HelperOwner::Runtime,
             Self::OrdinaryPropertyAppend => HelperOwner::Runtime,
@@ -1475,7 +1500,9 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => HelperOwner::Runtime,
-            Self::ProxyCall => HelperOwner::Runtime,
+            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => {
+                HelperOwner::Runtime
+            }
             Self::ProxyConstruct => HelperOwner::Runtime,
             Self::StringEquality => HelperOwner::Runtime,
             Self::IntegerDecimalString => HelperOwner::Runtime,
@@ -1552,8 +1579,9 @@ impl RuntimeHelperId {
             Self::ModuleBodyReaction => HelperOwner::Hook(ProgramHook::ModuleBodyReaction),
             Self::RegExpProgramCandidate => HelperOwner::Hook(ProgramHook::RegExpProgramCandidate),
             Self::ProgramLiteralResolve => HelperOwner::Hook(ProgramHook::ProgramLiteralResolve),
+            Self::LiteralAccessProgram | Self::LiteralAccessRuntime => HelperOwner::Program,
             Self::RuntimeErrorObject => HelperOwner::Runtime,
-            Self::RuntimeErrorForThrow => HelperOwner::Runtime,
+            Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => HelperOwner::Runtime,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => HelperOwner::Runtime,
             Self::PooledStringsInitialize => HelperOwner::Runtime,
             Self::ObjectSetPrototypeOf => HelperOwner::Runtime,
@@ -1617,6 +1645,7 @@ impl RuntimeHelperId {
             Self::ArrayPackedPush1 | Self::ArrayPackedPush2 | Self::ArrayPackedPush3 => true,
             Self::ArrayIndexedPublish => true,
             Self::ArrayIndexedDelete => true,
+            Self::ArrayPrototypeDataRead => true,
             Self::ObjectRead => true,
             Self::ObjectWrite => true,
             Self::ObjectDefineData => true,
@@ -1638,13 +1667,21 @@ impl RuntimeHelperId {
             Self::IntrinsicConstructorAllocate => true,
             Self::DeferredIntrinsicInstall => true,
             Self::DeferredIntrinsicInstallRun => true,
+            Self::ValueArray1
+            | Self::ValueArray2
+            | Self::ValueArray3
+            | Self::ValueArray4
+            | Self::ValueArray5
+            | Self::ValueArray6 => true,
             Self::ArgumentListAppend => true,
-            Self::CachedPropertyRead => true,
+            Self::CachedPropertyRead | Self::SharedStaticPropertyRead => true,
             Self::CachedPropertyReadMiss => true,
             Self::CachedPropertyWrite => true,
             Self::CachedPropertyWriteMiss => true,
             Self::CachedPropertyAdd => true,
-            Self::CachedPropertyRecord => true,
+            Self::CachedPropertyRecord
+            | Self::CachedRuntimePropertyRecord
+            | Self::CachedProgramPropertyRecord => true,
             Self::ComputedPropertyWrite => true,
             Self::OrdinaryPropertyFind => true,
             Self::OrdinaryPropertyAppend => true,
@@ -1672,7 +1709,7 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => true,
-            Self::ProxyCall => true,
+            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => true,
             Self::ProxyConstruct => true,
             Self::StringEquality => true,
             Self::IntegerDecimalString => true,
@@ -1763,9 +1800,11 @@ impl RuntimeHelperId {
             Self::RealmModuleImport => true,
             Self::ModuleBodyReaction => true,
             Self::RegExpProgramCandidate => true,
-            Self::ProgramLiteralResolve => true,
+            Self::ProgramLiteralResolve
+            | Self::LiteralAccessProgram
+            | Self::LiteralAccessRuntime => true,
             Self::RuntimeErrorObject => true,
-            Self::RuntimeErrorForThrow => true,
+            Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => true,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => true,
             Self::PooledStringsInitialize => true,
             Self::ObjectSetPrototypeOf => true,

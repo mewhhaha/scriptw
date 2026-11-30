@@ -14,6 +14,7 @@ mod array_iterator_helpers;
 mod import_indices;
 mod metadata;
 use import_indices::claim_optional_host_import_function_index;
+mod compact_program_helpers;
 mod native_program;
 mod program_entries;
 mod program_helper_bodies;
@@ -34,6 +35,7 @@ fn emit_script_module_with_factory(
     factory: Option<NativeProgramFactory<'_>>,
     validated_runtime: Option<&crate::ValidatedRuntimeArtifact>,
     profile: crate::profile::ProfileUse,
+    property_access: ProgramPropertyAccess,
 ) -> Result<EmittedModule, EmitError> {
     // R is shared and profile-independent: only a program module's P is
     // specialised.
@@ -387,9 +389,10 @@ fn emit_script_module_with_factory(
     .with_module_import_bindings(script.declares_module_import_bindings())
     .with_cached_executable_code_globals(factory.is_none())
     .with_foreign_imports(foreign_imports)
-    .with_profile(
+    .with_program_codegen(
         profile,
         crate::profile::collect::ProfileMemory::after(program_memories),
+        property_access,
     );
     let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas)?;
     let pool_started = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());
@@ -1469,7 +1472,15 @@ fn emit_script_module_with_factory(
                 helper_bodies.insert(RuntimeHelperId::$id, builder.$compile()?);
             })+ };
         }
-        register_runtime_helper!(RuntimeErrorForThrow, compile_runtime_error_for_throw_helper);
+        register_runtime_helper!(
+            RuntimeErrorForThrow, compile_runtime_error_for_throw_helper;
+            RuntimeErrorInRealm, compile_runtime_error_in_realm_helper
+        );
+        register_runtime_helper!(
+            LocalCall0, compile_local_call_0_helper;
+            LocalCall1, compile_local_call_1_helper;
+            LocalCall2, compile_local_call_2_helper
+        );
         register_runtime_helper!(
             GlobalLexicalDeclarationCheck,
             compile_global_lexical_declaration_check_helper
@@ -1505,11 +1516,14 @@ fn emit_script_module_with_factory(
             PropertyValueResolve, compile_property_value_resolve_helper;
             ArgumentListAppend, compile_argument_list_append_helper;
             CachedPropertyRead, compile_cached_property_read_helper;
+            SharedStaticPropertyRead, compile_shared_static_property_read_helper;
             CachedPropertyReadMiss, compile_cached_property_read_miss_helper;
             CachedPropertyWrite, compile_cached_property_write_helper;
             CachedPropertyWriteMiss, compile_cached_property_write_miss_helper;
             CachedPropertyAdd, compile_cached_property_add_helper;
             CachedPropertyRecord, compile_cached_property_record_helper;
+            CachedRuntimePropertyRecord, compile_cached_runtime_property_record_helper;
+            CachedProgramPropertyRecord, compile_cached_program_property_record_helper;
             ComputedPropertyWrite, compile_computed_property_write_helper;
         );
         register_runtime_helper!(OrdinaryPropertyFind, compile_ordinary_property_find_helper);

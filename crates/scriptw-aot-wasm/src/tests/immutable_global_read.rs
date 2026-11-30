@@ -194,93 +194,92 @@ fn check_lookup_elimination(canonical: &WasmArtifact, writable: &WasmArtifact, n
 }
 
 fn check_returned_constant(variant: &str, operators: &[Operator<'_>], tag: i32, bits: i64) {
-    // The final five-result ABI emission identifies actual completion locals,
-    // independently of local allocation or unrelated prologue instructions.
-    let outputs = operators
-        .windows(5)
-        .rev()
-        .find_map(|ops| match ops {
-            [Operator::LocalGet { local_index: tag }, Operator::LocalGet {
-                local_index: scalar,
-            }, Operator::LocalGet {
-                local_index: reference,
-            }, Operator::LocalGet { local_index: kind }, Operator::LocalGet { .. }] => {
-                Some([*tag, *scalar, *reference, *kind])
-            }
-            _ => None,
-        })
-        .expect("source body emits the completion ABI");
-    let returns = operators
-        .windows(2)
-        .enumerate()
-        .filter_map(|(index, ops)| match ops {
-            [Operator::I32Const { value }, Operator::LocalSet { local_index }]
-                if *value == crate::COMPLETION_KIND_RETURN as i32 && *local_index == outputs[3] =>
-            {
-                Some(index)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        returns.len(),
-        1,
-        "one source return in {variant}: {returns:?}"
-    );
-    let (copy, inputs) = operators[..returns[0]]
-        .windows(6)
-        .enumerate()
-        .rev()
-        .find_map(|(index, ops)| match ops {
-            [Operator::LocalGet { local_index: tag }, Operator::LocalSet {
-                local_index: out_tag,
-            }, Operator::LocalGet {
-                local_index: scalar,
-            }, Operator::LocalSet {
-                local_index: out_scalar,
-            }, Operator::LocalGet {
-                local_index: reference,
-            }, Operator::LocalSet {
-                local_index: out_reference,
-            }] if [*out_tag, *out_scalar, *out_reference] == outputs[..3] => {
-                Some((index, [*tag, *scalar, *reference]))
-            }
-            _ => None,
-        })
-        .expect("source return copies its value into the completion");
-    let stores = |local: u32| {
-        move |op: &Operator<'_>| {
-            matches!(op,
-                Operator::LocalSet { local_index } | Operator::LocalTee { local_index }
-                    if *local_index == local)
-        }
+    let [.., out_tag, Operator::LocalGet {
+        local_index: scalar,
+    }, Operator::LocalGet {
+        local_index: reference,
+    }, out_kind, out_target, Operator::End] = operators
+    else {
+        panic!("{variant}: expected the actual five-result completion");
     };
-    for (part, local) in inputs.into_iter().enumerate() {
-        let Some(store) = operators[..copy].iter().rposition(stores(local)) else {
-            // The code sink elides a store of the Wasm default into a local
-            // nothing wrote yet (`Function::store_constant`). A local the body
-            // never writes holds that default (0 or null) on every path.
-            assert!(
-                !operators.iter().any(stores(local)),
-                "{variant}: returned part {part} has a store, but none before its copy"
-            );
-            let default = match part {
-                0 => tag == 0,
-                1 => bits == 0,
-                _ => true,
-            };
-            assert!(default, "{variant}: returned part {part} is the never-written default, expected tag {tag}, bits {bits}, null reference");
+    let returned = crate::COMPLETION_KIND_RETURN as i32;
+    let pushes = |op: &Operator<'_>, value: i32, local: u32| match op {
+        Operator::LocalGet { local_index } => *local_index == local,
+        Operator::I32Const { value: immediate } => *immediate == value,
+        _ => false,
+    };
+    // Find the source return that publishes into these actual result lanes.
+    // The normal fallthrough after its unconditional branch is unreachable
+    // from that return and can write other values to the same locals.
+    let mut returns = 0;
+    for (pos, window) in operators.windows(11).enumerate() {
+        let [in_tag, Operator::LocalSet {
+            local_index: tag_local,
+        }, in_bits, Operator::LocalSet {
+            local_index: scalar_local,
+        }, in_ref, Operator::LocalSet {
+            local_index: reference_local,
+        }, Operator::I32Const { value: kind }, Operator::LocalSet {
+            local_index: kind_local,
+        }, Operator::I32Const { value: 0 }, Operator::LocalSet {
+            local_index: target_local,
+        }, Operator::Br { relative_depth: 0 }] = window
+        else {
             continue;
         };
-        let definition = &operators[store - 1];
-        let correct = match (part, definition) {
-            (0, Operator::I32Const { value }) => *value == tag,
-            (1, Operator::I64Const { value }) => *value == bits,
-            (2, Operator::RefNull { .. }) => true,
-            _ => false,
-        };
-        assert!(correct, "{variant}: returned part {part} is {definition:?}, expected tag {tag}, bits {bits}, null reference");
+        if *kind != returned
+            || scalar_local != scalar
+            || reference_local != reference
+            || !pushes(out_tag, tag, *tag_local)
+            || !pushes(out_kind, returned, *kind_local)
+            || !pushes(out_target, 0, *target_local)
+        {
+            continue;
+        }
+        for (part, operand) in [in_tag, in_bits, in_ref].into_iter().enumerate() {
+            let definition = if let Operator::LocalGet { local_index } = operand {
+                let writes = |op: &Operator<'_>| {
+                    matches!(op,
+                    Operator::LocalSet { local_index: dst } | Operator::LocalTee { local_index: dst }
+                        if dst == local_index)
+                };
+                match operators[..pos].iter().rposition(writes) {
+                    Some(i) => &operators[i - 1],
+                    None => {
+                        assert!(
+                            !operators.iter().any(writes),
+                            "{variant}: no incoming definition"
+                        );
+                        assert!(
+                            match part {
+                                0 => tag == 0,
+                                1 => bits == 0,
+                                _ => true,
+                            },
+                            "{variant}: unexpected default value in return lane {part}"
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                operand
+            };
+            assert!(
+                match (part, definition) {
+                    (0, Operator::I32Const { value }) => *value == tag,
+                    (1, Operator::I64Const { value }) => *value == bits,
+                    (2, Operator::RefNull { .. }) => true,
+                    _ => false,
+                },
+                "{variant}: unexpected return lane {part}: {definition:?}"
+            );
+        }
+        returns += 1;
     }
+    assert_eq!(
+        returns, 1,
+        "one source return publishes the expected primitive in {variant}"
+    );
 }
 
 #[test]

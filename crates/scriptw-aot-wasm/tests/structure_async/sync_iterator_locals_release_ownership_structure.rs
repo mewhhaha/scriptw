@@ -198,19 +198,18 @@ fn all_protocol_operations_borrow_before_the_owner_is_consumed() {
 #[test]
 fn release_ownership_contract_and_recursive_census_remain_closed() {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    assert_eq!(count_in_rust_sources(&source_root, "OwnedSyncIterator"), 37);
+    assert_eq!(count_in_rust_sources(&source_root, "OwnedSyncIterator"), 39);
     assert_eq!(
         ARRAY_ITERATOR_HELPERS_SOURCE
             .matches("OwnedSyncIterator")
             .count(),
         8
     );
-    // Definition + impl + seven existing in-family constructors, plus the
-    // shared array helper's return signature and local record constructor.
-    // Outside helpers still admit records through the fixed consumer constructor.
+    // The census includes the for-of step and close owners rebuilt from its
+    // nullable record. External helpers admit records through the fixed consumer constructor.
     assert_eq!(
         count_in_rust_sources(&source_root, "OwnedSyncIterator {"),
-        11
+        13
     );
     let helper_owner = bounded(
         ARRAY_ITERATOR_HELPERS_SOURCE,

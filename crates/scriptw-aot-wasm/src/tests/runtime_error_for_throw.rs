@@ -1,7 +1,8 @@
 //! Actual shared throwing-tail ABI, R/P domains and ordered error publication.
 use super::*;
 use crate::gc_types::{
-    GcHeapType, GcNullability, GlobalLedger, NativeErrorObject, RuntimeModuleTypes, StringValue,
+    GcHeapType, GcNullability, GlobalLedger, NativeErrorObject, RealmRecord, RuntimeModuleTypes,
+    StringValue,
 };
 use scriptw_ir::NativeErrorKind;
 
@@ -123,7 +124,14 @@ fn caller_sets_throw(
     assert!(!sites.is_empty(), "actual caller reaches the tail");
     let mut kinds = Vec::new();
     for site in sites {
-        let Operator::I32Const { value: kind } = ops[site - 6] else {
+        assert!(
+            matches!(ops[site - 1], Operator::I32Const { .. }),
+            "the caller supplies an R message ordinal"
+        );
+        let realm_is_refined = matches!(ops[site - 2], Operator::RefAsNonNull);
+        let realm = site - if realm_is_refined { 3 } else { 2 };
+        assert!(matches!(ops[realm], Operator::LocalGet { .. }));
+        let Operator::I32Const { value: kind } = ops[realm - 1] else {
             panic!("closed kind immediate");
         };
         assert!(NativeErrorKind::ALL
@@ -133,10 +141,6 @@ fn caller_sets_throw(
             assert_eq!(kind, expected as i32);
         }
         kinds.push(kind);
-        assert!(
-            matches!(&ops[site-6..site], [Operator::I32Const {value},Operator::LocalGet {..},Operator::LocalGet {..},Operator::LocalGet {..},Operator::LocalGet {..},Operator::RefAsNonNull] if *value==kind),
-            "closed kind immediate, full prototype Value and nonnull String message cross the ABI"
-        );
         // The kind store; the target already holds 0 on every path here,
         // so `Function::store_constant` elides its store.
         assert!(
@@ -152,7 +156,7 @@ fn caller_sets_throw(
 #[test]
 fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_completion() {
     let artifact = emit_script(
-        "var key='program-only-error-key'; try { null[key]; } catch(error) { error.message; }",
+        "try { var {'program-only-error-key': value} = null; } catch(error) { error.message; }",
     )
     .unwrap();
     expect_valid_module(&artifact, 0);
@@ -161,7 +165,7 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
     Validator::new_with_features(WasmFeatures::all())
         .validate_all(bytes)
         .unwrap();
-    let helper = named(bytes, "helper::runtime_error_for_throw");
+    let helper = named(bytes, "helper::runtime_error_in_realm");
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
         crate::RuntimeSourceCompilationProfile::Portable,
     ))
@@ -172,10 +176,8 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
         actual.params(),
         [
             wasmparser::ValType::I32,
+            reference::<RealmRecord>(schema),
             wasmparser::ValType::I32,
-            wasmparser::ValType::I64,
-            wasmparser::ValType::Ref(wasmparser::RefType::EQREF),
-            reference::<StringValue>(schema)
         ]
     );
     assert_eq!(
@@ -228,6 +230,17 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
         .flat_map(|(_, ops)| caller_sets_throw(&ops, program_helper, None))
         .collect::<Vec<_>>();
     assert!(kinds.contains(&(NativeErrorKind::TypeError as i32)));
+    let helper_body = body(bytes, helper);
+    for shared in [
+        "helper::realm_ensure_errors",
+        "helper::pooled_string_resolve",
+        "helper::runtime_error_for_throw",
+    ] {
+        assert_eq!(
+            calls(&helper_body, named(bytes, shared)).len(),
+            NativeErrorKind::ALL.len()
+        );
+    }
     let runtime_caller = body(bytes, named(bytes, "helper::lexical_binding_uninitialized"));
     caller_sets_throw(
         &runtime_caller,
@@ -594,43 +607,24 @@ fn normal_cancellation_keeps_allocation_only_error_path_and_normal_completion() 
         signature.results().len(),
         crate::module::COMPLETION_TYPES.len()
     );
-    // The body returns tag, scalar, reference, kind and target from their
-    // locals. The kind's last store before that names the returned kind; a
-    // constant store the local already holds is elided
-    // (`Function::store_constant`), so a kind local nothing writes holds
-    // its Wasm default 0, which is Normal.
-    let [Operator::LocalGet {
-        local_index: kind_local,
-    }, Operator::LocalGet { .. }, Operator::End] = &ops[ops.len() - 3..]
-    else {
-        panic!("the body returns its completion locals");
+    // Inspect the actual kind operand of the five-result completion ABI.
+    // A proved i32 can appear directly, or be loaded from a normal-valued local.
+    let [.., kind, _, Operator::End] = ops.as_slice() else {
+        panic!("the body returns a completion");
     };
-    assert!(
-        *kind_local as usize >= signature.params().len(),
-        "the returned kind is a body local, not a parameter"
-    );
-    let writes = ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| {
-            matches!(op, Operator::LocalSet { local_index } | Operator::LocalTee { local_index }
-                if local_index == kind_local)
-        })
-        .map(|(position, _)| position)
-        .collect::<Vec<_>>();
-    let kind = match writes.last() {
-        None => crate::emit::CompletionKind::Normal.code() as i32,
-        Some(&position) => {
-            let Operator::I32Const { value } = ops[position - 1] else {
-                panic!("the returned kind is a closed constant");
-            };
-            assert!(position > calls(&ops, named(bytes, "helper::runtime_error_object"))[0]);
-            value
+    let normal = crate::emit::CompletionKind::Normal.code() as i32;
+    match kind {
+        Operator::I32Const { value } => assert_eq!(*value, normal),
+        Operator::LocalGet { local_index } => {
+            assert!(*local_index as usize >= signature.params().len());
+            if let Some(position) = ops.iter().rposition(|op| matches!(op,
+                Operator::LocalSet { local_index: dst } | Operator::LocalTee { local_index: dst } if dst == local_index)) {
+                assert!(matches!(ops[position - 1], Operator::I32Const { value } if value == normal));
+                assert!(position > calls(&ops, named(bytes, "helper::runtime_error_object"))[0]);
+            } else {
+                assert_eq!(normal, 0, "an unwritten local returns its Wasm default");
+            }
         }
-    };
-    assert_eq!(
-        kind,
-        crate::emit::CompletionKind::Normal.code() as i32,
-        "the returned completion is Normal, not an earlier initialized state"
-    );
+        other => panic!("unexpected completion kind {other:?}"),
+    }
 }

@@ -13,6 +13,60 @@ use wasmparser::{
     HeapType, Operator, Parser, Payload, TypeRef, UnpackedIndex, ValType, Validator, WasmFeatures,
 };
 
+pub(super) fn assert_scalar_array_and_exotic_lookup(runtime: &Module<'_>, body: &[Operator<'_>]) {
+    let array = runtime.witness_type(GcSnapshotLayout::Array);
+    let descriptor = runtime.witness_type(GcSnapshotLayout::Descriptor);
+    let (ordinary, _) = runtime.named("helper::ordinary_own_descriptor");
+    let (exotic, _) = runtime.named("helper::object_get_own_property");
+    let (dictionary, _) = runtime.named("helper::ordinary_property_find");
+    let (intrinsic, _) = runtime.named("helper::intrinsic_property_find");
+    let arms = concrete_if_arms(body, array);
+    assert!(
+        arms.iter().any(|arm| {
+            let reads = |ty, field| {
+                arm.iter().any(|op| {
+                    matches!(op,
+            Operator::StructGet { struct_type_index, field_index }
+                if *struct_type_index == ty && *field_index == field)
+                })
+            };
+            reads(array, GcSnapshotField::ArrayObject.index())
+                && reads(descriptor, GcSnapshotField::DescriptorFlags.index())
+                && calls(arm, dictionary)
+                && calls(arm, intrinsic)
+        }),
+        "concrete Arrays observe indexed flags and probe their ordinary header"
+    );
+    assert!(arms.iter().all(|arm| !calls(arm, exotic)));
+    assert_eq!(
+        body.iter()
+            .filter(|op| matches!(op,
+        Operator::Call { function_index } if *function_index == exotic))
+            .count(),
+        1,
+        "one whole exotic descriptor fallback outside the concrete Array path"
+    );
+    assert!(
+        !calls(body, ordinary),
+        "scalar lookup never requests an ordinary snapshot"
+    );
+    // The general indexed lookup embeds a packed-read snapshot constructor
+    // even when its caller has already dispatched packed storage separately.
+    let constructors = |ops: &[Operator<'_>]| {
+        ops.iter()
+            .filter(|op| {
+                matches!(op,
+            Operator::StructNew { struct_type_index } if *struct_type_index == descriptor)
+            })
+            .count()
+    };
+    let total = constructors(body);
+    assert!(
+        total <= 1 && arms.iter().any(|arm| constructors(arm) == total),
+        "only the indexed Array fallback may contain a descriptor constructor"
+    );
+}
+
 fn stored_undefined_global(bytes: &[u8], stored: u32) -> u32 {
     let mut next = 0;
     let mut found = Vec::new();
@@ -103,10 +157,7 @@ fn predicates_consume_scalar_flags_and_call_tail_uses_declared_undefined() {
                 assert!(!arm.iter().any(|op| matches!(op,
                     Operator::StructGet { struct_type_index, field_index }
                         if *struct_type_index == descriptor && *field_index != GcSnapshotField::DescriptorFlags.index())), "{name} reads no dictionary value/getter/setter");
-                assert!(calls(body, ordinary) && calls(body, exotic), "{name} retains Array-header and whole exotic descriptor fallback");
-                assert_eq!(body.iter().filter(|op| matches!(op,
-                    Operator::StructNew { struct_type_index } if *struct_type_index == descriptor)).count(), 2,
-                    "{name} only constructs packed-index and virtual Array-length descriptors");
+                assert_scalar_array_and_exotic_lookup(&runtime, body);
             }
             let (_, read) = runtime.named("helper::object_read");
             assert!(read.iter().any(|op| matches!(op,

@@ -210,6 +210,23 @@ fn backend_consumes_each_closed_head_and_disposes_before_loop_continue_or_close(
         "    pub(crate) fn compile_for_of_iterator(",
         "    pub(crate) fn emit_copy_data_properties_into(",
     );
+    let step = bounded(
+        lifecycle,
+        "let step_iter = OwnedSyncIterator {",
+        "step_iter.clear(function)",
+    );
+    assert!(step.contains("iterator_record"));
+    assert!(step.contains("SyncIteratorConsumer::ForOf"));
+    assert!(step.contains("self.emit_sync_iterator_step_value(&step_iter, done, &value, function)"));
+    let close = bounded(
+        lifecycle,
+        "let close_iter = OwnedSyncIterator {",
+        "close_iter.clear(function)",
+    );
+    assert!(close.contains("iterator_record"));
+    assert!(close.contains("SyncIteratorConsumer::ForOf"));
+    const GENERIC_CLOSE: &str =
+        "self.emit_sync_iterator_close(&close_iter, &pending, &closed, function)?";
     for boundary in [
         "let lifecycle = match head",
         "SyncForOfIterationLifecycleLocals::Assignment(binding)",
@@ -237,7 +254,8 @@ fn backend_consumes_each_closed_head_and_disposes_before_loop_continue_or_close(
         "pending.target().load(function)",
         "pending.set_normal(pending.value(), function)",
         "CompletionKind::Normal.code()",
-        "self.emit_sync_iterator_close(&iterator, &pending, &closed, function)?",
+        GENERIC_CLOSE,
+        "close_iter.clear(function)",
         "self.emit_dispatch_current_completion(function)?",
         "self.emit_branch_to_target(loop_frame, function)",
     ] {
@@ -301,10 +319,11 @@ fn backend_consumes_each_closed_head_and_disposes_before_loop_continue_or_close(
         ),
         (
             "pending.set_normal(pending.value(), function)",
-            "self.emit_sync_iterator_close(&iterator, &pending, &closed, function)?",
+            GENERIC_CLOSE,
         ),
+        (GENERIC_CLOSE, "close_iter.clear(function)"),
         (
-            "self.emit_sync_iterator_close(&iterator, &pending, &closed, function)?",
+            "close_iter.clear(function)",
             "self.emit_dispatch_current_completion(function)?",
         ),
         (

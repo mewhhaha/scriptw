@@ -25,6 +25,7 @@ mod body_entry;
 mod completion_exit;
 mod local_arguments_adapter;
 mod module_assembly;
+mod profile_sites;
 pub(crate) mod runtime_requirement;
 pub(crate) use body_compilation::{CompletedProgramInitializeBody, ProgramInitializeCompilation};
 pub(crate) use completion_exit::CompletionExit;
@@ -320,17 +321,19 @@ pub(crate) enum ProgramSiteKind<'a> {
         names: &'a [&'a str],
         attributes: crate::heap::DescriptorWord,
     },
-    /// An `instanceof` operator's record of its constructor's own
-    /// "prototype", kept in the ProgramInstance's record table. Static
-    /// property sites keep theirs in P globals instead.
-    InstanceofPrototype,
+    /// A site whose own-data record is kept in the ProgramInstance table.
+    OwnDataRecord,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) struct ProgramSiteId(u32);
 impl ProgramSiteId {
+    pub(crate) fn index(self) -> crate::gc_types::GcIndex {
+        crate::gc_types::GcIndex::Constant(self.0)
+    }
+
     pub(crate) fn emit(self, output: crate::gc_types::I32Local, function: &mut Function) {
-        function.instruction(&Instruction::I32Const(self.0 as i32));
+        self.index().emit(function);
         output.store(function);
     }
 }
@@ -561,6 +564,36 @@ pub fn emit_with_intl_profile_and_runtime_inputs(
         false,
         inputs,
         profile,
+        ProgramPropertyAccess::Inline,
+    )
+}
+
+/// Emit a portable program with shared runtime property access outside loops.
+/// Applied read profiles can still specialise individual sites. NativeHost
+/// artifacts require the ordinary emitter and return an error here.
+pub fn emit_compact_program_with_runtime_inputs(
+    program: &ProgramIr,
+    promise_rejection_policy: PromiseRejectionPolicy,
+    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    inputs: crate::RuntimeArtifactInputs<'_>,
+    profile: crate::ProfileMode<'_>,
+) -> Result<WasmArtifact, EmitError> {
+    match inputs.source_compilation_profile() {
+        crate::RuntimeSourceCompilationProfile::Portable => {}
+        crate::RuntimeSourceCompilationProfile::NativeHost => {
+            return Err(EmitError::unsupported(
+                "compact program emission requires the Portable source compilation profile",
+            ));
+        }
+    }
+    emit_with_observation_mode(
+        program,
+        promise_rejection_policy,
+        intl_profile,
+        false,
+        inputs,
+        profile,
+        ProgramPropertyAccess::SharedOutsideLoops,
     )
 }
 
@@ -611,6 +644,7 @@ pub fn emit_with_rooted_snapshot_and_runtime_inputs(
         true,
         inputs,
         profile,
+        ProgramPropertyAccess::Inline,
     )
 }
 
@@ -621,6 +655,7 @@ fn emit_with_observation_mode(
     snapshot: bool,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
+    property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
     let profile = crate::profile::ProfileUse::of(profile);
     // Diagnostics are scanned *before* `program.script`: a stage that reports a
@@ -652,6 +687,7 @@ fn emit_with_observation_mode(
         snapshot,
         inputs,
         profile,
+        property_access,
     )
 }
 
@@ -662,6 +698,7 @@ fn emit_script(
     snapshot: bool,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::profile::ProfileUse,
+    property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
     if !snapshot {
         if let Some(standalone) = runtime_requirement::StandaloneAdmission::new(script) {
@@ -671,6 +708,7 @@ fn emit_script(
                 promise_rejection_policy,
                 intl_selection,
                 profile,
+                property_access,
             )?
             .artifact);
         }
@@ -706,6 +744,7 @@ fn emit_script(
         promise_rejection_policy,
         intl_selection,
         profile,
+        property_access,
     )?
     .artifact)
 }
@@ -814,6 +853,7 @@ pub(crate) fn emit_runtime_module(
         PromiseRejectionPolicy::default(),
         intl_selection,
         crate::profile::ProfileUse::None,
+        ProgramPropertyAccess::Inline,
     )
 }
 
@@ -2372,36 +2412,6 @@ impl<'a> FunctionBuilder<'a> {
             meta.class_element_execution_kind,
         )?;
         Ok(Some(self.runtime_schema().site_record_global(position)?))
-    }
-
-    /// The global that holds a new static property site's record, and the
-    /// site's reference in the module's site map, minted alike whatever the
-    /// profile.
-    pub(crate) fn next_profiled_site_record(
-        &mut self,
-        kind: crate::profile::SiteKind,
-    ) -> Result<(crate::gc_types::SiteRecordGlobal, crate::profile::SiteRef), EmitError> {
-        let global = self.next_site_record()?;
-        let site = self
-            .functions
-            .next_profile_site(self.profile_body(), kind, global)?;
-        Ok((global, site))
-    }
-
-    /// The body of P this builder emits, as a profile names it.
-    fn profile_body(&self) -> crate::profile::SiteBody {
-        self.function_id.clone().map_or(
-            crate::profile::SiteBody::Main,
-            crate::profile::SiteBody::Source,
-        )
-    }
-
-    /// In a Collect-mode P, counts an entry of this body.
-    pub(crate) fn emit_profile_body_entry(&self, f: &mut Function) -> Result<(), EmitError> {
-        if let Some(counter) = self.functions.profile_body_counter(self.profile_body())? {
-            counter.emit_increment(f);
-        }
-        Ok(())
     }
 
     /// Runs `emit` with no deadline poll at the head of the loops it opens:

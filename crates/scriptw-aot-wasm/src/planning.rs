@@ -3846,7 +3846,14 @@ impl ModuleUnitGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProgramPropertyAccess {
+    Inline,
+    SharedOutsideLoops,
+}
+
 pub(crate) struct FunctionMetaRegistry {
+    pub(crate) property_access: ProgramPropertyAccess,
     /// Immutable birth layouts share a slot across source bodies in this P.
     /// Values and prototypes never enter this compile-time identity.
     compact_shape_sites: std::cell::RefCell<BTreeMap<(Vec<String>, u32), u32>>,
@@ -3903,7 +3910,7 @@ impl FunctionMetaRegistry {
                 shapes.insert(key, site);
                 return Ok(site);
             }
-            crate::emit::ProgramSiteKind::InstanceofPrototype => &self.next_own_data_read_site,
+            crate::emit::ProgramSiteKind::OwnDataRecord => &self.next_own_data_read_site,
         };
         let site = next.get();
         next.set(
@@ -3964,11 +3971,13 @@ impl FunctionMetaRegistry {
 
     /// Specialises this module's P by `profile`, or instruments it to
     /// collect one in the profile memory `memory`.
-    pub(crate) fn with_profile(
+    pub(crate) fn with_program_codegen(
         mut self,
         profile: crate::profile::ProfileUse,
         memory: crate::profile::collect::ProfileMemory,
+        property_access: ProgramPropertyAccess,
     ) -> Self {
+        self.property_access = property_access;
         self.profile_collector = match &profile {
             crate::profile::ProfileUse::Collect(identity) => Some(std::cell::RefCell::new(
                 crate::profile::collect::Collector::new(identity.clone(), memory),
@@ -3979,19 +3988,25 @@ impl FunctionMetaRegistry {
         self
     }
 
-    /// The reference of a new profiled site of `body`, whose record is in
-    /// `global`; a Collect-mode P gives it its counter.
+    /// The order of source operations, independently of their record storage.
     pub(crate) fn next_profile_site(
         &self,
         body: crate::profile::SiteBody,
         kind: crate::profile::SiteKind,
-        global: crate::gc_types::SiteRecordGlobal,
     ) -> Result<crate::profile::SiteRef, EmitError> {
-        let site = self.profile_sites.borrow_mut().next(body, kind)?;
+        self.profile_sites.borrow_mut().next(body, kind)
+    }
+
+    /// A collecting build assigns a counter and reads the record from this global.
+    pub(crate) fn collect_profile_site(
+        &self,
+        site: &crate::profile::SiteRef,
+        global: crate::gc_types::SiteRecordGlobal,
+    ) -> Result<(), EmitError> {
         if let Some(collector) = &self.profile_collector {
-            collector.borrow_mut().site(&site, global)?;
+            collector.borrow_mut().site(site, global)?;
         }
-        Ok(site)
+        Ok(())
     }
 
     /// The specialisation the profile selects for a static read site.
@@ -4003,6 +4018,15 @@ impl FunctionMetaRegistry {
             crate::profile::ProfileUse::Apply(profile) => profile.read_specialisation(site),
             crate::profile::ProfileUse::None | crate::profile::ProfileUse::Collect(_) => None,
         }
+    }
+
+    /// In a profiled compact program, share the probe of a read that never ran.
+    pub(crate) fn suppress_static_read_probe(&self, site: &crate::profile::SiteRef) -> bool {
+        self.property_access == ProgramPropertyAccess::SharedOutsideLoops
+            && matches!(
+                &self.profile,
+                crate::profile::ProfileUse::Apply(profile) if profile.read_was_unexecuted(site)
+            )
     }
 
     /// In a Collect-mode P, the counter of the site whose record is in
@@ -4105,6 +4129,7 @@ impl FunctionMetaRegistry {
         module_graph: Option<ModuleGraphPlan>,
     ) -> Self {
         Self {
+            property_access: ProgramPropertyAccess::Inline,
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),
             next_own_data_read_site: std::cell::Cell::new(0),
             site_records: std::cell::RefCell::new(Vec::new()),

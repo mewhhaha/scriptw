@@ -65,8 +65,17 @@ impl FunctionBuilder<'_> {
                 &result,
                 function,
             )?;
-        } else {
-            let handled = self.emit_local_argument_call_values_for_count(
+        } else if known_target.is_some()
+            || !self.try_emit_shared_local_call(
+                callee,
+                receiver,
+                &references,
+                continuation,
+                &result,
+                function,
+            )?
+        {
+            self.emit_unplanned_local_call(
                 callee,
                 receiver,
                 &references,
@@ -74,20 +83,6 @@ impl FunctionBuilder<'_> {
                 &result,
                 function,
             )?;
-            handled.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_local_argument_call_fallback(
-                callee,
-                receiver,
-                &references,
-                continuation,
-                &result,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            schema.release_i32_local(handled, function);
         }
 
         if matches!(continuation, CallContinuation::Continue) {
@@ -100,6 +95,83 @@ impl FunctionBuilder<'_> {
         result.clear(function);
         for value in values.into_iter().rev() {
             value.clear(function);
+        }
+        Ok(true)
+    }
+
+    /// Tries the published fast entries before constructing the general argument vector.
+    fn emit_unplanned_local_call(
+        &mut self,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        arguments: &[&ValueLocals],
+        continuation: &CallContinuation,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let handled = self.emit_local_argument_call_values_for_count(
+            callee,
+            receiver,
+            arguments,
+            continuation,
+            result,
+            function,
+        )?;
+        handled.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_local_argument_call_fallback(
+            callee,
+            receiver,
+            arguments,
+            continuation,
+            result,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.runtime_schema().release_i32_local(handled, function);
+        Ok(())
+    }
+
+    /// In compact P the runtime owns ordinary continuing dispatch at these fixed
+    /// arities. Source-planned calls and proper-tail transfers retain their own path.
+    fn try_emit_shared_local_call(
+        &mut self,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        arguments: &[&ValueLocals],
+        continuation: &CallContinuation,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        use crate::runtime_helpers::{
+            LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
+        };
+
+        if self.functions.property_access
+            != crate::planning::ProgramPropertyAccess::SharedOutsideLoops
+            || !matches!(continuation, CallContinuation::Continue)
+        {
+            return Ok(false);
+        }
+
+        macro_rules! call {
+            ($row:ident $(, $arg:ident)*) => {{
+                let realm = self.load_current_realm(function);
+                self.runtime_schema().call_helper(
+                    $row::new(callee, receiver, $($arg,)* &realm, self.current_environment(), self.current_program()),
+                    self.runtime_helper_base()?,
+                    function,
+                ).store(result, function);
+                realm.clear(function);
+            }};
+        }
+        match arguments {
+            [] => call!(LocalCall0Arguments),
+            [first] => call!(LocalCall1Arguments, first),
+            [first, second] => call!(LocalCall2Arguments, first, second),
+            _ => return Ok(false),
         }
         Ok(true)
     }
@@ -548,3 +620,42 @@ enum LocalCallEntry<'a, R: LocalArgumentsCallableRole> {
     /// Read from the actual code record and checked non-null.
     Published(&'a FunctionLocal<R>),
 }
+
+/// Each arity's signature carries only the evaluated actual operands. The shared
+/// dispatch body owns Realm restoration, native caller barriers and the argv miss.
+macro_rules! local_call_helper {
+    ($compile:ident, $parameters:ident $(, $argument:ident)*) => {
+        impl FunctionBuilder<'_> {
+            pub(crate) fn $compile(&mut self) -> Result<Function, EmitError> {
+                use crate::runtime_helpers::{HelperParameters, $parameters};
+
+                let mut function = self.begin_helper_body($parameters::ID);
+                let parameters = self.helper_parameters::<$parameters>(&mut function);
+                let result = self.runtime_schema().reserve_completion(&mut function);
+                self.emit_unplanned_local_call(
+                    &parameters.callee,
+                    &parameters.this_value,
+                    &[$(&parameters.$argument),*],
+                    &CallContinuation::Continue,
+                    &result,
+                    &mut function,
+                )?;
+                result.emit(&mut function);
+                result.clear(&mut function);
+                self.clear_helper_execution_realm(&mut function);
+                parameters.release(&mut function);
+                function.instruction(&Instruction::End);
+                Ok(self.finish_function(function))
+            }
+        }
+    };
+}
+
+local_call_helper!(compile_local_call_0_helper, LocalCall0Parameters);
+local_call_helper!(compile_local_call_1_helper, LocalCall1Parameters, first);
+local_call_helper!(
+    compile_local_call_2_helper,
+    LocalCall2Parameters,
+    first,
+    second
+);

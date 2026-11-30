@@ -8,13 +8,12 @@
 
 use crate::cache::{EntryPublication, FunctionCache};
 use sha2::{Digest, Sha256};
-use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wasmtime::{Engine, Module};
+use wasmtime::{Engine, Module, OptLevel, StoreContextRestore};
 
-const KEY_DOMAIN: &[u8] = b"scriptw-native-module-v1";
+const KEY_DOMAIN: &[u8] = b"scriptw-native-module-v2";
 
 #[derive(Debug)]
 pub(crate) struct NativeModuleCache {
@@ -40,6 +39,7 @@ impl NativeModuleCache {
     /// cannot be loaded (absent, truncated, not this Engine's native code) is
     /// a miss, and the freshly compiled module replaces it. Failing to store
     /// the result never fails the compilation.
+    #[cfg(test)]
     pub(crate) fn load_or_compile<E>(
         &self,
         engine: &Engine,
@@ -47,18 +47,21 @@ impl NativeModuleCache {
         compile: impl FnOnce() -> Result<Module, E>,
     ) -> Result<Module, E> {
         let wasm_sha256: [u8; 32] = Sha256::digest(wasm).into();
-        self.load_or_compile_with_digest(engine, wasm_sha256, compile)
+        self.load_or_compile_with_digest(engine, wasm_sha256, StoreContextRestore::Inline, compile)
     }
 
-    /// Same as [`Self::load_or_compile`], reusing an already-computed SHA-256
-    /// digest of the Wasm bytes to avoid hashing the same module twice.
+    /// The native image `compile` produces for this exact Wasm digest, Engine
+    /// and context-restore policy. A failed load is a miss.
     pub(crate) fn load_or_compile_with_digest<E>(
         &self,
         engine: &Engine,
         wasm_sha256: [u8; 32],
+        restore: StoreContextRestore,
         compile: impl FnOnce() -> Result<Module, E>,
     ) -> Result<Module, E> {
-        let key = entry_key_for_digest(engine, &wasm_sha256);
+        let Some(key) = entry_key_for_digest(engine, &wasm_sha256, restore) else {
+            return compile();
+        };
         if let Some(module) = self.load(engine, &key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(module);
@@ -105,42 +108,46 @@ impl NativeModuleCache {
 
 /// Selects an entry; it does not admit one. Wasmtime's own header check
 /// decides whether the selected image belongs to `engine`.
-///
-/// The Engine part is Wasmtime's precompile compatibility hash: target, ISA
-/// and compiler flags, tunables, features and the module version, which
-/// product Engines set to the native compiler fingerprint. Two Engines that
-/// agree on it accept each other's images.
 #[cfg(test)]
 fn entry_key(engine: &Engine, wasm: &[u8]) -> [u8; 32] {
-    entry_key_for_digest(engine, &Sha256::digest(wasm).into())
+    entry_key_for_digest(
+        engine,
+        &Sha256::digest(wasm).into(),
+        StoreContextRestore::Inline,
+    )
+    .unwrap()
 }
 
-fn entry_key_for_digest(engine: &Engine, wasm_sha256: &[u8; 32]) -> [u8; 32] {
-    struct Sha256Hasher(Sha256);
-
-    impl Hasher for Sha256Hasher {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-
-        fn finish(&self) -> u64 {
-            unreachable!("the digest is taken from the SHA-256 state")
-        }
-    }
-
-    let mut hasher = Sha256Hasher(Sha256::new());
-    hasher.0.update(KEY_DOMAIN);
-    hasher.0.update(wasm_sha256);
-    // Last, because its length is whatever the `Hash` implementations write.
-    engine.precompile_compatibility_hash().hash(&mut hasher);
-    hasher.0.finalize().into()
+fn entry_key_for_digest(
+    engine: &Engine,
+    wasm_sha256: &[u8; 32],
+    restore: StoreContextRestore,
+) -> Option<[u8; 32]> {
+    // Native images with different optimization policies can run on the same
+    // Engine. A compilation cache must still honor the current build policy.
+    let level = match engine.get_cranelift_opt_level()? {
+        OptLevel::None => 0,
+        OptLevel::Speed => 1,
+        OptLevel::SpeedAndSize => 2,
+        _ => return None,
+    };
+    let restore = match restore {
+        StoreContextRestore::Inline => 0,
+        StoreContextRestore::Shared => 1,
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_DOMAIN);
+    hasher.update([level, restore]);
+    hasher.update(wasm_sha256);
+    hasher.update(engine.precompile_compatibility_hash().to_le_bytes());
+    Some(hasher.finalize().into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use wasmtime::{Config, Instance, OptLevel, Store};
+    use wasmtime::{Config, Instance, Store};
 
     struct Scratch(PathBuf);
 
@@ -275,8 +282,9 @@ mod tests {
     }
 
     #[test]
-    fn the_key_follows_the_wasm_and_the_engine_compatibility_hash() {
+    fn the_key_follows_the_wasm_engine_and_native_build_policy() {
         let engine_a = engine("a", OptLevel::None);
+        let engine_speed = engine("a", OptLevel::Speed);
         let wasm = answer_wasm(1);
         let key = entry_key(&engine_a, &wasm);
         // Equal configuration is one key, whichever Engine object asks.
@@ -284,7 +292,16 @@ mod tests {
         assert_ne!(key, entry_key(&engine_a, &answer_wasm(2)));
         // The module version carries the native compiler fingerprint.
         assert_ne!(key, entry_key(&engine("b", OptLevel::None), &wasm));
-        assert_ne!(key, entry_key(&engine("a", OptLevel::Speed), &wasm));
+        assert_ne!(key, entry_key(&engine_speed, &wasm));
+        assert_ne!(
+            key,
+            entry_key_for_digest(
+                &engine_a,
+                &Sha256::digest(&wasm).into(),
+                StoreContextRestore::Shared
+            )
+            .unwrap()
+        );
 
         // Distinct keys are distinct entries: neither Engine nor Wasm reads
         // the other's module.
@@ -293,8 +310,10 @@ mod tests {
         assert!(load(&cache, &engine_a, &wasm).1);
         assert!(load(&cache, &engine("b", OptLevel::None), &wasm).1);
         assert!(load(&cache, &engine_a, &answer_wasm(2)).1);
+        assert!(load(&cache, &engine_speed, &wasm).1);
         assert!(!load(&cache, &engine_a, &wasm).1);
-        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 3);
+        assert!(!load(&cache, &engine_speed, &wasm).1);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 4);
     }
 
     #[test]

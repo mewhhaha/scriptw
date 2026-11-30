@@ -29,8 +29,8 @@ also groups legitimate adaptations and diagnostic observations by owner.
 | Input | SHA-256 |
 | --- | --- |
 | `test262/backlog/shortcut-allowlist.tsv` | `a2f61a1a28deb2fe09fbf33b0973d9cb8ec4f0f0931a476b6752c19766ea9fa3` |
-| `test262/backlog/shortcut-inventory.md` | `6c7becf1839878f8ac8db8a40ef0874936a1a0241453d2a6d9f46c16b0de8f5e` |
-| `crates/scriptw-test262/src/lib.rs` | `238ab4fd09a5cddd92159513ba35e6bcb40f659968752c02507ad148297f656c` |
+| `test262/backlog/shortcut-inventory.md` | `29eb2285dc40cf46cff0ae1dc0457c79551a2e6cb2fda0cc300b6b8a3255839e` |
+| `crates/scriptw-test262/src/lib.rs` | `c36e4da080b6ee29bc0ee2ab6a8a41c549bdaaba0e7fcd31624598ce004fa223` |
 
 Run `bash scripts/audit-test262-shortcuts.sh --check` before regenerating this
 report. CI runs that source-level audit as well as `--check` on this generator.

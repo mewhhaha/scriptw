@@ -435,13 +435,14 @@ function indexRead(value) { var array = [value]; return array[0]; }
 function arrayControl(value) { var array = [value]; return array; }
 function lengthRead(value) { var array = [value]; return array.length; }
 function unresolvedRead(record) { return record.x; }
+function localKeyRead(record) { return record.scriptwRecordOwnerKey; }
 function computedRead(record, key) { return record[key]; }
 function repeatedRead(record, count, callback) {
   var sum = 0;
   for (var i = 0; i < count; i++) { callback(record, i); sum += record.x; }
   return sum;
 }
-[absentCandidate, ownCandidate, ownControl, indexRead, arrayControl, lengthRead, unresolvedRead, computedRead, repeatedRead];
+[absentCandidate, ownCandidate, ownControl, indexRead, arrayControl, lengthRead, unresolvedRead, localKeyRead, computedRead, repeatedRead];
 "#;
             let parsed = parse(source, ParseOptions::script()).expect("property fixtures parse");
             let lowered = lower(&parsed);
@@ -512,8 +513,17 @@ function repeatedRead(record, count, callback) {
             let (miss_definition, cached_body) =
                 runtime.named("helper::cached_property_read_miss");
             let cache = program.imported_runtime_function(&runtime, cached_definition);
-            let (maker_definition, maker_body) = runtime.named("helper::cached_property_record");
-            let record_maker = program.imported_runtime_function(&runtime, maker_definition);
+            let (_, maker_body) = runtime.named("helper::cached_property_record");
+            let program_maker = runtime.named("helper::cached_program_property_record").0;
+            let record_makers = [
+                program_maker,
+                runtime.named("helper::cached_runtime_property_record").0,
+            ];
+            let record_maker_imports: Vec<_> = program.imports.iter().filter_map(|(&index, (namespace, name))| {
+                (namespace == RUNTIME_IMPORT_NAMESPACE && runtime.exports.get(name)
+                    .is_some_and(|definition| record_makers.contains(definition)))
+                    .then_some(index)
+            }).collect();
             let (_, own) = program.named("js::ownCandidate#");
             let (_, unresolved) = program.named("js::unresolvedRead#");
             let (_, repeated) = program.named("js::repeatedRead#");
@@ -544,6 +554,9 @@ function repeatedRead(record, count, callback) {
                 calls(unresolved, cache),
                 "unresolved literal-key GetV reaches the actual cache kernel"
             );
+            let (_, local_key_read) = program.named("js::localKeyRead#");
+            assert!(calls(local_key_read, program.imported_runtime_function(&runtime, program_maker)),
+                "a P-local key goes through the record helper that takes its owner");
             let (store, _) = runtime.named("helper::compact_data_store");
             let program_storage = concrete_reference_type(runtime.function_type(store).params()[0]);
             let program_cache_type = own_data_cache_type(&program, program_storage);
@@ -578,7 +591,7 @@ function repeatedRead(record, count, callback) {
                     "P reads only a record's shape, slot, and secondary NEXT link");
                 assert!(body.iter().any(|op| matches!(op,
                     Operator::GlobalGet { .. })) && body.iter().any(|op| matches!(op,
-                    Operator::Call { function_index } if *function_index == record_maker)),
+                    Operator::Call { function_index } if record_maker_imports.contains(function_index))),
                     "the site keeps its record in a global and asks R to make it on first use");
             }
             let (boxing, _) = runtime.named("helper::value_to_object");

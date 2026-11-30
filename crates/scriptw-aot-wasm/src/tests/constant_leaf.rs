@@ -43,8 +43,18 @@ fn call_shape(source: &str, name: &str) -> CallShape {
         if index == target {
             let operators = crate::tests::emitted_operators(&body);
             let mut shape = CallShape::default();
-            for pair in operators.windows(2) {
-                if matches!(pair, [Operator::I32Const { value: 128 }, Operator::I32LtU]) {
+            // The leaf combines the source-depth global's bound with the callee
+            // guard. String operations also compare local code units against 128.
+            for guard in operators.windows(4) {
+                if matches!(
+                    guard,
+                    [
+                        Operator::GlobalGet { .. },
+                        Operator::I32Const { value: 128 },
+                        Operator::I32LtU,
+                        Operator::I32And
+                    ]
+                ) {
                     shape.depth_admissions += 1;
                 }
             }

@@ -29,12 +29,7 @@ impl<'a> FunctionBuilder<'a> {
             .set_null(self.schema, function);
         self.current_environment.set_null(self.schema, function);
     }
-    /// Starts the body of `helper` and, in the same step, switches that
-    /// helper's own inline seam off for the rest of this builder's life.
-    ///
-    /// Consumes this registered helper's body and clears its own inline seam
-    /// before any body code is emitted. The declaration, parameter owner and
-    /// result authority all derive from the same exhaustive helper row.
+    /// Bind the body to its registered declaration and disable its own inline route.
     /// Deliberately recursive serializers retain their registered call route.
     pub(crate) fn begin_helper_body(&mut self, helper: RuntimeHelperId) -> Function {
         assert!(
@@ -48,10 +43,7 @@ impl<'a> FunctionBuilder<'a> {
             RuntimeHelperId::ValueToString => self.outline_value_to_string = false,
             RuntimeHelperId::ValueToNumber => self.outline_value_to_number = false,
             RuntimeHelperId::ValueToNumeric => self.outline_value_to_numeric = false,
-            // Embedding entries are host boundaries, never an inline facade
-            // of a JavaScript operation. Their declarations bind explicit
-            // Realm/program operands; transfers and Promise inspection consume
-            // only their declared GC values and require no callable context.
+            // Embedding entries take explicit Realm/program operands without callable context.
             RuntimeHelperId::EmbeddingExport
             | RuntimeHelperId::EmbeddingCall
             | RuntimeHelperId::EmbeddingRead
@@ -71,6 +63,7 @@ impl<'a> FunctionBuilder<'a> {
             // kernels are pure.
             RuntimeHelperId::OrdinaryPropertyStorageEnsure
             | RuntimeHelperId::OrdinaryOwnDescriptor
+            | RuntimeHelperId::ArrayPrototypeDataRead
             | RuntimeHelperId::IntrinsicPropertyFind
             | RuntimeHelperId::IntrinsicPropertyValue
             | RuntimeHelperId::CompactLiteralAllocate
@@ -88,13 +81,22 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::DeferredIntrinsicInstallRun
             | RuntimeHelperId::NativeFunctionAllocate
             | RuntimeHelperId::NativeConstructorHeaderAllocate
+            | RuntimeHelperId::ValueArray1
+            | RuntimeHelperId::ValueArray2
+            | RuntimeHelperId::ValueArray3
+            | RuntimeHelperId::ValueArray4
+            | RuntimeHelperId::ValueArray5
+            | RuntimeHelperId::ValueArray6
             | RuntimeHelperId::ArgumentListAppend
             | RuntimeHelperId::CachedPropertyRead
+            | RuntimeHelperId::SharedStaticPropertyRead
             | RuntimeHelperId::CachedPropertyReadMiss
             | RuntimeHelperId::CachedPropertyWrite
             | RuntimeHelperId::CachedPropertyWriteMiss
             | RuntimeHelperId::CachedPropertyAdd
             | RuntimeHelperId::CachedPropertyRecord
+            | RuntimeHelperId::CachedRuntimePropertyRecord
+            | RuntimeHelperId::CachedProgramPropertyRecord
             | RuntimeHelperId::ComputedPropertyWrite => {}
             // These bodies call their physical typed kernel directly. Their
             // public facades retain registered call boundaries for recursion.
@@ -134,6 +136,9 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::RealmEnsureIntl
             | RuntimeHelperId::FunctionCall
             | RuntimeHelperId::ProxyCall
+            | RuntimeHelperId::LocalCall0
+            | RuntimeHelperId::LocalCall1
+            | RuntimeHelperId::LocalCall2
             | RuntimeHelperId::ArrayIteratorStepValue
             | RuntimeHelperId::ArrayIteratorElision
             | RuntimeHelperId::ArrayIteratorClose
@@ -225,8 +230,11 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::ModuleBodyReaction
             | RuntimeHelperId::RegExpProgramCandidate
             | RuntimeHelperId::ProgramLiteralResolve
+            | RuntimeHelperId::LiteralAccessProgram
+            | RuntimeHelperId::LiteralAccessRuntime
             | RuntimeHelperId::RuntimeErrorObject
             | RuntimeHelperId::RuntimeErrorForThrow
+            | RuntimeHelperId::RuntimeErrorInRealm
             | RuntimeHelperId::PooledStringResolve
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString

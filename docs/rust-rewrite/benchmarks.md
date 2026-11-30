@@ -129,3 +129,301 @@ For `numeric-loop-50000`, attaching the runtime and program to a new Engine took
 | nested-result | 21,994 | 1,180 | 0 |
 
 RSS and fault counts are medians from 16 fresh processes per workload.
+
+### Native layout profiles
+
+On x86-64, profile an ordinary precompiled image of the same program and build settings. Add `--native-layout-map worker-map.json` to `scriptw precompile` to record the image SHA-256, the SHA-256 of the final Wasm native compiler input, and the file ranges of its defined functions.
+
+Check the image digest against the file you profiled. Convert sampled instruction addresses to file offsets using the worker's executable mapping, then match them to ranges in `worker-map.json`. Each range starts at `file_offset` and extends for `span` bytes. Keep each `defined_ordinal` once, ordered by first use across the startup or request paths you want to prioritize.
+
+Save the order as a JSON object with `format` set to `scriptw-native-layout-v1`, `wasm_sha256` copied from the map, and `defined_order` set to the array of ordinals. Rebuild with `--native-layout profile.json` and the same input, policy, and optional size optimizer. The compiler places the selected functions and their local read-only data early in their respective file sections. A changed compiler input requires a new profile. Capture a fresh snapshot from the resulting image when deploying it with saved state.
+
+On the 7.87 MB React SSR worker, ordering 95 functions from startup and restored-request traces lowered median storage reads from 2.52 MB to 2.30 MB with the worker file evicted. Across 45 paired launches, time through the first checked HTML fell from 9.23 to 8.67 ms after snapshot restore and from 9.61 to 9.13 ms from fresh initialization. Warm render time was comparable across 40 pairs. All tested layouts had the same installed size and produced the same 1,703-byte HTML.
+
+An embedding build with an applied execution profile reached 7.42 MB installed and 1.53 MB compressed for upload. The compact compiler routes static reads recorded with zero executions through the shared property lookup. Profiling this smaller image's native layout separately gave 8.86 ms to the first checked response after a cold snapshot restore in another 45-pair run. A separate fixture also verified getter side effects on requests that reached a site omitted from the training runs.
+
+#### Packing code and data used by the first response
+
+The first-use placement profile works at whole-function granularity. In the
+React SSR worker, 92 functions with observed native blocks contained 3.52 MB
+of code before branch relaxation. The blocks observed during startup and
+the first response accounted for 805 KB. The largest function occupied 187
+mapped pages and touched 13 in the cold-start traces.
+
+An experimental x86-64 compiler placed observed basic blocks at the front of
+their functions. It preserved the 1,703-byte React response from fresh
+initialization, after snapshot restore, and across 25 retained renders. Across
+60 paired launches from sealed, evicted Btrfs files using the actual prefetch
+API, process reads fell from 1,220,608 to 1,134,592 bytes for fresh initialization
+and from 987,136 to 901,120 bytes after restore. The median paired restored
+launch was 1.2% faster. The fresh launch and steady render confidence intervals
+included parity. Branch distances increased the logical file size by 8 KiB.
+
+An external page-layout experiment put the observed executable and read-only
+pages together in the file while keeping their runtime addresses stable.
+Across 30 paired launches through the prefetch and React execution path with
+a mapping adapter, the exact page layout cut process reads to 667,648 bytes
+from fresh initialization and 425,984 bytes after restore. The adapter issued
+206 mapping runs, up from three. Launch-time intervals included parity and
+every response matched. Grouping 16 KiB at a time reduced mapping runs to 79
+and yielded 884,736 fresh and 634,880 restored bytes read.
+
+Combining basic-block placement and exact page packing cut reads to **524,288
+bytes fresh and 360,448 bytes restored**, down 57% and 63% from the original
+function layout. The combined prototype needed 181 mapping runs and spent about
+0.4–0.5 ms more attaching the module than the block-only build. Paired launch
+intervals included parity. The results support moving hot block fragments and
+referenced data at link time so the worker can keep contiguous runtime mappings.
+
+A second compiler prototype linked the first-use fragments from different
+functions into one executable region, along with their return paths and
+context-restore stubs. It kept the existing mappings. With training from
+startup, the first response, and 25 retained renders, fresh process reads fell
+to **1,048,576 bytes** and restored process reads to **847,872 bytes**. In 30
+pairs against placement within functions, fresh launch was 1.9% faster and
+restored launch was within measurement noise. The 25-render process read 6.0%
+more than placement within functions, down from the 31.0% increase with
+first-response training alone. Steady render time was comparable. Every React
+response matched. A separate property fixture exercised effects beyond its
+training calls.
+
+The prototype then moved the 94,547-byte Store metadata into the read-only
+pages immediately before the executable region. In a final 30-pair comparison
+against whole-function placement, the code-and-metadata layout reduced fresh
+reads from 1,220,608 to **995,328 bytes** and restored reads from 987,136 to
+**843,776 bytes**. Paired launch time fell 7.0% fresh and 5.9% restored. The
+fresh prefetch list shrank from 99 file ranges to 62 and the restored list
+from 70 to 45. The
+25-render cold process read 2.8% more, finished 3.4% faster, and rendered each
+steady request about 2.4% faster. All HTML matched. The prototype used the
+ordinary native mappings and was 8 KiB larger than the whole-function image.
+
+### Startup layout profiles
+
+On Linux x86-64, add `--native-startup-map worker-map.json` to an ordinary
+precompile to record native file offsets for each reachable block and the
+Store metadata. Use the same compilation policy, Wasm optimizer, and optional
+`--native-layout` order when training and rebuilding. Check the map's
+`image_sha256` against the file you profiled.
+
+Translate sampled native PCs to file offsets and look for the corresponding
+range in each function's `blocks` array. Each range has an inclusive `start`
+and exclusive `end`. Include startup, common first requests, and a sample of
+retained requests. Save the result as JSON with `format` set to
+`scriptw-native-startup-v1` and `wasm_sha256` copied from the map. Set
+`metadata_adjacent` to `true` to place Store metadata next to executable code.
+For every selected function, record its `defined_ordinal`, the length of its
+`blocks` array as `block_count`, and ascending `hot_blocks` indices including
+entry block `0`.
+An empty `functions` array applies metadata placement on its own.
+
+Rebuild with `--native-startup profile.json`. The optional
+`--native-startup-map` from that build reports both the entry region and any
+detached `cold` range. Capture a new snapshot and file-prefetch plan for the
+resulting image. When combining startup placement and native outlining,
+collect the outline sites and digests after applying the startup layout.
+
+The release compiler at `8cf8d3136` replayed all four configurations on the
+complete 113,442-byte React SSR bundle. Each configuration returned the same
+1,703 bytes of HTML from fresh initialization, after snapshot restore, and
+across 25 retained renders. The test evicted the sealed Btrfs worker file and
+kept the shared runtime warm. Each row used 60 paired cold launches per mode.
+
+| Native worker layout | Installed bytes | zstd -19 bytes | Fresh first HTML | Restored first HTML | Fresh reads | Restored reads |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Whole-function profile | 7,418,765 | 1,530,797 | 8.32 ms | 7.54 ms | 1,220,608 B | 987,136 B |
+| With cold outlining | 6,873,997 | 1,645,040 | 8.33 ms | 7.51 ms | 1,294,336 B | 1,056,768 B |
+| With startup packing | 7,426,957 | 1,548,318 | 8.00 ms | 7.31 ms | 995,328 B | 843,776 B |
+| With startup packing and outlining | 6,886,285 | 1,658,425 | 8.02 ms | 7.34 ms | 1,064,960 B | 913,408 B |
+
+The combined layout was 3.9% faster fresh and 2.5% faster after restore by
+paired medians. Steady renders improved from 369 to 355 µs. A cold process
+serving 25 renders read 9.0% more, with total wall time within measurement
+noise. A separate late-property fixture preserved all 66 responses, including
+both post-training getter cases, and fell from 304,013 to 295,821 bytes.
+
+The checked direct-mapped builds reached about 6.9 MB installed, down 45%
+from the 12.49 MB baseline, with compressed transfers around 1.55–1.66 MB.
+The most aggressive experimental sharing cut the image further at the cost
+of 22% more retained-render CPU. Register allocation changes saved 16–20 KiB
+on the checked outlined image, and a packed GC table reduced the separate
+backend prototype by 116 KiB.
+
+### Profile-guided lowering
+
+In a size build with an execution profile, Scriptw emits one shared-runtime
+call for each static property read with a recorded count of zero. The shared
+runtime creates the site's cache on first use. The cache belongs to one
+program instance, and the call preserves getter, proxy and exception
+behavior. The React training run recorded zero executions at 2,293 of 2,647
+static reads.
+
+Wtime's compact Store lowering can also reuse a nearby conditional branch
+with the same condition and cold trap destination. A taken trap can execute
+one extra branch. This runs after outline validation, so the same native
+outlines work with either branch encoding. [Wtime lowering](https://github.com/mewhhaha/wtime/commit/9f065dc67d3c4b60b1af7e174cbbd4f284bb912b)
+
+| React SSR with startup packing and outlining | Installed bytes |
+| --- | ---: |
+| Same-bundle control | 6,886,285 |
+| Shared first-use property lowering | 6,615,949 |
+| Shared property lowering and compact trap branches | **6,521,741** |
+
+The two changes saved 364,544 installed bytes (5.3%). Binaryen 133's optimized
+Wasm fell from 2,512,139 to 2,434,497 bytes. The worker used newly collected
+execution, startup and outline profiles. Applying the trap change with the
+same profiles saved a further 94,208 installed bytes. The shared ECMAScript
+runtime and the optional snapshot are separate from these worker sizes.
+
+The release compiler at `ee1f47081` rebuilt the worker from the exact
+113,442-byte React SSR bundle. It returned the same 1,703 bytes of HTML
+from fresh initialization, after snapshot restore and across retained
+requests. Each measurement used 60 randomized pairs with the sealed Btrfs
+worker file evicted. The shared runtime stayed warm. Transfer sizes use
+Zstd 1.5.7 at level 19 with one compression thread in both arms.
+
+| React SSR measurement | Same-bundle control | Both lowering changes |
+| --- | ---: | ---: |
+| Transfer with zstd -19 | 1,657,120 B | 1,570,593 B |
+| Cold launch through fresh initialization | 8.06 ms | 7.93 ms |
+| Cold launch through snapshot restore | 7.44 ms | 7.31 ms |
+| Fresh storage reads | 1,064,960 B | 1,024,000 B |
+| Restored storage reads | 913,408 B | 827,392 B |
+| Retained render | 358 µs | 355 µs |
+
+The paired timing ratios and 95% intervals were 0.981 (0.9759–1.0021)
+for fresh launch, 0.980 (0.9687–1.0005) after restore, and
+0.991 (0.9860–0.9947) for retained render. Both cold-launch
+intervals included parity. The separate late-property worker shrank from
+304,013 to 299,917 bytes and matched all 66 responses, including both
+post-training getter calls.
+
+### Typed values and native register allocation
+
+Scriptw carries an exact i32 value along the Wasm branch that proved it.
+A subsequent read can use that constant. The emitter drops the proof on
+writes and at control-flow joins where the value can differ. On its own the
+source change saved 20,031 optimized Wasm bytes and 20,480 installed bytes
+in the packed worker.
+
+Wtime assigns a shared register or stack location to values joined by a
+branch when their live ranges are disjoint. It builds precise GC maps from
+the final locations and retains the original allocation if the search or
+stack frame reaches its limit. On the same React Wasm, allocation alone
+saved 225,280 installed bytes and removed 150,882 bytes of stack moves.
+The ten largest native bodies and their detached fragments fell from
+2,262,703 to 2,163,565 bytes. Across 13 paired runs, the release native
+compile-and-serialize step used 3.1% more CPU. Peak RSS rose about 1%.
+[Wtime allocation](https://github.com/mewhhaha/wtime/commit/7bf3848927d409ac48d32e6e08cb878b35c51e8d)
+
+Release compiler `9fe5cd173` saved 217,088 installed bytes (3.3%)
+on the unchanged 113,442-byte React SSR bundle with startup packing and
+outlining. Both builds returned the exact 1,703-byte HTML. Each cold mode
+used 60 randomized pairs with the sealed Btrfs worker file evicted and the
+shared runtime warm. Transfer uses Zstd 1.5.7 level 19 with one thread.
+
+| React SSR | Same-bundle control | Both changes |
+| --- | ---: | ---: |
+| Installed worker | 6,521,741 B | 6,304,653 B |
+| Transfer with zstd -19 | 1,570,593 B | 1,473,162 B |
+| Cold launch from fresh initialization | 8.16 ms | 8.02 ms |
+| Cold launch after snapshot restore | 7.26 ms | 7.17 ms |
+| Fresh storage reads | 1,024,000 B | 1,044,480 B |
+| Restored storage reads | 827,392 B | 925,696 B |
+| Storage reads through 25 renders | 2,039,808 B | 2,179,072 B |
+| Retained render | 357 µs | 349 µs |
+
+The paired ratios and 95% intervals were 0.987 (0.9758–0.9949) for
+fresh launch, 0.987 (0.9789–0.9964) after restore, and
+0.977 (0.9734–0.9800) for retained render. All 66 responses
+from the separate late-property worker matched, including the getters
+first reached after training. The first late getter used 7.47 → 8.22 µs of
+CPU. The late-property worker fell from 299,917 to 295,821 bytes.
+
+In a separate 60-pair replay, the allocator alone produced a 6,296,461-byte
+worker. Adding the Wasm change increased installed size by 8,192 bytes and
+first-response storage reads by 4.9% fresh and 5.6% restored. Reads through
+25 renders fell by 5.8%. All paired timing intervals included parity in
+that comparison.
+
+A four-lane expression ABI reduced optimized Wasm by 21,206 bytes and kept
+the installed worker at 6,521,741 bytes. Encoding a throw in the value tag
+increased the installed worker by 98,304 bytes. Both ABI trials stayed in
+the experiment. The measured release uses the existing runtime ABI.
+
+### Native outlining profiles
+
+On Linux x86-64, pass `--native-outline outline.json` to share repeated
+instruction sequences at selected native sites. Builds can apply both an
+outline profile and a first-use layout. Benchmark both with representative
+requests, since sharing code can cause more pages to be read during startup.
+
+The JSON uses `format: "scriptw-native-outline-v1"`, `wasm_sha256` from
+the layout map, and a `functions` array. Each function has `defined_ordinal`,
+`body_sha256` for its assembler output before branch relaxation, and `sites`
+as ascending `[start, end, group]` triples with exclusive end offsets.
+Use offline compiler instrumentation to collect native instruction spans and
+body digests. The native compiler validates each span and emits one shared
+sequence for sites in the same group. Use the layout map from the build before
+outlining for profiling. The last physical function range in an outlined image
+extends through the shared helper code. Keep the compiler, target features, and
+optimization settings identical when building from a profile. Capture a new
+snapshot and prefetch plan for the resulting image.
+
+On the complete React SSR bundle, the release CLI produced a **6,873,997-byte**
+native worker, down 7.3% from 7,418,765 bytes with first-use function placement
+alone. Across 60 pairs with the worker evicted and the shared runtime warm,
+first checked HTML after restore took 7.24 → 7.27 ms and fresh initialization
+took 8.33 → 8.38 ms. First-response storage reads rose 6–7%. Steady render
+time stayed within 1.1% at the upper end of the paired confidence interval.
+The separate late-property worker shrank from 304,013 to 295,821 bytes and
+preserved all 66 expected responses. Both post-training calls had comparable
+CPU time across 60 paired launches.
+
+### Btrfs compression for the mapped worker
+
+The same 7,418,765-byte profiled native image can be mapped directly from Btrfs
+with transparent compression. A full cold read of the sealed file at zstd
+level 15 read **1,990,656 bytes** of file data from storage. The worker still
+has the same logical file size, and the storage count excludes filesystem and
+fs-verity metadata.
+
+| Btrfs storage for the same React worker | Full cold file data read | Cold process to HTML after snapshot restore | Cold process to HTML from fresh initialization |
+| --- | ---: | ---: | ---: |
+| Uncompressed extents | 7.42 MB | 10.25 ms | 9.77 ms |
+| zstd level 3 | 2.31 MB | 10.04 ms | 10.38 ms |
+| zstd level 9 | 2.11 MB | 9.97 ms | 10.36 ms |
+| zstd level 15 | 1.99 MB | 10.12 ms | 10.51 ms |
+
+The launch runs used 40 randomized pairs per comparison on the same x86-64
+host. Each worker file was evicted and verified nonresident. The shared runtime,
+snapshot and host executable were warm. Every response matched the complete
+1,703-byte HTML. At level 15 the snapshot-restore ratio was 0.987 with a 95%
+paired interval of 0.963–1.023. Fresh initialization was slower with a paired
+interval of 1.044–1.094. With the worker file warm, fresh process timings were
+comparable for both paths. The embedding host used the same fs-verity
+admission and native mappings in all four cases.
+[Deployment steps](contracts/foreign-modules.md#precompiled-execution)
+
+### Prefetch from the first-request profile
+
+`from_fs_verity_with_prefetch` starts reading measured file ranges during
+admission. A second paired run used the same profiled React image and the
+same host for both arms. Separate 4 KiB traces supplied ranges for a restored
+request and for fresh initialization followed by a request.
+
+| Cold worker to exact HTML | Demand paging | Profiled prefetch | Process storage reads before → after |
+| --- | ---: | ---: | ---: |
+| Uncompressed, snapshot restore | 10.43 ms | 7.01 ms | 7.22 → 1.45 MB |
+| Uncompressed, fresh initialization | 11.38 ms | 7.85 ms | 7.22 → 2.26 MB |
+| Btrfs zstd level 15, snapshot restore | 9.38 ms | 7.32 ms | 2.02 → 0.99 MB |
+| Btrfs zstd level 15, fresh initialization | 10.36 ms | 8.54 ms | 2.02 → 1.22 MB |
+
+Each row covers 40 randomized pairs across three verified inodes per filesystem
+mode. The worker began with zero pages resident. The shared runtime and snapshot
+were warm. Prefetch cut restored and fresh Btrfs launch latency by 20.9% and
+18.1% by paired medians. With an already-resident Btrfs worker file, each launch
+took about 0.8% longer. In the 25-response run, Btrfs reads rose to 1.90 MB as
+later requests reached pages outside the first-response trace. Steady renders
+remained around 375 µs. The full HTML and both late getter results matched.
+[Use a prefetch profile](contracts/foreign-modules.md#prefetch-a-sealed-native-image)

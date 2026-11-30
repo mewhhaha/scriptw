@@ -35,9 +35,9 @@
     "profile_sha256": "b85256e1db8dc6a087cd02af4e3ca27348f41f545d8ba072beda7e0f1e5a7fd3",
     "sources": [
       {
-        "bytes": 91099,
+        "bytes": 91112,
         "path": "Cargo.lock",
-        "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
+        "sha256": "cf03e189b8137ca2869b3ef79d6e8360aec96be63b5e435936180e8534ae5f19"
       },
       {
         "bytes": 6675,
@@ -45,14 +45,14 @@
         "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
       },
       {
-        "bytes": 100437,
+        "bytes": 101098,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
+        "sha256": "40c01e677b9cd7b21d0eee2e33c9c4ccf7e2ec2d6d09aabeb4f5d0389dbbbdc2"
       },
       {
-        "bytes": 106403,
+        "bytes": 106615,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
+        "sha256": "d683d55814d91c57a8d4cb4885b3bf80d60f4eb80f7a0509f68c51e757783595"
       },
       {
         "bytes": 33961,
@@ -77,7 +77,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "6f1197367954ec5a2f1ca3bc7c2f06ff2618def3ddd1f1b01a45509c579a08be"
+        "sha256": "793e6b2573f6af2e577fcd443cb54d0f2ce0e99a45cf5a6c460950b74c999ad1"
       },
       {
         "bytes": 34690,
@@ -152,7 +152,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "0a51c0cd2ce42b38c49b2855fcd0aa6548c0536f02c18392d19b47be39a09555"
+        "sha256": "f4a276e2d6f29a0384a2dc7015bb7837ace3e007448ae49898aa9291fb7f0fdb"
       },
       {
         "bytes": 3906,
@@ -170,9 +170,9 @@
         "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
       },
       {
-        "bytes": 21618,
+        "bytes": 21662,
         "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-        "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
+        "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
       },
       {
         "bytes": 6238,
@@ -266,7 +266,7 @@
       }
     ]
   },
-  "kernel_sha256": "eee522657a05a866e09d3a0e840594b9deca8310d9be54becb37947beecb94ec",
+  "kernel_sha256": "f7119e36521c5ca53f088d59b1083969e3610a30c674c06280a2ccc84d38d963",
   "kernel_source_closure": "explicit production module inventory; unknown/missing production source rejects",
   "license": "UNICODE LICENSE V3; exact same-commit pinned LICENSE copied",
   "normative_source": "https://tc39.es/ecma402/#sec-textdirectionoflocale",

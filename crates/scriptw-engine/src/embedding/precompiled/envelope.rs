@@ -1,4 +1,4 @@
-//! Native P, raw P, execution facts, then a fixed-size footer. Native P starts
+//! Native P, optional raw P, execution facts, then a fixed-size footer. Native P starts
 //! at offset zero so Wasmtime can map the exact native range without padding.
 //! The footer holds magic, compiler fingerprint, linked flag, runtime key,
 //! mode, raw/native/facts lengths (u64/u64/u32 LE), and a BLAKE3 digest of all
@@ -6,6 +6,7 @@
 use super::*;
 
 const MAGIC: &[u8; 8] = b"SCRWEP05";
+const NATIVE_ONLY_MAGIC: &[u8; 8] = b"SCRWEN01";
 const MAX_FACTS_BYTES: usize = foreign_facts::MAX_BYTES;
 pub(super) const FOOTER_BYTES: usize = 126;
 pub(super) const MAX_BYTES: usize = 256 * 1024 * 1024;
@@ -63,7 +64,11 @@ pub(super) fn encode(
     bytes.extend_from_slice(native);
     bytes.extend_from_slice(program);
     bytes.extend_from_slice(&registry);
-    bytes.extend_from_slice(MAGIC);
+    bytes.extend_from_slice(if program.is_empty() {
+        NATIVE_ONLY_MAGIC
+    } else {
+        MAGIC
+    });
     bytes.extend_from_slice(
         compiler_identity::build_source_fingerprint()
             .map_err(EngineError::new)?
@@ -84,14 +89,25 @@ pub(super) fn encode(
 }
 
 pub(super) fn decode(bytes: &[u8]) -> Result<Frame, EngineError> {
+    decode_image(bytes, true)
+}
+
+#[cfg(all(target_os = "linux", not(miri)))]
+pub(super) fn decode_verity(image: &super::verity::VerifiedImage) -> Result<Frame, EngineError> {
+    decode_image(image.as_slice(), false)
+}
+
+fn decode_image(bytes: &[u8], check_blake3: bool) -> Result<Frame, EngineError> {
     if !(FOOTER_BYTES..=MAX_BYTES).contains(&bytes.len()) {
         return Err(invalid());
     }
     let (body, digest) = bytes.split_at(bytes.len() - 32);
     let (payload, mut rest) = body.split_at(bytes.len() - FOOTER_BYTES);
-    if take(&mut rest, 8)? != MAGIC {
-        return Err(invalid());
-    }
+    let retains_wasm = match take(&mut rest, 8)? {
+        magic if magic == MAGIC => true,
+        magic if magic == NATIVE_ONLY_MAGIC => false,
+        _ => return Err(invalid()),
+    };
     let producer = take(&mut rest, 32)?;
     let linked = take(&mut rest, 1)?[0];
     let key: [u8; 32] = take(&mut rest, 32)?.try_into().map_err(|_| invalid())?;
@@ -117,7 +133,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Frame, EngineError> {
     let registry_start = native_length
         .checked_add(program_length)
         .ok_or_else(invalid)?;
-    if program_length == 0
+    if retains_wasm != (program_length != 0)
         || native_length == 0
         || registry_length > MAX_FACTS_BYTES
         || registry_start.checked_add(registry_length) != Some(payload.len())
@@ -125,7 +141,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Frame, EngineError> {
         return Err(invalid());
     }
 
-    if blake3::hash(body).as_bytes().as_slice() != digest {
+    if check_blake3 && blake3::hash(body).as_bytes().as_slice() != digest {
         return Err(invalid());
     }
     let build = compiler_identity::build_source_fingerprint().map_err(EngineError::new)?;
