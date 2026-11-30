@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **99**. Portable bundles and native images built under an
+The runtime ABI is **103**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -215,7 +215,11 @@ materialization; adds zero-alloc packed-Array own-property attribute queries and
 preserving CFI type checks, minor-GC `WeakArrays::prepare` fast-skip, monotonic
 `gc_weak_retire_count` idle `FinalizationRegistry` sweep skipping, bulk UTF-16
 `ArrayRef` slice transfers, and an fdlibm `ln_1p` host reduction for
-`Math.acosh`. `LAYOUT_VERSION` in
+`Math.acosh`. ABI 100 shares built-in Realm errors and fixed-arity continuing calls.
+ABI 101 shares first-use property record construction. ABI 102 adds typed
+program-local Array prototype guards and argument vector helpers. ABI 103
+adds a shared static read helper that owns its site record lookup.
+`LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots
