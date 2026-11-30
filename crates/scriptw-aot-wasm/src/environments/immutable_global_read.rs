@@ -57,9 +57,7 @@ impl FunctionBuilder<'_> {
         let Some(value) = self.immutable_global_value(name) else {
             return false;
         };
-        // Only the resolved GlobalPropertyRead owner may consume this proof.
-        // Locals, with scopes and eval-visible names use binding reads or
-        // EnvironmentIdentifier instead, including their shadowing and TDZ.
+        // GlobalPropertyRead has resolved its binding before calling here.
         value.emit(output, function);
         true
     }

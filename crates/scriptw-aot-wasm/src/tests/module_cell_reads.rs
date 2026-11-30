@@ -250,3 +250,28 @@ fn proven_typeof_keeps_tdz_and_split_parameters_keep_realm_fallback() {
         );
     }
 }
+
+#[test]
+fn resolved_module_read_substitutes_only_the_canonical_immutable_global() {
+    let mut program = module("export function read(value = 0) { return undefined; }");
+    let canonical = emit(&program).expect("canonical global emits");
+    super::immutable_global_read::replace_initializer(
+        program.script.as_mut().unwrap(),
+        "undefined",
+        Some(scriptw_ir::GlobalPropertyInitializerIr::FreshUndefined),
+    );
+    let writable = emit(&program).expect("writable global falls back");
+    let writable = inspect(&writable, "read");
+    for (variant, reads) in inspect(&canonical, "read") {
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            0,
+            "{variant}"
+        );
+        assert_eq!(
+            writable[&variant].calls("helper::environment_identifier_read_strict"),
+            1,
+            "{variant}"
+        );
+    }
+}

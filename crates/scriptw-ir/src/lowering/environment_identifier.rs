@@ -253,8 +253,9 @@ impl ScriptLowerer<'_> {
         else {
             return true;
         };
-        let owner = &self.analysis.owner_plans[&self.current_owner_id];
-        !environments.contains(&owner.activation_environment_id)
+        !environments
+            .iter()
+            .any(|id| self.analysis.environment_plans[id].owner_id == self.current_owner_id)
             || environments.iter().any(|id| {
                 let environment = &self.analysis.environment_plans[id];
                 environment.owner_id == self.current_owner_id
@@ -268,13 +269,49 @@ impl ScriptLowerer<'_> {
     /// records. An absent lexical binding can therefore start at the defining
     /// Realm's global record, retaining its live lexical cells and properties.
     /// Implicit arguments has no ordinary source binding in this lookup.
-    fn identifier_starts_at_global_environment(&self, name: &str) -> bool {
-        self.analysis
+    fn identifier_starts_at_global_environment(
+        &self,
+        name: &str,
+        operation: &EnvironmentIdentifierOperationIr,
+    ) -> bool {
+        if name == "arguments"
+            || !self.with_environment_chain.is_empty()
+            || self.lookup_binding(name).is_some()
+        {
+            return false;
+        }
+        if self
+            .analysis
             .module_local_candidates
             .contains_key(&self.current_owner_id)
-            && name != "arguments"
-            && self.with_environment_chain.is_empty()
-            && self.lookup_binding(name).is_none()
+        {
+            return true;
+        }
+        // For broader routine protocols only prove starts for reads of the
+        // canonical immutable-global candidates. The backend still checks
+        // the selected Realm's bootstrap plan before substituting a value.
+        if !matches!(operation, EnvironmentIdentifierOperationIr::Read)
+            || !matches!(name, "undefined" | "NaN" | "Infinity")
+            || !self
+                .analysis
+                .module_cell_owners
+                .contains(&self.current_owner_id)
+            || !self.analysis.owner_plans[&self.current_owner_id].strict
+        {
+            return false;
+        }
+        // Keep the full BoundNames inventory in the proof. In particular,
+        // a closure made in a parameter initializer can observe a later
+        // formal in the creating activation before it has been initialized.
+        let mut owner_id = Some(self.current_owner_id.as_str());
+        while let Some(id) = owner_id {
+            let owner = &self.analysis.owner_plans[id];
+            if owner.parameter_names.contains(name) {
+                return false;
+            }
+            owner_id = owner.parent_owner_id.as_deref();
+        }
+        true
     }
 
     pub(super) fn environment_identifier(
@@ -307,7 +344,7 @@ impl ScriptLowerer<'_> {
             Some(cell) => {
                 EnvironmentIdentifierIr::cell(name, self.reference_strictness(), operation, cell)
             }
-            None if self.identifier_starts_at_global_environment(&name) => {
+            None if self.identifier_starts_at_global_environment(&name, &operation) => {
                 EnvironmentIdentifierIr::global(name, self.reference_strictness(), operation)
             }
             None => EnvironmentIdentifierIr::current(name, self.reference_strictness(), operation),

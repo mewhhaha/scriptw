@@ -7,6 +7,10 @@ use super::*;
 pub(crate) struct ModuleCellOwners(BTreeSet<FunctionId>);
 
 impl ModuleCellOwners {
+    pub(crate) fn contains(&self, owner_id: &str) -> bool {
+        self.0.contains(owner_id)
+    }
+
     /// Keep the existing narrow proof for sloppy arrows. In strict source,
     /// changing the invocation or parameter protocol changes which lexical
     /// records exist, but cannot intercept a proven declarative binding.
@@ -61,7 +65,7 @@ impl ProvenBindingCellIr {
     ) -> Option<Self> {
         // Collected before Module reuse is folded into eval_visible; actual
         // eval and Annex-B binding creation never receive this evidence.
-        if !analysis.module_cell_owners.0.contains(owner_id)
+        if !analysis.module_cell_owners.contains(owner_id)
             || source_name == "arguments"
             || source_name == LEXICAL_ARGUMENTS_NAME
             || storage_name == LEXICAL_ARGUMENTS_NAME
@@ -213,7 +217,7 @@ impl ProvenBindingCellIr {
 /// The parameter lists a plain owner may have.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlainParameters {
-    /// Identifiers only: every parameter name is an entry value.
+    /// Identifier parameters, including defaults admitted into one activation.
     Identifiers,
     /// Identifiers and binding patterns that hold no expression.
     ExpressionFreePatterns,
@@ -225,6 +229,9 @@ impl AnalysisBuilder<'_> {
             &[
                 FunctionProtocolIr::OrdinaryCallAndConstruct,
                 FunctionProtocolIr::Arrow,
+                FunctionProtocolIr::ObjectMethod(FunctionExecutionKind::Ordinary),
+                FunctionProtocolIr::ObjectGetter,
+                FunctionProtocolIr::ObjectSetter,
             ],
             PlainParameters::Identifiers,
         )
@@ -262,7 +269,8 @@ impl AnalysisBuilder<'_> {
                         .is_empty()
                     && function.parameters.as_ref().iter().all(|parameter| {
                         !parameter.is_rest_param()
-                            && parameter.init().is_none()
+                            && (parameter.init().is_none()
+                                || (function.strict && parameters == PlainParameters::Identifiers))
                             && match parameter.variable().binding() {
                                 Binding::Identifier(_) => true,
                                 Binding::Pattern(pattern) => {
@@ -320,25 +328,40 @@ impl AnalysisBuilder<'_> {
         for id in self.ordinary_module_owner_ids() {
             let function = &self.function_plans[&id];
             let owner = &self.owner_plans[&function.id];
-            let activation = &self.environment_plans[&owner.activation_environment_id];
-            let locals = activation
-                .binding_modes
-                .iter()
-                .filter_map(|(name, mode)| {
-                    if matches!(
-                        name.as_str(),
-                        LEXICAL_THIS_NAME | LEXICAL_NEW_TARGET_NAME | LEXICAL_ARGUMENTS_NAME
-                    ) {
-                        return Some(name.clone());
-                    }
-                    if matches!(name.as_str(), "arguments" | LEXICAL_HOME_OBJECT_NAME) {
-                        return None;
-                    }
-                    ((*mode == BindingMode::Var || owner.parameter_names.contains(name))
-                        && self.source_identifiers.contains(name)
-                        && !owner.function_bindings.contains_key(name)
-                        && function.activation_self_binding_name() != Some(name.as_str()))
-                    .then(|| name.clone())
+            let locals = self
+                .environment_plans
+                .values()
+                .filter(|environment| {
+                    environment.id == owner.activation_environment_id
+                        || (function.strict
+                            && environment.owner_id == id
+                            && matches!(
+                                environment.kind,
+                                EnvironmentKind::Block | EnvironmentKind::SwitchCaseBlock
+                            ))
+                })
+                .flat_map(|environment| {
+                    environment.binding_modes.iter().filter_map(|(name, mode)| {
+                        if matches!(
+                            name.as_str(),
+                            LEXICAL_THIS_NAME | LEXICAL_NEW_TARGET_NAME | LEXICAL_ARGUMENTS_NAME
+                        ) {
+                            return (environment.id == owner.activation_environment_id)
+                                .then(|| name.clone());
+                        }
+                        if matches!(name.as_str(), "arguments" | LEXICAL_HOME_OBJECT_NAME)
+                            || owner.function_bindings.contains_key(name)
+                            || function.activation_self_binding_name() == Some(name.as_str())
+                        {
+                            return None;
+                        }
+                        let source_binding = self.source_identifiers.contains(name)
+                            || self.source_names_by_storage.contains_key(name);
+                        let declaration = function.strict
+                            || *mode == BindingMode::Var
+                            || owner.parameter_names.contains(name);
+                        (source_binding && declaration).then(|| name.clone())
+                    })
                 })
                 .collect();
             self.module_local_candidates

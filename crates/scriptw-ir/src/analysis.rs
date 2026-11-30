@@ -419,6 +419,7 @@ pub(crate) struct AnalysisBuilder<'a> {
     script_instantiation: ScriptInstantiation,
     eval_visible: bool,
     realm_reusable_module_environments: bool,
+    static_module_bindings: bool,
     module_local_candidates: BTreeMap<FunctionId, BTreeSet<String>>,
     source_names_by_storage: BTreeMap<String, String>,
     source_identifiers: BTreeSet<String>,
@@ -512,7 +513,7 @@ impl<'a> AnalysisBuilder<'a> {
         // nonlocals but cannot expose private strict-function locals; actual eval
         // or Annex-B binding creation still disables both static storage paths.
         let dynamically_visible = self.eval_visible;
-        let static_module_bindings = self.realm_reusable_module_environments && !self.eval_visible;
+        self.static_module_bindings = self.realm_reusable_module_environments && !self.eval_visible;
         self.eval_visible |= self.realm_reusable_module_environments;
         self.source_identifiers = eval_environment::source_identifiers(script, interner);
         let direct_context = match &self.script_instantiation {
@@ -653,12 +654,12 @@ impl<'a> AnalysisBuilder<'a> {
             );
         }
         self.finalize_with_continuation_owners();
-        let module_cell_owners = if static_module_bindings {
+        let module_cell_owners = if self.static_module_bindings {
             ModuleCellOwners::collect(&self)
         } else {
             ModuleCellOwners::default()
         };
-        if static_module_bindings {
+        if self.static_module_bindings {
             self.plan_module_local_candidates();
         }
         self.finalize_capture_plans(interner);

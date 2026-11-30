@@ -470,6 +470,48 @@ fn module_global_start_proof_excludes_eval_parameter_scopes_and_implicit_argumen
     }
 }
 
+#[test]
+fn immutable_global_reads_in_split_functions_respect_lexical_shadowing() {
+    let program = lower_module("export function read(value = 0) { return undefined; }");
+    let (_, _, reference) = module_capture_reference(&program, "read");
+    assert_eq!(
+        reference.resolution_start(),
+        EnvironmentIdentifierResolutionStart::GlobalEnvironment,
+    );
+
+    for source in [
+        "let undefined = 42; export function read(value = 0) { return undefined; }",
+        "export function read(value = 0) { { const undefined = 42; return undefined; } }",
+        "export function read(value = 0) { eval(''); return undefined; }",
+        "export function outer(callback = function read() { return undefined; }, undefined = 42) { return callback(); }",
+    ] {
+        let program = lower_module(source);
+        let (_, _, reference) = module_capture_reference(&program, "read");
+        assert_ne!(
+            reference.resolution_start(),
+            EnvironmentIdentifierResolutionStart::GlobalEnvironment,
+            "{source}",
+        );
+    }
+
+    let program =
+        lower_module("export function read(value = undefined, undefined = 42) { return value; }");
+    let read = program
+        .script
+        .as_ref()
+        .unwrap()
+        .functions
+        .iter()
+        .find(|function| function.name == "read")
+        .unwrap();
+    let default = read.params[0].default_init.as_ref().unwrap();
+    assert!(
+        matches!(&default.expr, ExprIr::EnvironmentIdentifier(reference)
+            if reference.resolution_start() == EnvironmentIdentifierResolutionStart::CurrentEnvironment),
+        "the earlier default sees the later parameter's TDZ: {default:?}"
+    );
+}
+
 /// Without eval nothing resolves `arguments` at runtime: a module owner's own
 /// reference reads its private implicit binding, never a named record or the
 /// global environment, and keeps no cell unless an arrow child captures it.
