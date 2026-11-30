@@ -141,3 +141,28 @@ Save the order as a JSON object with `format` set to `scriptw-native-layout-v1`,
 On the 7.87 MB React SSR worker, ordering 95 functions from startup and restored-request traces lowered median storage reads from 2.52 MB to 2.30 MB with the worker file evicted. Across 45 paired launches, time through the first checked HTML fell from 9.23 to 8.67 ms after snapshot restore and from 9.61 to 9.13 ms from fresh initialization. Warm render time was comparable across 40 pairs. All tested layouts had the same installed size and produced the same 1,703-byte HTML.
 
 An embedding build with an applied execution profile reached 7.42 MB installed and 1.53 MB compressed for upload. The compact compiler routes static reads recorded with zero executions through the shared property lookup. Profiling this smaller image's native layout separately gave 8.86 ms to the first checked response after a cold snapshot restore in another 45-pair run. A separate fixture also verified getter side effects on requests that reached a site omitted from the training runs.
+
+### Btrfs compression for the mapped worker
+
+The same 7,418,765-byte profiled native image can be mapped directly from Btrfs
+with transparent compression. A full cold read of the sealed file at zstd
+level 15 read **1,990,656 bytes** of file data from storage. The worker still
+has the same logical file size, and the storage count excludes filesystem and
+fs-verity metadata.
+
+| Btrfs storage for the same React worker | Full cold file data read | Cold process to HTML after snapshot restore | Cold process to HTML from fresh initialization |
+| --- | ---: | ---: | ---: |
+| Uncompressed extents | 7.42 MB | 10.25 ms | 9.77 ms |
+| zstd level 3 | 2.31 MB | 10.04 ms | 10.38 ms |
+| zstd level 9 | 2.11 MB | 9.97 ms | 10.36 ms |
+| zstd level 15 | 1.99 MB | 10.12 ms | 10.51 ms |
+
+The launch runs used 40 randomized pairs per comparison on the same x86-64
+host. Each worker file was evicted and verified nonresident. The shared runtime,
+snapshot and host executable were warm. Every response matched the complete
+1,703-byte HTML. At level 15 the snapshot-restore ratio was 0.987 with a 95%
+paired interval of 0.963–1.023. Fresh initialization was slower with a paired
+interval of 1.044–1.094. With the worker file warm, fresh process timings were
+comparable for both paths. The embedding host used the same fs-verity
+admission and native mappings in all four cases.
+[Deployment steps](contracts/foreign-modules.md#precompiled-execution)

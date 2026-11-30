@@ -468,17 +468,25 @@ fn lexical_read_tdz_branches_share_one_runtime_error_without_erasing_reads() {
                 );
             }
             assert!(!body.calls.contains(&index));
+            let (realm_error, realm_body) =
+                runtime_helper(&runtime, "helper::runtime_error_in_realm");
             let (throwing, tail) = runtime_helper(&runtime, "helper::runtime_error_for_throw");
             let (error, _) = runtime_helper(&runtime, "helper::runtime_error_object");
             assert_eq!(
                 body.calls
                     .iter()
-                    .filter(|&&target| target == throwing)
+                    .filter(|&&target| target == realm_error)
                     .count(),
                 1,
-                "the TDZ body reaches the shared throwing tail once"
+                "the TDZ body enters shared Realm error handling once"
             );
+            assert!(!body.calls.contains(&throwing));
             assert!(!body.calls.contains(&error));
+            assert!(
+                realm_body.calls.contains(&throwing),
+                "the Realm error helper uses the shared throwing tail"
+            );
+            assert!(!realm_body.calls.contains(&error));
             assert_eq!(
                 tail.calls.iter().filter(|&&target| target == error).count(),
                 1,

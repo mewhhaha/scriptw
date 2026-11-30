@@ -113,6 +113,26 @@ digest on the retained descriptor and applies its normal framing and compatibili
 checks. Linux verifies file pages when they are read. This avoids a full-file
 BLAKE3 scan in each worker process. [Linux fs-verity documentation](https://docs.kernel.org/filesystems/fsverity.html)
 
+On Btrfs with Linux 6.15 or later, a deployment can compress the native file
+before sealing it. Stage a fresh copy on the deployment filesystem and apply
+the level to that copy. The commands below write an uncompressed staging copy
+first so that the defragment pass can apply the selected level.
+
+```sh
+staged=$(mktemp ./worker.XXXXXXXX)
+chattr +m "$staged"
+cat app.swep >"$staged"
+sync -d "$staged"
+chattr -m "$staged"
+btrfs filesystem defragment -f -czstd --level 15 "$staged"
+cmp app.swep "$staged"
+```
+
+Enable fs-verity and authenticate the staged inode before publishing it. The
+file's logical bytes and the Scriptw loader are the same. Btrfs decompresses
+file extents as they are read, and the OS can share the decoded pages between
+processes. [Btrfs defragment options](https://btrfs.readthedocs.io/en/stable/btrfs-filesystem.html#man-filesystem-cmd-defragment)
+
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
 
