@@ -32,11 +32,11 @@ fn guarded_value_copies(body: &[Operator<'_>]) -> usize {
             matches!(
                 ops,
                 [
-                    Operator::LocalGet { .. },
+                    Operator::LocalGet { .. } | Operator::I32Const { value: 0 },
                     Operator::I32Const { value: 0 },
                     Operator::I32Eq,
                     Operator::If { .. },
-                    Operator::LocalGet { .. },
+                    Operator::LocalGet { .. } | Operator::I32Const { .. },
                     Operator::LocalSet { .. },
                     Operator::LocalGet { .. },
                     Operator::LocalSet { .. },
@@ -50,29 +50,29 @@ fn guarded_value_copies(body: &[Operator<'_>]) -> usize {
 }
 
 fn direct_normal_publications(body: &[Operator<'_>]) -> usize {
-    // The epilogue returns the enclosing Completion's tag, scalar,
-    // reference, kind and target from its locals. (Its prologue
-    // initialization stores only Wasm defaults into locals nothing wrote
-    // yet, so `Function::store_constant` elides it.)
-    let completion_tag = match &body[body.len() - 6..] {
-        [Operator::LocalGet { local_index }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::End] => {
-            *local_index
-        }
-        _ => panic!("source body returns its enclosing Completion"),
+    // The returned scalar and reference identify the enclosing Completion
+    // even when its tag, kind or target are proved i32 immediates.
+    let [Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet {
+        local_index: completion_scalar,
+    }, Operator::LocalGet {
+        local_index: completion_reference,
+    }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::End] =
+        &body[body.len() - 6..]
+    else {
+        panic!("source body returns its enclosing Completion");
     };
-    // Count publication into the enclosing Completion specifically: a
-    // Value3 copy into its locals, then the kind and target set to Normal
-    // and 0. The expression's output copy followed by kind/target
-    // normalization has the same opcode shape but writes a different Value3
-    // destination. A kind or target store that the local already holds is
-    // elided (`Function::store_constant`), so one of the two may be missing.
+    // Count publication into those two exact lanes. The expression output's
+    // own copy has the same opcode shape but writes different locals.
     let copy = |ops: &[Operator<'_>]| {
         matches!(ops, [
-            Operator::LocalGet { local_index: source_tag },
-            Operator::LocalSet { local_index: result_tag },
-            Operator::LocalGet { .. }, Operator::LocalSet { .. },
-            Operator::LocalGet { .. }, Operator::LocalSet { .. },
-        ] if source_tag != result_tag && *result_tag == completion_tag)
+            Operator::LocalGet { .. } | Operator::I32Const { .. },
+            Operator::LocalSet { .. },
+            Operator::LocalGet { local_index: source_scalar },
+            Operator::LocalSet { local_index: result_scalar },
+            Operator::LocalGet { local_index: source_reference },
+            Operator::LocalSet { local_index: result_reference },
+        ] if source_scalar != result_scalar && source_reference != result_reference
+            && result_scalar == completion_scalar && result_reference == completion_reference)
     };
     (0..body.len().saturating_sub(8))
         .filter(|&start| {

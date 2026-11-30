@@ -316,21 +316,30 @@ fn observed_data_recipes_write_back_the_resolved_record_without_warming_promotio
                         matches!(loaded.last().unwrap(), Operator::Call { function_index }
                         if *function_index == intrinsic_value)
                     );
-                    let arguments: Vec<_> = loaded[..loaded.len() - 1]
+                    // The helper takes storage, index and a setter selector.
+                    // A read can pass its known false selector directly.
+                    let mut arguments = loaded[..loaded.len() - 1]
                         .iter()
                         .rev()
-                        .filter(|op| !matches!(op, Operator::RefAsNonNull))
-                        .take(3)
-                        .map(|op| match op {
-                            Operator::LocalGet { local_index } => *local_index,
-                            unexpected => {
-                                panic!("intrinsic value receives typed locals: {unexpected:?}")
-                            }
-                        })
-                        .collect();
+                        .filter(|op| !matches!(op, Operator::RefAsNonNull));
+                    assert!(matches!(
+                        arguments.next(),
+                        Some(Operator::I32Const { value: 0 } | Operator::LocalGet { .. })
+                    ));
+                    assert!(matches!(arguments.next(), Some(Operator::LocalGet { .. })));
+                    let Some(Operator::LocalGet {
+                        local_index: storage_local,
+                    }) = arguments.next()
+                    else {
+                        panic!("intrinsic read receives its storage reference");
+                    };
                     assert_eq!(
                         owner,
-                        Origin::Field(Box::new(Origin::Local(arguments[2])), storage, cache_field),
+                        Origin::Field(
+                            Box::new(Origin::Local(*storage_local)),
+                            storage,
+                            cache_field
+                        ),
                         "write the cache belonging to the storage that supplied this recipe"
                     );
                     assert_eq!(ty, cache);

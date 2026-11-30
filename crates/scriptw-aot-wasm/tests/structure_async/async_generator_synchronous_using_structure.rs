@@ -111,8 +111,8 @@ fn lowering_selects_owner_and_rejects_initializer_suspension_before_lowering() {
     for marker in [
         "let owner = self.admit_sync_disposable_scope_owner()?",
         "owner == SyncDisposableScopeOwnerPlan::AsyncGenerator",
-        "ContainsSymbol::AwaitExpression",
-        "ContainsSymbol::YieldExpression",
+        "self.expression_contains_await(initializer)",
+        "|| self.expression_contains_yield(initializer)",
         "suspension inside an async-generator using initializer",
         "let execution = self.sync_disposable_scope_execution(owner)",
         "for variable in list",
@@ -130,6 +130,18 @@ fn lowering_selects_owner_and_rejects_initializer_suspension_before_lowering() {
         "suspension inside an async-generator using initializer",
         "self.lower_expression(initializer)",
     );
+    assert!(bounded(
+        LOWERING_SOURCE,
+        "    pub(super) fn expression_contains_await(",
+        "    pub(super) fn expression_contains_yield(",
+    )
+    .contains("symbol: ContainsSymbol::AwaitExpression"));
+    assert!(bounded(
+        LOWERING_SOURCE,
+        "    pub(super) fn expression_contains_yield(",
+        "    pub(super) fn is_cheap_receiver_leaf(",
+    )
+    .contains("symbol: ContainsSymbol::YieldExpression"));
     assert_before(
         lower,
         "let execution = self.sync_disposable_scope_execution(owner)",

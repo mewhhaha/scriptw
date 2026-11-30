@@ -23,7 +23,7 @@
       "ianaCountry": "IS"
     }
   ],
-  "providerDataSha256": "b5f2ec4f2699e57478c42d9c8d4d7c93202c91467c6786b7c332b3a423a9fdcf",
+  "providerDataSha256": "bf768f52c6b066bec30ff62c2719713d055f97416fd3958bee6209a86931fa36",
   "recipe": {
     "domain": "scriptw-intl-named-time-zones-v1",
     "iana": "2026a",
@@ -113,8 +113,8 @@
       },
       {
         "path": "Cargo.lock",
-        "bytes": 91099,
-        "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
+        "bytes": 91112,
+        "sha256": "cf03e189b8137ca2869b3ef79d6e8360aec96be63b5e435936180e8534ae5f19"
       },
       {
         "path": "crates/scriptw-intl/Cargo.toml",
@@ -198,8 +198,8 @@
       },
       {
         "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-        "bytes": 21618,
-        "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
+        "bytes": 21662,
+        "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
       },
       {
         "path": "crates/scriptw-intl/src/provider/keyword_aliases.rs",
@@ -233,13 +233,13 @@
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "bytes": 106403,
-        "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
+        "bytes": 106615,
+        "sha256": "d683d55814d91c57a8d4cb4885b3bf80d60f4eb80f7a0509f68c51e757783595"
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "bytes": 100437,
-        "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
+        "bytes": 101098,
+        "sha256": "40c01e677b9cd7b21d0eee2e33c9c4ccf7e2ec2d6d09aabeb4f5d0389dbbbdc2"
       },
       {
         "path": "crates/scriptw-intl/src/named_time_zone_image.rs",
@@ -566,7 +566,7 @@
     {
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
       "bytes": 565,
-      "sha256": "b4cfe7f85333fc15f72343823df836045e8591b73d4e12453109ceb824d3b06e"
+      "sha256": "a32d24710781a86ec222e6212c3f0eb2eacdd15de732bb3d1de16725529038aa"
     }
   ]
 }

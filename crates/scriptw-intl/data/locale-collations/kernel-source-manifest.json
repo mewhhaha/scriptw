@@ -396,7 +396,7 @@
     {
       "bytes": 10166,
       "path": "crates/scriptw-intl/data/collator-icu-2/manifest.json",
-      "sha256": "bde69ea604973a8adecdd658d5f17e1968d7404da9cfbac22a423bdac69e2c07"
+      "sha256": "bfd2a89e4ee0168b4e68341ec5f889c323adfd946a0f5b67bf12ae13f3d07640"
     },
     {
       "bytes": 8076,
@@ -437,7 +437,7 @@
   ],
   "formatting_DefaultLocale_selection": false,
   "global_union_selection": false,
-  "kernel_sha256": "43874d3939e770014efc161fcb1294d1fc8cb635cac963c6842f89444427d87f",
+  "kernel_sha256": "b16177968496fad536ef15ee26de100044665de9f8d2b799f48e9ae4b3d6c354",
   "locale_independent_profile_admission": {
     "current_native_admission": "Setup loads and retains both profiles through existing checked ICU constructors; source-only recipe does not claim current execution.",
     "historical_admission_receipt_sha256": "3fe60ad649669c2e0a99e4374e3871bfaef222e339ebb3b6f1c808dd710f46e6",
@@ -549,9 +549,9 @@
   "producer_checks": "read-only historical genuine export/constructor ancestry; no new Cargo reexport or runtime admission",
   "production_sources": [
     {
-      "bytes": 91099,
+      "bytes": 91112,
       "path": "Cargo.lock",
-      "sha256": "1b39deb908a7d74c967c70c4c3603548d78319e809d7fdfd0625698199aae362"
+      "sha256": "cf03e189b8137ca2869b3ef79d6e8360aec96be63b5e435936180e8534ae5f19"
     },
     {
       "bytes": 6675,
@@ -559,14 +559,14 @@
       "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
     },
     {
-      "bytes": 106403,
+      "bytes": 106615,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "3e1a630ef4799fd24de835cd89c32f199694e7d3dd11e3d0d32a4182d411be06"
+      "sha256": "d683d55814d91c57a8d4cb4885b3bf80d60f4eb80f7a0509f68c51e757783595"
     },
     {
-      "bytes": 100437,
+      "bytes": 101098,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "281dea1935fa4f4dc3ae33863b8bd473b2bf3cc9b251f1bf55eea5fb5264518e"
+      "sha256": "40c01e677b9cd7b21d0eee2e33c9c4ccf7e2ec2d6d09aabeb4f5d0389dbbbdc2"
     },
     {
       "bytes": 33961,
@@ -621,7 +621,7 @@
     {
       "bytes": 324,
       "path": "crates/scriptw-intl/src/collator/identity.rs",
-      "sha256": "96b47739cb0bfff0cf0b19599ddb15338306f185745137cfb110c2b4c980d035"
+      "sha256": "401f17c2e1722466fb4bfa55ea1f1458efe5e0019b9bb88c461c069a6d13e765"
     },
     {
       "bytes": 37235,
@@ -869,9 +869,9 @@
       "sha256": "e243ffe0b10e0da6500104691e7fa99107a1f8cbc8cb099ef42fb4082dda31ef"
     },
     {
-      "bytes": 21618,
+      "bytes": 21662,
       "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-      "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
+      "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
     },
     {
       "bytes": 3082,

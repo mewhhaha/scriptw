@@ -186,8 +186,7 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
 
 #[test]
 fn indexed_callees_read_packed_elements_inline_and_keep_the_complete_get() {
-    // `steps[0](row)` and `steps[k](row)` fetch the callee with the raw-key
-    // probe of a computed GetV read; the complete Get stays as the miss.
+    // A literal numeric key can supply its known Number tag directly.
     for source in [
         "var steps;function frame(row){return steps[0](row);} frame;",
         "var steps;function frame(row){var f=steps[1](row);return f;} frame;",
@@ -215,12 +214,19 @@ fn indexed_callees_read_packed_elements_inline_and_keep_the_complete_get() {
                 let operators = crate::tests::emitted_operators(&body);
                 let mut probes = 0;
                 for (guard, window) in operators.windows(4).enumerate() {
-                    let [Operator::LocalGet { .. }, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }] =
+                    let [tag, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }] =
                         window
                     else {
                         continue;
                     };
-                    if *value != WasmRuntimeValueTag::Number as i32 {
+                    let number = WasmRuntimeValueTag::Number as i32;
+                    if *value != number
+                        || !match tag {
+                            Operator::LocalGet { .. } => true,
+                            Operator::I32Const { value } => *value == number,
+                            _ => false,
+                        }
+                    {
                         continue;
                     }
                     let end = branch_end(&operators, guard + 4);

@@ -607,43 +607,24 @@ fn normal_cancellation_keeps_allocation_only_error_path_and_normal_completion() 
         signature.results().len(),
         crate::module::COMPLETION_TYPES.len()
     );
-    // The body returns tag, scalar, reference, kind and target from their
-    // locals. The kind's last store before that names the returned kind; a
-    // constant store the local already holds is elided
-    // (`Function::store_constant`), so a kind local nothing writes holds
-    // its Wasm default 0, which is Normal.
-    let [Operator::LocalGet {
-        local_index: kind_local,
-    }, Operator::LocalGet { .. }, Operator::End] = &ops[ops.len() - 3..]
-    else {
-        panic!("the body returns its completion locals");
+    // Inspect the actual kind operand of the five-result completion ABI.
+    // A proved i32 can appear directly, or be loaded from a normal-valued local.
+    let [.., kind, _, Operator::End] = ops.as_slice() else {
+        panic!("the body returns a completion");
     };
-    assert!(
-        *kind_local as usize >= signature.params().len(),
-        "the returned kind is a body local, not a parameter"
-    );
-    let writes = ops
-        .iter()
-        .enumerate()
-        .filter(|(_, op)| {
-            matches!(op, Operator::LocalSet { local_index } | Operator::LocalTee { local_index }
-                if local_index == kind_local)
-        })
-        .map(|(position, _)| position)
-        .collect::<Vec<_>>();
-    let kind = match writes.last() {
-        None => crate::emit::CompletionKind::Normal.code() as i32,
-        Some(&position) => {
-            let Operator::I32Const { value } = ops[position - 1] else {
-                panic!("the returned kind is a closed constant");
-            };
-            assert!(position > calls(&ops, named(bytes, "helper::runtime_error_object"))[0]);
-            value
+    let normal = crate::emit::CompletionKind::Normal.code() as i32;
+    match kind {
+        Operator::I32Const { value } => assert_eq!(*value, normal),
+        Operator::LocalGet { local_index } => {
+            assert!(*local_index as usize >= signature.params().len());
+            if let Some(position) = ops.iter().rposition(|op| matches!(op,
+                Operator::LocalSet { local_index: dst } | Operator::LocalTee { local_index: dst } if dst == local_index)) {
+                assert!(matches!(ops[position - 1], Operator::I32Const { value } if value == normal));
+                assert!(position > calls(&ops, named(bytes, "helper::runtime_error_object"))[0]);
+            } else {
+                assert_eq!(normal, 0, "an unwritten local returns its Wasm default");
+            }
         }
-    };
-    assert_eq!(
-        kind,
-        crate::emit::CompletionKind::Normal.code() as i32,
-        "the returned completion is Normal, not an earlier initialized state"
-    );
+        other => panic!("unexpected completion kind {other:?}"),
+    }
 }
