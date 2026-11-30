@@ -175,6 +175,27 @@ function layout. The combined prototype needed 181 mapping runs and spent about
 intervals included parity. The results support moving hot block fragments and
 referenced data at link time so the worker can keep contiguous runtime mappings.
 
+A second compiler prototype linked the first-use fragments from different
+functions into one executable region, along with their return paths and
+context-restore stubs. It kept the existing mappings. With training from
+startup, the first response, and 25 retained renders, fresh process reads fell
+to **1,048,576 bytes** and restored process reads to **847,872 bytes**. In 30
+pairs against placement within functions, fresh launch was 1.9% faster and
+restored launch was within measurement noise. The 25-render process read 6.0%
+more than placement within functions, down from the 31.0% increase with
+first-response training alone. Steady render time was comparable. Every React
+response matched. A separate property fixture exercised effects beyond its
+training calls.
+
+The prototype then moved the 94,547-byte Store metadata into the read-only
+pages immediately before the executable region. In a final 30-pair comparison
+against whole-function placement, the code-and-metadata layout reduced fresh
+reads from 1,220,608 to **995,328 bytes** and restored reads from 987,136 to
+**843,776 bytes**. Paired launch time fell 7.0% fresh and 5.9% restored. The
+25-render cold process read 2.8% more, finished 3.4% faster, and rendered each
+steady request about 2.4% faster. All HTML matched. The prototype used the
+ordinary native mappings and was 8 KiB larger than the whole-function image.
+
 ### Native outlining profiles
 
 On Linux x86-64, pass `--native-outline outline.json` to share repeated
@@ -193,6 +214,16 @@ outlining for profiling. The last physical function range in an outlined image
 extends through the shared helper code. Keep the compiler, target features, and
 optimization settings identical when building from a profile. Capture a new
 snapshot and prefetch plan for the resulting image.
+
+On the complete React SSR bundle, the release CLI produced a **6,873,997-byte**
+native worker, down 7.3% from 7,418,765 bytes with first-use function placement
+alone. Across 60 pairs with the worker evicted and the shared runtime warm,
+first checked HTML after restore took 7.24 → 7.27 ms and fresh initialization
+took 8.33 → 8.38 ms. First-response storage reads rose 6–7%. Steady render
+time stayed within 1.1% at the upper end of the paired confidence interval.
+The separate late-property worker shrank from 304,013 to 295,821 bytes and
+preserved all 66 expected responses. Both post-training calls had comparable
+CPU time across 60 paired launches.
 
 ### Btrfs compression for the mapped worker
 
