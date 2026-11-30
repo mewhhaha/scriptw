@@ -417,22 +417,26 @@ fn emit_script_module_with_factory(
         }
     };
     let mut owned_pool = None;
+    let pack_literals = matches!(kind, ModuleKind::Program(_))
+        && property_access == ProgramPropertyAccess::SharedOutsideLoops;
     let string_pool: &StringPool = match (kind, shared_prefix) {
         // Standalone admission excludes runtime operations and source functions.
         // Literal Strings copy their source-only passive UTF-16 image into GC.
         (ModuleKind::Standalone(admission), None) => admission.pool(),
-        (_, Some(prefix)) => owned_pool.insert(CompilerOwnedPool::collect_program(
-            prefix,
-            script,
-            function_metas.metas(),
-        )?),
-        (_, None) => owned_pool.insert(StringPool::collect(
-            script,
-            function_metas.metas(),
-            &compiled_standard_builtins,
-            uses_temporal_calendar,
-            intl_selection,
-        )?),
+        (_, Some(prefix)) => owned_pool.insert(
+            CompilerOwnedPool::collect_program(prefix, script, function_metas.metas())?
+                .with_packed_program_literals(pack_literals),
+        ),
+        (_, None) => owned_pool.insert(
+            StringPool::collect(
+                script,
+                function_metas.metas(),
+                &compiled_standard_builtins,
+                uses_temporal_calendar,
+                intl_selection,
+            )?
+            .with_packed_program_literals(pack_literals),
+        ),
     };
     if let Some(started) = pool_started {
         let source = if shared_prefix.is_some() {

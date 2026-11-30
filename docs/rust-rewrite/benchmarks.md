@@ -397,12 +397,14 @@ also carries the token already read by whitespace scanning into dispatch.
 | Node 24.12.0 / V8 | 11.32 | | |
 
 Each Wtime revision compiled and ran byte-identical program and runtime
-Wasm within a column. The measurement timed seven checked batches of 5,000
-parses per process, with eight randomized process blocks. On `576f13a` the
+Wasm within a column. The program Wasm was also identical across columns.
+Only the shared runtime Wasm changed with the parser. The measurement timed
+seven checked batches of 5,000 parses per process, with eight randomized
+process blocks. On `576f13a` the
 paired ratio for key matching was 0.736 (95% bootstrap interval
 0.724–0.748). Reusing tokens lowered this a further 8.3%. The identical-Wasm
-backend comparison was at parity. Node
-ran the same JavaScript kernel through its retained function entry.
+backend comparison was at parity. Node ran the same JavaScript kernel
+through its retained function entry.
 
 On the six complete edge fixtures with the size policy, both parser changes
 together improved process launch by 0.7–1.1% on five fixtures. The router's
@@ -420,9 +422,9 @@ direct page index narrows the GC safepoint rows while keeping the same
 | React SSR image | Installed bytes | Zstd -19 bytes |
 | --- | ---: | ---: |
 | Preview 2 | 6,304,653 | 1,473,162 |
-| Latin-1 literal replay | 6,202,253 | 1,475,904 |
+| Compiler-emitted Latin-1 literals | 6,206,349 | 1,476,643 |
 | Direct GC safepoint index | 6,128,525 | 1,449,198 |
-| Both | 6,030,221 | 1,452,163 |
+| Both | 6,034,317 | 1,452,221 |
 
 Both changes together returned the exact 1,703-byte HTML from fresh
 initialization, snapshot restore and each of 25 retained renders. The
@@ -431,6 +433,11 @@ evicted, fs-verity enabled, the shared runtime warm and profile-based
 prefetch. Fresh storage reads fell from 1,044,480 to 897,024 bytes and
 restored reads fell from 925,696 to 860,160 bytes. Both first-response timing
 intervals included parity. Retained render medians were 350 and 349 µs.
+In a separate replay of a Latin-1 prototype, adding the same index increased
+fresh reads from 909,312 to 974,848 bytes and restored reads from 860,160 to
+888,832 bytes. The profile and layout therefore matter for deployment reads.
+The new index uses a descriptor version that requires a matching Wtime
+loader for those workers.
 
 Preview 2's executable text alone occupies 5.50 MB. Reaching 2 MB as a
 directly mapped image would require removing at least 3.50 MB of text even

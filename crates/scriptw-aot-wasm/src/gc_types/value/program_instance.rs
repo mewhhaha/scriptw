@@ -671,12 +671,13 @@ impl ProgramInstanceLocals {
     }
 
     /// The resolver's single write: build literal `ordinal` from this P's own
-    /// descriptor row and passive UTF-16 image and publish it in its slot.
+    /// descriptor row and passive literal image and publish it in its slot.
     /// The String cannot come from anywhere but that row.
     pub(crate) fn publish_literal_from_descriptor(
         &self,
         schema: &RuntimeSchema,
         ordinal: I32Local,
+        packed: bool,
         function: &mut Function,
     ) -> GcLocal<StringValue> {
         let descriptors = schema.reserve_gc_local(function).initialize(
@@ -693,6 +694,7 @@ impl ProgramInstanceLocals {
             schema,
             schema.reserve_gc_local(function),
             &row,
+            packed,
             function,
         );
         row.release(schema, function);
