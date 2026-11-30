@@ -2311,6 +2311,7 @@ dependencies = [
  "ryu-js",
  "scriptw-front",
  "serde_json",
+ "zerotrie",
 ]
 
 [[package]]
