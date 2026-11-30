@@ -1070,6 +1070,7 @@ impl GcStructType<ExecutableCode> {
         binary_numeric: Option<&FunctionLocal<BinaryNumericCallback>>,
         local_arguments: Option<&FunctionLocal<LocalArgumentsCallable>>,
         wide_local_arguments: Option<&FunctionLocal<WideLocalArgumentsCallable>>,
+        extended_local_arguments: Option<&FunctionLocal<ExtendedLocalArgumentsCallable>>,
         metadata: ExecutableCodeMetadata,
         function: &mut Function,
     ) -> Result<GcStackReference<ExecutableCode>, crate::EmitError> {
@@ -1092,11 +1093,15 @@ impl GcStructType<ExecutableCode> {
                 metadata.standard_builtin.is_none() && metadata.host_builtin.is_some()
             }
         };
-        let local_arguments_valid =
-            match (local_arguments.is_some(), wide_local_arguments.is_some()) {
-                (false, false) => true,
-                (true, true) => false,
-                (narrow, _) => entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
+        use crate::function_entry::{LocalArgumentsArity, NativeLocalArgumentsBuiltin};
+        let local_arguments_valid = match (
+            local_arguments.is_some(),
+            wide_local_arguments.is_some(),
+            extended_local_arguments.is_some(),
+        ) {
+            (false, false, false) => true,
+            (true, false, false) | (false, true, false) | (false, false, true) => {
+                entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
                     && metadata.class_element_execution
                         == scriptw_ir::ClassElementExecutionKind::None
                     && match metadata.kind {
@@ -1106,19 +1111,22 @@ impl GcStructType<ExecutableCode> {
                                 | scriptw_ir::FunctionProtocolIr::Arrow
                         ),
                         ExecutableCodeKind::StandardBuiltin => {
-                            crate::function_entry::NativeLocalArgumentsBuiltin::from_builtin_option(
-                                metadata.standard_builtin,
-                            )
-                            .is_some_and(|native| {
-                                (native.arity()
-                                    == crate::function_entry::LocalArgumentsArity::Narrow)
-                                    == narrow
-                            }) && metadata.protocol
-                                == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
+                            extended_local_arguments.is_none()
+                                && NativeLocalArgumentsBuiltin::from_builtin_option(
+                                    metadata.standard_builtin,
+                                )
+                                .is_some_and(|native| {
+                                    (native.arity() == LocalArgumentsArity::Narrow)
+                                        == local_arguments.is_some()
+                                })
+                                && metadata.protocol
+                                    == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
                         }
                         ExecutableCodeKind::HostBuiltin => false,
-                    },
-            };
+                    }
+            }
+            _ => false,
+        };
         if metadata.protocol.execution_kind() != entry_execution
             || !origin_valid
             || (binary_numeric.is_some()
@@ -1177,6 +1185,10 @@ impl GcStructType<ExecutableCode> {
                     None => GcOperand::null_function(),
                 },
                 match wide_local_arguments {
+                    Some(entry) => GcOperand::function_reference(entry),
+                    None => GcOperand::null_function(),
+                },
+                match extended_local_arguments {
                     Some(entry) => GcOperand::function_reference(entry),
                     None => GcOperand::null_function(),
                 },

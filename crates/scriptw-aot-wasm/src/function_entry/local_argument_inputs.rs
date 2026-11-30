@@ -2,10 +2,10 @@
 use super::runtime_dispatch::{emit_opaque_native_caller, NativeCallerBoundary};
 use super::*;
 use crate::gc_types::{
-    ExecutableCode, ExecutableCodeSchema, FunctionLocal, FunctionObject, GcCallResult,
-    GcEntryFunctionRole, GcLocal, GcNullability, LocalArgumentsCallable, Nullable,
-    ProgramInstanceLocals, RealmRecord, RuntimeSchema, ValueArray, ValueLocals,
-    WideLocalArgumentsCallable,
+    ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionLocal,
+    FunctionObject, GcCallResult, GcEntryFunctionRole, GcLocal, GcNullability,
+    LocalArgumentsCallable, Nullable, ProgramInstanceLocals, RealmRecord, RuntimeSchema,
+    ValueArray, ValueLocals, WideLocalArgumentsCallable,
 };
 
 /// Each typed role owns the matching physical entry field and argument extent.
@@ -42,11 +42,17 @@ macro_rules! local_arguments_role {
 }
 local_arguments_role!(LocalArgumentsCallable, Narrow, LOCAL_ARGUMENTS_ENTRY);
 local_arguments_role!(WideLocalArgumentsCallable, Wide, WIDE_LOCAL_ARGUMENTS_ENTRY);
+local_arguments_role!(
+    ExtendedLocalArgumentsCallable,
+    Extended,
+    EXTENDED_LOCAL_ARGUMENTS_ENTRY
+);
 
 /// Local callers pass the actual values only. Missing lanes are padded while
 /// the wide ABI carries the original count and marks the vector as absent.
 pub(crate) struct LocalArgumentCallInputs<'a, R: LocalArgumentsCallableRole> {
     receiver: &'a ValueLocals,
+    new_target: Option<&'a ValueLocals>,
     arguments: &'a [&'a ValueLocals],
     caller_realm: &'a GcLocal<RealmRecord>,
     calling_program: &'a ProgramInstanceLocals,
@@ -66,11 +72,24 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         );
         Self {
             receiver,
+            new_target: None,
             arguments,
             caller_realm,
             calling_program,
             role: std::marker::PhantomData,
         }
+    }
+
+    pub(crate) fn construct(
+        receiver: &'a ValueLocals,
+        new_target: &'a ValueLocals,
+        arguments: &'a [&'a ValueLocals],
+        caller_realm: &'a GcLocal<RealmRecord>,
+        calling_program: &'a ProgramInstanceLocals,
+    ) -> Self {
+        let mut inputs = Self::call(receiver, arguments, caller_realm, calling_program);
+        inputs.new_target = Some(new_target);
+        inputs
     }
 
     pub(crate) fn emit_call(
@@ -150,7 +169,10 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
     ) {
         callable.load(schema, function);
         self.receiver.emit(function);
-        emit_undefined_argument(function);
+        match self.new_target {
+            Some(new_target) => new_target.emit(function),
+            None => emit_undefined_argument(function),
+        }
         for argument in self.arguments {
             argument.emit(function);
         }

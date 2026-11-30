@@ -227,7 +227,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 103 adds a shared static read helper that owns its site's record lookup.
 // ABI 104 combines the worker helper layout with DD live native memory views and
 // the host operation for shared backing identity.
-const LAYOUT_VERSION: u32 = 104;
+// ABI 105 adds a separate extended unboxed argument entry for source functions.
+const LAYOUT_VERSION: u32 = 105;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

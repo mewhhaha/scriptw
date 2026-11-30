@@ -172,7 +172,6 @@ impl FunctionBuilder<'_> {
             .store(derived, function);
         let receiver = schema.reserve_value_local(function);
         receiver.set_undefined(function);
-        let pending = schema.reserve_completion(function);
         let caller_realm = self.load_current_realm(function);
         let done = self.open_frame(ControlFrameKind::Block, function);
         native.load(function);
@@ -181,21 +180,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, function);
-        // The observable prototype read happens in the caller context before
-        // PrepareForOrdinaryCall switches to the defining Realm.
-        self.emit_get_prototype_from_constructor(
-            new_target,
-            OrdinaryDefaultPrototype::Object,
-            &pending,
-            function,
+        self.emit_prepare_base_source_constructor_receiver(
+            new_target, &receiver, result, done, function,
         )?;
-        self.emit_bind_metadata_abrupt_exit(&pending, result, done, function);
-        let instance = schema.reserve_gc_local(function).initialize(
-            self.emit_alloc_compact_object_with_prototype(pending.value(), function)?,
-            function,
-        );
-        receiver.set_reference(&instance, schema, function);
-        instance.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.replace_current_realm(&realm, function);
@@ -254,13 +241,41 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         caller_realm.clear(function);
-        pending.clear(function);
         receiver.clear(function);
         schema.release_i32_local(derived, function);
         schema.release_i32_local(native, function);
         code.clear(function);
         realm.clear(function);
         context.clear(function);
+        Ok(())
+    }
+
+    pub(super) fn emit_prepare_base_source_constructor_receiver(
+        &mut self,
+        new_target: &ValueLocals,
+        receiver: &ValueLocals,
+        result: &CompletionLocals,
+        done: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let pending = schema.reserve_completion(function);
+        // The observable prototype read happens in the caller context before
+        // PrepareForOrdinaryCall switches to the defining Realm.
+        self.emit_get_prototype_from_constructor(
+            new_target,
+            OrdinaryDefaultPrototype::Object,
+            &pending,
+            function,
+        )?;
+        self.emit_bind_metadata_abrupt_exit(&pending, result, done, function);
+        let instance = schema.reserve_gc_local(function).initialize(
+            self.emit_alloc_compact_object_with_prototype(pending.value(), function)?,
+            function,
+        );
+        receiver.set_reference(&instance, schema, function);
+        instance.clear(function);
+        pending.clear(function);
         Ok(())
     }
 

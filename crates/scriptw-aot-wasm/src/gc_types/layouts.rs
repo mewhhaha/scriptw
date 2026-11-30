@@ -562,7 +562,8 @@ macro_rules! callable_roles {
 callable_roles!(OrdinaryCallable => JavaScriptFunction, GeneratorCallable => GeneratorFunction,
     AsyncCallable => AsyncFunction, AsyncGeneratorCallable => AsyncGeneratorFunction,
     LocalArgumentsCallable => LocalArgumentsFunction,
-    WideLocalArgumentsCallable => WideLocalArgumentsFunction);
+    WideLocalArgumentsCallable => WideLocalArgumentsFunction,
+    ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction);
 
 /// A scalar attempt has no Completion ABI and cannot pass through call_entry.
 pub(crate) enum BinaryNumericCallback {}
@@ -1187,6 +1188,7 @@ gc_layout_registry! {
             BINARY_NUMERIC_ENTRY: GcFunctionRef<BinaryNumericCallback>, Immutable, Nullable;
             LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<LocalArgumentsCallable>, Immutable, Nullable;
             WIDE_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<WideLocalArgumentsCallable>, Immutable, Nullable;
+            EXTENDED_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<ExtendedLocalArgumentsCallable>, Immutable, Nullable;
         }
         struct FunctionObject: JavaScriptObject => FunctionObjectSchema {
             OBJECT: GcRef<OrdinaryObject>, Immutable, NonNullable;
