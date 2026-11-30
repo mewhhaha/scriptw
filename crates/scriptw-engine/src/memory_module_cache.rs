@@ -197,7 +197,7 @@ impl MemoryWasmModuleCache {
     }
 }
 
-fn module_image_bytes(module: &WasmtimeModule) -> Option<usize> {
+pub(super) fn module_image_bytes(module: &WasmtimeModule) -> Option<usize> {
     let image = module.image_range();
     // Safe address observation only: neither pointer is dereferenced or
     // mutated, and the compilation image is never serialized for accounting.

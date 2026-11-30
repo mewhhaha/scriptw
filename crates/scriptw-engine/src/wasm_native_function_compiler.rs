@@ -8,6 +8,7 @@ use scriptw_ir::{lower_runtime_function, DynamicFunctionKind};
 use wasmtime::{RootScope, Val};
 
 mod factory;
+pub use factory::NativeFunctionArtifacts;
 #[cfg(test)]
 mod observer;
 mod outcome;
@@ -95,9 +96,7 @@ fn compile(
                     &engine,
                     &context,
                     &request,
-                    &cached.template,
-                    &cached.program_initialize_export,
-                    &cached.factory_export,
+                    &cached,
                     signature,
                     trace.as_ref(),
                 )?)
