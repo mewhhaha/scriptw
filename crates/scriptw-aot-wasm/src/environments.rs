@@ -20,6 +20,7 @@ pub(crate) mod global_environment;
 mod global_read_site;
 pub(crate) use global_read_site::GlobalDeclarativeNames;
 mod immutable_global_read;
+pub(crate) use immutable_global_read::ImmutableGlobalValue;
 mod lexical_binding_uninitialized;
 mod named_binding_mutation;
 pub(crate) mod named_environment;

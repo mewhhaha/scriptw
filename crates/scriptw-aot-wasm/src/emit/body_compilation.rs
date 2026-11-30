@@ -419,7 +419,7 @@ impl<'a> FunctionBuilder<'a> {
             } else {
                 self.emit_function_body_chunk_calls(plan, &mut function)?;
             }
-        } else {
+        } else if !self.try_compile_constructor_record_body(self.body, &mut function)? {
             self.compile_block_contents(self.body, &mut function)?;
         }
         if let Some(target) = main_job_checkpoint {

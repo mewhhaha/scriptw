@@ -295,11 +295,22 @@ impl FunctionBuilder<'_> {
             function,
         );
         let record = self.emit_load_bound_function_record(&bound, function);
-        let joined = self.emit_concat_argument_vectors(record.arguments(), &list, function);
         current.copy_from(record.target(), function);
         receiver.copy_from(record.this_value(), function);
+        let forwarded = self.open_frame(ControlFrameKind::Block, function);
+        self.emit_bound_call_forwarding(
+            &current,
+            &receiver,
+            &list,
+            record.arguments(),
+            forwarded,
+            function,
+        );
+        let joined = self.emit_concat_argument_vectors(record.arguments(), &list, function);
         list.replace(joined.load(schema, function), function);
         joined.clear(function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         record.clear(schema, function);
         bound.clear(function);
         self.emit_branch_to_target(next, function);

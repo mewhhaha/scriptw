@@ -19,6 +19,37 @@ impl FunctionBuilder<'_> {
         let pending = schema.reserve_completion(function);
         let output = schema.reserve_completion(function);
         self.emit_builtin_arg_to_value(0, &input, function);
+        self.emit_builtin_arg_to_value(1, &key_value, function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        let value = schema.reserve_value_local(function);
+        let found = schema.reserve_i32_local(function);
+        self.emit_packed_numeric_descriptor_value_or_branch(
+            &input, &key_value, &value, found, fallback, function,
+        );
+        output.initialize(function);
+        found.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_native_descriptor_object(
+            &DescriptorObjectFields {
+                value: Presence::Present(&value),
+                writable: Presence::Present(DescriptorFlag::Known(true)),
+                get: Presence::Absent,
+                set: Presence::Absent,
+                enumerable: Presence::Present(DescriptorFlag::Known(true)),
+                configurable: Presence::Present(DescriptorFlag::Known(true)),
+            },
+            &output,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        value.clear(function);
+        schema.release_i32_local(found, function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+
         // ToObject precedes ToPropertyKey, including the null/undefined throw.
         self.emit_value_to_object_locals(&input, &pending, function)?;
         output.copy_from(&pending, function);
@@ -26,11 +57,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_builtin_arg_to_value(1, &key_value, function);
         let key = self.emit_value_to_property_key_locals(&key_value, function)?;
         self.emit_get_own_property_descriptor_object(pending.value(), &key, &output, function)?;
         key.clear(function);
         self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         self.completion().copy_from(&output, function);
         output.clear(function);

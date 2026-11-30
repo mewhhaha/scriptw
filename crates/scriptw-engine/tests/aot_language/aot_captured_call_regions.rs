@@ -115,3 +115,38 @@ fn captured_regions_answer_projected_arguments_from_passed_values() {
         "captured call arguments ok",
     );
 }
+
+#[test]
+fn bound_intrinsic_calls_keep_the_captured_callable_and_the_throwing_realm() {
+    run(
+        r#"
+var foreign = __scriptwCreateRealm();
+var foreignCall = foreign.evalScript("Function.prototype.call");
+var foreignError = foreign.evalScript("TypeError");
+var inner = foreignCall.bind(foreignCall);
+var wrong = foreignCall.bind(42);
+var middle = Function.prototype.call.bind(foreignCall);
+var good = true;
+for (var invoke of [() => inner(42, null), () => wrong(1), () => middle(null)]) {
+    try { invoke(); good = false; } catch (e) {
+        good = good && e instanceof foreignError && !(e instanceof TypeError);
+    }
+}
+function receiver(a,b) { "use strict"; return this === 17 && a === 3 && b === 5 && arguments.length === 2; }
+var saved = Function.prototype.call.bind(receiver);
+var savedCall = Function.prototype.call;
+var savedBind = Function.prototype.bind;
+Function.prototype.call = () => false;
+Function.prototype.bind = () => false;
+good = good && saved(17,3,5) && inner(receiver,17,3,5);
+Function.prototype.call = savedCall;
+Function.prototype.bind = savedBind;
+var seen = 0;
+var wrapped = new Proxy(receiver,{apply(f,t,a) {seen++; return Reflect.apply(f,t,a); }});
+good = good && inner(wrapped,17,3,5) && seen === 1;
+if (!good) throw new Error('bound call forwarding');
+print('bound call forwarding ok');
+"#,
+        "bound call forwarding ok",
+    );
+}
