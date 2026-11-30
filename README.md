@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.2).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.3).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -66,6 +66,8 @@ Measured 2026-11-29 on a Ryzen 7 7800X3D with a warm file cache. Scriptw ran a p
 Scriptw wins when startup is part of the cost. With code already loaded, it was faster on **5 of 6** edge workloads when each request gets a fresh tenant, and on **1 of 6** for execution alone. Once V8 is warm, V8 is usually faster.
 
 The React SSR rows use a Scriptw snapshot and Node 26 with a persisted code cache; the other rows use Node 24. [Full results and methods](docs/rust-rewrite/benchmarks.md)
+
+On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
 
 ## Conformance
 
