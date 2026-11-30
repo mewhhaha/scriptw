@@ -231,15 +231,61 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(general, f);
         s.release_i32_local(closed, f);
-        // A compact shape contains only String keys, so its possible
-        // promotion below cannot precede a miss. Dictionary lookup just
-        // inspects the existing entry. Other storage keeps the generic Set.
         let storage = s.reserve_non_null_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&object, s, f)
                 .reference(),
             f,
         );
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let first = self.open_frame(ControlFrameKind::Block, f);
+        let symbol = s
+            .reserve_non_null_gc_local(f)
+            .initialize(key.value().cast_reference::<SymbolValue>(s, f), f);
+        let slots = s.reserve_non_null_gc_local(f).initialize(
+            storage.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(first),
+                f,
+            ),
+            f,
+        );
+        self.emit_second_inline_symbol_or_branch(&slots, &symbol, value, general, f);
+        slots.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let empty = s.reserve_i32_local(f);
+        storage.load(s, f);
+        s.empty_compact_storage(f);
+        f.instruction(&Instruction::RefEq);
+        empty.store(f);
+        storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let dictionary = s.reserve_non_null_gc_local(f).initialize(
+            storage
+                .load(s, f)
+                .cast_subtype::<OrdinaryPropertyStorage>(s, f),
+            f,
+        );
+        s.field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dictionary, s, f);
+        f.instruction(&Instruction::I32Eqz);
+        empty.store(f);
+        dictionary.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        empty.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_first_inline_symbol(&object, &symbol, value, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(empty, f);
+        symbol.clear(f);
+        // A nonempty compact String shape and a dictionary retain the
+        // prior general representation and its prepared insertion lookup.
         storage.is_subtype::<CompactDataStorage>(s, f);
         storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
         f.instruction(&Instruction::I32Or);
@@ -258,6 +304,8 @@ impl FunctionBuilder<'_> {
         self.emit_publish_ordinary_definition(&lookup, &descriptor, f);
         descriptor.clear(f);
         lookup.release(s, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         object.clear(f);
         Ok(())
     }

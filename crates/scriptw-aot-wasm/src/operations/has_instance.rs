@@ -1364,6 +1364,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Ne);
         lacks.store(function);
         function.instruction(&Instruction::Else);
+        lacks.set_constant(0, function);
+        storage.is_subtype::<OrdinaryPropertyStorage>(schema, function);
+        self.open_frame(ControlFrameKind::If, function);
         let symbol = schema.reserve_gc_local(function).initialize(
             self.emit_well_known_symbol_reference(
                 scriptw_ir::WellKnownSymbol::HasInstance,
@@ -1395,6 +1398,8 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         symbol.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);

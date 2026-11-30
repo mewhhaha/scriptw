@@ -599,11 +599,31 @@ impl FunctionBuilder<'_> {
         self.emit_global_builtin_get(&backing, key, probe, f)?;
         backing.clear(f);
         f.instruction(&Instruction::Else);
+        base.is_subtype::<InlineSymbolPropertyStorage>(schema, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let symbols = schema.reserve_gc_local(f).initialize(
+            base.load(schema, f)
+                .cast_subtype::<InlineSymbolPropertyStorage>(schema, f),
+            f,
+        );
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let found = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, key.value(), &probe.value, found, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        probe.set_state(OrdinaryGetState::Data, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        symbols.clear(f);
+        f.instruction(&Instruction::Else);
         let entry = self.emit_ordinary_property_entry(object, key, f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
         self.emit_ordinary_get_from_descriptor(&descriptor, probe, f);
         descriptor.clear(f);
         entry.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);

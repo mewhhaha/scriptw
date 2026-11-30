@@ -904,15 +904,21 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
             ));
         }
         let mut storage = self.required_reference(header, F::ObjectProperties)?;
-        if self.has_layout(storage, L::IntrinsicStorage)? {
-            let count = match self.field(storage, F::IntrinsicCount)? {
-                WasmtimeVal::I32(count) => count as u32,
+        let promote_count = if self.has_layout(storage, L::IntrinsicStorage)? {
+            match self.field(storage, F::IntrinsicCount)? {
+                WasmtimeVal::I32(count) => Some(count as u32 as usize),
                 _ => return Err(invariant("invalid intrinsic property extent")),
-            };
-            if count as usize > remaining.saturating_sub(ordered.len()) {
+            }
+        } else if self.has_layout(storage, L::InlineSymbolStorage)? {
+            Some(1 + usize::from(self.reference(storage, F::InlineSymbolSecondKey)?.is_some()))
+        } else {
+            None
+        };
+        if let Some(count) = promote_count {
+            if count > remaining.saturating_sub(ordered.len()) {
                 return Err(cap(SnapshotBudgetDimension::Properties));
             }
-            budget.work(count as usize)?;
+            budget.work(count)?;
             let mut results = [WasmtimeVal::AnyRef(None)];
             self.ensure_property_storage
                 .call(

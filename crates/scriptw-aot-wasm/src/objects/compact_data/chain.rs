@@ -716,6 +716,24 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(found, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let symbols = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
+            f,
+        );
+        if let ChainKey::Symbol(symbol) = key {
+            let key = PropertyKeyLocals::from_symbol(s, symbol, f);
+            self.emit_inline_symbol_probe(&symbols, key.value(), value, found, f);
+            key.clear(f);
+        }
+        symbols.clear(f);
+        self.emit_branch_to_target(absent, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         // Only intrinsic rows can prove the remainder here. The global
         // backing has deletion state and an append dictionary, so it
         // declines to the ordinary lookup.

@@ -19,6 +19,7 @@ mod iterator_result;
 mod native_function;
 mod plain_snapshot;
 mod shape;
+mod symbols;
 mod transition;
 pub(crate) use chain::{ChainAnswer, ChainKey};
 pub(crate) use transition::MAX_COMPACT_SHAPE_KEYS;
@@ -132,6 +133,18 @@ impl FunctionBuilder<'_> {
         append.clear(&mut f);
         backing.clear(&mut f);
         f.instruction(&Instruction::Else);
+        base.is_subtype::<InlineSymbolPropertyStorage>(schema, &mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let symbols = schema.reserve_gc_local(&mut f).initialize(
+            base.load(schema, &mut f)
+                .cast_subtype::<InlineSymbolPropertyStorage>(schema, &mut f),
+            &mut f,
+        );
+        let converted = self.emit_promote_inline_symbols(&p.object, &symbols, &mut f);
+        result.replace(converted.load(schema, &mut f).nullable(), &mut f);
+        converted.clear(&mut f);
+        symbols.clear(&mut f);
+        f.instruction(&Instruction::Else);
         let compact = schema.reserve_gc_local(&mut f).initialize(
             base.load(schema, &mut f)
                 .cast_subtype::<CompactDataStorage>(schema, &mut f),
@@ -236,6 +249,8 @@ impl FunctionBuilder<'_> {
         compact.clear(&mut f);
         schema.release_i32_local(index, &mut f);
         schema.release_i32_local(count, &mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);

@@ -1010,6 +1010,18 @@ gc_layout_registry! {
         array IntrinsicPropertyValueCache => IntrinsicPropertyValueCacheSchema {
             ELEMENT: GcRef<PropertyValue>, Mutable, Nullable;
         }
+        // A fresh ordinary object may hold one or two default data Symbol keys.
+        // Slot zero is always present. Slot one becomes visible after its value is initialized.
+        struct InlineSymbolPropertyStorage: ObjectPropertyStorage => InlineSymbolPropertyStorageSchema {
+            KEY0: GcRef<SymbolValue>, Immutable, NonNullable;
+            KEY1: GcRef<SymbolValue>, Mutable, Nullable;
+            SCALAR0: I64Value, Immutable, NonNullable;
+            SCALAR1: I64Value, Mutable, NonNullable;
+            REFERENCE0: AnyGcRef, Immutable, Nullable;
+            REFERENCE1: AnyGcRef, Mutable, Nullable;
+            TAG0: I32Value, Immutable, NonNullable;
+            TAG1: I32Value, Mutable, NonNullable;
+        }
         struct CompactDataStorage: ObjectPropertyStorage => CompactDataStorageSchema {
             SHAPE: GcRef<CompactDataShape>, Immutable, NonNullable;
         }
