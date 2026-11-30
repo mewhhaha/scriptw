@@ -237,6 +237,8 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::ModuleBodyReaction
             | RuntimeHelperId::RegExpProgramCandidate
             | RuntimeHelperId::ProgramLiteralResolve
+            | RuntimeHelperId::LiteralAccessProgram
+            | RuntimeHelperId::LiteralAccessRuntime
             | RuntimeHelperId::RuntimeErrorObject
             | RuntimeHelperId::RuntimeErrorForThrow
             | RuntimeHelperId::RuntimeErrorInRealm

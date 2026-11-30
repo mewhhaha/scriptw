@@ -8,13 +8,12 @@
 
 use crate::cache::{EntryPublication, FunctionCache};
 use sha2::{Digest, Sha256};
-use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use wasmtime::{Engine, Module, StoreContextRestore};
+use wasmtime::{Engine, Module, OptLevel, StoreContextRestore};
 
-const KEY_DOMAIN: &[u8] = b"scriptw-native-module-v1";
+const KEY_DOMAIN: &[u8] = b"scriptw-native-module-v2";
 
 #[derive(Debug)]
 pub(crate) struct NativeModuleCache {
@@ -60,7 +59,9 @@ impl NativeModuleCache {
         restore: StoreContextRestore,
         compile: impl FnOnce() -> Result<Module, E>,
     ) -> Result<Module, E> {
-        let key = entry_key_for_digest(engine, &wasm_sha256, restore);
+        let Some(key) = entry_key_for_digest(engine, &wasm_sha256, restore) else {
+            return compile();
+        };
         if let Some(module) = self.load(engine, &key) {
             self.hits.fetch_add(1, Ordering::Relaxed);
             return Ok(module);
@@ -107,11 +108,6 @@ impl NativeModuleCache {
 
 /// Selects an entry; it does not admit one. Wasmtime's own header check
 /// decides whether the selected image belongs to `engine`.
-///
-/// The Engine part is Wasmtime's precompile compatibility hash: target, ISA
-/// and compiler flags, tunables, features and the module version, which
-/// product Engines set to the native compiler fingerprint. Two Engines that
-/// agree on it accept each other's images.
 #[cfg(test)]
 fn entry_key(engine: &Engine, wasm: &[u8]) -> [u8; 32] {
     entry_key_for_digest(
@@ -119,41 +115,39 @@ fn entry_key(engine: &Engine, wasm: &[u8]) -> [u8; 32] {
         &Sha256::digest(wasm).into(),
         StoreContextRestore::Inline,
     )
+    .unwrap()
 }
 
 fn entry_key_for_digest(
     engine: &Engine,
     wasm_sha256: &[u8; 32],
     restore: StoreContextRestore,
-) -> [u8; 32] {
-    struct Sha256Hasher(Sha256);
-
-    impl Hasher for Sha256Hasher {
-        fn write(&mut self, bytes: &[u8]) {
-            self.0.update(bytes);
-        }
-
-        fn finish(&self) -> u64 {
-            unreachable!("the digest is taken from the SHA-256 state")
-        }
-    }
-
-    let mut hasher = Sha256Hasher(Sha256::new());
-    match restore {
-        StoreContextRestore::Inline => hasher.0.update(KEY_DOMAIN),
-        StoreContextRestore::Shared => hasher.0.update(b"scriptw-native-module-shared-context-v1"),
-    }
-    hasher.0.update(wasm_sha256);
-    // Last, because its length is whatever the `Hash` implementations write.
-    engine.precompile_compatibility_hash().hash(&mut hasher);
-    hasher.0.finalize().into()
+) -> Option<[u8; 32]> {
+    // Native images with different optimization policies can run on the same
+    // Engine. A compilation cache must still honor the current build policy.
+    let level = match engine.get_cranelift_opt_level()? {
+        OptLevel::None => 0,
+        OptLevel::Speed => 1,
+        OptLevel::SpeedAndSize => 2,
+        _ => return None,
+    };
+    let restore = match restore {
+        StoreContextRestore::Inline => 0,
+        StoreContextRestore::Shared => 1,
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(KEY_DOMAIN);
+    hasher.update([level, restore]);
+    hasher.update(wasm_sha256);
+    hasher.update(engine.precompile_compatibility_hash().to_le_bytes());
+    Some(hasher.finalize().into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
-    use wasmtime::{Config, Instance, OptLevel, Store};
+    use wasmtime::{Config, Instance, Store};
 
     struct Scratch(PathBuf);
 
@@ -288,8 +282,9 @@ mod tests {
     }
 
     #[test]
-    fn the_key_follows_the_wasm_and_the_engine_compatibility_hash() {
+    fn the_key_follows_the_wasm_engine_and_native_build_policy() {
         let engine_a = engine("a", OptLevel::None);
+        let engine_speed = engine("a", OptLevel::Speed);
         let wasm = answer_wasm(1);
         let key = entry_key(&engine_a, &wasm);
         // Equal configuration is one key, whichever Engine object asks.
@@ -297,7 +292,7 @@ mod tests {
         assert_ne!(key, entry_key(&engine_a, &answer_wasm(2)));
         // The module version carries the native compiler fingerprint.
         assert_ne!(key, entry_key(&engine("b", OptLevel::None), &wasm));
-        assert_ne!(key, entry_key(&engine("a", OptLevel::Speed), &wasm));
+        assert_ne!(key, entry_key(&engine_speed, &wasm));
         assert_ne!(
             key,
             entry_key_for_digest(
@@ -305,6 +300,7 @@ mod tests {
                 &Sha256::digest(&wasm).into(),
                 StoreContextRestore::Shared
             )
+            .unwrap()
         );
 
         // Distinct keys are distinct entries: neither Engine nor Wasm reads
@@ -314,8 +310,10 @@ mod tests {
         assert!(load(&cache, &engine_a, &wasm).1);
         assert!(load(&cache, &engine("b", OptLevel::None), &wasm).1);
         assert!(load(&cache, &engine_a, &answer_wasm(2)).1);
+        assert!(load(&cache, &engine_speed, &wasm).1);
         assert!(!load(&cache, &engine_a, &wasm).1);
-        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 3);
+        assert!(!load(&cache, &engine_speed, &wasm).1);
+        assert_eq!(fs::read_dir(&scratch.0).unwrap().count(), 4);
     }
 
     #[test]

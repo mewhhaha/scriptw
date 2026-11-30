@@ -1391,6 +1391,8 @@ runtime_helper_domain! {
     LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LiteralAccessProgram / LiteralAccessProgramArguments / LiteralAccessProgramParameters / "literal_access_program" { caller_program:Program,ordinal:I32 } => (Ref StringValue NonNullable);
+    LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1576,6 +1578,7 @@ impl RuntimeHelperId {
             Self::ModuleBodyReaction => HelperOwner::Hook(ProgramHook::ModuleBodyReaction),
             Self::RegExpProgramCandidate => HelperOwner::Hook(ProgramHook::RegExpProgramCandidate),
             Self::ProgramLiteralResolve => HelperOwner::Hook(ProgramHook::ProgramLiteralResolve),
+            Self::LiteralAccessProgram | Self::LiteralAccessRuntime => HelperOwner::Program,
             Self::RuntimeErrorObject => HelperOwner::Runtime,
             Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => HelperOwner::Runtime,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => HelperOwner::Runtime,
@@ -1796,7 +1799,9 @@ impl RuntimeHelperId {
             Self::RealmModuleImport => true,
             Self::ModuleBodyReaction => true,
             Self::RegExpProgramCandidate => true,
-            Self::ProgramLiteralResolve => true,
+            Self::ProgramLiteralResolve
+            | Self::LiteralAccessProgram
+            | Self::LiteralAccessRuntime => true,
             Self::RuntimeErrorObject => true,
             Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => true,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => true,

@@ -2,7 +2,11 @@
 
 use super::*;
 use crate::data::{PooledLiteralDomain, PooledStringIndex};
-use crate::gc_types::{ProgramInstanceImage, ProgramLiteralRoots, ProgramMetadataBytes};
+use crate::gc_types::{GcIndex, ProgramInstanceImage, ProgramLiteralRoots, ProgramMetadataBytes};
+use crate::runtime_helpers::{
+    HelperParameters, LiteralAccessProgramArguments, LiteralAccessProgramParameters,
+    LiteralAccessRuntimeArguments, LiteralAccessRuntimeParameters,
+};
 mod program_strings;
 mod runtime_strings;
 
@@ -61,18 +65,65 @@ impl FunctionBuilder<'_> {
         index: PooledStringIndex,
         function: &mut Function,
     ) -> Result<GcStackReference<StringValue>, EmitError> {
-        match self.strings.pooled_string_domain(index)? {
-            PooledLiteralDomain::Runtime(index) => Ok(self.schema.pooled_string_reference(
-                index,
-                self.runtime_helper_base()?,
-                function,
-            )),
-            PooledLiteralDomain::Program(index) => Ok(self.current_program().literal(
-                self.schema,
-                index,
-                self.runtime_helper_base()?,
-                function,
-            )),
+        let domain = self.strings.pooled_string_domain(index)?;
+        let base = self.runtime_helper_base()?;
+        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+            let result = match domain {
+                PooledLiteralDomain::Runtime(index) => self.schema.call_helper(
+                    LiteralAccessRuntimeArguments::new(GcIndex::Constant(index.ordinal())),
+                    base,
+                    function,
+                ),
+                PooledLiteralDomain::Program(index) => self.schema.call_helper(
+                    LiteralAccessProgramArguments::new(
+                        self.current_program(),
+                        GcIndex::Literal(index),
+                    ),
+                    base,
+                    function,
+                ),
+            };
+            return Ok(self.schema.helper_reference_on_stack(result));
         }
+        match domain {
+            PooledLiteralDomain::Runtime(index) => {
+                Ok(self.schema.pooled_string_reference(index, base, function))
+            }
+            PooledLiteralDomain::Program(index) => {
+                Ok(self
+                    .current_program()
+                    .literal(self.schema, index, base, function))
+            }
+        }
+    }
+
+    /// A direct P-local read of a shared R string, including its lazy resolver.
+    pub(crate) fn compile_runtime_literal_access_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::LiteralAccessRuntime);
+        let parameters = self.helper_parameters::<LiteralAccessRuntimeParameters>(&mut function);
+        let _ = self.schema.read_pooled_string_reference(
+            parameters.ordinal.into(),
+            self.runtime_helper_base()?,
+            &mut function,
+        );
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// The ordinal is relocated at the site and refers only to its supplied owner.
+    pub(crate) fn compile_program_literal_access_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::LiteralAccessProgram);
+        let parameters = self.helper_parameters::<LiteralAccessProgramParameters>(&mut function);
+        let _ = self.current_program().read_literal(
+            self.schema,
+            parameters.ordinal.into(),
+            self.runtime_helper_base()?,
+            &mut function,
+        );
+        self.clear_entry_program(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 }

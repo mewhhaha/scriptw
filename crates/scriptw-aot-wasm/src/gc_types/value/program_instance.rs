@@ -588,6 +588,16 @@ impl ProgramInstanceLocals {
         base: RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
+        self.read_literal(schema, GcIndex::Literal(index), base, function)
+    }
+
+    pub(crate) fn read_literal(
+        &self,
+        schema: &RuntimeSchema,
+        index: GcIndex,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> GcStackReference<StringValue> {
         let output = schema.reference_type::<StringValue>(GcNullability::NonNullable);
         // One relocated ordinal site serves both the read and the miss call.
         let ordinal = schema.reserve_i32_local(function);
@@ -597,7 +607,7 @@ impl ProgramInstanceLocals {
             .struct_type::<ProgramInstance>()
             .field(ProgramInstanceSchema::LITERAL_STRINGS)
             .read(&self.owner, schema, function);
-        function.program_literal_index(index);
+        index.emit(function);
         function.instruction(&Instruction::LocalTee(ordinal.index));
         function.instruction(&Instruction::ArrayGet(
             schema.array_type::<PooledStringTable>().type_index().raw(),

@@ -11,6 +11,9 @@ mod allocation;
 mod process;
 
 const VALUE_ARRAY_HELPER_PREFIX: &str = "helper::value_array_";
+const LITERAL_ACCESS_HELPER_PREFIX: &str = "helper::literal_access_";
+const OUTLINED_HELPER_PREFIXES: &[&str] =
+    &[VALUE_ARRAY_HELPER_PREFIX, LITERAL_ACCESS_HELPER_PREFIX];
 
 /// Fully validated executable input for native code generation. Keep canonical
 /// producer Wasm for template extraction and any public raw-Wasm accessor.
@@ -38,8 +41,8 @@ pub fn optimize_native_program_for_size(
     if profile != RuntimeSourceCompilationProfile::Portable {
         return Err("size optimization requires a Portable program".into());
     }
-    let (input, metadata, preserve_factories) = native_input(canonical)?;
-    let output = process::optimize(wasm_opt, &input, preserve_factories)?;
+    let (input, metadata, preserve_outlines) = native_input(canonical)?;
+    let output = process::optimize(wasm_opt, &input, preserve_outlines)?;
     // reset retains canonical recursive type identities across both modules.
     validator.reset();
     let new_types = validator
@@ -70,8 +73,8 @@ type Metadata<'a> = BTreeMap<&'a str, &'a [u8]>;
 
 fn native_input(bytes: &[u8]) -> Result<(Vec<u8>, Metadata<'_>, bool), String> {
     let mut module = Module::new();
-    let (metadata, preserve_factories) = native_input_sections(bytes, Some(&mut module))?;
-    Ok((module.finish(), metadata, preserve_factories))
+    let (metadata, preserve_outlines) = native_input_sections(bytes, Some(&mut module))?;
+    Ok((module.finish(), metadata, preserve_outlines))
 }
 
 /// The native input omits coordinates into the original body/operator layout.
@@ -82,7 +85,7 @@ fn native_input_sections<'a>(
     mut module: Option<&mut Module>,
 ) -> Result<(Metadata<'a>, bool), String> {
     let mut metadata = BTreeMap::new();
-    let mut preserve_factories = false;
+    let mut preserve_outlines = false;
     for payload in Parser::new(0).parse_all(bytes) {
         let payload = payload.map_err(|e| e.to_string())?;
         match &payload {
@@ -97,7 +100,7 @@ fn native_input_sections<'a>(
             Payload::CustomSection(s) => match s.name() {
                 "name" => {
                     if let Some(dst) = module.as_deref_mut() {
-                        preserve_factories |= retain_factory_names(s, dst);
+                        preserve_outlines |= retain_outlined_helper_names(s, dst);
                     }
                     continue;
                 }
@@ -145,33 +148,36 @@ fn native_input_sections<'a>(
             });
         }
     }
-    Ok((metadata, preserve_factories))
+    Ok((metadata, preserve_outlines))
 }
 
-/// Only named fixed-arity factories participate in the optimizer's inlining
+/// Only selected outlined helpers participate in the optimizer's inlining
 /// controls. Debug names are independent of the validated deployment metadata.
-fn retain_factory_names(section: &CustomSectionReader<'_>, module: &mut Module) -> bool {
+fn retain_outlined_helper_names(section: &CustomSectionReader<'_>, module: &mut Module) -> bool {
     let KnownCustom::Name(subsections) = section.as_known() else {
         return false;
     };
-    let mut factories = NameMap::new();
+    let mut helpers = NameMap::new();
     for subsection in subsections.flatten() {
         if let Name::Function(names) = subsection {
             for function in names.into_iter().flatten() {
                 if matches!(
                     function.name.strip_prefix(VALUE_ARRAY_HELPER_PREFIX),
                     Some("1" | "2" | "3" | "4" | "5" | "6")
+                ) || matches!(
+                    function.name.strip_prefix(LITERAL_ACCESS_HELPER_PREFIX),
+                    Some("program" | "runtime")
                 ) {
-                    factories.append(function.index, function.name);
+                    helpers.append(function.index, function.name);
                 }
             }
         }
     }
-    if factories.is_empty() {
+    if helpers.is_empty() {
         return false;
     }
     let mut names = NameSection::new();
-    names.functions(&factories);
+    names.functions(&helpers);
     module.section(&names);
     true
 }

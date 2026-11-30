@@ -24,13 +24,15 @@ const MAX_DIAGNOSTIC_BYTES: u64 = 16 * 1024;
 pub(super) fn optimize(
     tool: &Path,
     input: &[u8],
-    preserve_factories: bool,
+    preserve_outlines: bool,
 ) -> Result<Vec<u8>, String> {
     let mut command = Command::new(tool);
     command.arg("-").args(FEATURES);
-    if preserve_factories {
-        command.args(["--no-inline", "--pass-arg"]);
-        command.arg(format!("no-inline@{}*", super::VALUE_ARRAY_HELPER_PREFIX));
+    if preserve_outlines {
+        for prefix in super::OUTLINED_HELPER_PREFIXES {
+            command.args(["--no-inline", "--pass-arg"]);
+            command.arg(format!("no-inline@{prefix}*"));
+        }
     }
     let mut child = command
         .args(["-Oz", "-o", "-"])
