@@ -62,31 +62,36 @@ def check(root, overrides=None):
             if kind == 'function'
             else 'lettemplate=scriptw_aot_wasm::NativeProgramTemplate::for_'
         )
-        template_arg = 'template' if kind == 'function' else '&template'
+        if kind == 'function':
+            traced_factory = (
+                'instantiate_with(&mut*store,engine,context,template,' in factory and
+                'instantiate_and_create_from_template(' in factory and 'lettemplate=&entry.template;' in factory and
+                'Ok((module,Some(hit)))},trace,)?' in factory
+            )
+        else:
+            traced_factory = 'instantiate(&mut*store,engine,context,&template,trace,)?' in factory
         need('trace:Option<&CallbackTrace' in factory and
              all('Phase::' + p in factory for p in ('Emit', 'ArtifactChecks', 'TemplateCanonicalize', 'FactoryInvoke')) and
              factory.find('Phase::Emit') < factory.find('letartifact=scriptw_aot_wasm::emit_runtime_') < factory.find('drop(emit)') and
              factory.find('Phase::ArtifactChecks') < factory.find('!Arc::ptr_eq') < factory.find('drop(checks)') and
              (kind != 'function' or 'usescriptw_aot_wasm::NativeProgramTemplate;' in factory) and
              factory.find('Phase::TemplateCanonicalize') < factory.find(template_ctor) < factory.find('drop(canonicalize)') and
-             'instantiate(&mut*store,engine,context,' + template_arg + ',trace,)?' in factory and
-             (kind != 'function' or (
-                 'instantiate_and_create_from_template(' in factory and '&entry.template,' in factory
-             )) and
+             traced_factory and
              factory.find('Phase::FactoryInvoke') < factory.find('initialize.call(') < factory.find('factory.call('),
              'natural artifact/template/invoke boundaries retain actual execution: ' + kind)
     binder = c[N] + c[I]
     need('letfunction_cache=trace.and_then(|_|cranelift_function_cache());' in binder and
          'letfunction_before=function_cache.as_ref().map(|cache|cache.counters());' in binder and
-         binder.find('letfunction_before=') < binder.find('cache::module(') < binder.find('letafter=cache.counters();') and
+         binder.find('letfunction_before=') < binder.find('compiled_module()') < binder.find('letafter=cache.counters();') and
          'ifletSome(trace)=trace{' in binder and
          'after.0.saturating_sub(before.0)' in binder and
          'after.1.saturating_sub(before.1)' in binder and
-         'trace.compiled_module_cache(hit,delta);' in binder,
+         ('ifletSome(hit)=hit{trace.compiled_module_cache(hit,delta);}'
+          'else{eprintln!("scriptwnativesourcecache:deployment_compiled_module=hit");}') in binder,
          'cache diagnostics remain optional, process-scoped and bounded by the callback trace')
     need('trace:Option<&CallbackTrace' in binder and
          all('Phase::' + phase in binder for phase in ('CompiledModuleLookup', 'BindImports', 'Instantiate')) and
-         binder.find('Phase::CompiledModuleLookup') < binder.find('cache::module(') < binder.find('drop(lookup)') and
+         binder.find('Phase::CompiledModuleLookup') < binder.find('compiled_module()') < binder.find('drop(lookup)') and
          binder.find('Phase::BindImports') < binder.find('forimportinmodule.imports()') < binder.find('drop(bind)') and
          binder.find('Phase::Instantiate') < binder.find('Instance::new(') < binder.find('drop(instantiate)') and
          'scriptwnativetemplate:cache={}code_bytes={}imports={}images={}factories={}' in binder,

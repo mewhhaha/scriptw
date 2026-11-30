@@ -1,24 +1,4 @@
 use super::*;
-pub(crate) fn instantiate(
-    store: &mut impl AsContextMut<Data = WasmHostState>,
-    engine: &WasmtimeEngine,
-    context: &NativeSourceCompilerContext,
-    template: &NativeProgramTemplate,
-    trace: Option<&CallbackTrace<'_>>,
-) -> wasmtime::Result<Instance> {
-    instantiate_with(
-        store,
-        engine,
-        context,
-        template,
-        || {
-            cache::module(engine, context.native_compilation_mode, template.bytes())
-                .map(|(module, hit)| (module, Some(hit)))
-        },
-        trace,
-    )
-}
-
 pub(crate) fn instantiate_with(
     store: &mut impl AsContextMut<Data = WasmHostState>,
     engine: &WasmtimeEngine,
