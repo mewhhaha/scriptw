@@ -1,8 +1,8 @@
 //! Static read and assignment sites in P.
 //!
-//! Each site keeps its record in a global of the module that compiles it, so
-//! the site reaches the record with one global read; R allocates the record
-//! on the site's first use and alone fills it. Sites on compact ordinary
+//! Sites normally keep their records in module globals. Profiled cold reads
+//! keep theirs in the ProgramInstance table and delegate lookup to R. R makes
+//! each record on the site's first use and fills it. Sites on compact ordinary
 //! objects can answer the first two records' own slot or closed tail inline.
 //! Only R scans the rest of an unprofiled site's chain or handles prototype
 //! holders. A write site can replace an existing writable own slot inline.
@@ -10,11 +10,11 @@
 use super::proof_trace::ProofStep;
 use super::*;
 use crate::data::PooledLiteralDomain;
-use crate::emit::ControlTarget;
+use crate::emit::{ControlTarget, ProgramSiteKind};
 use crate::gc_types::SiteRecordGlobal;
 use crate::runtime_helpers::{
     CachedProgramPropertyRecordArguments, CachedPropertyRecordArguments,
-    CachedRuntimePropertyRecordArguments,
+    CachedRuntimePropertyRecordArguments, SharedStaticPropertyReadArguments,
 };
 
 /// The key a site's record is made for.
@@ -109,13 +109,11 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let (global, site) =
-            self.next_profiled_site_record(crate::profile::SiteKind::PropertyRead)?;
+        let site = self.next_profiled_site(crate::profile::SiteKind::PropertyRead)?;
         // An inlined ordinary probe also proves own compact and closed-tail
         // hits. When P delegates that probe, its profiled guards still apply.
-        let inline_ordinary = may_be_ordinary
-            && self.inline_static_property_probe()
-            && !self.functions.suppress_static_read_probe(&site);
+        let cold = self.functions.suppress_static_read_probe(&site);
+        let inline_ordinary = may_be_ordinary && self.inline_static_property_probe() && !cold;
         let specialisation = self.functions.read_specialisation(&site).filter(|kind| {
             !(inline_ordinary
                 && matches!(
@@ -124,6 +122,35 @@ impl FunctionBuilder<'_> {
                         | crate::profile::ReadSpecialisation::AbsentClosedTail(_)
                 ))
         });
+        if cold && specialisation.is_none() {
+            let slot = self
+                .next_program_site(ProgramSiteKind::OwnDataRecord)?
+                .index();
+            let key = self.strings.pooled_string_index(name)?;
+            let (ordinal, runtime_key) = match self.strings.pooled_string_domain(key)? {
+                PooledLiteralDomain::Runtime(index) => (GcIndex::Constant(index.ordinal()), 1),
+                PooledLiteralDomain::Program(index) => (GcIndex::Literal(index), 0),
+            };
+            let result = s.reserve_completion(f);
+            s.call_helper(
+                SharedStaticPropertyReadArguments::new(
+                    base,
+                    slot,
+                    ordinal,
+                    GcIndex::Constant(runtime_key),
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .store(&result, f);
+            self.emit_propagate_pending_throw(&result, &[result.value()], f);
+            value.copy_from(result.value(), f);
+            result.clear(f);
+            return Ok(());
+        }
+        let global = self.profiled_site_global(&site)?;
         let record = self.emit_site_record(global, SiteKey::Literal(name), f)?;
         let done = (inline_ordinary || specialisation.is_some())
             .then(|| self.open_frame(ControlFrameKind::Block, f));

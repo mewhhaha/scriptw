@@ -3,15 +3,17 @@
 //! intervening code.
 //!
 //! A static read site that meets several receivers keeps a bounded chain of
-//! records from the one in its global. The miss kernel fills one record of
+//! records from the one held for that site. The miss kernel fills one record of
 //! the chain a visit: the first that proves nothing yet, a new last record
 //! while the chain is short, and otherwise the last record again. Each
 //! record's proofs stand alone, so the hit entry may answer from any of them,
 //! and no record depends on its place in the chain.
 use super::*;
 use crate::runtime_helpers::{
-    CachedProgramPropertyRecordParameters, CachedPropertyRecordArguments,
-    CachedRuntimePropertyRecordParameters, ProgramLiteralResolveArguments,
+    CachedProgramPropertyRecordArguments, CachedProgramPropertyRecordParameters,
+    CachedPropertyReadArguments, CachedPropertyRecordArguments,
+    CachedRuntimePropertyRecordArguments, CachedRuntimePropertyRecordParameters,
+    ProgramLiteralResolveArguments, SharedStaticPropertyReadParameters,
 };
 
 /// Records, in a unit-test build only, that a proof emitter shared by the R
@@ -456,6 +458,73 @@ impl FunctionBuilder<'_> {
         )?;
         let _ = record.load(schema, &mut f).require_non_null(&mut f);
         record.clear(&mut f);
+        self.clear_entry_program(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// Compact code can delegate the entire record lookup and first-use setup
+    /// for a cold site. Each site retains its own record chain in its owner P.
+    pub(crate) fn compile_shared_static_property_read_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::SharedStaticPropertyRead);
+        let p = self.helper_parameters::<SharedStaticPropertyReadParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let base = self.runtime_helper_base()?;
+        let records = self
+            .current_program()
+            .own_data_records_covering(p.site, schema, &mut f);
+        let table = schema.array_type::<OwnDataReadCacheTable>();
+        let record = schema.reserve_gc_local(&mut f).initialize(
+            table.read(&records, p.site, schema, &mut f).reference(),
+            &mut f,
+        );
+        record.load(schema, &mut f).is_null(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        p.runtime_key.load(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let made = schema.call_helper(
+            CachedRuntimePropertyRecordArguments::new(p.ordinal),
+            base,
+            &mut f,
+        );
+        record.replace(schema.helper_reference_on_stack(made).nullable(), &mut f);
+        f.instruction(&Instruction::Else);
+        let made = schema.call_helper(
+            CachedProgramPropertyRecordArguments::new(self.current_program(), p.ordinal),
+            base,
+            &mut f,
+        );
+        record.replace(schema.helper_reference_on_stack(made).nullable(), &mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        table.write(
+            &records,
+            p.site,
+            GcOperand::reference(&record, schema),
+            schema,
+            &mut f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        records.clear(&mut f);
+        let ready = schema
+            .reserve_gc_local(&mut f)
+            .initialize(record.load(schema, &mut f).require_non_null(&mut f), &mut f);
+        record.clear(&mut f);
+        schema.return_call_helper(
+            CachedPropertyReadArguments::new(
+                &p.target,
+                &ready,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            base,
+            &mut f,
+        );
+        ready.clear(&mut f);
         self.clear_entry_program(&mut f);
         p.release(&mut f);
         f.instruction(&Instruction::End);

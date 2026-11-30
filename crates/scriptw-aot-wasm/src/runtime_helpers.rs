@@ -1233,6 +1233,7 @@ runtime_helper_domain! {
     ValueArray6 / ValueArray6Arguments / ValueArray6Parameters / "value_array_6" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable),fifth:(Ref StoredValue NonNullable),sixth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     ArgumentListAppend / ArgumentListAppendArguments / ArgumentListAppendParameters / "argument_list_append" { values:(Ref ValueArray NonNullable),length:I32,stored:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     CachedPropertyRead / CachedPropertyReadArguments / CachedPropertyReadParameters / "cached_property_read" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    SharedStaticPropertyRead / SharedStaticPropertyReadArguments / SharedStaticPropertyReadParameters / "shared_static_property_read" { target:Value,site:I32,ordinal:I32,runtime_key:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyReadMiss / CachedPropertyReadMissArguments / CachedPropertyReadMissParameters / "cached_property_read_miss" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyWrite / CachedPropertyWriteArguments / CachedPropertyWriteParameters / "cached_property_write" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     CachedPropertyWriteMiss / CachedPropertyWriteMissArguments / CachedPropertyWriteMissParameters / "cached_property_write_miss" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1464,7 +1465,7 @@ impl RuntimeHelperId {
             | Self::ValueArray5
             | Self::ValueArray6 => HelperOwner::Program,
             Self::ArgumentListAppend => HelperOwner::Runtime,
-            Self::CachedPropertyRead => HelperOwner::Runtime,
+            Self::CachedPropertyRead | Self::SharedStaticPropertyRead => HelperOwner::Runtime,
             Self::CachedPropertyReadMiss => HelperOwner::Runtime,
             Self::CachedPropertyWrite => HelperOwner::Runtime,
             Self::CachedPropertyWriteMiss => HelperOwner::Runtime,
@@ -1673,7 +1674,7 @@ impl RuntimeHelperId {
             | Self::ValueArray5
             | Self::ValueArray6 => true,
             Self::ArgumentListAppend => true,
-            Self::CachedPropertyRead => true,
+            Self::CachedPropertyRead | Self::SharedStaticPropertyRead => true,
             Self::CachedPropertyReadMiss => true,
             Self::CachedPropertyWrite => true,
             Self::CachedPropertyWriteMiss => true,

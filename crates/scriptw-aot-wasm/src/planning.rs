@@ -3910,7 +3910,7 @@ impl FunctionMetaRegistry {
                 shapes.insert(key, site);
                 return Ok(site);
             }
-            crate::emit::ProgramSiteKind::InstanceofPrototype => &self.next_own_data_read_site,
+            crate::emit::ProgramSiteKind::OwnDataRecord => &self.next_own_data_read_site,
         };
         let site = next.get();
         next.set(
@@ -3988,19 +3988,25 @@ impl FunctionMetaRegistry {
         self
     }
 
-    /// The reference of a new profiled site of `body`, whose record is in
-    /// `global`; a Collect-mode P gives it its counter.
+    /// The order of source operations, independently of their record storage.
     pub(crate) fn next_profile_site(
         &self,
         body: crate::profile::SiteBody,
         kind: crate::profile::SiteKind,
-        global: crate::gc_types::SiteRecordGlobal,
     ) -> Result<crate::profile::SiteRef, EmitError> {
-        let site = self.profile_sites.borrow_mut().next(body, kind)?;
+        self.profile_sites.borrow_mut().next(body, kind)
+    }
+
+    /// A collecting build assigns a counter and reads the record from this global.
+    pub(crate) fn collect_profile_site(
+        &self,
+        site: &crate::profile::SiteRef,
+        global: crate::gc_types::SiteRecordGlobal,
+    ) -> Result<(), EmitError> {
         if let Some(collector) = &self.profile_collector {
-            collector.borrow_mut().site(&site, global)?;
+            collector.borrow_mut().site(site, global)?;
         }
-        Ok(site)
+        Ok(())
     }
 
     /// The specialisation the profile selects for a static read site.

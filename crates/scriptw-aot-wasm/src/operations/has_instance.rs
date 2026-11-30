@@ -221,7 +221,7 @@ impl FunctionBuilder<'_> {
         self.compile_expr_to_value(left, &object, function)?;
         let read = self.next_site_record::<crate::gc_types::GlobalReadSiteRecord>()?;
         let cell = self.next_site_record::<StoredValue>()?;
-        let site = self.next_program_site(crate::emit::ProgramSiteKind::InstanceofPrototype)?;
+        let site = self.next_program_site(crate::emit::ProgramSiteKind::OwnDataRecord)?;
         let instance = self.next_site_record::<crate::gc_types::InstanceofSiteRecord>()?;
         let answer = schema.reserve_i32_local(function);
         let source = self.emit_source_global_environment_to_local(function);
@@ -310,7 +310,7 @@ impl FunctionBuilder<'_> {
         // own "prototype" lives; operators outside source code have none.
         let site = if self.has_source_execution_environment() {
             Some((
-                self.next_program_site(crate::emit::ProgramSiteKind::InstanceofPrototype)?,
+                self.next_program_site(crate::emit::ProgramSiteKind::OwnDataRecord)?,
                 self.next_site_record::<crate::gc_types::InstanceofSiteRecord>()?,
             ))
         } else {

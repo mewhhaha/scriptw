@@ -25,6 +25,111 @@ fn succeeded(output: Output) -> Vec<u8> {
     output.stdout
 }
 
+#[cfg(feature = "profile-experiments")]
+#[test]
+fn profiled_cold_reads_preserve_receivers_and_throws() {
+    use scriptw_engine::{
+        configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedEvaluation,
+        EmbeddedRuntime, Engine, ExecutionProfileUse, JsCompletion, NativeCompilationPolicy,
+        RealmBuilder,
+    };
+    use std::{num::NonZeroU32, sync::Arc};
+
+    let source = r#"
+        let calls = 0;
+        const first = {
+            get __coldReadKey() {
+                if (calls === 4) throw 'getter throw';
+                return this.name;
+            },
+            name: 'receiver'
+        };
+        const second = new Proxy({__coldReadKey: 'data', name: 'target'}, {
+            get(target, key, receiver) {
+                return key === 'name' ? 'proxy' : Reflect.get(target, key, receiver);
+            }
+        });
+        function read(receiver) { return receiver.__coldReadKey + '|' + receiver.name; }
+        export function render() {
+            ++calls;
+            if (calls === 1) return 'train';
+            try { return read(calls === 3 ? second : calls === 5 ? null : first); }
+            catch (error) { return error instanceof TypeError ? 'TypeError' : error; }
+        }
+    "#;
+    let compiler = Engine::new(RealmBuilder::new().build());
+    let mut config = wasmtime::Config::new();
+    configure_wasm_runtime(
+        &mut config,
+        NativeCompilationPolicy::Speed,
+        CompilationJobs::current(),
+    );
+    let engine = wasmtime::Engine::new(&config).unwrap();
+    let run = |execution_profile, expected: &[&str], collect: bool| {
+        let unit = compiler
+            .compile_module(
+                source,
+                CompileOptions {
+                    execution_profile,
+                    ..CompileOptions::default()
+                },
+            )
+            .unwrap();
+        let artifact = compiler.emit_wasm_compact(&unit).unwrap();
+        let runtime = EmbeddedRuntime::compile(&engine, &artifact).unwrap();
+        let state = runtime.new_state(RealmBuilder::new().build(), ()).unwrap();
+        let mut store = wasmtime::Store::new(&engine, state);
+        store.limiter(|state| state.limits_mut());
+        let mut linker = wasmtime::Linker::new(&engine);
+        runtime.register(&mut store, &mut linker).unwrap();
+        let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+        assert!(matches!(
+            instance.initialize(&mut store).unwrap(),
+            EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+        ));
+        let JsCompletion::Normal(render) = instance.get_export(&mut store, "render").unwrap()
+        else {
+            panic!("render export must exist");
+        };
+        for &expected in expected {
+            let JsCompletion::Normal(output) =
+                instance.call(&mut store, &render, None, &[]).unwrap()
+            else {
+                panic!("render must return normally");
+            };
+            assert_eq!(
+                String::from_utf16(&output.to_utf16(&mut store).unwrap()).unwrap(),
+                expected
+            );
+        }
+        collect.then(|| {
+            instance
+                .collect_profile(&mut store, NonZeroU32::MIN)
+                .unwrap()
+        })
+    };
+    let profile = run(ExecutionProfileUse::Collect, &["train"], true).unwrap();
+    assert!(
+        profile
+            .reads()
+            .filter(|(_, row)| row.executions == 0)
+            .count()
+            >= 2
+    );
+    run(
+        ExecutionProfileUse::Apply(Arc::new(profile)),
+        &[
+            "train",
+            "receiver|receiver",
+            "data|proxy",
+            "getter throw",
+            "TypeError",
+            "receiver|receiver",
+        ],
+        false,
+    );
+}
+
 #[cfg(target_arch = "x86_64")]
 #[test]
 fn profiled_layout_reorders_native_functions_and_checks_the_optimized_wasm() {

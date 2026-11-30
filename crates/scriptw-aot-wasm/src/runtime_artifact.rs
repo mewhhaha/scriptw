@@ -224,7 +224,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 100 shares built-in Realm errors and fixed-arity continuing calls through R.
 // ABI 101 shares first-use static property record construction through R.
 // ABI 102 adds typed P-local Array prototype guards and argument vector helpers.
-const LAYOUT_VERSION: u32 = 102;
+// ABI 103 adds a shared static read helper that owns its site's record lookup.
+const LAYOUT_VERSION: u32 = 103;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

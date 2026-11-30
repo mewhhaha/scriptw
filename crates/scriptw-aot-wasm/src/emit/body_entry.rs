@@ -89,6 +89,7 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::ValueArray6
             | RuntimeHelperId::ArgumentListAppend
             | RuntimeHelperId::CachedPropertyRead
+            | RuntimeHelperId::SharedStaticPropertyRead
             | RuntimeHelperId::CachedPropertyReadMiss
             | RuntimeHelperId::CachedPropertyWrite
             | RuntimeHelperId::CachedPropertyWriteMiss
