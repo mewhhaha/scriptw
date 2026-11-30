@@ -493,12 +493,14 @@ program_string_initializer="$(braced_rust_item_source "$wasm_program_string_root
 require_text_regex_count "$program_string_initializer" 'ProgramStringDescriptorTable::from_image[(]self[.]schema, &descriptor_image, function[)]' 1 'one descriptor-image table copy at bootstrap'
 require_text_regex_count "$program_string_initializer" 'ProgramLiteralRoots::unresolved[(]self[.]schema, image, descriptors, function[)]' 1 'image-owned unresolved literal table result'
 program_string_resolver="$(braced_rust_item_source "$wasm_program_string_roots" '^pub[(]crate[)] fn compile_program_literal_resolve_hook')"
-require_text_regex_count "$program_string_resolver" 'program[.]publish_literal_from_descriptor[(]schema, parameters[.]ordinal, &mut function[)];' 1 'P-owned lazy literal resolver publishes from its own descriptor image'
+program_string_resolver_code="$(printf '%s\n' "$program_string_resolver" | tr -d '[:space:]')"
+require_text_regex_count "$program_string_resolver_code" 'letfresh=program[.]publish_literal_from_descriptor[(]schema,parameters[.]ordinal,self[.]strings[.]has_packed_program_literals[(][)],&mutfunction,[)];' 1 'P-owned lazy literal resolver uses its own descriptor image and packing mode'
 require_tree_regex_count crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots 'program_pooled_string_initializers[(][)]' 0 'no unrolled program-string bootstrap in child owners'
 require_fixed_string_count "$wasm_literal_roots" 'program_pooled_string_initializers()' 0 'no unrolled program-string bootstrap'
 check_raw_line_budget "$wasm_program_string_roots" 100
-check_raw_line_budget "$wasm_program_string_descriptors" 180
-check_raw_line_budget "$wasm_gc_program_string_descriptors" 180
+# The descriptor owners include P-local packing and widening, respectively.
+check_raw_line_budget "$wasm_program_string_descriptors" 225
+check_raw_line_budget "$wasm_gc_program_string_descriptors" 200
 check_raw_line_budget "$wasm_module_assembly" 2400
 wasm_module_metadata="crates/scriptw-aot-wasm/src/emit/module_assembly/metadata.rs"
 require_file "$wasm_module_metadata"
@@ -2176,11 +2178,12 @@ wasm_json_builtins="crates/scriptw-aot-wasm/src/builtins/json.rs"
 wasm_json_parse_frame_state="crates/scriptw-aot-wasm/src/builtins/json/parse_frame_state.rs"
 wasm_json_parse="crates/scriptw-aot-wasm/src/builtins/json/parse.rs"
 wasm_json_parse_object="crates/scriptw-aot-wasm/src/builtins/json/parse_object.rs"
+wasm_json_parse_object_key="crates/scriptw-aot-wasm/src/builtins/json/parse_object_key.rs"
 wasm_json_reviver="crates/scriptw-aot-wasm/src/builtins/json/reviver.rs"
 wasm_json_stringify="crates/scriptw-aot-wasm/src/builtins/json/stringify.rs"
 require_file "$wasm_json_builtins"
 check_no_inline_legacy_includes "$wasm_json_builtins"
-for json_child in grammar module_value parse parse_array parse_frame_state parse_object quote reviver stringify stringify_replacer; do
+for json_child in grammar module_value parse parse_array parse_frame_state parse_object parse_object_key quote reviver stringify stringify_replacer; do
   json_child_source="crates/scriptw-aot-wasm/src/builtins/json/${json_child}.rs"
   require_file "$json_child_source"
   check_no_inline_legacy_includes "$json_child_source"
@@ -2189,20 +2192,23 @@ for json_child in grammar module_value parse parse_array parse_frame_state parse
     fail "$wasm_json_builtins must keep ${json_child} private"
   fi
 done
-# The private parser and compact-object helper import only their closed
+# The private parser, compact-object helpers and key matcher import their closed
 # metadata-key and object-scratch seams; all other qualified owner references,
 # including aliases/re-exports and copies in other modules, remain forbidden.
 json_child_key_import='use super::parse_frame_state::{JsonParseChildKey, JsonParseObjectScratch};'
 json_object_frame_import='use super::parse_frame_state::{'
+json_object_key_frame_import='use super::parse_frame_state::{JsonParseObjectScratch, JSON_OBJECT_FRAME_STRIDE};'
 require_exact_line_count "$wasm_json_parse" "$json_child_key_import" 1 'private JSON metadata key and scratch import'
 require_exact_line_count "$wasm_json_parse_object" "$json_object_frame_import" 1 'private JSON compact-object scratch import'
+require_exact_line_count "$wasm_json_parse_object_key" "$json_object_key_frame_import" 1 'private JSON key matcher scratch and frame-stride import'
 require_exact_line_count "$wasm_json_parse_frame_state" "pub(super) enum JsonParseChildKey<'a> {" 1 'child-owned metadata key domain'
 require_exact_line_count "$wasm_json_parse_frame_state" "    ObjectKey(&'a GcLocal<StringValue>)," 1 'duplicate-capable object metadata key'
 require_exact_line_count "$wasm_json_parse_frame_state" '    FreshArrayIndex(I64Local),' 1 'fresh sequential array metadata key'
 json_frame_owner_references="$(grep -RH --include='*.rs' 'parse_frame_state::' crates/scriptw-aot-wasm/src || true)"
 json_unregistered_frame_owner_references="$(printf '%s\n' "$json_frame_owner_references" \
   | grep -Fvx "$wasm_json_parse:$json_child_key_import" \
-  | grep -Fvx "$wasm_json_parse_object:$json_object_frame_import" || true)"
+  | grep -Fvx "$wasm_json_parse_object:$json_object_frame_import" \
+  | grep -Fvx "$wasm_json_parse_object_key:$json_object_key_frame_import" || true)"
 require_text_regex_count "$json_unregistered_frame_owner_references" 'parse_frame_state::' 0 'JSON frame-owner imports or re-exports outside the exact metadata key and scratch seams'
 require_regex_count "$wasm_json_builtins" '^enum JsonBuiltin[[:space:]]*\{' 1 'private closed JSON operation domain'
 require_regex_count "$wasm_json_builtins" '^[[:space:]]*fn emit_json_builtin\(' 1 'private exhaustive JSON dispatcher'
@@ -2244,7 +2250,8 @@ done
 check_raw_line_budget "$wasm_json_builtins" 470
 check_raw_line_budget "$wasm_json_parse_frame_state" 500
 check_raw_line_budget "$wasm_json_parse" 550
-check_raw_line_budget "$wasm_json_parse_object" 450
+check_raw_line_budget "$wasm_json_parse_object" 470
+check_raw_line_budget "$wasm_json_parse_object_key" 190
 wasm_json_parse_array="crates/scriptw-aot-wasm/src/builtins/json/parse_array.rs"
 require_fixed_string_count "$wasm_json_parse_array" 'builder.emit_array_indexed_publish_default_data(&self.array, self.ordinal, element, f)?;' 1 'private fresh JSON array fallback publication authority'
 require_exact_line_count "$wasm_json_parse_array" "struct FreshJsonArrayElement<'a> {" 1 'private fresh JSON frame insertion owner'
