@@ -505,6 +505,87 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(never, f);
     }
 
+    /// Symbol-only storage proves a static String is absent from the receiver.
+    /// The first ordinary prototype can answer an accessor without repeating
+    /// the chain walk or training a data cache that cannot record it.
+    pub(in crate::objects) fn emit_inline_symbol_prototype_getter(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        result: &CompletionLocals,
+        done: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let miss = self.open_frame(ControlFrameKind::Block, f);
+        let label = self.local_branch_label(miss);
+        let receiver = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        let own = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&receiver, s, f)
+                .reference(),
+            f,
+        );
+        own.is_subtype::<InlineSymbolPropertyStorage>(s, f);
+        own.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let prototype = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&receiver, s, f)
+                .reference(),
+            f,
+        );
+        receiver.clear(f);
+        let parent = s.reserve_non_null_gc_local(f).initialize(
+            prototype.sealed_subtype_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        prototype.clear(f);
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&parent, s, f)
+                .reference(),
+            f,
+        );
+        storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
+        storage.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let entry = self.emit_ordinary_property_entry(&parent, key, f)?;
+        parent.clear(f);
+        let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
+        entry.clear(f);
+        descriptor.load(s, f).is_null(f);
+        self.emit_branch_if_to_target(miss, f);
+        s.field(PropertyDescriptorSchema::FLAGS)
+            .read(&descriptor, s, f);
+        f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let stored = s.reserve_non_null_gc_local(f).initialize(
+            s.field(PropertyDescriptorSchema::GETTER)
+                .read(&descriptor, s, f)
+                .reference(),
+            f,
+        );
+        descriptor.clear(f);
+        let getter = s.reserve_value_local(f);
+        s.struct_type::<StoredValue>()
+            .read_into(&stored, &getter, s, f);
+        stored.clear(f);
+        self.emit_found_getter_call(&getter, target, result, f)?;
+        getter.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
     fn emit_ordinary_get_from_header(
         &mut self,
         object: &GcLocal<OrdinaryObject>,

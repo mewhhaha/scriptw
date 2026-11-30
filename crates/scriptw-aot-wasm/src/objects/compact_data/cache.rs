@@ -558,6 +558,7 @@ impl FunctionBuilder<'_> {
         let result = schema.reserve_completion(&mut f);
         let handled = schema.reserve_i32_local(&mut f);
         let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_inline_symbol_prototype_getter(p.target, p.key, &result, exit, &mut f)?;
         // PropertyRead retains its raw receiver, while canonical GetV has
         // already performed ToObject. Keep the raw nullish error on the former.
         self.compile_nullish_tagged_i32(p.target.tag(), &mut f)?;
