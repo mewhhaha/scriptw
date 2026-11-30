@@ -125,6 +125,72 @@ fn profiled_layout_reorders_native_functions_and_checks_the_optimized_wasm() {
     ]));
     assert_eq!(fs::read(dir.0.join("packed.swep")).unwrap(), prior);
 
+    #[cfg(target_os = "linux")]
+    {
+        succeeded(build(&[
+            "-o",
+            "startup-baseline.swep",
+            "--native-layout",
+            "profile.json",
+            "--native-startup-map",
+            "startup-baseline.json",
+        ]));
+        assert_eq!(
+            fs::read(dir.0.join("startup-baseline.swep")).unwrap(),
+            prior
+        );
+        let baseline = load_map("startup-baseline.json");
+        assert_eq!(baseline["format"], "scriptw-native-startup-map-v1");
+        assert_eq!(baseline["wasm_sha256"], digest);
+        let function = baseline["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|function| function["blocks"].as_array().unwrap().len() > 1)
+            .expect("a function with a reachable branch");
+        let ordinal = function["defined_ordinal"].as_u64().unwrap() as usize;
+        let count = function["blocks"].as_array().unwrap().len();
+        let write_startup = |block_count| {
+            let profile = serde_json::json!({
+                "format": "scriptw-native-startup-v1",
+                "wasm_sha256": digest,
+                "metadata_adjacent": true,
+                "functions": [{
+                    "defined_ordinal": ordinal,
+                    "block_count": block_count,
+                    "hot_blocks": [0],
+                }],
+            });
+            fs::write(dir.0.join("startup.json"), profile.to_string()).unwrap();
+        };
+        write_startup(count);
+        let startup_build = || {
+            build(&[
+                "-o",
+                "startup.swep",
+                "--native-layout",
+                "profile.json",
+                "--native-startup",
+                "startup.json",
+                "--native-startup-map",
+                "startup-map.json",
+            ])
+        };
+        succeeded(startup_build());
+        let linked = load_map("startup-map.json");
+        assert_ne!(linked["image_sha256"], baseline["image_sha256"]);
+        let detached = &linked["functions"][ordinal]["cold"];
+        assert!(detached["start"].as_u64().unwrap() < detached["end"].as_u64().unwrap());
+        assert_eq!(run("startup.swep"), expected);
+
+        let stable = fs::read(dir.0.join("startup.swep")).unwrap();
+        write_startup(count + 1);
+        let result = startup_build();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("block count"));
+        assert_eq!(fs::read(dir.0.join("startup.swep")).unwrap(), stable);
+    }
+
     let stale = "0".repeat(64);
     write_outline(&stale);
     let result = build(&[

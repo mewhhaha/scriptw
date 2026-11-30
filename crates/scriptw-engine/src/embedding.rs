@@ -25,7 +25,9 @@ use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
 pub use foreign_host::ForeignValue;
 use layout::NativeLayoutBuild;
-pub use layout::{NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap};
+pub use layout::{
+    NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
+};
 #[cfg(all(target_os = "linux", not(miri)))]
 pub use precompiled::NativeImagePrefetch;
 pub use precompiled::{
@@ -386,17 +388,20 @@ impl EmbeddedRuntime {
             if let Some(optimized) = &optimized {
                 program = program.with_native_size_view(optimized);
             }
+            let mut startup = None;
             if let Some(layout) = layout {
                 let (order, outline) = layout.prepare(program.bytes)?;
                 program = program.with_native_layout(order, outline);
+                startup = layout.startup.as_mut();
             }
-            let modules = wasm_runtime_link::compile_modules(
+            let modules = wasm_runtime_link::compile_modules_with_startup(
                 engine,
                 program,
                 WasmModuleMemoryCachePolicy::BypassRetention,
                 true,
                 mode,
                 WasmRuntimeImagePolicy::EmbeddedBuild,
+                startup,
             )?;
             let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
             runtime.profile_sites = profile_sites;

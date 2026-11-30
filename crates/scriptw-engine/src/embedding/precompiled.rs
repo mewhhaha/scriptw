@@ -366,6 +366,7 @@ impl EmbeddedRuntime {
         }
         let mut build = NativeLayoutBuild {
             placement,
+            startup: None,
             wasm_sha256: [0; 32],
             functions: Vec::new(),
         };
@@ -374,6 +375,45 @@ impl EmbeddedRuntime {
             image_sha256: image.image_sha256(),
             wasm_sha256: build.wasm_sha256,
             functions: build.functions,
+        };
+        Ok((image, map))
+    }
+
+    /// Precompile a Linux x86-64 program and record its linked code and data
+    /// ranges. The same API can build an ordinary image for training or apply
+    /// a startup plan to place first-use code next to the Store metadata.
+    pub fn precompile_with_native_startup_layout(
+        engine: &wasmtime::Engine,
+        artifact: &Artifact,
+        wasm_opt: Option<&Path>,
+        format: PrecompiledProgramFormat,
+        placement: Option<&NativeFunctionPlacement>,
+        startup: Option<&wasmtime::NativeStartupPlan>,
+    ) -> Result<(PrecompiledEmbeddedProgram, NativeStartupLayoutMap), EngineError> {
+        if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            return Err(EngineError::new(
+                "native startup layout requires Linux x86-64",
+            ));
+        }
+        let mut build = NativeLayoutBuild {
+            placement,
+            startup: Some(wasm_runtime_link::NativeStartupCompile {
+                plan: startup,
+                layout: None,
+            }),
+            wasm_sha256: [0; 32],
+            functions: Vec::new(),
+        };
+        let image = Self::precompile_image(engine, artifact, format, wasm_opt, Some(&mut build))?;
+        let map = NativeStartupLayoutMap {
+            image_sha256: image.image_sha256(),
+            wasm_sha256: build.wasm_sha256,
+            layout: build
+                .startup
+                .and_then(|startup| startup.layout)
+                .ok_or_else(|| {
+                    EngineError::new("native compiler did not record a startup layout")
+                })?,
         };
         Ok((image, map))
     }
@@ -424,7 +464,7 @@ impl EmbeddedRuntime {
                 size_optimizer,
                 layout.as_deref_mut(),
             )?;
-            if let Some(layout) = layout {
+            if let Some(layout) = layout.filter(|build| build.startup.is_none()) {
                 layout.record(&runtime.modules.program)?;
             }
             let native = runtime.modules.program.serialize().map_err(|error| {

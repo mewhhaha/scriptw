@@ -192,9 +192,36 @@ pages immediately before the executable region. In a final 30-pair comparison
 against whole-function placement, the code-and-metadata layout reduced fresh
 reads from 1,220,608 to **995,328 bytes** and restored reads from 987,136 to
 **843,776 bytes**. Paired launch time fell 7.0% fresh and 5.9% restored. The
+fresh prefetch list shrank from 99 file ranges to 62 and the restored list
+from 70 to 45. The
 25-render cold process read 2.8% more, finished 3.4% faster, and rendered each
 steady request about 2.4% faster. All HTML matched. The prototype used the
 ordinary native mappings and was 8 KiB larger than the whole-function image.
+
+### Startup layout profiles
+
+On Linux x86-64, add `--native-startup-map worker-map.json` to an ordinary
+precompile to record native file offsets for each reachable block and the
+Store metadata. Use the same compilation policy, Wasm optimizer, and optional
+`--native-layout` order when training and rebuilding. Check the map's
+`image_sha256` against the file you profiled.
+
+Translate sampled native PCs to file offsets and look for the corresponding
+range in each function's `blocks` array. Each range has an inclusive `start`
+and exclusive `end`. Include startup, common first requests, and a sample of
+retained requests. Save the result as JSON with `format` set to
+`scriptw-native-startup-v1` and `wasm_sha256` copied from the map. Set
+`metadata_adjacent` to `true` to place Store metadata next to executable code.
+For every selected function, record its `defined_ordinal`, the length of its
+`blocks` array as `block_count`, and ascending `hot_blocks` indices including
+entry block `0`.
+An empty `functions` array applies metadata placement on its own.
+
+Rebuild with `--native-startup profile.json`. The optional
+`--native-startup-map` from that build reports both the entry region and any
+detached `cold` range. Capture a new snapshot and file-prefetch plan for the
+resulting image. When combining startup placement and native outlining,
+collect the outline sites and digests after applying the startup layout.
 
 ### Native outlining profiles
 

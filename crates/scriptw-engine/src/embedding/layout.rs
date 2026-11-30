@@ -60,8 +60,16 @@ pub struct NativeLayoutMap {
     pub functions: Vec<NativeLayoutFunction>,
 }
 
+/// File offsets for profiling first-use placement, including detached blocks.
+pub struct NativeStartupLayoutMap {
+    pub image_sha256: [u8; 32],
+    pub wasm_sha256: [u8; 32],
+    pub layout: wasmtime::NativeStartupLayout,
+}
+
 pub(super) struct NativeLayoutBuild<'a> {
     pub placement: Option<&'a NativeFunctionPlacement>,
+    pub startup: Option<crate::wasm_runtime_link::NativeStartupCompile<'a>>,
     pub wasm_sha256: [u8; 32],
     pub functions: Vec<NativeLayoutFunction>,
 }

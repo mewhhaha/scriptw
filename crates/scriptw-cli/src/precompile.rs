@@ -1,11 +1,13 @@
 //! `scriptw precompile`: the embedder's precompiled image, produced ahead of
 //! deployment through the same API an embedder calls.
 mod native_outline;
+mod native_startup;
+mod profile_digest;
 
 use scriptw_engine::{
     configure_wasm_runtime, CompilationJobs, CompileOptions, EmbeddedRuntime, Engine,
     ExecutionProfileUse, HostSurfacePolicy, NativeCompilationPolicy, NativeFunctionPlacement,
-    PrecompiledProgramFormat, RealmBuilder,
+    NativeStartupLayoutMap, PrecompiledProgramFormat, RealmBuilder,
 };
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -46,6 +48,8 @@ struct PrecompileArgs {
     native_layout: Option<PathBuf>,
     native_layout_map: Option<PathBuf>,
     native_outline: Option<PathBuf>,
+    native_startup: Option<PathBuf>,
+    native_startup_map: Option<PathBuf>,
     output: PathBuf,
     /// An execution profile of this same program and compiler to build
     /// with (feature `profile-experiments` only).
@@ -62,6 +66,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut native_layout = None;
     let mut native_layout_map = None;
     let mut native_outline = None;
+    let mut native_startup = None;
+    let mut native_startup_map = None;
     let mut output = None;
     #[cfg(feature = "profile-experiments")]
     let mut profile = None;
@@ -112,6 +118,12 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
             "--native-outline" if native_outline.is_none() => {
                 native_outline = Some(layout_path(argument, args.next())?);
             }
+            "--native-startup" if native_startup.is_none() => {
+                native_startup = Some(layout_path(argument, args.next())?);
+            }
+            "--native-startup-map" if native_startup_map.is_none() => {
+                native_startup_map = Some(layout_path(argument, args.next())?);
+            }
             "--module" if !force_module => force_module = true,
             "--native-only" if !native_only => native_only = true,
             "--policy"
@@ -122,7 +134,9 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
             | "--size-optimizer"
             | "--native-layout"
             | "--native-layout-map"
-            | "--native-outline" => {
+            | "--native-outline"
+            | "--native-startup"
+            | "--native-startup-map" => {
                 return Err(format!("{argument} may only be specified once"));
             }
             #[cfg(feature = "profile-experiments")]
@@ -142,6 +156,8 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
         native_layout,
         native_layout_map,
         native_outline,
+        native_startup,
+        native_startup_map,
         source,
         output: output.ok_or_else(|| "precompile needs -o IMAGE".to_string())?,
         #[cfg(feature = "profile-experiments")]
@@ -172,15 +188,7 @@ fn read_native_layout(path: &Path) -> Result<NativeFunctionPlacement, String> {
         if profile.format != "scriptw-native-layout-v1" {
             return Err("unsupported native layout profile format".into());
         }
-        let mut digest = [0; 32];
-        let text = profile.wasm_sha256.as_bytes();
-        if text.len() != 64 || !text.iter().all(u8::is_ascii_hexdigit) {
-            return Err("wasm_sha256 must be 64 hexadecimal digits".into());
-        }
-        for (byte, pair) in digest.iter_mut().zip(text.chunks_exact(2)) {
-            let pair = std::str::from_utf8(pair).expect("validated ASCII hexadecimal digits");
-            *byte = u8::from_str_radix(pair, 16).expect("validated pair of hexadecimal digits");
-        }
+        let digest = profile_digest::parse_sha256(&profile.wasm_sha256, "wasm_sha256")?;
         NativeFunctionPlacement::new(digest, profile.defined_order)
             .map_err(|error| error.to_string())
     };
@@ -222,6 +230,48 @@ fn load_outline(
 
 fn hex_digest(digest: [u8; 32]) -> String {
     digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn load_startup(path: &Path) -> Result<wasmtime::NativeStartupPlan, String> {
+    let profile = native_startup::read_native_startup(path)?;
+    let mut functions: Vec<_> = profile
+        .functions
+        .into_iter()
+        .map(|function| wasmtime::NativeStartupFunction {
+            defined_ordinal: function.defined_ordinal,
+            block_count: function.block_count,
+            hot_blocks: function.hot_blocks,
+        })
+        .collect();
+    functions.sort_unstable_by_key(|function| function.defined_ordinal);
+    wasmtime::NativeStartupPlan::new(profile.wasm_sha256, functions, profile.metadata_adjacent)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn publish_startup_map(path: &Path, map: NativeStartupLayoutMap) -> Result<(), String> {
+    let functions: Vec<_> = map
+        .layout
+        .functions
+        .into_iter()
+        .map(|function| {
+            serde_json::json!({
+                "defined_ordinal": function.defined_ordinal,
+                "entry": function.entry,
+                "cold": function.cold,
+                "local_rodata": function.local_rodata,
+                "blocks": function.blocks,
+            })
+        })
+        .collect();
+    let receipt = serde_json::json!({
+        "format": "scriptw-native-startup-map-v1",
+        "image_sha256": hex_digest(map.image_sha256),
+        "wasm_sha256": hex_digest(map.wasm_sha256),
+        "store_metadata": map.layout.store_metadata,
+        "functions": functions,
+    });
+    let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
+    publish(path, &bytes)
 }
 
 fn publication_location(path: &Path) -> Option<PathBuf> {
@@ -267,10 +317,15 @@ pub(super) fn command(
         native_layout,
         native_layout_map,
         native_outline,
+        native_startup,
+        native_startup_map,
         output,
         ..
     } = arguments;
-    if native_layout_map.as_ref().is_some_and(|map| {
+    if native_layout_map.is_some() && (native_startup.is_some() || native_startup_map.is_some()) {
+        return Err("use --native-startup-map to record ranges for a startup layout".into());
+    }
+    if native_layout_map.as_ref().or(native_startup_map.as_ref()).is_some_and(|map| {
         map == &output
             || publication_location(map)
                 .is_some_and(|location| Some(location) == publication_location(&output))
@@ -285,6 +340,7 @@ pub(super) fn command(
         Some(path) => Some(load_outline(&path, placement)?),
         None => placement,
     };
+    let startup = native_startup.as_deref().map(load_startup).transpose()?;
     let source = super::read_source(&path)?;
     let compiler = Engine::new(RealmBuilder::new().build());
     let options = CompileOptions {
@@ -316,7 +372,21 @@ pub(super) fn command(
     } else {
         PrecompiledProgramFormat::PortableAndNative
     };
-    let image = if placement.is_some() || native_layout_map.is_some() {
+    let image = if startup.is_some() || native_startup_map.is_some() {
+        let (image, map) = EmbeddedRuntime::precompile_with_native_startup_layout(
+            &engine,
+            &artifact,
+            size_optimizer.as_deref(),
+            format,
+            placement.as_ref(),
+            startup.as_ref(),
+        )
+        .map_err(|error| error.to_string())?;
+        if let Some(map_path) = native_startup_map {
+            publish_startup_map(&map_path, map)?;
+        }
+        image
+    } else if placement.is_some() || native_layout_map.is_some() {
         let (image, map) = EmbeddedRuntime::precompile_with_native_layout(
             &engine,
             &artifact,

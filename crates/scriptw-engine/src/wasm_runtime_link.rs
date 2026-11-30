@@ -786,6 +786,31 @@ pub(super) fn compile_modules(
     mode: WasmNativeCompilationMode,
     runtime_image_policy: WasmRuntimeImagePolicy,
 ) -> Result<WasmModules, EngineError> {
+    compile_modules_with_startup(
+        engine,
+        program,
+        memory_cache_policy,
+        bypass_retention,
+        mode,
+        runtime_image_policy,
+        None,
+    )
+}
+
+pub(super) struct NativeStartupCompile<'a> {
+    pub plan: Option<&'a wasmtime::NativeStartupPlan>,
+    pub layout: Option<wasmtime::NativeStartupLayout>,
+}
+
+pub(super) fn compile_modules_with_startup(
+    engine: &WasmtimeEngine,
+    program: WasmProgramRef<'_>,
+    memory_cache_policy: WasmModuleMemoryCachePolicy,
+    bypass_retention: bool,
+    mode: WasmNativeCompilationMode,
+    runtime_image_policy: WasmRuntimeImagePolicy,
+    mut startup: Option<&mut NativeStartupCompile<'_>>,
+) -> Result<WasmModules, EngineError> {
     if let Some(runtime) = program.runtime {
         if !program.profile_verified {
             let profile =
@@ -877,6 +902,31 @@ pub(super) fn compile_modules(
                 })?
             }
             WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
+                if startup.is_some() =>
+            {
+                let request = startup
+                    .as_deref_mut()
+                    .expect("checked startup build request");
+                let plan = request.plan;
+                let (module, map) =
+                    crate::on_native_compilation_thread(compilation_jobs(), || {
+                        let empty = wasmtime::NativeOutlinePlan::default();
+                        WasmtimeModule::new_with_store_startup_layout(
+                            engine,
+                            bytes,
+                            program.store_context_restore,
+                            program.defined_order,
+                            program.native_outline.unwrap_or(&empty),
+                            plan,
+                        )
+                    })?
+                    .map_err(|error| {
+                        EngineError::new(format!("cannot compile native startup layout: {error:#}"))
+                    })?;
+                request.layout = Some(map);
+                (module, WasmModuleMemoryCacheOutcome::Bypassed)
+            }
+            WasmModuleSource::Program(_) | WasmModuleSource::ProgramWithDigest(..)
                 if !program.defined_order.is_empty() || program.native_outline.is_some() =>
             {
                 // Native caches for stock code cannot satisfy explicit
@@ -950,7 +1000,10 @@ pub(super) fn compile_modules(
         matched_runtime_image_cache,
         loading,
     )?;
-    perf_map::record(&modules, program);
+    let startup_layout = startup
+        .as_deref()
+        .and_then(|request| request.layout.as_ref());
+    perf_map::record(&modules, program, startup_layout);
     Ok(modules)
 }
 

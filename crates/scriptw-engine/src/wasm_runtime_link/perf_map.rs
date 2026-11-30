@@ -24,7 +24,11 @@ struct State {
     failed: bool,
 }
 
-pub(super) fn record(modules: &WasmModules, source: WasmProgramRef<'_>) {
+pub(super) fn record(
+    modules: &WasmModules,
+    source: WasmProgramRef<'_>,
+    startup: Option<&wasmtime::NativeStartupLayout>,
+) {
     let Some(directory) = std::env::var_os("SCRIPTW_PERF_MAP_DIR") else {
         return;
     };
@@ -43,19 +47,27 @@ pub(super) fn record(modules: &WasmModules, source: WasmProgramRef<'_>) {
             super::ProgramRuntimeRef::Raw(runtime) => (runtime.bytes(), runtime.wasm_sha256()),
             super::ProgramRuntimeRef::Cargo(runtime) => (runtime.bytes(), runtime.wasm_sha256()),
         };
-        inputs.push(("R", module, bytes, digest));
+        inputs.push(("R", module, bytes, digest, None));
     }
     inputs.push((
         "P",
         &modules.program,
         source.bytes,
         Sha256::digest(source.bytes).into(),
+        startup,
     ));
     let identity = Identity {
         path,
         modules: inputs
             .iter()
-            .map(|(_, m, _, hash)| (m.text().as_ptr() as usize, m.text().len(), *hash))
+            .map(|(_, module, _, wasm_digest, layout)| {
+                let native = module.text();
+                let identity = match layout {
+                    Some(_) => Sha256::digest(native).into(),
+                    None => *wasm_digest,
+                };
+                (native.as_ptr() as usize, native.len(), identity)
+            })
             .collect(),
     };
     if state.last.as_ref() == Some(&identity) {
@@ -69,8 +81,8 @@ pub(super) fn record(modules: &WasmModules, source: WasmProgramRef<'_>) {
             "scriptw-perf-map-v1 pid={} boundary=serial-single-program-snapshot",
             std::process::id()
         )?;
-        for (label, module, wasm, hash) in inputs {
-            write_module(&mut map, label, module, wasm)?;
+        for (label, module, wasm, hash, layout) in inputs {
+            write_module(&mut map, label, module, wasm, layout)?;
             writeln!(
                 receipt,
                 "{label} wasm_sha256={} native_text_sha256={} base={:x} bytes={}",
@@ -105,6 +117,7 @@ fn write_module(
     label: &str,
     module: &wasmtime::Module,
     wasm: &[u8],
+    layout: Option<&wasmtime::NativeStartupLayout>,
 ) -> std::io::Result<()> {
     let mut names = BTreeMap::new();
     for payload in wasmparser::Parser::new(0).parse_all(wasm) {
@@ -118,7 +131,8 @@ fn write_module(
         }
     }
     let base = module.text().as_ptr() as usize;
-    for function in module.functions() {
+    let image_base = module.image_range().start as usize;
+    for (ordinal, function) in module.functions().enumerate() {
         let index = function.index.as_u32();
         let name = function
             .name
@@ -130,12 +144,16 @@ fn write_module(
             .take(512)
             .map(|c| if c.is_ascii_graphic() { c } else { '_' })
             .collect();
-        writeln!(
-            output,
-            "{:x} {:x} scriptw:{label}:f{index}:{name}",
-            base + function.offset,
-            function.len
-        )?;
+        let mut write_range = |start: usize, len: usize| {
+            writeln!(output, "{start:x} {len:x} scriptw:{label}:f{index}:{name}")
+        };
+        if let Some(ranges) = layout.and_then(|map| map.functions.get(ordinal)) {
+            for range in std::iter::once(&ranges.entry).chain(&ranges.cold) {
+                write_range(image_base + range.start, range.len())?;
+            }
+        } else {
+            write_range(base + function.offset, function.len)?;
+        }
     }
     Ok(())
 }
@@ -159,7 +177,7 @@ mod tests {
         let module = wasmtime::Module::new(&engine, wasm).unwrap();
         let function = module.functions().next().unwrap();
         let mut output = Vec::new();
-        write_module(&mut output, "P", &module, &wasm).unwrap();
+        write_module(&mut output, "P", &module, &wasm, None).unwrap();
         assert_eq!(
             String::from_utf8(output).unwrap(),
             format!(

@@ -198,7 +198,7 @@ Commands:
                                         `--module` selects the ES module goal)
   precompile [--policy speed|fast|size] [--module] [--native-only]
              [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
-             [--native-outline PATH]
+             [--native-outline PATH] [--native-startup PATH] [--native-startup-map PATH]
              <file> -o <image>
                                         compile JavaScript to the embedding API's
                                         precompiled native image (default policy:
@@ -214,6 +214,9 @@ Commands:
                                         --native-layout-map writes their file ranges and build digests.
                                         --native-outline shares repeated instructions at profiled
                                         cold sites on Linux x86-64, using compiler input and body digests.
+                                        --native-startup packs profiled code and Store metadata
+                                        into adjacent file regions on Linux x86-64.
+                                        --native-startup-map records linked block and data ranges.
                                         Run it with `scriptw run <image.swep>` or load it
                                         with PrecompiledEmbeddedProgram::from_file
                                         on the same Scriptw build and CPU features.
