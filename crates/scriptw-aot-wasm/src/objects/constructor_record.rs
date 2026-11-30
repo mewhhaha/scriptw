@@ -25,7 +25,9 @@ struct RecordInitializer<'ir> {
 impl<'ir> RecordInitializer<'ir> {
     fn new(block: &'ir BlockIr, builder: &FunctionBuilder<'_>) -> Option<Self> {
         let count = block.statements.len();
-        if !(6..=super::MAX_COMPACT_DATA_FIELDS).contains(&count)
+        // Constructor records already guard the receiver and its prototype before
+        // writing array-backed storage. Use the same key bound as a grown shape.
+        if !(6..=super::MAX_COMPACT_SHAPE_KEYS as usize).contains(&count)
             || block.lexical_environment.is_some()
             || builder.params.iter().any(|param| {
                 param.is_rest
