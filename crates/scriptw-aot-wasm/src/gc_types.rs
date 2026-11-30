@@ -808,8 +808,9 @@ impl RuntimeModuleTypes {
                 .collect::<Vec<_>>();
             let results = match declaration.mode() {
                 scriptw_ir::foreign::ForeignFunctionMode::Synchronous => {
-                    crate::foreign::foreign_result_abi_type(declaration.result())
+                    crate::foreign::foreign_result_abi_types(declaration.result())
                         .map(|result| result.resolve(&self.runtime.layouts))
+                        .collect::<Vec<_>>()
                 }
                 scriptw_ir::foreign::ForeignFunctionMode::Asynchronous => {
                     let resolver = ValType::Ref(RefType {
@@ -817,7 +818,7 @@ impl RuntimeModuleTypes {
                         heap_type: RefType::EQREF.heap_type,
                     });
                     parameters.extend([resolver, resolver]);
-                    None
+                    Vec::new()
                 }
             };
             section.ty().function(parameters, results);

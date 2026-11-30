@@ -590,6 +590,9 @@ impl EmbeddedInstance {
                 number.to_bits() as i64,
                 None,
             ),
+            ForeignValue::NumberPair(_) => Err(EngineError::new(
+                "number pairs can only be returned by synchronous foreign functions",
+            )),
             ForeignValue::SharedBuffer(_) | ForeignValue::MemoryBuffer(_) => Err(EngineError::new(
                 "shared buffers can only be returned by synchronous foreign functions",
             )),

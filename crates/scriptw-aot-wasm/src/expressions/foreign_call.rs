@@ -187,6 +187,18 @@ impl FunctionBuilder<'_> {
                     output.set_number(bits, function);
                     schema.release_i64_local(bits, function);
                 }
+                ForeignResultType::NumberPair => {
+                    planned.index.emit_call(function);
+                    let first = schema.reserve_i64_local(function);
+                    let second = schema.reserve_i64_local(function);
+                    function.instruction(&Instruction::I64ReinterpretF64);
+                    second.store(function);
+                    function.instruction(&Instruction::I64ReinterpretF64);
+                    first.store(function);
+                    self.emit_packed_number_pair([first, second], output, function)?;
+                    schema.release_i64_local(second, function);
+                    schema.release_i64_local(first, function);
+                }
                 ForeignResultType::StringUtf16 => {
                     let units = schema
                         .reserve_gc_local(function)

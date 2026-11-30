@@ -116,6 +116,7 @@ impl ScriptLowerer<'_> {
                     crate::foreign::ForeignResultType::Number => ValueKind::Number,
                     crate::foreign::ForeignResultType::StringUtf16 => ValueKind::String,
                     crate::foreign::ForeignResultType::Bytes
+                    | crate::foreign::ForeignResultType::NumberPair
                     | crate::foreign::ForeignResultType::SharedBuffer
                     | crate::foreign::ForeignResultType::MemoryBuffer => ValueKind::Object,
                     crate::foreign::ForeignResultType::Void => ValueKind::Undefined,

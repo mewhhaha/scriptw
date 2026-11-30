@@ -364,20 +364,26 @@ pub(crate) fn foreign_value_abi_type(value: ForeignValueType) -> crate::gc_types
     }
 }
 
-pub(crate) fn foreign_result_abi_type(
+pub(crate) fn foreign_result_abi_types(
     result: ForeignResultType,
-) -> Option<crate::gc_types::AbiType> {
+) -> impl Iterator<Item = crate::gc_types::AbiType> {
+    let number = foreign_value_abi_type(ForeignValueType::Number);
+    use crate::gc_types::{AbiType, GcNullability};
     match result {
-        ForeignResultType::Number => Some(foreign_value_abi_type(ForeignValueType::Number)),
-        ForeignResultType::StringUtf16 => {
-            Some(foreign_value_abi_type(ForeignValueType::StringUtf16))
+        ForeignResultType::Number => [Some(number), None],
+        ForeignResultType::NumberPair => [Some(number), Some(number)],
+        ForeignResultType::StringUtf16 => [
+            Some(foreign_value_abi_type(ForeignValueType::StringUtf16)),
+            None,
+        ],
+        ForeignResultType::Bytes => [Some(foreign_value_abi_type(ForeignValueType::Bytes)), None],
+        ForeignResultType::MemoryBuffer | ForeignResultType::SharedBuffer => {
+            [Some(AbiType::ExternRef(GcNullability::NonNullable)), None]
         }
-        ForeignResultType::Bytes => Some(foreign_value_abi_type(ForeignValueType::Bytes)),
-        ForeignResultType::MemoryBuffer | ForeignResultType::SharedBuffer => Some(
-            crate::gc_types::AbiType::ExternRef(crate::gc_types::GcNullability::NonNullable),
-        ),
-        ForeignResultType::Void => None,
+        ForeignResultType::Void => [None, None],
     }
+    .into_iter()
+    .flatten()
 }
 
 fn require_foreign_signature(
@@ -418,9 +424,8 @@ fn require_foreign_signature(
         .map(|parameter| parser_type(foreign_value_abi_type(*parameter)))
         .collect::<Vec<_>>();
     let results = match declaration.mode() {
-        ForeignFunctionMode::Synchronous => foreign_result_abi_type(declaration.result())
+        ForeignFunctionMode::Synchronous => foreign_result_abi_types(declaration.result())
             .map(parser_type)
-            .into_iter()
             .collect::<Vec<_>>(),
         ForeignFunctionMode::Asynchronous => {
             let resolver = wasmparser::ValType::Ref(
