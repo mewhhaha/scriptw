@@ -145,6 +145,7 @@ fn module_activation_cells_keep_live_reference_operations_and_open_callee_candid
         export let cell = 1;
         function target(value) { return value; }
         export function read() { return cell; }
+        export function splitRead(value = 0) { return cell; }
         export function readType() { return typeof cell; }
         export function write(value) { return cell = value; }
         export function add(value) { return cell += value; }
@@ -161,6 +162,7 @@ fn module_activation_cells_keep_live_reference_operations_and_open_callee_candid
     );
     for name in [
         "read",
+        "splitRead",
         "readType",
         "write",
         "add",
@@ -254,34 +256,39 @@ fn module_captured_cells_use_finalized_capture_without_value_facts() {
             return function read() { return cell; };
         };
         export const reader = factory();
+        export function make(cell) {
+            return function splitRead(value = 0) { return cell; };
+        }
     "#,
     );
-    let (function, value, reference) = module_capture_reference(&program, "read");
-    let EnvironmentIdentifierResolutionStart::Cell(cell) = reference.resolution_start() else {
-        panic!("ordinary function capture should have a fixed cell: {reference:?}");
-    };
-    let capture = function
-        .captured_bindings
-        .iter()
-        .find(|binding| binding.source_name == "cell")
-        .unwrap();
-    assert_eq!(cell.slot(), capture.slot);
-    assert_eq!(cell.storage_name(), capture.name);
-    assert_eq!(cell.owner(), function.id);
-    assert_eq!(
-        cell.origin(),
-        ProvenBindingCellOrigin::Captured {
-            entry_hops: capture.hops
-        }
-    );
-    assert_eq!(value.kind, ValueKind::Dynamic);
-    assert_eq!(value.possible_kinds, KindSet::all_runtime_tags());
-    assert_eq!(value.function_targets, FunctionTargetKnowledge::unknown());
-    assert!(value.heap_shape.is_none());
-    assert!(matches!(
-        reference.operation,
-        EnvironmentIdentifierOperationIr::Read
-    ));
+    for name in ["read", "splitRead"] {
+        let (function, value, reference) = module_capture_reference(&program, name);
+        let EnvironmentIdentifierResolutionStart::Cell(cell) = reference.resolution_start() else {
+            panic!("ordinary function capture should have a fixed cell: {reference:?}");
+        };
+        let capture = function
+            .captured_bindings
+            .iter()
+            .find(|binding| binding.source_name == "cell")
+            .unwrap();
+        assert_eq!(cell.slot(), capture.slot);
+        assert_eq!(cell.storage_name(), capture.name);
+        assert_eq!(cell.owner(), function.id);
+        assert_eq!(
+            cell.origin(),
+            ProvenBindingCellOrigin::Captured {
+                entry_hops: capture.hops
+            }
+        );
+        assert_eq!(value.kind, ValueKind::Dynamic);
+        assert_eq!(value.possible_kinds, KindSet::all_runtime_tags());
+        assert_eq!(value.function_targets, FunctionTargetKnowledge::unknown());
+        assert!(value.heap_shape.is_none());
+        assert!(matches!(
+            reference.operation,
+            EnvironmentIdentifierOperationIr::Read
+        ));
+    }
 }
 
 #[test]
@@ -325,14 +332,10 @@ fn module_captured_cells_keep_reference_operations_and_unknown_calls() {
 }
 
 #[test]
-fn module_captured_cells_exclude_eval_complex_parameters_and_user_resumable_owners() {
+fn module_captured_cells_exclude_eval_and_user_resumable_owners() {
     for (source, name) in [
         (
             "export function make(cell) { eval(''); return function read() { return cell; }; }",
-            "read",
-        ),
-        (
-            "export function make(cell) { return function read(value = 0) { return cell; }; }",
             "read",
         ),
         (
@@ -341,10 +344,6 @@ fn module_captured_cells_exclude_eval_complex_parameters_and_user_resumable_owne
         ),
         (
             "export function* make(cell) { yield function read() { return cell; }; }",
-            "read",
-        ),
-        (
-            "let cell = 1; export function read(value = 0) { return cell; }",
             "read",
         ),
         (
@@ -674,22 +673,9 @@ fn module_owned_cells_preserve_held_operations_and_block_identity() {
 }
 
 #[test]
-fn module_owned_cells_exclude_eval_non_simple_parameters_and_arguments() {
+fn module_owned_cells_exclude_direct_eval() {
     for source in [
         "export function read(cell) { eval(''); return cell; }",
-        "export function read(cell = 0) { return cell; }",
-        "export function read(...cell) { return cell; }",
-        // A pattern with an initializer or a computed key gives the owner a
-        // separate body record; a pattern beside a rest parameter or a list
-        // initializer shares its refusal.
-        "export function read({cell = 0}) { return cell; }",
-        "export function read({other, cell = other}) { return cell; }",
-        "var key; export function read({[key]: cell}) { return cell; }",
-        "export function read({inner: {cell = 0}}) { return cell; }",
-        "export function read([cell = 0]) { return cell; }",
-        "export function read({cell} = {}) { return cell; }",
-        "export function read({cell}, ...rest) { return cell; }",
-        "export function read({cell}, other = 0) { return cell; }",
         "export function read({cell}) { eval(''); return cell; }",
     ] {
         let program = lower_module(source);
@@ -703,10 +689,20 @@ fn module_owned_cells_exclude_eval_non_simple_parameters_and_arguments() {
 }
 
 #[test]
-fn module_owned_cells_admit_binding_patterns_without_expressions() {
-    // The owner keeps its one activation record, which holds every name the
-    // pattern binds, so each name is one existing owned cell.
+fn module_owned_cells_admit_resolved_parameter_bindings() {
+    // Each read resolves to a finalized cell even if initialization and
+    // body execution use separate records.
     for source in [
+        "export function read(cell = 0) { return cell; }",
+        "export function read(...cell) { return cell; }",
+        "export function read({cell = 0}) { return cell; }",
+        "export function read({other, cell = other}) { return cell; }",
+        "var key; export function read({[key]: cell}) { return cell; }",
+        "export function read({inner: {cell = 0}}) { return cell; }",
+        "export function read([cell = 0]) { return cell; }",
+        "export function read({cell} = {}) { return cell; }",
+        "export function read({cell}, ...rest) { return cell; }",
+        "export function read({cell}, other = 0) { return cell; }",
         "export function read({cell}) { return cell; }",
         "export function read({cell}, other) { return cell; }",
         "export function read(other, {cell}) { return cell; }",

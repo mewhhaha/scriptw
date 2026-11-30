@@ -7,26 +7,28 @@ use super::*;
 pub(crate) struct ModuleCellOwners(BTreeSet<FunctionId>);
 
 impl ModuleCellOwners {
-    /// A cell's identity needs static scoping around its reader, not the
-    /// reader's own local storage: an arrow function with the same plain
-    /// parameter list reads its own and its captured cells like an ordinary
-    /// function. It has no `this`, `arguments` or `new.target` cell of its
-    /// own, and the synthetic ones it captures are never source names here.
-    ///
-    /// A binding pattern that holds no expression changes none of this: the
-    /// owner keeps its one activation record, which holds the names the
-    /// pattern binds, and BindingInitialization evaluates nothing of the
-    /// owner's but those initializations. A pattern with an initializer or
-    /// a computed key gives the owner a separate body record and is refused
-    /// with it.
+    /// Keep the existing narrow proof for sloppy arrows. In strict source,
+    /// changing the invocation or parameter protocol changes which lexical
+    /// records exist, but cannot intercept a proven declarative binding.
     pub(super) fn collect(builder: &AnalysisBuilder<'_>) -> Self {
-        Self(builder.plain_module_owner_ids(
-            &[
-                FunctionProtocolIr::OrdinaryCallAndConstruct,
-                FunctionProtocolIr::Arrow,
-            ],
+        let mut owners = builder.plain_module_owner_ids(
+            &[FunctionProtocolIr::Arrow],
             PlainParameters::ExpressionFreePatterns,
-        ))
+        );
+        owners.extend(
+            builder
+                .function_plans
+                .values()
+                .filter(|function| {
+                    function.strict
+                        && function.protocol.execution_kind() == FunctionExecutionKind::Ordinary
+                        && builder
+                            .surrounding_with_object_environment_ids(&function.id)
+                            .is_empty()
+                })
+                .map(|function| function.id.clone()),
+        );
+        Self(owners)
     }
 }
 
@@ -67,12 +69,6 @@ impl ProvenBindingCellIr {
             return None;
         }
         let function = analysis.function_plans.get(owner_id)?;
-        if !matches!(
-            function.protocol,
-            FunctionProtocolIr::OrdinaryCallAndConstruct | FunctionProtocolIr::Arrow
-        ) {
-            return None;
-        }
         let Some(capture) = function.captures.get(storage_name) else {
             // A lowered lexical storage name must identify one real current-
             // owner cell. In particular, do not guess between parameter/body

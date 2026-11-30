@@ -185,14 +185,16 @@ fn proven_module_reads_load_cells_without_reference_or_name_lookup() {
 }
 
 #[test]
-fn proven_typeof_keeps_tdz_while_non_simple_owner_keeps_named_fallback() {
+fn proven_typeof_keeps_tdz_and_split_parameters_keep_realm_fallback() {
     let artifact = emit(&module(
         r#"
         export function diagnostics() { return arguments[0]; }
         let moduleCell = 1;
         export function rootType() { return typeof moduleCell; }
         export function typed(cell) { function hold() { return cell; } return typeof cell; }
-        export function fallback(cell = 0) { return cell; }
+        export function split(first = second, second = moduleCell) { return first; }
+        export function fallback(cell = 0) { return missingRealmBinding; }
+        export const methods = { witness(value = moduleCell) { return value + moduleCell; } };
     "#,
     ))
     .expect("typeof and fallback emit");
@@ -214,6 +216,32 @@ fn proven_typeof_keeps_tdz_while_non_simple_owner_keeps_named_fallback() {
                 "{variant}: {reads:?}"
             );
         }
+    }
+    for (variant, reads) in inspect(&artifact, "split") {
+        assert_eq!(
+            reads.calls("helper::lexical_binding_uninitialized"),
+            1,
+            "{variant}: captured Module binding retains its TDZ: {reads:?}"
+        );
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            1,
+            "{variant}: the later parameter without a cell proof keeps lookup: {reads:?}"
+        );
+    }
+    for (variant, reads) in inspect(&artifact, "witness") {
+        assert_eq!(
+            reads.calls("helper::lexical_binding_uninitialized"),
+            2,
+            "{variant}: both captured Module reads check TDZ: {reads:?}"
+        );
+        assert!(
+            !reads
+                .calls
+                .keys()
+                .any(|name| name.starts_with("helper::environment_identifier_")),
+            "{variant}: object method parameters and captures bypass lookup: {reads:?}"
+        );
     }
     for (variant, reads) in inspect(&artifact, "fallback") {
         assert!(
