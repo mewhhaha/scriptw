@@ -2250,7 +2250,7 @@ require_fixed_string_count "$wasm_json_parse_array" 'builder.emit_array_indexed_
 require_exact_line_count "$wasm_json_parse_array" "struct FreshJsonArrayElement<'a> {" 1 'private fresh JSON frame insertion owner'
 require_regex_count "$wasm_json_parse_array" '^[[:space:]]*fn from_frame\(' 1 'sole private JSON frame insertion constructor'
 require_regex_count "$wasm_json_parse_array" '^[[:space:]]*pub\(super\) fn emit_json_parse_array_append\(' 1 'fixed fresh JSON array append entry'
-require_fixed_string_count "$wasm_json_parse" 'self.emit_json_parse_array_append(&frame, value, ordinal, f)?;' 1 'fresh frame append consumes the delivered value'
+require_fixed_string_count "$wasm_json_parse" 'self.emit_json_parse_array_append(&frame, value, &stored_container, ordinal, f)?;' 1 'fresh frame append consumes the delivered value and optional container box'
 check_no_inline_legacy_includes "$wasm_json_parse_array"
 check_raw_line_budget "$wasm_json_parse_array" 295
 check_raw_line_budget "$wasm_json_reviver" 550

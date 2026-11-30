@@ -6,9 +6,12 @@
 //! -22..=22, `w` and `10^|e|` are both exact binary64 values, so one IEEE
 //! multiplication or division (round to nearest, ties to even) yields the
 //! correctly rounded result. A zero significand is zero for any exponent.
-//! Every other token keeps the exact decimal converter.
+//! Bounded larger decimals use an integer rounding interval. The exact
+//! decimal converter handles ambiguous intervals and tokens outside both paths.
 use super::parse_cursor::{json_cursor_digit, JsonCursor};
 use super::*;
+
+mod interval;
 
 /// Every significand below this bound accepts one more digit without i64
 /// overflow; a larger significand already exceeds 2^53.
@@ -40,6 +43,7 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_json_parse_number(
         &mut self,
         cursor: &JsonCursor<'_>,
+        first: I32Local,
         realm: &GcLocal<RealmRecord>,
         message: RuntimeErrorMessage,
         out: &ValueLocals,
@@ -60,7 +64,8 @@ impl FunctionBuilder<'_> {
         negative.set_constant(0, f);
         number.significand.set_constant(0, f);
         number.inexact.set_constant(0, f);
-        cursor.peek(unit, s, f);
+        first.load(f);
+        unit.store(f);
         unit.load(f);
         f.instruction(&Instruction::I32Const(45));
         f.instruction(&Instruction::I32Eq);
@@ -134,6 +139,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         cursor.advance(f);
+        cursor.peek(unit, s, f);
         self.emit_json_number_digits(
             cursor,
             unit,
@@ -166,6 +172,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         exponent_negative.store(f);
         cursor.advance(f);
+        cursor.peek(unit, s, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_json_number_digits(
@@ -218,6 +225,12 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_exact_number(&number, decimal_exponent, negative, bits, f);
         f.instruction(&Instruction::Else);
+        let converted = self.open_frame(ControlFrameKind::Block, f);
+        let fallback = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_decimal_interval(&number, decimal_exponent, negative, bits, fallback, f);
+        self.emit_branch_to_target(converted, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         // The token is a validated StrDecimalLiteral with its sign, the
         // span StringToNumber hands the same exact converter.
         let token = s
@@ -230,6 +243,8 @@ impl FunctionBuilder<'_> {
         )
         .store(bits, f);
         token.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         s.release_i32_local(exact, f);
@@ -262,7 +277,6 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        cursor.peek(unit, s, f);
         json_cursor_digit(unit, f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -275,11 +289,7 @@ impl FunctionBuilder<'_> {
             }
             JsonDigits::Exponent => (number.exponent, EXPONENT_DIGIT_BOUND),
         };
-        let done = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
-        json_cursor_digit(unit, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(done, f);
         accumulator.load(f);
         f.instruction(&Instruction::I64Const(bound));
         f.instruction(&Instruction::I64LtU);
@@ -307,10 +317,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         cursor.advance(f);
         cursor.peek(unit, s, f);
-        self.emit_branch_to_target(next, f);
+        json_cursor_digit(unit, f);
+        self.emit_branch_if_to_target(next, f);
         self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Ok(())
     }

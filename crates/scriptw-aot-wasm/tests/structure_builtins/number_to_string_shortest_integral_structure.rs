@@ -64,7 +64,7 @@ fn ryu_power_domain_is_closed_and_traps_if_its_proof_is_violated() {
     let lookup = bounded(
         RYU_SOURCE,
         "fn emit_ryu_power_lookup(",
-        "\n    fn emit_unsigned_multiply_128(",
+        "\n    pub(crate) fn emit_unsigned_multiply_128(",
     );
     assert!(lookup.contains("for index in 0..=table.last_index()"));
     assert!(lookup.contains("high_local.load(function)"));

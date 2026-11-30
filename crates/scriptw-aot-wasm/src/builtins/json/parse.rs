@@ -10,6 +10,7 @@ struct JsonParseDelivery<'a> {
     current: &'a GcLocal<JsonParseFrame, Nullable>,
     record: &'a GcLocal<JsonParseRecord, Nullable>,
     value: &'a ValueLocals,
+    stored_container: &'a GcLocal<StoredValue, Nullable>,
     delivered: I32Local,
     capture_source: I32Local,
 }
@@ -42,6 +43,10 @@ impl FunctionBuilder<'_> {
             .initialize_null(s, f);
         let record = s
             .reserve_gc_local::<JsonParseRecord, Nullable>(f)
+            .initialize_null(s, f);
+        // Reuse the completed container's immutable value box in its parent array.
+        let stored_container = s
+            .reserve_gc_local::<StoredValue, Nullable>(f)
             .initialize_null(s, f);
         let source = s
             .reserve_gc_local::<StringValue, Nullable>(f)
@@ -180,8 +185,9 @@ impl FunctionBuilder<'_> {
         key.clear(f);
         holder.clear(f);
         self.emit_json_parse_state(&frame, JsonParseFrameState::ObjectCommaOrEnd, f);
+        state.set_constant(JsonParseFrameState::ObjectCommaOrEnd.wire_code(), f);
         f.instruction(&Instruction::Else);
-        self.emit_json_parse_array_append(&frame, value, ordinal, f)?;
+        self.emit_json_parse_array_append(&frame, value, &stored_container, ordinal, f)?;
         capture_source.load(f);
         self.open_frame(ControlFrameKind::If, f);
         let child = s
@@ -197,30 +203,40 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_json_parse_state(&frame, JsonParseFrameState::ArrayCommaOrEnd, f);
+        state.set_constant(JsonParseFrameState::ArrayCommaOrEnd.wire_code(), f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         frame.clear(f);
+        stored_container.set_null(s, f);
         json_i32(delivered, 0, f);
+        // Read a newly opened frame's state. Delivery already set the comma state.
+        f.instruction(&Instruction::Else);
+        let pending = s
+            .reserve_gc_local(f)
+            .initialize(current.load(s, f).require_non_null(f), f);
+        s.struct_type::<JsonParseFrame>()
+            .field(JsonParseFrameSchema::STATE)
+            .read(&pending, s, f)
+            .store(state, f);
+        pending.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let frame = s
             .reserve_gc_local(f)
             .initialize(current.load(s, f).require_non_null(f), f);
-        s.struct_type::<JsonParseFrame>()
-            .field(JsonParseFrameSchema::STATE)
-            .read(&frame, s, f)
-            .store(state, f);
         cursor.peek_non_whitespace(unit, s, f);
         let delivery = JsonParseDelivery {
             current: &current,
             record: &record,
             value,
+            stored_container: &stored_container,
             delivered,
             capture_source,
         };
         let close_container = s.reserve_i32_local(f);
         close_container.set_constant(0, f);
         let dispatched = self.open_frame(ControlFrameKind::Block, f);
+        let parse_key = self.open_frame(ControlFrameKind::Block, f);
         for selected in JsonParseFrameState::ALL {
             state.load(f);
             f.instruction(&Instruction::I32Const(selected.wire_code()));
@@ -235,18 +251,12 @@ impl FunctionBuilder<'_> {
                     self.open_frame(ControlFrameKind::If, f);
                     close_container.set_constant(1, f);
                     f.instruction(&Instruction::Else);
-                    self.emit_json_parse_state(
-                        &frame,
-                        if array {
-                            JsonParseFrameState::ArrayValue
-                        } else {
-                            JsonParseFrameState::ObjectKey
-                        },
-                        f,
-                    );
-                    // An element follows at once; a key is parsed next turn.
                     if array {
+                        self.emit_json_parse_state(&frame, JsonParseFrameState::ArrayValue, f);
                         json_i32(expect_value, 1, f);
+                    } else {
+                        // Parse the first key with the opening brace's lookahead.
+                        self.emit_branch_to_target(parse_key, f);
                     }
                     self.pop_control(ControlFrameKind::If);
                     f.instruction(&Instruction::End);
@@ -256,31 +266,6 @@ impl FunctionBuilder<'_> {
                 JsonParseFrameState::ArrayValue | JsonParseFrameState::ObjectValue => {
                     json_i32(expect_value, 1, f)
                 }
-                JsonParseFrameState::ObjectKey => {
-                    let key = self.emit_json_parse_object_key(
-                        &cursor,
-                        unit,
-                        &object_scratch,
-                        &frame,
-                        realm,
-                        f,
-                    )?;
-                    s.struct_type::<JsonParseFrame>()
-                        .field(JsonParseFrameSchema::KEY)
-                        .write(&frame, GcOperand::nullable_reference(&key, s), s, f);
-                    key.clear(f);
-                    cursor.peek_non_whitespace(unit, s, f);
-                    cursor.expect_unit(
-                        unit,
-                        58,
-                        realm,
-                        RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT,
-                        self,
-                        f,
-                    )?;
-                    self.emit_json_parse_state(&frame, JsonParseFrameState::ObjectValue, f);
-                    json_i32(expect_value, 1, f);
-                }
                 JsonParseFrameState::ArrayCommaOrEnd | JsonParseFrameState::ObjectCommaOrEnd => {
                     let array = matches!(selected, JsonParseFrameState::ArrayCommaOrEnd);
                     unit.load(f);
@@ -288,17 +273,12 @@ impl FunctionBuilder<'_> {
                     f.instruction(&Instruction::I32Eq);
                     self.open_frame(ControlFrameKind::If, f);
                     cursor.advance(f);
-                    self.emit_json_parse_state(
-                        &frame,
-                        if array {
-                            JsonParseFrameState::ArrayValue
-                        } else {
-                            JsonParseFrameState::ObjectKey
-                        },
-                        f,
-                    );
                     if array {
+                        self.emit_json_parse_state(&frame, JsonParseFrameState::ArrayValue, f);
                         json_i32(expect_value, 1, f);
+                    } else {
+                        cursor.peek_non_whitespace(unit, s, f);
+                        self.emit_branch_to_target(parse_key, f);
                     }
                     f.instruction(&Instruction::Else);
                     unit.load(f);
@@ -321,11 +301,31 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
+        f.instruction(&Instruction::Unreachable);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let key =
+            self.emit_json_parse_object_key(&cursor, unit, &object_scratch, &frame, realm, f)?;
+        s.struct_type::<JsonParseFrame>()
+            .field(JsonParseFrameSchema::KEY)
+            .write(&frame, GcOperand::nullable_reference(&key, s), s, f);
+        key.clear(f);
+        cursor.peek_non_whitespace(unit, s, f);
+        cursor.expect_unit(
+            unit,
+            58,
+            realm,
+            RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT,
+            self,
+            f,
+        )?;
+        self.emit_json_parse_state(&frame, JsonParseFrameState::ObjectValue, f);
+        json_i32(expect_value, 1, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         close_container.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_complete_container(&frame, &delivery, &cursor, &object_scratch, f)?;
+        self.emit_json_complete_container(&frame, state, &delivery, &cursor, &object_scratch, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         s.release_i32_local(close_container, f);
@@ -346,6 +346,7 @@ impl FunctionBuilder<'_> {
         container.clear(f);
         no_children.clear(f);
         source.clear(f);
+        stored_container.clear(f);
         current.clear(f);
         s.release_i32_local(delivered, f);
         s.release_i32_local(expect_value, f);
@@ -360,6 +361,7 @@ impl FunctionBuilder<'_> {
     fn emit_json_complete_container(
         &mut self,
         frame: &GcLocal<JsonParseFrame>,
+        state: I32Local,
         delivery: &JsonParseDelivery<'_>,
         cursor: &JsonCursor<'_>,
         object_scratch: &JsonParseObjectScratch,
@@ -376,8 +378,18 @@ impl FunctionBuilder<'_> {
         );
         s.struct_type::<StoredValue>()
             .read_into(&stored, delivery.value, s, f);
-        stored.clear(f);
-        self.emit_json_reference_test::<OrdinaryObject>(delivery.value, f);
+        delivery
+            .stored_container
+            .replace(stored.load(s, f).nullable(), f);
+        for object_end in [
+            JsonParseFrameState::ObjectFirstKeyOrEnd,
+            JsonParseFrameState::ObjectCommaOrEnd,
+        ] {
+            state.load(f);
+            f.instruction(&Instruction::I32Const(object_end.wire_code()));
+            f.instruction(&Instruction::I32Eq);
+        }
+        f.instruction(&Instruction::I32Or);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_complete_object_members(object_scratch, frame, delivery.value, f)?;
         self.pop_control(ControlFrameKind::If);
@@ -394,13 +406,14 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let record = self.emit_json_parse_record(delivery.value, &source, &children, f);
+        let record = self.emit_json_parse_record_from_stored(&stored, &source, &children, f);
         delivery.record.replace(record.load(s, f).nullable(), f);
         record.clear(f);
         children.clear(f);
         source.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        stored.clear(f);
         json_i32(delivery.delivered, 1, f);
         delivery.current.replace(
             s.struct_type::<JsonParseFrame>()

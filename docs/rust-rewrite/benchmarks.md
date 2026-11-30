@@ -411,6 +411,62 @@ together improved process launch by 0.7–1.1% on five fixtures. The router's
 interval included parity. Loaded HTML improved 2.1%. Loaded nested-result
 and query took 0.4% and 0.9% longer respectively. All checked bytes matched.
 
+### JSON parsing and materialization (2026-11-30)
+
+On an AMD Ryzen 7 7800X3D, Scriptw parsed the DD repeated-key workload in
+**77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. The
+original fixture creates 128 two-property objects per parse. Scriptw reuses
+the completed container's stored value and advances directly from the
+object's opening brace or comma to its next key. The heterogeneous nested
+fixture was at parity with Node.
+
+| Input · median µs per parse | Baseline | Scriptw | Scriptw with Wtime SIMD load | Node |
+| --- | ---: | ---: | ---: | ---: |
+| 19-byte object | 0.212 | 0.186 | 0.194 | 0.144 |
+| 128 repeated records | 11.534 | 9.924 | 10.044 | 11.331 |
+| Heterogeneous nested records | 25.809 | 23.831 | 24.078 | 23.862 |
+| Long unescaped UTF-16 strings | 6.674 | 5.292 | 3.694 | 2.235 |
+| Dense escapes | 35.213 | 34.361 | 34.316 | 6.163 |
+| 2,048 small integers | 38.246 | 35.974 | 37.632 | 16.685 |
+| 1,024 mixed numbers | 151.525 | 25.062 | 26.103 | 19.223 |
+| 1,024 unique decimals | 1,153.840 | 50.936 | 52.663 | 25.543 |
+| CLDR time zone data, 160,640 bytes | 1,586.011 | 1,587.981 | 1,567.960 | 503.688 |
+| One early escape in a long string | 24.874 | 23.156 | 21.419 | 3.579 |
+| Sparse escapes in long strings | 20.014 | 18.271 | 16.410 | 4.225 |
+
+Each cell is the median of eight process medians. Actor and fixture order
+were shuffled on one CPU, with two warmups and five checked samples per
+process. Timing covers JavaScript parsing, allocation, field reads and the
+batch checksum, with compilation, process launch and Store setup outside
+the clock. The Wasm program bytes were identical between Scriptw arms.
+The default native runtime image grew by 12 KiB. [Inputs, identities and raw measurements](assets/local-20261130/json-materialization.json.xz)
+
+The integer rounding interval improved the held-out unique decimal
+workload by **22.7×** against the baseline. The precise decimal converter
+still handles ambiguous rounding and tokens outside the interval's domain.
+All 2,183 binary64 reference cases matched Node and Python. The parser
+scans unescaped UTF-16 in eight-unit vectors and copies long runs between
+sparse escapes. The separate Wtime change at `7d883230` fuses the eight
+packed array reads into a checked native load for the same Wasm. It helped
+the long-string cases most. Its short-request and mixed-number results
+were about 4% slower than the default compiler in this campaign.
+
+For a Wasm-to-Wasm comparison on the same release Wtime host, two
+closure-free fixtures produced identical checked output on Scriptw and
+Porffor 0.61.13. The 19-byte object took 266 ns per parse in Scriptw and
+4,919 ns in Porffor. The 128-record array took 18.58 µs and 600.18 µs,
+respectively. These runs used a different loop, with 8,000 and 32 parses
+per sample. Each actor had 16 paired processes, two warmups and five
+samples per process. Porffor threw on the unique-decimal fixture and
+returned a different result on dense escapes.
+
+Dense escapes, sparse escapes and the larger CLDR document leave the most
+room for improvement against V8. The larger parser change is to classify
+structural UTF-16 in blocks and feed validated spans to object and string
+construction. That could reduce repeated input walks and parser dispatch.
+It requires preserving reviver source ranges, exact conversion and
+observable property order throughout materialization.
+
 ### Packed literals and GC safepoint metadata (2026-11-30)
 
 The React SSR replay used the complete 113,442-byte bundle, its profiled

@@ -61,19 +61,30 @@ impl FunctionBuilder<'_> {
         let stored = s
             .reserve_gc_local(f)
             .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
-        let record = s.reserve_gc_local(f).initialize(
+        let record = self.emit_json_parse_record_from_stored(&stored, source, children, f);
+        stored.clear(f);
+        record
+    }
+
+    pub(super) fn emit_json_parse_record_from_stored(
+        &self,
+        stored: &GcLocal<StoredValue>,
+        source: &GcLocal<StringValue, Nullable>,
+        children: &GcLocal<JsonParseChild, Nullable>,
+        f: &mut Function,
+    ) -> GcLocal<JsonParseRecord> {
+        let s = self.runtime_schema();
+        s.reserve_gc_local(f).initialize(
             s.struct_type::<JsonParseRecord>().construct(
                 (
-                    GcOperand::reference(&stored, s),
+                    GcOperand::reference(stored, s),
                     GcOperand::reference(source, s),
                     GcOperand::reference(children, s),
                 ),
                 f,
             ),
             f,
-        );
-        stored.clear(f);
-        record
+        )
     }
     /// Updating the original key's record makes duplicate-key source metadata
     /// agree with CreateDataProperty's last value without exposing metadata to JS.
