@@ -58,11 +58,16 @@ for (var i = 0; i < tokens.length; i++) {
   out.push(Object.is(v, -0) ? "-0" : String(v));
 }
 print(out.join(" "));
+var bounds = ["100000000000000001e128", "-100000000000000001e-128",
+              "111111111111111111e129", "111111111111111111e-129",
+              "4503599627370497.5e4", "1.1754943508222875e-38"];
+print(bounds.map(function (t) { return String(JSON.parse(t)); }).join(" "));
 var nested = JSON.parse('[1.5, -0, {"n": 2.5e-3, "m": [1e400, -1e400]}]');
 print(nested[0], Object.is(nested[1], -0), nested[2].n, nested[2].m[0], nested[2].m[1]);
 "#,
         &[
             "0 -0 1 -1 123456789 9007199254740992 9007199254740992 9007199254740996 1.5 0.1 0.3 -0 1e+22 1e+23 1.7976931348623157e+308 Infinity 5e-324 0 5e-324 0.0000123456 0.000001 100000 100000 0.00001 12345678901234567000 0.12345678901234568 4.35 1.0000000000000002 2.225073858507201e-308 -1.5e-10 0 -0 1e+23 1 1.0000000000000002 9007199254740992 1e-21 1e-22 1e-23 1.23e-18 8.98846567431158e+307 -9.007199254740992e+37 4503599627370498 1e-22 7e+22 9.007199254740991e-7",
+            "1e+145 -1e-111 1.111111111111111e+146 1.111111111111111e-112 45035996273704980000 1.1754943508222875e-38",
             "1.5 true 0.0025 Infinity -Infinity",
         ],
     );
@@ -145,6 +150,28 @@ print(arr.length, arr.join('|'));
     );
 }
 
+#[test]
+fn json_string_scan_handles_quotes_escapes_and_controls_in_every_vector_lane() {
+    assert_json_parse_output(
+        r#"
+var answer = [];
+for (var lane = 0; lane < 8; lane++) {
+  var prefix = '\u8000'.repeat(24 + lane);
+  var suffix = '0123456789abcdef';
+  var plain = JSON.parse('["' + prefix + '","' + suffix + '"]');
+  var escaped = JSON.parse('["' + prefix + '\\n' + suffix + '"]');
+  var rejected = false;
+  try { JSON.parse('["' + prefix + String.fromCharCode(31) + suffix + '"]'); }
+  catch (e) { rejected = e instanceof SyntaxError; }
+  answer.push(plain[0] === prefix && plain[1] === suffix &&
+              escaped[0] === prefix + '\n' + suffix && rejected);
+}
+print(answer.join(','));
+"#,
+        &["true,true,true,true,true,true,true,true"],
+    );
+}
+
 /// Every malformed token or structure is a SyntaxError of the current realm.
 #[test]
 fn malformed_text_still_throws_syntax_error() {
@@ -162,6 +189,26 @@ print(good.map(function (t) { return JSON.stringify(JSON.parse(t)); }).join(' ')
         &[
             "SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS",
             "[1,{\"a\":[]}] \"x\" {\"a\":{\"b\":{\"c\":{}}}} true null false -0.005",
+        ],
+    );
+}
+
+#[test]
+fn repeated_keys_keep_grammar_and_fall_back_on_shape_changes() {
+    assert_json_parse_output(
+        r#"
+var rows = JSON.parse('[{"id":1,"enabled":true},{"id":2,"enabled":false},{"id":3,"enabled":true},{"enabled":false,"id":4},{"id":5,"id":6,"enabled":true},{"i\\u0064":7,"enabled":false},{"id2":8,"enabled":true}]');
+print(rows.map(x => Object.keys(x).join('+') + ':' + x.id).join(','));
+var escaped = '{"a\\u0000b":1}';
+var prefix = '[' + [escaped, escaped, escaped].join(',') + ',';
+try { JSON.parse(prefix + '{"a' + String.fromCharCode(0) + 'b":2}]'); }
+catch (e) { print(e.constructor.name); }
+print(JSON.parse(prefix + escaped + ']')[3]['a' + String.fromCharCode(0) + 'b']);
+"#,
+        &[
+            "id+enabled:1,id+enabled:2,id+enabled:3,enabled+id:4,id+enabled:6,id+enabled:7,id2+enabled:undefined",
+            "SyntaxError",
+            "1",
         ],
     );
 }

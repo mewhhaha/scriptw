@@ -172,6 +172,48 @@ fn inverse_pow5(index: u32) -> (u64, u64) {
 }
 
 impl<'a> FunctionBuilder<'a> {
+    /// Push the leading 64 bits of the normalized 10^exponent. The caller
+    /// bounds the signed decimal exponent to the indicated table.
+    pub(crate) fn emit_normalized_decimal_power64(
+        &self,
+        exponent: crate::gc_types::I64Local,
+        limit: i32,
+        function: &mut Function,
+    ) {
+        assert!((0..=291).contains(&limit));
+        let entries = (2 * limit + 1) as u32;
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::I64)));
+        for _ in 0..entries {
+            function.instruction(&Instruction::Block(BlockType::Empty));
+        }
+        exponent.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+        function.instruction(&Instruction::I32Const(limit));
+        function.instruction(&Instruction::I32Add);
+        function.instruction(&Instruction::BrTable(
+            (0..entries).collect::<Vec<_>>().into(),
+            0,
+        ));
+        for power in -limit..=limit {
+            let (low, high) = if power >= 0 {
+                pow5(power as u32)
+            } else {
+                inverse_pow5(power.unsigned_abs())
+            };
+            let normalized = (u128::from(high) << 64) | u128::from(low);
+            // Ryū stores powers rounded down and inverse powers rounded up.
+            // For a nonzero inverse exponent the quotient is never integral.
+            let floor = normalized - u128::from(power < 0);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::I64Const((floor >> 61) as i64));
+            let exit = (limit - power) as u32;
+            if exit > 0 {
+                function.instruction(&Instruction::Br(exit));
+            }
+        }
+        function.instruction(&Instruction::End);
+    }
+
     fn emit_ryu_power_lookup(
         &mut self,
         table: RyuPowerTable,
@@ -203,7 +245,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
     }
 
-    fn emit_unsigned_multiply_128(
+    pub(crate) fn emit_unsigned_multiply_128(
         &mut self,
         lhs_local: crate::gc_types::I64Local,
         rhs_local: crate::gc_types::I64Local,

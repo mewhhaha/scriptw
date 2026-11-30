@@ -38,7 +38,7 @@ fn descriptor_rows_keep_only_program_local_slots_and_utf16_spans() {
             u32::from_le_bytes(row[start..start + 4].try_into().unwrap())
         };
         let ordinal = ordinal as u32;
-        let start = read(ProgramStringDescriptorWord::Utf16ByteOffset) as usize;
+        let start = read(ProgramStringDescriptorWord::LiteralByteOffset) as usize;
         let end = start + read(ProgramStringDescriptorWord::UnitLength) as usize * 2;
         assert!(decoded.insert(ordinal, &program[start..end]).is_none());
     }
@@ -98,7 +98,7 @@ fn independent_program_images_reuse_local_slots_without_sharing_bytes() {
             image.bytes.len(),
             ProgramStringDescriptorWord::ROW_BYTES as usize
         );
-        assert_eq!(word(ProgramStringDescriptorWord::Utf16ByteOffset), 0);
+        assert_eq!(word(ProgramStringDescriptorWord::LiteralByteOffset), 0);
         let start = pool.compiler_owned_boundary().code_unit_bytes;
         let end = start + word(ProgramStringDescriptorWord::UnitLength) as usize * 2;
         pool.pooled_code_unit_bytes[start..end].to_vec()
@@ -126,4 +126,60 @@ fn independent_program_images_reuse_local_slots_without_sharing_bytes() {
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn packed_spans_preserve_nested_latin1_text_and_wide_code_units() {
+    let mut pool = StringPool::default();
+    pool.intern_string("runtime key");
+    pool.compiler_owned = pool.boundary();
+    let nested = "a\0ÿ".repeat(96);
+    let enclosing = format!("function outer() {{ /* {nested} */ }}");
+    let wide = format!("{nested}Ā{JS_STRING_SURROGATE_SENTINEL}D800");
+    let names = [
+        (&enclosing[..], true),
+        (&nested, true),
+        (&wide, false),
+        ("ÿ", false),
+    ];
+    for (name, _) in names {
+        pool.intern_string(name);
+    }
+    pool.compact_program_utf16();
+    let original_size = pool.program_utf16_bytes().len();
+    let pool = pool.with_packed_program_literals(true);
+    let packed = pool.packed_program_literals.as_ref().unwrap();
+    assert!(packed.data.len() < original_size);
+    let image = pool.program_string_descriptor_image();
+    let read_row = |name| {
+        let slot = ProgramLiteralIndex::for_pool(&pool, pool.pooled_string_index(name).unwrap())
+            .unwrap()
+            .ordinal() as usize;
+        let row = &image.bytes[slot * 8..][..8];
+        (
+            u32::from_le_bytes(row[..4].try_into().unwrap()),
+            u32::from_le_bytes(row[4..].try_into().unwrap()) as usize,
+        )
+    };
+    for (name, is_latin1) in names {
+        let (tagged_offset, length) = read_row(name);
+        assert_eq!(tagged_offset & LATIN1_LITERAL_OFFSET_FLAG != 0, is_latin1);
+        let offset = (tagged_offset & !LATIN1_LITERAL_OFFSET_FLAG) as usize;
+        let actual: Vec<_> = if is_latin1 {
+            packed.data[offset..offset + length]
+                .iter()
+                .copied()
+                .map(u16::from)
+                .collect()
+        } else {
+            packed.data[offset..offset + length * 2]
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .collect()
+        };
+        assert_eq!(actual, StringPool::runtime_code_units_for_string(name));
+    }
+    let (outer, outer_len) = read_row(&enclosing);
+    let (inner, inner_len) = read_row(&nested);
+    assert!(outer < inner && inner + inner_len as u32 <= outer + outer_len as u32);
 }

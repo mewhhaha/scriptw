@@ -568,9 +568,9 @@ pub fn emit_with_intl_profile_and_runtime_inputs(
     )
 }
 
-/// Emit a portable program with shared runtime property access outside loops.
-/// Applied read profiles can still specialise individual sites. NativeHost
-/// artifacts require the ordinary emitter and return an error here.
+/// Emit a portable program with shared runtime property access outside loops
+/// and compact passive literal storage. Applied read profiles can still
+/// specialise individual sites. NativeHost requires the ordinary emitter.
 pub fn emit_compact_program_with_runtime_inputs(
     program: &ProgramIr,
     promise_rejection_policy: PromiseRejectionPolicy,

@@ -45,7 +45,9 @@ impl<'a> FreshJsonArrayElement<'a> {
         );
         let container = s.reserve_value_local(f);
         s.struct_type::<StoredValue>()
-            .read_into(&stored, &container, s, f);
+            .field(StoredValueSchema::REFERENCE)
+            .read(&stored, s, f)
+            .store_eq(container.reference(), f);
         let array = s
             .reserve_gc_local(f)
             .initialize(container.cast_reference::<ArrayObject>(s, f), f);
@@ -60,6 +62,7 @@ impl<'a> FreshJsonArrayElement<'a> {
     fn append(
         self,
         element: &ValueLocals,
+        stored_container: &GcLocal<StoredValue, Nullable>,
         builder: &mut FunctionBuilder<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -100,15 +103,9 @@ impl<'a> FreshJsonArrayElement<'a> {
         slot.store(f);
         let stored = s
             .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize_null(s, f);
-        element.tag().load(f);
-        f.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Undefined as i32,
-        ));
-        f.instruction(&Instruction::I32Eq);
+            .initialize(stored_container.load(s, f), f);
+        stored.load(s, f).is_null(f);
         builder.open_frame(ControlFrameKind::If, f);
-        stored.replace(s.stored_undefined(f).nullable(), f);
-        f.instruction(&Instruction::Else);
         stored.replace(
             s.struct_type::<StoredValue>()
                 .from_value(element, f)
@@ -250,9 +247,15 @@ impl FunctionBuilder<'_> {
         &mut self,
         frame: &GcLocal<JsonParseFrame>,
         value: &ValueLocals,
+        stored_container: &GcLocal<StoredValue, Nullable>,
         ordinal: I64Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        FreshJsonArrayElement::from_frame(frame, ordinal, self, f).append(value, self, f)
+        FreshJsonArrayElement::from_frame(frame, ordinal, self, f).append(
+            value,
+            stored_container,
+            self,
+            f,
+        )
     }
 }

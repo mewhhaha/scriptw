@@ -6,7 +6,7 @@ import sys
 
 A = 'crates/scriptw-aot-wasm/src/'
 FILES = tuple(A + path for path in (
-    'data.rs', 'data/shared_pool_storage.rs', 'data/compiler_owned_pool.rs',
+    'data.rs', 'data/shared_pool_storage.rs', 'data/compiler_owned_pool.rs', 'data/program_string_descriptors.rs',
     'data/compiler_owned_pool/tests.rs', 'runtime_artifact.rs',
     'runtime_artifact/validated_profile.rs', 'runtime_artifact/validated_profile/tests.rs',
     'runtime_artifact/validated_profile/pool_tests.rs',
@@ -112,10 +112,16 @@ def check(root, overrides=None):
             'start>=self.prefix.len()' in storage and
             'PooledStringIndex::for_insertion(self.refs.len())' in data,
             'runtime ordinals and virtual static/UTF16 bases remain immutable')
+    descriptors = c[A + 'data/program_string_descriptors.rs']
     require('self.refs.program_values().filter(move|reference|reference.index.ordinal()>=boundary.strings)' in data and
-            'self.program_utf16_bytes().iter().copied()' in data and
-            'self.program_metadata_bytes().iter().copied()' in data and
-            'self.program_recipe_bytes().iter().copied()' in data,
+            '&self.pooled_code_unit_bytes[self.compiler_owned.code_unit_bytes..]' in pool and
+            'letoriginal=pool.program_utf16_bytes();' in descriptors and
+            'for(index,literal)inpool.program_pooled_string_initializers()' in descriptors and
+            ('letliterals=self.packed_program_literals.as_ref().map_or_else('
+             '||self.program_utf16_bytes(),|packed|packed.data.as_slice(),);'
+             'section.passive(literals.iter().copied());') in data and
+            'section.passive(self.program_metadata_bytes().iter().copied());' in data and
+            'section.passive(self.program_recipe_bytes().iter().copied());' in data,
             'program publication visits only P-local literals and byte images')
     for relative in ('data/intl_supported_values.rs','data/regexp_unicode_properties.rs','data/temporal_east_asian_years.rs'):
         require('self.runtime_prefix()' in c[A + relative], 'immutable metadata fallback: ' + relative)

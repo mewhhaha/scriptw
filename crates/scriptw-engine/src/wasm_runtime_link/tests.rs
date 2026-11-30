@@ -32,7 +32,7 @@ fn program_cache_decoder_reattaches_only_the_recorded_runtime() {
         let diagnostic =
             wasm_module_memory_cache_key(WasmModuleSource::DiagnosticRuntime(&runtime), mode);
         let ordinary = wasm_module_memory_cache_key(WasmModuleSource::Runtime(&runtime), mode);
-        assert_eq!(diagnostic.wasm_sha256, ordinary.wasm_sha256);
+        assert_eq!(diagnostic.wasm_sha256(), ordinary.wasm_sha256());
         assert_ne!(
             diagnostic, ordinary,
             "image-treatment authority must not alias ordinary retained R"

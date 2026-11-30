@@ -85,7 +85,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::I32Or);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_parse_number(cursor, realm, message, out, f)?;
+        self.emit_json_parse_number(cursor, unit, realm, message, out, f)?;
         f.instruction(&Instruction::Else);
         unit.load(f);
         f.instruction(&Instruction::I32Const(i32::from(b't')));

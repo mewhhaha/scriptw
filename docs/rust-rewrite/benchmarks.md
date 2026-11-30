@@ -351,6 +351,156 @@ the installed worker at 6,521,741 bytes. Encoding a throw in the value tag
 increased the installed worker by 98,304 bytes. Both ABI trials stayed in
 the experiment. The measured release uses the existing runtime ABI.
 
+### Worker admission and repeated JSON keys (2026-11-30)
+
+Reusing the admitted, shared Portable ECMAScript runtime on the same
+compiler-disabled Engine reduced worker admission time by 34.6–35.8%.
+Across all six edge fixtures, time from opening the worker through its first
+checked output fell 20.2–26.7%. For example, the JSON API fixture went from
+968 to 730 µs. The worker image, fresh Store and output checks were the same
+in both arms. Thirty randomized pairs used one CPU and warm filesystem pages.
+Each process observed each fixture 21 times after the first pass. One arm
+used a byte budget too small to retain the shared runtime. The first runtime
+attachment in a new process still pays the full load cost.
+
+In the same-Wtime Wasm comparison with Porffor 0.61.13, the size policy with
+Binaryen 133 and native-only images reduced installed size by 48–57% across
+the six fixtures compared with the native-only Speed builds. On 30 randomized
+process pairs, five size builds launched 2–3% faster and the JSON API interval
+included parity. The size build won 4 of 13 matching kernels from launch,
+9 of 13 with code loaded and a fresh tenant, and 11 of 13 on execution alone.
+Scriptw matched the oracle on all six edge apps. Three Porffor edge modules
+were rejected by Wtime, two had different output and one threw.
+
+In a host-only experiment on frozen preview 2 Wasm and native images, Wtime
+canonicalized type groups without deep-copying their keys and shared the
+published type records with new Stores. Fresh-process attachment dropped
+from 968 to 821 µs across the matching linked kernels. The median of the
+13 process medians moved from 2.658 to 2.511 ms, with the median paired
+improvement bounded at 145–159 µs. There were still four process-launch
+wins against Porffor. The two host binaries shared the frontend, native
+artifacts and compiler flags, and each case had 40 interleaved launches
+per actor. The print-only control's interval included parity.
+
+On the DD JSON kernel, each parse builds 128 two-property records. Scriptw
+compares incoming UTF-16 text with the preceding compact shape's key before
+allocating or hashing it. A match reuses the canonical key. When all key
+references still match in order, the parser also reuses the known shape
+without walking its transitions again. Escapes, changed keys, duplicate keys
+and malformed text retain the ordinary parser and definition path. The parser
+also carries the token already read by whitespace scanning into dispatch.
+
+| Repeated-key parse kernel · µs per parse | Control | Raw key matching | Keys and token reuse |
+| --- | ---: | ---: | ---: |
+| DD's prior Wtime `fbf56fc` | 17.95 | 13.20 | 12.13 |
+| DD's current Wtime `576f13a` | 18.05 | 13.19 | 12.11 |
+| Node 24.12.0 / V8 | 11.32 | | |
+
+Each Wtime revision compiled and ran byte-identical program and runtime
+Wasm within a column. The program Wasm was also identical across columns.
+Only the shared runtime Wasm changed with the parser. The measurement timed
+seven checked batches of 5,000 parses per process, with eight randomized
+process blocks. On `576f13a` the
+paired ratio for key matching was 0.736 (95% bootstrap interval
+0.724–0.748). Reusing tokens lowered this a further 8.3%. The identical-Wasm
+backend comparison was at parity. Node ran the same JavaScript kernel
+through its retained function entry.
+
+On the six complete edge fixtures with the size policy, both parser changes
+together improved process launch by 0.7–1.1% on five fixtures. The router's
+interval included parity. Loaded HTML improved 2.1%. Loaded nested-result
+and query took 0.4% and 0.9% longer respectively. All checked bytes matched.
+
+### JSON parsing and materialization (2026-11-30)
+
+On an AMD Ryzen 7 7800X3D, Scriptw parsed the DD repeated-key workload in
+**77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. The
+original fixture creates 128 two-property objects per parse. Scriptw reuses
+the completed container's stored value and advances directly from the
+object's opening brace or comma to its next key. The heterogeneous nested
+fixture was at parity with Node.
+
+| Input · median µs per parse | Baseline | Scriptw | Scriptw with Wtime SIMD load | Node |
+| --- | ---: | ---: | ---: | ---: |
+| 19-byte object | 0.212 | 0.186 | 0.194 | 0.144 |
+| 128 repeated records | 11.534 | 9.924 | 10.044 | 11.331 |
+| Heterogeneous nested records | 25.809 | 23.831 | 24.078 | 23.862 |
+| Long unescaped UTF-16 strings | 6.674 | 5.292 | 3.694 | 2.235 |
+| Dense escapes | 35.213 | 34.361 | 34.316 | 6.163 |
+| 2,048 small integers | 38.246 | 35.974 | 37.632 | 16.685 |
+| 1,024 mixed numbers | 151.525 | 25.062 | 26.103 | 19.223 |
+| 1,024 unique decimals | 1,153.840 | 50.936 | 52.663 | 25.543 |
+| CLDR time zone data, 160,640 bytes | 1,586.011 | 1,587.981 | 1,567.960 | 503.688 |
+| One early escape in a long string | 24.874 | 23.156 | 21.419 | 3.579 |
+| Sparse escapes in long strings | 20.014 | 18.271 | 16.410 | 4.225 |
+
+Each cell is the median of eight process medians. Actor and fixture order
+were shuffled on one CPU, with two warmups and five checked samples per
+process. Timing covers JavaScript parsing, allocation, field reads and the
+batch checksum, with compilation, process launch and Store setup outside
+the clock. The Wasm program bytes were identical between Scriptw arms.
+The default native runtime image grew by 12 KiB. [Inputs, identities and raw measurements](assets/local-20261130/json-materialization.json.xz)
+
+The integer rounding interval improved the held-out unique decimal
+workload by **22.7×** against the baseline. The precise decimal converter
+still handles ambiguous rounding and tokens outside the interval's domain.
+All 2,183 binary64 reference cases matched Node and Python. The parser
+scans unescaped UTF-16 in eight-unit vectors and copies long runs between
+sparse escapes. The separate Wtime change at `7d883230` fuses the eight
+packed array reads into a checked native load for the same Wasm. It helped
+the long-string cases most. Its short-request and mixed-number results
+were about 4% slower than the default compiler in this campaign.
+
+For a Wasm-to-Wasm comparison on the same release Wtime host, two
+closure-free fixtures produced identical checked output on Scriptw and
+Porffor 0.61.13. The 19-byte object took 266 ns per parse in Scriptw and
+4,919 ns in Porffor. The 128-record array took 18.58 µs and 600.18 µs,
+respectively. These runs used a different loop, with 8,000 and 32 parses
+per sample. Each actor had 16 paired processes, two warmups and five
+samples per process. Porffor threw on the unique-decimal fixture and
+returned a different result on dense escapes.
+
+Dense escapes, sparse escapes and the larger CLDR document leave the most
+room for improvement against V8. The larger parser change is to classify
+structural UTF-16 in blocks and feed validated spans to object and string
+construction. That could reduce repeated input walks and parser dispatch.
+It requires preserving reviver source ranges, exact conversion and
+observable property order throughout materialization.
+
+### Packed literals and GC safepoint metadata (2026-11-30)
+
+The React SSR replay used the complete 113,442-byte bundle, its profiled
+startup layout and native outlining. Latin-1 source literals use fewer
+bytes in the program's passive segment and widen when first read. Wtime's
+direct page index narrows the GC safepoint rows while keeping the same
+27,193 return PCs and 362,662 root slots.
+
+| React SSR image | Installed bytes | Zstd -19 bytes |
+| --- | ---: | ---: |
+| Preview 2 | 6,304,653 | 1,473,162 |
+| Compiler-emitted Latin-1 literals | 6,206,349 | 1,476,643 |
+| Direct GC safepoint index | 6,128,525 | 1,449,198 |
+| Both | 6,034,317 | 1,452,221 |
+
+Both changes together returned the exact 1,703-byte HTML from fresh
+initialization, snapshot restore and each of 25 retained renders. The
+separate direct-index A/B used 60 launch pairs with the Btrfs worker file
+evicted, fs-verity enabled, the shared runtime warm and profile-based
+prefetch. Fresh storage reads fell from 1,044,480 to 897,024 bytes and
+restored reads fell from 925,696 to 860,160 bytes. Both first-response timing
+intervals included parity. Retained render medians were 350 and 349 µs.
+In a separate replay of a Latin-1 prototype, adding the same index increased
+fresh reads from 909,312 to 974,848 bytes and restored reads from 860,160 to
+888,832 bytes. The profile and layout therefore matter for deployment reads.
+The new index uses a descriptor version that requires a matching Wtime
+loader for those workers.
+
+Preview 2's executable text alone occupies 5.50 MB. Reaching 2 MB as a
+directly mapped image would require removing at least 3.50 MB of text even
+if all other sections were empty. The next scope that could reach that
+target is typed lowering and shared cold code across large function bodies,
+or an installed representation that can page compressed cold code.
+
 ### Native outlining profiles
 
 On Linux x86-64, pass `--native-outline outline.json` to share repeated

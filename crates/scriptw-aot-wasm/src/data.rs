@@ -23,7 +23,7 @@ pub(crate) use pooled_literal_domain::PooledLiteralDomain;
 mod program_string_descriptors;
 mod program_utf16;
 pub(crate) use program_string_descriptors::{
-    ProgramStringDescriptorImage, ProgramStringDescriptorWord,
+    ProgramStringDescriptorImage, ProgramStringDescriptorWord, LATIN1_LITERAL_OFFSET_FLAG,
 };
 use scriptw_ir::{ArrayAccumulationElementIr, ValidatedRegExpProgram};
 use scriptw_ir::{
@@ -143,8 +143,8 @@ struct StringRef {
     // Interning assigns this once. Source literals cannot renumber an already
     // collected builtin literal merely by sorting before it.
     index: PooledStringIndex,
-    // The UTF-16 slice is a string's only encoding in the module. No WTF-8
-    // copy reaches the static or metadata images: nothing reads one.
+    // The compiler's exact UTF-16 span. A compact P may put these units in
+    // its private narrow image when every unit fits in one byte.
     code_units: PooledCodeUnits,
 }
 
@@ -494,6 +494,7 @@ pub(crate) struct StringPool {
     numeric_call_tables: crate::call_rows::NumericCallTables,
     global_var_declarations: BTreeMap<scriptw_ir::StaticScriptId, GlobalVarDeclarationTables>,
     pooled_code_unit_bytes: PoolBytes,
+    packed_program_literals: Option<program_string_descriptors::PackedProgramLiterals>,
     refs: PoolStringRefs,
     source_runtime_error_messages: BTreeMap<String, PooledStringIndex>,
     script_string_literals: BTreeSet<String>,
@@ -4687,13 +4688,17 @@ impl StringPool {
         assert_eq!(section.len() as usize, RUNTIME_DATA_SEGMENT_COUNT);
     }
 
-    /// The program's passive UTF-16, metadata, descriptor and recipe images.
+    /// The program's passive literal, metadata, descriptor and recipe images.
     /// Literal descriptors use P-local slots. All executable P metadata reads
     /// use the immutable ProgramInstance image; the segment is not installed in
     /// shared linear memory. Compact recipes use their P module's passive image.
     pub(crate) fn append_program_data(&self, section: &mut wasm_encoder::DataSection) {
         assert_eq!(section.len(), PooledCodeUnits::DATA_SEGMENT.index());
-        section.passive(self.program_utf16_bytes().iter().copied());
+        let literals = self.packed_program_literals.as_ref().map_or_else(
+            || self.program_utf16_bytes(),
+            |packed| packed.data.as_slice(),
+        );
+        section.passive(literals.iter().copied());
         section.passive(self.program_metadata_bytes().iter().copied());
         self.program_string_descriptor_image()
             .append_passive(section);

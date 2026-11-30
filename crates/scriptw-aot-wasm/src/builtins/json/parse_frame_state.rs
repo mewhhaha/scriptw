@@ -61,19 +61,30 @@ impl FunctionBuilder<'_> {
         let stored = s
             .reserve_gc_local(f)
             .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
-        let record = s.reserve_gc_local(f).initialize(
+        let record = self.emit_json_parse_record_from_stored(&stored, source, children, f);
+        stored.clear(f);
+        record
+    }
+
+    pub(super) fn emit_json_parse_record_from_stored(
+        &self,
+        stored: &GcLocal<StoredValue>,
+        source: &GcLocal<StringValue, Nullable>,
+        children: &GcLocal<JsonParseChild, Nullable>,
+        f: &mut Function,
+    ) -> GcLocal<JsonParseRecord> {
+        let s = self.runtime_schema();
+        s.reserve_gc_local(f).initialize(
             s.struct_type::<JsonParseRecord>().construct(
                 (
-                    GcOperand::reference(&stored, s),
+                    GcOperand::reference(stored, s),
                     GcOperand::reference(source, s),
                     GcOperand::reference(children, s),
                 ),
                 f,
             ),
             f,
-        );
-        stored.clear(f);
-        record
+        )
     }
     /// Updating the original key's record makes duplicate-key source metadata
     /// agree with CreateDataProperty's last value without exposing metadata to JS.
@@ -203,6 +214,7 @@ const JSON_OBJECT_SCRATCH_CAPACITY: i32 = JSON_OBJECT_FRAME_STRIDE * 4;
 
 pub(super) struct JsonParseObjectScratch {
     pub(super) top: I32Local,
+    pub(super) previous_shape: GcLocal<CompactDataShape, Nullable>,
     tags: GcLocal<CompactTagArray, Nullable>,
     scalars: GcLocal<CompactScalarArray, Nullable>,
     references: GcLocal<CompactReferenceArray, Nullable>,
@@ -224,6 +236,7 @@ impl JsonParseObjectScratch {
         top.set_constant(0, f);
         Self {
             top,
+            previous_shape: s.reserve_gc_local(f).initialize_null(s, f),
             tags: s.reserve_gc_local(f).initialize_null(s, f),
             scalars: s.reserve_gc_local(f).initialize_null(s, f),
             references: s.reserve_gc_local(f).initialize_null(s, f),
@@ -355,6 +368,7 @@ impl JsonParseObjectScratch {
     }
 
     pub(super) fn close(self, s: &RuntimeSchema, f: &mut Function) {
+        self.previous_shape.clear(f);
         self.references.clear(f);
         self.scalars.clear(f);
         self.tags.clear(f);

@@ -197,6 +197,106 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
+    const LANES: i32 = 8;
+    const SPLAT: i128 = 0x0001_0001_0001_0001_0001_0001_0001_0001;
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.instruction(&Instruction::BrIf(0));
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(2 * LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(0));
+
+    // Short keys and runs between escapes often end in the first chunk.
+    // Prove there is a longer run before assembling a vector.
+    let prefix_end = schema.reserve_i32_local(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Const(LANES));
+    function.instruction(&Instruction::I32Add);
+    prefix_end.store(function);
+    emit_json_parse_scalar_run(source, start, prefix_end, schema, function);
+    prefix_end.load(function);
+    function.instruction(&Instruction::I32Ne);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    function.instruction(&Instruction::Return);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(prefix_end, function);
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let lane_index = schema.reserve_i32_local(function);
+    let stops = schema.reserve_i32_local(function);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(1));
+
+    // Wasm GC's scalar reads define the bounds and reference behavior.
+    // Native lowering may combine the consecutive packed-element reads.
+    function.instruction(&Instruction::V128Const(0));
+    for lane in 0..LANES as u8 {
+        let index = if lane == 0 {
+            start
+        } else {
+            start.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+            lane_index.store(function);
+            lane_index
+        };
+        let _ = schema
+            .array_type::<CodeUnitArray>()
+            .read(source, index, schema, function);
+        function.instruction(&Instruction::I16x8ReplaceLane(lane));
+    }
+    function.instruction(&Instruction::LocalSet(vector));
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(0x20 * SPLAT));
+    function.instruction(&Instruction::I16x8LtU);
+    for escaped in [0x22, 0x5c] {
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::V128Const(i128::from(escaped) * SPLAT));
+        function.instruction(&Instruction::I16x8Eq);
+        function.instruction(&Instruction::V128Or);
+    }
+    function.instruction(&Instruction::I16x8Bitmask);
+    stops.store(function);
+    stops.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    stops.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    function.instruction(&Instruction::Return);
+    function.instruction(&Instruction::End);
+    start.load(function);
+    function.instruction(&Instruction::I32Const(LANES));
+    function.instruction(&Instruction::I32Add);
+    start.store(function);
+    function.instruction(&Instruction::Br(0));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(stops, function);
+    schema.release_i32_local(lane_index, function);
+    function.release_typed_local(vector);
+
+    emit_json_parse_scalar_run(source, start, end, schema, function);
+}
+
+fn emit_json_parse_scalar_run(
+    source: &GcLocal<CodeUnitArray>,
+    start: I32Local,
+    end: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
     let unit = KernelUnit::reserve(schema, function);
     open_scan(start, end, function);
     schema

@@ -42,8 +42,11 @@ fn plain_string_scans_call_packed_code_unit_helpers() {
     let bytes = artifact.runtime().expect("JSON.parse links R").bytes();
 
     let (_, parse) = runtime_body(bytes, "builtin::JSON.parse");
-    let (parse_run, _) = runtime_body(bytes, "helper::json_parse_plain_run");
+    let (parse_run, scan) = runtime_body(bytes, "helper::json_parse_plain_run");
     assert!(calls(&parse, parse_run));
+    assert!(scan
+        .iter()
+        .any(|operator| matches!(operator, Operator::I16x8Bitmask)));
 
     let (_, equality) = runtime_body(bytes, "helper::string_equality");
     let (equal_units, _) = runtime_body(bytes, "helper::code_unit_equal");
@@ -66,8 +69,8 @@ fn json_parse_grows_compact_objects_and_converts_short_numbers_inline() {
     // CreateDataProperty definition and its dictionary promotion.
     assert!(calls(&parse, helper("object_define_data")));
     // Numbers come from code units: one exact IEEE operation inside the
-    // Clinger window, the exact decimal converter outside it, and never a
-    // token String through StringToNumber.
+    // Clinger window, an integer interval for larger decimals, and the exact
+    // converter when neither path can determine the rounded value.
     assert!(calls(&parse, helper("decimal_to_binary64")));
     assert!(!calls(&parse, helper("string_to_number")));
     for wanted in ["f64.mul", "f64.div", "f64.convert_i64_u"] {

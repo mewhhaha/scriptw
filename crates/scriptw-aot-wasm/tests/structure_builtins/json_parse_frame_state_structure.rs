@@ -18,7 +18,7 @@ fn between<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
 }
 
 #[test]
-fn parser_frame_state_has_one_closed_seven_word_domain() {
+fn parser_frame_state_has_one_closed_six_word_domain() {
     let domain = compact(between(
         JSON_SOURCE,
         "json_domain!(JsonParseFrameState {",
@@ -29,14 +29,13 @@ fn parser_frame_state_has_one_closed_seven_word_domain() {
         ("ArrayValue", 1),
         ("ArrayCommaOrEnd", 2),
         ("ObjectFirstKeyOrEnd", 3),
-        ("ObjectKey", 4),
-        ("ObjectValue", 5),
-        ("ObjectCommaOrEnd", 6),
+        ("ObjectValue", 4),
+        ("ObjectCommaOrEnd", 5),
     ] {
         assert_eq!(domain.matches(&format!("{variant}={word},")).count(), 1);
     }
-    // The key state consumes its colon, so no state awaits one alone.
-    assert_eq!(domain.matches('=').count(), 7);
+    // The object dispatch consumes its key and colon together.
+    assert_eq!(domain.matches('=').count(), 6);
     let macro_source = compact(between(
         JSON_SOURCE,
         "macro_rules! json_domain {",
@@ -126,7 +125,6 @@ fn parser_dispatch_exhaustively_projects_the_same_closed_domain() {
         "ArrayValue",
         "ArrayCommaOrEnd",
         "ObjectFirstKeyOrEnd",
-        "ObjectKey",
         "ObjectValue",
         "ObjectCommaOrEnd",
     ] {
@@ -136,7 +134,9 @@ fn parser_dispatch_exhaustively_projects_the_same_closed_domain() {
         );
     }
     assert!(!dispatch.contains("_=>"));
-    assert!(parser.contains(".field(JsonParseFrameSchema::STATE).read(&frame,s,f).store(state,f);"));
+    assert!(
+        parser.contains(".field(JsonParseFrameSchema::STATE).read(&pending,s,f).store(state,f);")
+    );
     assert!(!parser.contains("JSON_PARSE_FRAME_STATE_OFFSET"));
     assert!(parser.contains("frame.clear(f);self.emit_branch_to_target(next,f);"));
 }

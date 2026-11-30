@@ -215,9 +215,12 @@ materialization; adds zero-alloc packed-Array own-property attribute queries and
 preserving CFI type checks, minor-GC `WeakArrays::prepare` fast-skip, monotonic
 `gc_weak_retire_count` idle `FinalizationRegistry` sweep skipping, bulk UTF-16
 `ArrayRef` slice transfers, and an fdlibm `ln_1p` host reduction for
-`Math.acosh`. ABI 104 on the DD integration branch combines native Wasm memory views and
-shared backing identity checks with the worker build’s Realm error, fixed-arity
-call, literal and static-property helpers. `LAYOUT_VERSION` in
+`Math.acosh`. ABI 100 shares built-in Realm errors and fixed-arity continuing calls.
+ABI 101 shares first-use property record construction. ABI 102 adds typed
+program-local Array prototype guards and argument vector helpers. ABI 103
+adds a shared static read helper that owns its site record lookup.
+The DD integration’s ABI 104 adds native Wasm memory views and shared
+backing identity checks. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

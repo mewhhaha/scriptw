@@ -45,14 +45,14 @@
         "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
       },
       {
-        "bytes": 101448,
+        "bytes": 101725,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "88cf8e740f556a7045083c214b12e992bb61028907c6c5aceab5384a603cd80a"
+        "sha256": "a5ddae5f144f722a6aeaddab9ce81a428d996b7fa81f87220ff53bb76056903e"
       },
       {
-        "bytes": 106615,
+        "bytes": 106617,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "d683d55814d91c57a8d4cb4885b3bf80d60f4eb80f7a0509f68c51e757783595"
+        "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
       },
       {
         "bytes": 33961,
@@ -77,7 +77,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "4a939970e8639916595292437d9471750f1597a2feb4c0bb7b9d7503fe0da10a"
+        "sha256": "0152510e7d517cf48caef32e6db23620677e8be93415bdf4dd61adcf160a49da"
       },
       {
         "bytes": 34690,
@@ -152,7 +152,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "bc62ef34f003cbb119aa16270fe6e38b4a483e7b657ebd27dea15368b1e3bb81"
+        "sha256": "dbf31d3fe3d584ec6c740420fba0eb7873823f332914124c622b874f0f218449"
       },
       {
         "bytes": 3906,
@@ -266,7 +266,7 @@
       }
     ]
   },
-  "kernel_sha256": "845557c57df7c812673df8c26daf87fa1f5af1c3acda484b352c8239a6c95fb2",
+  "kernel_sha256": "28d40a3375944bb68458fecebb0b2820bc9ac6a84edcaee79e935631362886ee",
   "kernel_source_closure": "explicit production module inventory; unknown/missing production source rejects",
   "license": "UNICODE LICENSE V3; exact same-commit pinned LICENSE copied",
   "normative_source": "https://tc39.es/ecma402/#sec-textdirectionoflocale",

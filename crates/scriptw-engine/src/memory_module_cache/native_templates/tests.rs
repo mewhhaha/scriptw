@@ -15,7 +15,7 @@ fn native_template_cache_requires_actual_engine_and_keeps_original_aggregate_lim
         image_bytes: NonZeroUsize::new(bytes * 2).unwrap(),
     };
     let mut cache = MemoryWasmModuleCache::new(limits);
-    let key = WasmModuleMemoryCacheKey {
+    let key = WasmModuleMemoryCacheKey::Execution {
         native_compilation_mode: WasmNativeCompilationMode::Fast,
         runtime_image_policy: crate::WasmRuntimeImagePolicy::EmbeddedBuild,
         store_context_restore: wasmtime::StoreContextRestore::Inline,

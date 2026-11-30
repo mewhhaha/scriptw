@@ -10,7 +10,7 @@ fn store_instance_reuse_checks_exact_code_and_execution_authority_within_origina
     let instance = wasmtime::Instance::new(&mut store, &module, &[]).unwrap();
     let authority = Arc::new(());
     let other_authority = Arc::new(());
-    let key = WasmModuleMemoryCacheKey {
+    let key = WasmModuleMemoryCacheKey::Execution {
         native_compilation_mode: WasmNativeCompilationMode::Fast,
         runtime_image_policy: crate::WasmRuntimeImagePolicy::EmbeddedBuild,
         store_context_restore: wasmtime::StoreContextRestore::Inline,

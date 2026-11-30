@@ -15,6 +15,7 @@ mod parse_cursor;
 mod parse_frame_state;
 mod parse_number;
 mod parse_object;
+mod parse_object_key;
 mod parse_string;
 mod quote;
 mod reviver;
@@ -53,7 +54,7 @@ macro_rules! json_domain {
 }
 json_domain!(JsonParseFrameState {
     ArrayFirstOrEnd=0, ArrayValue=1, ArrayCommaOrEnd=2,
-    ObjectFirstKeyOrEnd=3, ObjectKey=4, ObjectValue=5, ObjectCommaOrEnd=6,
+    ObjectFirstKeyOrEnd=3, ObjectValue=4, ObjectCommaOrEnd=5,
 });
 json_domain!(JsonReviverFrameState { Enter=0, ArrayChildren=1, ObjectChildren=2, Apply=3 });
 json_domain!(JsonReviverPropertyRole { Nested=0, Root=1 });

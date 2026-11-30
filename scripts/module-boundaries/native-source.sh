@@ -42,7 +42,7 @@ check_raw_line_budget crates/scriptw-aot-wasm/src/data/program_metadata.rs 180
 require_file crates/scriptw-aot-wasm/src/data/program_string_descriptors/tests.rs
 require_module_decl crates/scriptw-aot-wasm/src/data/program_string_descriptors.rs tests
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/data/program_string_descriptors/tests.rs
-check_raw_line_budget crates/scriptw-aot-wasm/src/data/program_string_descriptors/tests.rs 160
+check_raw_line_budget crates/scriptw-aot-wasm/src/data/program_string_descriptors/tests.rs 190
 require_file crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs
 require_module_decl crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots.rs runtime_strings
 check_no_inline_legacy_includes crates/scriptw-aot-wasm/src/emit/body_entry/literal_roots/runtime_strings.rs
