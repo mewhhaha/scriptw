@@ -119,6 +119,23 @@ The Scriptw modes ran in two Rust embedding hosts linked against the same releas
 
 Each engine processed 125 warmups and 151 timed requests in each of 16 processes per handler on CPU 6. The median and p99 are the medians of the corresponding within-process statistics. Both engines produced the expected complete sync and async Flight streams. V8’s helper threads shared the same core, and the tail latencies reflect the load on this machine.
 
+### DD React Flight deployment and first request
+
+The bundled React 19.3.1 worker deployed in **2.71 s** with an empty native cache and served its first complete Flight response from a fresh Store in **7.78 ms** with deployment-owned code reuse. Both optimized clean deployments finished within DD’s default five-second deadline.
+
+| Measure | Baseline | Faster lowering | Faster lowering and deployment reuse |
+| --- | ---: | ---: | ---: |
+| Deployment, empty Scriptw native disk cache | 14.38 s | 2.84 s | 2.71 s |
+| Fresh Store through the first complete HTTP response | 13.99 s | 1.44 s | 7.78 ms |
+| Warm `/sync` over loopback HTTP | 0.960 ms | 0.935 ms | 0.924 ms |
+| Warm `/async` over loopback HTTP | 1.013 ms | 0.992 ms | 0.951 ms |
+
+The direct replay of DD’s `AsyncFunction` body took 11.80 s before the lowering fix and 0.782 s after it across three paired runs. The final function pass fell from 11.45 s to 0.478 s, and the lowered IR was byte-identical. Candidate ordering now skips recursive comparisons of nodes that share the same allocation and still compares distinct nodes structurally.
+
+During validation, the worker’s template was 4,821,338 bytes against a 2,097,152-byte admission limit. A fresh Store therefore lowered it again before reaching the native module cache. With the [deployment-owned artifact API](contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores), a separate test forced three fresh Stores after evicting their modules from the process cache and removing the native disk cache. All three hit the deployment-owned module and performed zero source lowering. Each response matched the supplied Flight stream byte for byte, including the 2,508-byte sync and 2,604-byte async bodies.
+
+The empty-cache deployment row uses two processes per configuration. The other rows use three fresh processes per configuration with a populated native disk cache. Warm rows report the median of each process’s median after 10 warmups and 25 timed requests per route. All runs used CPU 6 on an AMD Ryzen 7 7800X3D. The baseline used a 90-second deployment deadline to let the measurement finish. The optimized processes used the default deadline. [Raw timings, fixture digests, traces and exact source revisions](assets/local-20261130/dd-react-flight-startup.json.xz)
+
 ### Native loading and package size
 
 For `numeric-loop-50000`, attaching the runtime and program to a new Engine took **1.65 ms** using an immutable file or **2.23 ms** using a caller-owned byte buffer. Both are medians from seven processes. The Linux release CLI was 216,998,824 bytes (56,789,112 bytes after gzip -6). Its linked runtime archive was 118,033,126 bytes.

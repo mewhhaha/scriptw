@@ -64,6 +64,31 @@ Foreign ABI v2 and private runtime ABI 37 are checked at artifact admission.
 Older Portable bundles and native images must be rebuilt. Runtime ABI 37 adds
 an eager-constructor allocation helper; foreign call signatures follow ABI v2.
 
+## Reuse compiled functions in fresh Stores
+
+A Cargo NativeHost embedder can keep a deployment's compiled dynamic
+functions in a `NativeFunctionArtifacts` collection. Create a collection
+with `NativeFunctionArtifacts::default()` for each deployment generation.
+After initializing the validation Store, call
+`WasmStoreState::use_native_function_artifacts(artifacts.clone())` before
+loading the worker. Loading the worker fills the collection through ordinary
+native `Function` and `AsyncFunction` compilation. Seal it with
+`artifacts.seal()` after successful validation.
+
+Keep the sealed collection with the deployment. Initialize each fresh
+NativeHost Store on the same Engine and admitted runtime, then attach the
+same collection before loading the worker in that Store. A matching request
+uses the retained native module and initializer data. The Store binds its
+own imports and evaluates the worker with its own Realm, closures and
+heap. Exact constructor arguments, policy and runtime ownership determine
+matches. Callers with different source or with an entry outside the collection's
+budget follow ordinary compilation.
+
+The collection currently charges up to 32 MiB per deployment and
+128 MiB across deployments. It stays live as long as the application owns
+it. DD attaches it during validation and isolate startup, and retains it
+with the active worker generation.
+
 ## Precompiled execution
 
 `EmbeddedRuntime::precompile` prepares an opaque `PrecompiledEmbeddedProgram`
