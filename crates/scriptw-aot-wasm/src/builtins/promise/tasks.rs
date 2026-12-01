@@ -37,6 +37,8 @@ impl FunctionBuilder<'_> {
         // mode 2: read native PromiseObject state (-1=not promise, 0=pending, 1=fulfilled, 2=rejected)
         // mode 3: read native PromiseObject settled result value
         // mode 4: borrow a matching branded record's own data properties
+        // mode 5: return a live own data worker method after proving the
+        //         captured Request and ExecutionContext prototype facts
         let mode_val = s.reserve_value_local(f);
         let target = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &mode_val, f);
@@ -156,6 +158,16 @@ impl FunctionBuilder<'_> {
         key.clear(f);
         brand.clear(f);
         prototype.clear(f);
+        f.instruction(&Instruction::Else);
+        mode.load(f);
+        f.instruction(&Instruction::I32Const(5));
+        f.instruction(&Instruction::I32Eq);
+        self.emit_builtin_arg_is_present_i32(8, f);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_embedded_request_projection_guard(&target, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);

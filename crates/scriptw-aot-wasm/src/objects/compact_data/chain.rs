@@ -595,7 +595,7 @@ impl FunctionBuilder<'_> {
     /// One object's own lookup: branches to `found` with its data value in
     /// `value`, falls through when the object lacks the key, and branches to
     /// `decline` otherwise.
-    fn emit_header_own_lookup(
+    pub(super) fn emit_header_own_lookup(
         &mut self,
         object: &GcLocal<OrdinaryObject>,
         key: ChainKey<'_>,

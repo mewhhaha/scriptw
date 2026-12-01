@@ -15,6 +15,7 @@ pub(crate) use cache::{
 };
 mod chain;
 mod computed;
+mod embed_request_projection;
 mod iterator_result;
 mod native_function;
 mod plain_snapshot;
