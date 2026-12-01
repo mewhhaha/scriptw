@@ -120,6 +120,94 @@ impl OrdinaryGetProbe {
 }
 
 impl FunctionBuilder<'_> {
+    /// Borrow a compact data record reached through a branded ordinary object.
+    /// The caller can use the witness's own writable data keys until an effect
+    /// executes user code. A miss leaves the completion undefined and observes
+    /// no property access, including on an exotic receiver or record.
+    pub(crate) fn emit_borrow_branded_data_record(
+        &mut self,
+        target: &ValueLocals,
+        prototype: &ValueLocals,
+        brand: &ValueLocals,
+        key: &ValueLocals,
+        witness: &ValueLocals,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let decline = self.open_frame(ControlFrameKind::Block, f);
+        let header = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::PROTOTYPE)
+            .read(&header, s, f)
+            .reference();
+        prototype.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        let symbols = s.reserve_non_null_gc_local(f).initialize(
+            storage.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        let value = s.reserve_value_local(f);
+        let branded = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, brand, &value, branded, f);
+        self.emit_branch_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        brand.reference().load(f);
+        value.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+
+        let found = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, key, &value, found, f);
+        self.emit_branch_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let record = self.emit_plain_data_object_storage(&value, f);
+        let expected = self.emit_plain_data_object_storage(witness, f);
+        record.load(s, f).is_null(f);
+        expected.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Or);
+        self.emit_branch_if_to_target(decline, f);
+        s.field(CompactDataStorageSchema::SHAPE)
+            .read(&record, s, f)
+            .reference();
+        s.field(CompactDataStorageSchema::SHAPE)
+            .read(&expected, s, f)
+            .reference();
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        self.completion().set_normal(&value, f);
+        expected.clear(f);
+        record.clear(f);
+        value.clear(f);
+        symbols.clear(f);
+        storage.clear(f);
+        header.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
     /// Reads an own data property of an ordinary or function object into
     /// `value` and reports whether it did. Absence, an accessor and every
     /// other object kind report false and leave the Get to its owner.

@@ -32,10 +32,11 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         self.emit_builtin_arg_is_present_i32(1, f);
         self.open_frame(ControlFrameKind::If, f);
-        // 2-arg private runtime inspection modes:
+        // Private runtime inspection modes:
         // mode 1: extract OrdinaryObject property header from Array/TypedArray (skipping dense indices)
         // mode 2: read native PromiseObject state (-1=not promise, 0=pending, 1=fulfilled, 2=rejected)
         // mode 3: read native PromiseObject settled result value
+        // mode 4: borrow a matching branded record's own data properties
         let mode_val = s.reserve_value_local(f);
         let target = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &mode_val, f);
@@ -133,6 +134,28 @@ impl FunctionBuilder<'_> {
         out.clear(f);
         stored.clear(f);
         promise.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Else);
+        mode.load(f);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Eq);
+        self.emit_builtin_arg_is_present_i32(5, f);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        let prototype = s.reserve_value_local(f);
+        let brand = s.reserve_value_local(f);
+        let key = s.reserve_value_local(f);
+        let witness = s.reserve_value_local(f);
+        self.emit_builtin_arg_to_value(2, &prototype, f);
+        self.emit_builtin_arg_to_value(3, &brand, f);
+        self.emit_builtin_arg_to_value(4, &key, f);
+        self.emit_builtin_arg_to_value(5, &witness, f);
+        self.emit_borrow_branded_data_record(&target, &prototype, &brand, &key, &witness, f);
+        witness.clear(f);
+        key.clear(f);
+        brand.clear(f);
+        prototype.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
