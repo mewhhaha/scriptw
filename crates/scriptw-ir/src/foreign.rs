@@ -35,6 +35,8 @@ pub enum ForeignValueType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForeignResultType {
     Number,
+    /// Two numbers returned as a fresh Array in the defining Realm.
+    NumberPair,
     StringUtf16,
     Bytes,
     /// A fresh fixed-length SharedArrayBuffer view of a native Wasm shared memory.
@@ -132,11 +134,13 @@ impl ForeignFunctionDeclaration {
     ) -> Result<Self, ForeignDeclarationError> {
         if matches!(
             result,
-            ForeignResultType::SharedBuffer | ForeignResultType::MemoryBuffer
+            ForeignResultType::SharedBuffer
+                | ForeignResultType::MemoryBuffer
+                | ForeignResultType::NumberPair
         ) && mode == ForeignFunctionMode::Asynchronous
         {
             return Err(ForeignDeclarationError::new(
-                "shared buffer results require a synchronous foreign function",
+                "buffer and number pair results require a synchronous foreign function",
             ));
         }
         let js_export = js_export.into();
@@ -372,7 +376,7 @@ impl ForeignModuleRegistry {
                     "export": function.js_export(), "module": function.import_module(), "name": function.import_name(),
                     "mode": match function.mode() { ForeignFunctionMode::Synchronous => "sync", ForeignFunctionMode::Asynchronous => "async" },
                     "parameters": function.parameters().iter().map(|parameter| match parameter { ForeignValueType::Number => "number", ForeignValueType::StringUtf16 => "utf16", ForeignValueType::Bytes => "bytes" }).collect::<Vec<_>>(),
-                    "result": match function.result() { ForeignResultType::Number => "number", ForeignResultType::StringUtf16 => "utf16", ForeignResultType::Bytes => "bytes", ForeignResultType::SharedBuffer => "shared-buffer", ForeignResultType::MemoryBuffer => "memory-buffer", ForeignResultType::Void => "void" }
+                    "result": match function.result() { ForeignResultType::Number => "number", ForeignResultType::NumberPair => "number-pair", ForeignResultType::StringUtf16 => "utf16", ForeignResultType::Bytes => "bytes", ForeignResultType::SharedBuffer => "shared-buffer", ForeignResultType::MemoryBuffer => "memory-buffer", ForeignResultType::Void => "void" }
                 })).collect::<Vec<_>>()
             })).collect::<Vec<_>>()
         })).expect("validated registry serializes")
@@ -451,6 +455,7 @@ impl ForeignModuleRegistry {
                     .collect::<Result<Vec<_>, _>>()?;
                 let result = match text(function, "result")? {
                     "number" => ForeignResultType::Number,
+                    "number-pair" => ForeignResultType::NumberPair,
                     "utf16" => ForeignResultType::StringUtf16,
                     "bytes" => ForeignResultType::Bytes,
                     "shared-buffer" => ForeignResultType::SharedBuffer,

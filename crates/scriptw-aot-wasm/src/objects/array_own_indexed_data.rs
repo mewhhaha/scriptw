@@ -4,6 +4,57 @@ use super::*;
 use crate::gc_types::ArrayObject;
 
 impl FunctionBuilder<'_> {
+    /// A numeric key names a packed Array index only after exact conversion.
+    /// Other keys and nondefault indexed storage use ordinary descriptor lookup.
+    pub(crate) fn emit_packed_numeric_descriptor_value_or_branch(
+        &mut self,
+        target: &ValueLocals,
+        key: &ValueLocals,
+        output: &ValueLocals,
+        found: I32Local,
+        fallback: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        key.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback, f);
+        let array = s.reserve_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<ArrayObject>(
+                s,
+                self.local_branch_label(fallback),
+                f,
+            ),
+            f,
+        );
+        let index = s.reserve_i64_local(f);
+        key.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        f.instruction(&Instruction::I64TruncSatF64U);
+        index.store(f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(i64::from(u32::MAX)));
+        f.instruction(&Instruction::I64GeU);
+        self.emit_branch_if_to_target(fallback, f);
+        key.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        index.load(f);
+        f.instruction(&Instruction::F64ConvertI64U);
+        f.instruction(&Instruction::F64Ne);
+        self.emit_branch_if_to_target(fallback, f);
+
+        let storage = self.emit_array_index_storage(&array, f);
+        s.array_storage_is_packed(&storage, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(fallback, f);
+        found.set_constant(0, f);
+        self.emit_packed_array_value(&storage, index, output, found, f);
+        storage.clear(f);
+        s.release_i64_local(index, f);
+        array.clear(f);
+    }
+
     pub(crate) fn emit_array_own_indexed_value(
         &mut self,
         array: &GcLocal<ArrayObject>,

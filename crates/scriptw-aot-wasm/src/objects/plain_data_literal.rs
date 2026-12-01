@@ -18,22 +18,46 @@ struct PlainDataField<'ir> {
 
 struct PlainDataLiteral<'ir> {
     fields: Vec<PlainDataField<'ir>>,
+    prototype: PlainDataPrototype,
+}
+
+#[derive(Clone, Copy)]
+enum PlainDataPrototype {
+    Object,
+    Null,
+}
+
+impl PlainDataPrototype {
+    fn emit(self, builder: &mut FunctionBuilder<'_>, prototype: &ValueLocals, f: &mut Function) {
+        match self {
+            Self::Object => builder.emit_source_literal_prototype_to_value(
+                crate::environments::global_environment::SourceLiteralPrototype::Object,
+                prototype,
+                f,
+            ),
+            Self::Null => prototype.set_scalar(ScalarValue::Null, f),
+        }
+    }
 }
 
 impl<'ir> PlainDataLiteral<'ir> {
     fn validate(properties: &'ir [ObjectPropertyIr]) -> Option<Self> {
-        if properties.len() > MAX_PLAIN_DATA_FIELDS {
-            return None;
-        }
         let mut keys = BTreeSet::new();
-        let mut fields = Vec::with_capacity(properties.len());
+        let mut fields = Vec::with_capacity(properties.len().min(MAX_PLAIN_DATA_FIELDS));
+        let mut prototype = PlainDataPrototype::Object;
         for property in properties {
             match property {
                 ObjectPropertyIr::Data { key, value, .. } => {
-                    if !keys.insert(key.as_str()) {
+                    if fields.len() == MAX_PLAIN_DATA_FIELDS || !keys.insert(key.as_str()) {
                         return None;
                     }
                     fields.push(PlainDataField { key, value });
+                }
+                ObjectPropertyIr::PrototypeSetter { value }
+                    if matches!(prototype, PlainDataPrototype::Object)
+                        && matches!(value.expr, ExprIr::Null) =>
+                {
+                    prototype = PlainDataPrototype::Null;
                 }
                 ObjectPropertyIr::PrototypeSetter { .. }
                 | ObjectPropertyIr::Spread { .. }
@@ -47,7 +71,7 @@ impl<'ir> PlainDataLiteral<'ir> {
                 | ObjectPropertyIr::Setter { .. } => return None,
             }
         }
-        Some(Self { fields })
+        Some(Self { fields, prototype })
     }
 
     fn emit(
@@ -56,19 +80,21 @@ impl<'ir> PlainDataLiteral<'ir> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        // Null-prototype literals are often option or state records. Admit
+        // their full stable key set using the same bound as shape transitions.
+        let compact_limit = match self.prototype {
+            PlainDataPrototype::Object => MAX_COMPACT_DATA_FIELDS,
+            PlainDataPrototype::Null => super::MAX_COMPACT_SHAPE_KEYS as usize,
+        };
         if !self.fields.is_empty()
-            && self.fields.len() <= MAX_COMPACT_DATA_FIELDS
+            && self.fields.len() <= compact_limit
             && builder.has_source_execution_environment()
         {
             return self.emit_compact(builder, output, function);
         }
         let schema = builder.runtime_schema();
         let prototype = schema.reserve_value_local(function);
-        builder.emit_source_literal_prototype_to_value(
-            crate::environments::global_environment::SourceLiteralPrototype::Object,
-            &prototype,
-            function,
-        );
+        self.prototype.emit(builder, &prototype, function);
         // No existing object can enter this path. The private fresh object has
         // no exposure before publication and every admitted field is new. An
         // empty literal starts compact so later plain data adds stay shaped.
@@ -121,13 +147,9 @@ impl<'ir> PlainDataLiteral<'ir> {
                 values.push(value);
             }
             let prototype = schema.reserve_value_local(f);
-            builder.emit_source_literal_prototype_to_value(
-                crate::environments::global_environment::SourceLiteralPrototype::Object,
-                &prototype,
-                f,
-            );
-            let storage = if let Ok(fields) = values.as_slice().try_into() {
-                emit_five_field_compact_storage(schema, &shape, fields, f)
+            self.prototype.emit(builder, &prototype, f);
+            let storage = if values.len() == DIRECT_ARRAY_COMPACT_FIELDS {
+                emit_fixed_array_compact_storage(schema, &shape, &values, f)
             } else {
                 let undefined = WasmRuntimeValueTag::Undefined as i32;
                 let mut unused_tags = 0i32;
@@ -194,11 +216,7 @@ impl<'ir> PlainDataLiteral<'ir> {
             return Ok(());
         }
         let prototype = schema.reserve_value_local(f);
-        builder.emit_source_literal_prototype_to_value(
-            crate::environments::global_environment::SourceLiteralPrototype::Object,
-            &prototype,
-            f,
-        );
+        self.prototype.emit(builder, &prototype, f);
         // The compact allocator owns the fresh header; no generic descriptor
         // operation can accidentally redefine an existing object's properties.
         let object_reference = schema.helper_reference_on_stack(schema.call_helper(
@@ -259,11 +277,11 @@ impl<'ir> PlainDataLiteral<'ir> {
 
 /// Publish the existing snapshot-visible array layout in P using complete
 /// fixed-size backings. Omit the scalar/reference lanes when their default
-/// payloads reconstruct all five values.
-fn emit_five_field_compact_storage(
+/// payloads reconstruct all values.
+pub(super) fn emit_fixed_array_compact_storage(
     s: &RuntimeSchema,
     shape: &GcLocal<CompactDataShape>,
-    values: &[ValueLocals; DIRECT_ARRAY_COMPACT_FIELDS],
+    values: &[ValueLocals],
     f: &mut Function,
 ) -> GcStackReference<ObjectPropertyStorage> {
     let tags = s.reserve_gc_local(f).initialize(

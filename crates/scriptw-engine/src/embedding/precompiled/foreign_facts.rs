@@ -84,6 +84,7 @@ pub(super) fn encode(registry: &ForeignModuleRegistry) -> Option<Vec<u8>> {
                 ForeignResultType::Void => 3,
                 ForeignResultType::SharedBuffer => 4,
                 ForeignResultType::MemoryBuffer => 5,
+                ForeignResultType::NumberPair => 6,
             });
         }
     }
@@ -172,6 +173,7 @@ pub(super) fn decode(bytes: &[u8]) -> Option<ForeignModuleRegistry> {
                 3 => ForeignResultType::Void,
                 4 => ForeignResultType::SharedBuffer,
                 5 => ForeignResultType::MemoryBuffer,
+                6 => ForeignResultType::NumberPair,
                 _ => return None,
             };
             let mut parameters = Vec::with_capacity(tags.len());
@@ -303,10 +305,16 @@ mod tests {
             ] {
                 for result in [
                     ForeignResultType::Number,
+                    ForeignResultType::NumberPair,
                     ForeignResultType::StringUtf16,
                     ForeignResultType::Bytes,
                     ForeignResultType::Void,
                 ] {
+                    if result == ForeignResultType::NumberPair
+                        && mode == ForeignFunctionMode::Asynchronous
+                    {
+                        continue;
+                    }
                     for error_tag in [false, true] {
                         let mut expected = registry(vec![(
                             "fixture",

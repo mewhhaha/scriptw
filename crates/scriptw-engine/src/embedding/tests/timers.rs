@@ -43,10 +43,12 @@ export function state() { return value; }
     let JsCompletion::Normal(state) = instance.get_export(&mut store, "state").unwrap() else {
         panic!("state export")
     };
+    assert!(instance.checkpoint_has_no_work(&mut store).unwrap());
     assert!(matches!(
         instance.call(&mut store, &start, None, &[]).unwrap(),
         JsCompletion::Normal(_)
     ));
+    assert!(!instance.checkpoint_has_no_work(&mut store).unwrap());
     store.gc(None).unwrap();
     assert!(matches!(
         instance.pump(&mut store).unwrap(),

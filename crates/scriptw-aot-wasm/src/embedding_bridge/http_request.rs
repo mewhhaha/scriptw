@@ -1,0 +1,238 @@
+use super::*;
+use crate::function_entry::{LocalArgumentCallInputs, LocalArgumentsCallableRole};
+
+impl FunctionBuilder<'_> {
+    /// Attest the actual retained closure before any request is admitted.
+    /// Callable context, executable code and the typed entry are immutable.
+    pub(crate) fn compile_embedding_http_request_admission(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::EmbeddingHttpRequestAdmission);
+        let parameters =
+            self.helper_parameters::<EmbeddingHttpRequestAdmissionParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let admitted = schema.reserve_i32_local(&mut function);
+        admitted.set_constant(0, &mut function);
+        let rejected = self.open_frame(ControlFrameKind::Block, &mut function);
+        let callable = self.emit_local_argument_callable_or_branch(
+            &parameters.callee,
+            rejected,
+            &mut function,
+        );
+        let context = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .field(FunctionObjectSchema::CONTEXT)
+                .read(&callable, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+        let code = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+        // Defining realm and program must be the same ones the ordinary
+        // host call would supply as its caller context.
+        schema
+            .field(FunctionContextSchema::REALM)
+            .read(&context, schema, &mut function)
+            .reference();
+        parameters.entry_realm.load(schema, &mut function);
+        function.instruction(&Instruction::RefEq);
+        schema
+            .field(FunctionContextSchema::DEFINING_PROGRAM)
+            .read(&context, schema, &mut function)
+            .reference();
+        parameters.entry_program.load(schema, &mut function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32And);
+        let entry =
+            ExtendedLocalArgumentsCallable::load_optional_entry(&code, schema, &mut function);
+        entry.load(&mut function).is_null(&mut function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::I32And);
+        admitted.store(&mut function);
+        entry.clear(&mut function);
+        code.clear(&mut function);
+        context.clear(&mut function);
+        callable.clear(&mut function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        admitted.load(&mut function);
+        schema.release_i32_local(admitted, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// The admitted body expects twelve ordinary JS arguments. This host
+    /// signature fits the host's small typed-call ABI without an argv.
+    pub(crate) fn compile_embedding_http_request(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::EmbeddingHttpRequest);
+        let parameters = self.helper_parameters::<EmbeddingHttpRequestParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let context = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .field(FunctionObjectSchema::CONTEXT)
+                .read(&parameters.callee, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+        let realm = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .field(FunctionContextSchema::REALM)
+                .read(&context, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+        let program = ProgramInstanceLocals::bind(
+            schema,
+            schema
+                .field(FunctionContextSchema::DEFINING_PROGRAM)
+                .read(&context, schema, &mut function)
+                .reference()
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        self.bind_entry_program(program, &mut function);
+        self.replace_current_realm(&realm, &mut function);
+        self.replace_current_environment(
+            schema
+                .field(RealmRecordSchema::GLOBAL_ENVIRONMENT)
+                .read(&realm, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+
+        let code = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&parameters.callee, schema, &mut function)
+                .reference(),
+            &mut function,
+        );
+        let optional_entry =
+            ExtendedLocalArgumentsCallable::load_optional_entry(&code, schema, &mut function);
+        let entry = schema.reserve_function_local(&mut function).initialize(
+            optional_entry
+                .load(&mut function)
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        optional_entry.clear(&mut function);
+        code.clear(&mut function);
+        context.clear(&mut function);
+
+        let arguments: [ValueLocals; 12] =
+            std::array::from_fn(|_| schema.reserve_value_local(&mut function));
+        arguments[0].set_reference(&parameters.request_id, schema, &mut function);
+        unpack_u32_pair(
+            parameters.handles,
+            &arguments[1],
+            &arguments[2],
+            &mut function,
+        );
+        emit_u32_argument(&arguments[3], &mut function, |function| {
+            parameters.options.load(function);
+            function.instruction(&Instruction::I32Const(3));
+            function.instruction(&Instruction::I32ShrU);
+        });
+        unpack_u32_pair(
+            parameters.limits,
+            &arguments[4],
+            &arguments[5],
+            &mut function,
+        );
+        arguments[6].set_number(parameters.now_bits, &mut function);
+        arguments[7].set_number(parameters.perf_bits, &mut function);
+        emit_u32_argument(&arguments[8], &mut function, |function| {
+            parameters.options.load(function);
+            function.instruction(&Instruction::I32Const(7));
+            function.instruction(&Instruction::I32And);
+        });
+        arguments[9].set_reference(&parameters.url, schema, &mut function);
+        set_nullable_string(
+            &arguments[10],
+            &parameters.input_request_id,
+            schema,
+            &mut function,
+        );
+        set_nullable_string(&arguments[11], &parameters.headers, schema, &mut function);
+
+        let receiver = schema.reserve_value_local(&mut function);
+        receiver.set_undefined(&mut function);
+        let values = arguments.each_ref();
+        let inputs = LocalArgumentCallInputs::<ExtendedLocalArgumentsCallable>::call(
+            &receiver,
+            &values,
+            &realm,
+            self.current_program(),
+        );
+        self.completion().store_call(
+            inputs.emit_call(&parameters.callee, &entry, schema, &mut function),
+            &mut function,
+        );
+        // A proper tail call can leave a different realm active.
+        self.replace_current_realm(&realm, &mut function);
+        self.completion().normalize_call(&mut function);
+        self.emit_embedding_adopt_result(&mut function);
+        self.emit_embedding_drain(&mut function)?;
+        self.completion().emit(&mut function);
+
+        receiver.clear(&mut function);
+        for argument in arguments.into_iter().rev() {
+            argument.clear(&mut function);
+        }
+        entry.clear(&mut function);
+        realm.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+}
+
+fn unpack_u32_pair(bits: I64Local, low: &ValueLocals, high: &ValueLocals, function: &mut Function) {
+    emit_u32_argument(low, function, |function| {
+        bits.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+    });
+    emit_u32_argument(high, function, |function| {
+        bits.load(function);
+        function.instruction(&Instruction::I64Const(32));
+        function.instruction(&Instruction::I64ShrU);
+        function.instruction(&Instruction::I32WrapI64);
+    });
+}
+
+fn emit_u32_argument(
+    value: &ValueLocals,
+    function: &mut Function,
+    emit: impl FnOnce(&mut Function),
+) {
+    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+    emit(function);
+    function.instruction(&Instruction::F64ConvertI32U);
+    function.instruction(&Instruction::I64ReinterpretF64);
+    function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+        shared: false,
+        ty: wasm_encoder::AbstractHeapType::Eq,
+    }));
+    value.store_value_result(function);
+}
+
+fn set_nullable_string(
+    value: &ValueLocals,
+    string: &GcLocal<StringValue, Nullable>,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null.tag()));
+    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+    string.load(schema, function).is_null(function);
+    function.instruction(&Instruction::Select);
+    function.instruction(&Instruction::I64Const(0));
+    string.load(schema, function);
+    value.store_value_result(function);
+}

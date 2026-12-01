@@ -5,6 +5,7 @@ use wasm_native_function_compiler::{
     NativeFunctionCompilationObserver, NativeFunctionCompilationSnapshot,
 };
 
+mod object_method;
 mod program_ownership;
 mod realm_and_order;
 

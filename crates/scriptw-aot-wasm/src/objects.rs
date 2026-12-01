@@ -31,6 +31,7 @@ mod array_own_data_read;
 mod array_own_indexed_data;
 mod builtin_fact_epoch;
 mod compact_data;
+mod constructor_record;
 #[cfg(test)]
 pub(crate) use compact_data::dump_slot_for_test;
 pub(crate) use compact_data::{

@@ -995,6 +995,49 @@ impl FunctionBuilder<'_> {
         destination
     }
 
+    /// Internal lists are never exposed as JS objects. A nonempty suffix
+    /// gets its own array and retains the original StoredValue references.
+    pub(super) fn emit_argument_vector_suffix(
+        &self,
+        source: &GcLocal<ValueArray>,
+        start: I32Local,
+        function: &mut Function,
+    ) -> GcLocal<ValueArray> {
+        let schema = self.runtime_schema();
+        let array = schema.array_type::<ValueArray>();
+        let length = schema.reserve_i32_local(function);
+        let count = schema.reserve_i32_local(function);
+        let zero = schema.reserve_i32_local(function);
+        let result = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_value_array(function), function);
+        array.length(source, schema, function);
+        length.store(function);
+        length.load(function);
+        start.load(function);
+        function.instruction(&Instruction::I32GtU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        length.load(function);
+        start.load(function);
+        function.instruction(&Instruction::I32Sub);
+        count.store(function);
+        let initial = schema
+            .reserve_gc_local(function)
+            .initialize(schema.stored_undefined(function), function);
+        result.replace(
+            array.filled(GcOperand::reference(&initial, schema), count, function),
+            function,
+        );
+        initial.clear(function);
+        zero.set_constant(0, function);
+        array.copy_range_from(&result, zero, source, start, count, schema, function);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(zero, function);
+        schema.release_i32_local(count, function);
+        schema.release_i32_local(length, function);
+        result
+    }
+
     pub(crate) fn emit_pre_evaluated_arg_vector(
         &self,
         arguments: &[&ValueLocals],

@@ -1,8 +1,8 @@
 //! Inspect real dynamic callsites, canonical source bodies, and argv adapters.
 use super::*;
 use crate::gc_types::{
-    ArgumentsObject, ExecutableCode, GcFunctionRole, GcNullability, GlobalLedger,
-    LocalArgumentsCallable, RuntimeModuleTypes, StoredValue, ValueArray,
+    ArgumentsObject, ExecutableCode, ExtendedLocalArgumentsCallable, GcFunctionRole, GcNullability,
+    GlobalLedger, LocalArgumentsCallable, RuntimeModuleTypes, StoredValue, ValueArray,
     WideLocalArgumentsCallable,
 };
 
@@ -390,7 +390,7 @@ fn inspect_vector_adapter(wide: bool) {
                         if *type_index == LocalArgumentsCallable::SIGNATURE.type_index()
                             || *type_index == WideLocalArgumentsCallable::SIGNATURE.type_index()
                 )),
-                "an over-width call enters through the ordinary argv signature"
+                "the over-width call cannot feed a narrow or counted entry truncated arguments"
             );
         }
         if operators.iter().any(|op| {
@@ -704,4 +704,57 @@ fn module_held_reference_numeric_leaf_calls_inline_guarded_arithmetic_into_the_c
         index += 1;
     }
     assert!(inspected);
+}
+
+#[test]
+fn extended_call_and_construct_use_the_published_body_and_keep_the_vector_fallback() {
+    let artifact = emit_script(
+        "'use strict';         function record(a,b,c,d,e,f,g,h,i,j,k){this.answer=k;}         function call(f){return f(1,2,3,4,5,6,7);}         function construct(f){return new f(1,2,3,4,5,6,7,8,9,10,11);}         globalThis.record=record;globalThis.call=call;globalThis.construct=construct;",
+    ).unwrap();
+    expect_valid_module(&artifact, 3);
+    let extended = ExtendedLocalArgumentsCallable::SIGNATURE.type_index();
+    canonical_index_for(&artifact, "record", extended);
+    for (name, count) in [("call", 7), ("construct", 11)] {
+        let index = canonical_index(&artifact, name);
+        let body = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .nth((index - imported_function_count(&artifact)) as usize)
+            .unwrap();
+        let operators = crate::tests::emitted_operators(&body);
+        let entry = operators
+            .iter()
+            .position(|op| {
+                matches!(op,
+                    Operator::CallRef { type_index } | Operator::ReturnCallRef { type_index }
+                    if *type_index == extended
+                )
+            })
+            .expect("the published extended source entry is callable");
+        assert!(
+            operators[entry + 1..].iter().any(|op| matches!(op,
+                Operator::ArrayNewFixed { array_size, .. } if *array_size == count
+            )),
+            "fallback keeps every argument"
+        );
+    }
+}
+
+#[test]
+fn a_strict_method_with_one_formal_and_lexical_for_of_gets_the_narrow_entry() {
+    let artifact = emit_script(
+        "'use strict';         const receiver = {delta:10, method(items){let total=this.delta; for (const x of items) total+=x; return total;},         observes(items){for (const x of items) return arguments[2]+x;}};         globalThis.receiver=receiver;",
+    ).unwrap();
+    let narrow = LocalArgumentsCallable::SIGNATURE.type_index();
+    canonical_index_for(&artifact, "method", narrow);
+    let signatures = declarations(&artifact);
+    let observers = function_names(&artifact)
+        .into_iter()
+        .filter(|(_, name)| name.contains("::observes#"))
+        .collect::<Vec<_>>();
+    assert_eq!(observers.len(), 1);
+    assert_ne!(signatures[observers[0].0 as usize], narrow);
 }

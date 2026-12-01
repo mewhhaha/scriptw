@@ -1395,6 +1395,8 @@ runtime_helper_domain! {
     LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LiteralAccessProgram / LiteralAccessProgramArguments / LiteralAccessProgramParameters / "literal_access_program" { caller_program:Program,ordinal:I32 } => (Ref StringValue NonNullable);
     LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
+    EmbeddingHttpRequestAdmission / EmbeddingHttpRequestAdmissionArguments / EmbeddingHttpRequestAdmissionParameters / "embedding_http_request_admission" { callee:Value,entry_realm:(Ref RealmRecord NonNullable),entry_program:(Ref ProgramInstance NonNullable) } => I32;
+    EmbeddingHttpRequest / EmbeddingHttpRequestArguments / EmbeddingHttpRequestParameters / "embedding_http_request" { callee:(Ref FunctionObject NonNullable),request_id:(Ref StringValue NonNullable),url:(Ref StringValue NonNullable),input_request_id:(Ref StringValue Nullable),headers:(Ref StringValue Nullable),handles:I64,limits:I64,options:I32,now_bits:I64,perf_bits:I64 } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1422,6 +1424,8 @@ impl RuntimeHelperId {
             // it never enters R's index space or type section.
             Self::SourceDepthOverflow => HelperOwner::Program,
             Self::EmbeddingCall
+            | Self::EmbeddingHttpRequestAdmission
+            | Self::EmbeddingHttpRequest
             | Self::EmbeddingRead
             | Self::EmbeddingString
             | Self::EmbeddingBytes
@@ -1634,6 +1638,8 @@ impl RuntimeHelperId {
             | Self::EmbeddingCheckpoint
             | Self::SourceDepthOverflow
             | Self::EmbeddingCall
+            | Self::EmbeddingHttpRequestAdmission
+            | Self::EmbeddingHttpRequest
             | Self::EmbeddingRead
             | Self::EmbeddingString
             | Self::EmbeddingBytes

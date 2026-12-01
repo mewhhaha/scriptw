@@ -120,7 +120,7 @@ fn lookups(artifact: &WasmArtifact, name: &str) -> BTreeMap<String, Lookups> {
     result
 }
 
-fn replace_initializer(
+pub(super) fn replace_initializer(
     script: &mut ScriptIr,
     name: &str,
     replacement: Option<GlobalPropertyInitializerIr>,

@@ -3,9 +3,10 @@
 //! can observe it; all ordinary activation storage and entry logic stay live.
 use super::*;
 use scriptw_ir::{
-    BlockIr, ClassElementExecutionKind, DestructuringPropertyKeyIr, DestructuringTargetIr,
-    EnvironmentIdentifierOperationIr, ExprIr, ForInitIr, ObjectDestructuringPatternIr,
-    ObjectPropertyIr, PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME,
+    BindingMode, BlockIr, ClassElementExecutionKind, DestructuringPropertyKeyIr,
+    DestructuringTargetIr, EnvironmentIdentifierOperationIr, ExprIr, ForInitIr, ForOfAssignmentIr,
+    ForOfIteratorHeadIr, IteratorProtocolWitness, ObjectDestructuringPatternIr, ObjectPropertyIr,
+    PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME,
 };
 
 pub(crate) struct UnobservedStrictArguments<'a>(&'a FunctionIr);
@@ -15,9 +16,23 @@ impl<'a> UnobservedStrictArguments<'a> {
         // Strict ordinary functions hide legacy reflection; arrow functions
         // (strict or sloppy) never own `arguments`, `this`, or legacy reflection.
         let protocol_admitted = match function.protocol {
-            FunctionProtocolIr::OrdinaryCallAndConstruct => function.strict,
+            FunctionProtocolIr::OrdinaryCallAndConstruct
+            | FunctionProtocolIr::OrdinaryCallOnly
+            | FunctionProtocolIr::ObjectMethod(FunctionExecutionKind::Ordinary)
+            | FunctionProtocolIr::ClassMethod(FunctionExecutionKind::Ordinary)
+            | FunctionProtocolIr::ObjectGetter
+            | FunctionProtocolIr::ObjectSetter
+            | FunctionProtocolIr::ClassConstructor
+            | FunctionProtocolIr::ClassGetter
+            | FunctionProtocolIr::ClassSetter => function.strict,
             FunctionProtocolIr::Arrow => true,
             _ => false,
+        };
+        let walk = BodyWalk::for_function(function);
+        // A default can create a closure before the body environment is installed.
+        // Leave those initializer captures to the ordinary arguments protocol.
+        let initializer_walk = BodyWalk {
+            child_callables: ChildCallables::MayNameArguments,
         };
         if !protocol_admitted
             || function.class_element_execution_kind != ClassElementExecutionKind::None
@@ -26,19 +41,21 @@ impl<'a> UnobservedStrictArguments<'a> {
             || function.is_derived_constructor
             || function.generator_plan.is_some()
             || function.resumable_plan.is_some()
-            // An object binding pattern is walked with the body, as its
-            // ParameterInitialization statement. Initializers of the list
-            // itself and rest parameters stay refused.
+            // Binding patterns are walked in ParameterInitialization statements.
+            // A default expression can observe arguments before the body runs.
             || function
                 .params
                 .iter()
-                .any(|parameter| parameter.is_rest || parameter.default_init.is_some())
+                .any(|parameter| {
+                    parameter.is_rest
+                        || parameter.default_init.as_ref().is_some_and(|init| !initializer_walk.expression(init))
+                })
             || function.captures_lexical_arguments
             || function
                 .captured_bindings
                 .iter()
                 .any(|binding| !unobserved_name(&binding.source_name))
-            || !BodyWalk::for_function(function).block(&function.body)
+            || !walk.block(&function.body)
         {
             return None;
         }
@@ -212,6 +229,23 @@ impl BodyWalk {
                     && update.as_ref().is_none_or(|value| self.expression(value))
                     && self.statement(body)
             }
+            StatementIr::ForOfIterator {
+                head:
+                    ForOfIteratorHeadIr::Assignment {
+                        binding:
+                            ForOfAssignmentIr {
+                                mode: BindingMode::Const | BindingMode::Let,
+                                name,
+                            },
+                        async_plan: None,
+                        protocol,
+                    },
+                iterable,
+                body,
+                ..
+            } if *protocol == IteratorProtocolWitness::SYNC_ITERATOR_PROTOCOL => {
+                unobserved_name(name) && self.expression(iterable) && self.statement(body)
+            }
             StatementIr::ForInObject {
                 name, target, body, ..
             } => unobserved_name(name) && self.expression(target) && self.statement(body),
@@ -375,9 +409,18 @@ impl BodyWalk {
             ExprIr::OrdinaryPropertyNumericUpdate(update) => {
                 self.expression(update.base_and_receiver()) && self.key(update.referenced_name())
             }
+            ExprIr::ForeignCall(call) => call.operands().iter().all(|value| self.expression(value)),
+            ExprIr::OptionalPropertyChain { target, chain } => {
+                self.expression(target)
+                    && chain.iter().all(|op| match op {
+                        scriptw_ir::OptionalChainOperationIr::Property { key, .. } => self.key(key),
+                        _ => false,
+                    })
+            }
             ExprIr::ArrayLiteral(values) => values.iter().all(|value| self.expression(value)),
             ExprIr::ObjectLiteral(properties) => properties.iter().all(|property| match property {
-                ObjectPropertyIr::Data { value, .. }
+                ObjectPropertyIr::PrototypeSetter { value }
+                | ObjectPropertyIr::Data { value, .. }
                 | ObjectPropertyIr::NonEnumerableData { value, .. } => self.expression(value),
                 _ => false,
             }),
@@ -566,10 +609,30 @@ mod tests {
     }
 
     #[test]
+    fn two_parameter_methods_accessors_and_defaults_keep_their_vector_entry() {
+        for source in [
+            "export const record = { make(x, y) { return x?.value ?? y; } };",
+            "export const record = { get make() { return this.value; } };",
+            "export function make(x = 3) { return x + 1; }",
+        ] {
+            with_module(source, |function| {
+                assert!(
+                    UnobservedStrictArguments::admit(function).is_some(),
+                    "{source}"
+                );
+                assert!(
+                    crate::function_entry::LocalArgumentsPlan::for_function(function).is_none()
+                );
+            });
+        }
+    }
+
+    #[test]
     fn object_binding_patterns_are_walked_with_the_body() {
         // The pattern's own expressions and bound names are the only part of
         // BindingInitialization that belongs to the activation.
         for source in [
+            "export function make({input} = {}) { return input; }",
             "export function make({input}) { return input; }",
             "export function make({input}, other) { return input + other; }",
             "export function make({input: renamed, other}) { return renamed + other; }",
@@ -764,7 +827,8 @@ mod tests {
             "export function make(...input) { return input; }",
             "export function make({input}, ...rest) { return input; }",
             "export function make({input} = arguments[0]) { return input; }",
-            "export function make({input} = {}) { return input; }",
+            "export function make(input = () => arguments) { return input(); }",
+            "export function make() { return {__proto__: arguments}; }",
             "export function make({input = arguments[0]}) { return input; }",
             "export function make({[arguments[0]]: input}) { return input; }",
             "export function make({input = () => arguments[0]}) { return input; }",

@@ -3,9 +3,9 @@
 use super::*;
 use crate::gc_types::{
     AsyncCallable, AsyncGeneratorCallable, BinaryNumericCallback, ExecutableCode,
-    ExecutableCodeEntry, ExecutableCodeKind, ExecutableCodeMetadata, GcStackReference,
-    GeneratorCallable, LocalArgumentsCallable, OrdinaryCallable, RuntimeSchema,
-    WideLocalArgumentsCallable,
+    ExecutableCodeEntry, ExecutableCodeKind, ExecutableCodeMetadata,
+    ExtendedLocalArgumentsCallable, GcStackReference, GeneratorCallable, LocalArgumentsCallable,
+    OrdinaryCallable, RuntimeSchema, WideLocalArgumentsCallable,
 };
 
 impl PlannedFunctionEntry {
@@ -79,6 +79,17 @@ impl PlannedFunctionEntry {
                         function,
                     )
             });
+        let extended_local_arguments = self
+            .local_arguments()
+            .filter(|entry| entry.arity() == LocalArgumentsArity::Extended)
+            .map(|entry| {
+                schema
+                    .reserve_function_local::<ExtendedLocalArgumentsCallable, _>(function)
+                    .initialize(
+                        schema.reference_local_arguments_entry(entry, function),
+                        function,
+                    )
+            });
         macro_rules! publish {
             ($role:ident, $variant:ident) => {{
                 let entry = schema
@@ -89,6 +100,7 @@ impl PlannedFunctionEntry {
                     binary_numeric.as_ref(),
                     local_arguments.as_ref(),
                     wide_local_arguments.as_ref(),
+                    extended_local_arguments.as_ref(),
                     metadata,
                     function,
                 )?;
@@ -112,6 +124,9 @@ impl PlannedFunctionEntry {
             entry.clear(function);
         }
         if let Some(entry) = wide_local_arguments {
+            entry.clear(function);
+        }
+        if let Some(entry) = extended_local_arguments {
             entry.clear(function);
         }
         Ok(published)

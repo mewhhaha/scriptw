@@ -106,6 +106,54 @@ print('transfer-ok');
 }
 
 #[test]
+fn foreign_numeric_pair_is_a_fresh_array_with_ordered_ieee_values() {
+    let registry = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "host:clock",
+        vec![ForeignFunctionDeclaration::new(
+            "clock",
+            "ticker",
+            "read",
+            vec![],
+            ForeignResultType::NumberPair,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let compiled = artifact(
+        r#"
+import { clock } from 'host:clock';
+const first = clock(), second = clock();
+if (first === second || Object.getPrototypeOf(first) !== Array.prototype || first.length !== 2) {
+    throw 'clock result shape';
+}
+if (!Object.is(first[0], -0) || !Number.isNaN(first[1])) throw 'clock result values';
+first[0] = 3;
+if (first[0] !== 3 || !Object.is(second[0], -0)) throw 'clock result ownership';
+print('clock-ok');
+"#,
+        registry,
+    );
+    let bundle = compiled
+        .encode_portable_bundle(&IntlCompilationProfile::Minimal)
+        .unwrap();
+    let loaded = Engine::new(RealmBuilder::new().build())
+        .load_portable_bundle(&bundle)
+        .unwrap();
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &loaded).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign_borrowed(&mut linker, "ticker", "read", |_, _| {
+            Ok(ForeignValue::NumberPair([-0.0, f64::NAN]))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert_output(instance.evaluate(&mut store).unwrap(), "clock-ok");
+}
+
+#[test]
 fn host_arguments_and_borrowed_foreign_transfers_preserve_values_and_ownership() {
     let declarations = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
         "dd:transfer",

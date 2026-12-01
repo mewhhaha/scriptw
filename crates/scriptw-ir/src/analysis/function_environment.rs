@@ -47,6 +47,9 @@ impl<'a> AnalysisBuilder<'a> {
             return;
         }
         let owner = self.owner_plans[owner_id].clone();
+        if self.can_share_parameter_and_body_record(owner_id, &owner, parameters, interner) {
+            return;
+        }
         let activation_id = owner.activation_environment_id;
         self.environment_plans
             .get_mut(&activation_id)
@@ -143,5 +146,67 @@ impl<'a> AnalysisBuilder<'a> {
             .enumerate()
             .map(|(slot, name)| (name.clone(), slot as u32))
             .collect();
+    }
+    /// No default can name a body declaration or a not-yet-initialized
+    /// parameter. None can create a closure over the parameter scope.
+    /// Without direct eval or with, an independent body variable record
+    /// therefore only matters when it introduces variable/function bindings.
+    fn can_share_parameter_and_body_record(
+        &self,
+        owner_id: &str,
+        owner: &OwnerPlan,
+        parameters: &[FormalParameter],
+        interner: &Interner,
+    ) -> bool {
+        // Class methods and explicit base constructors carry home-object
+        // state through their callable context, independent of this record.
+        let class_callable = self.class_local_candidate_owners.contains(owner_id);
+        if !self.static_module_bindings
+            || !owner.strict
+            || owner.execution_kind != FunctionExecutionKind::Ordinary
+            || (owner.lexical_super_owner_role != LexicalSuperOwnerRole::None && !class_callable)
+            || !owner.function_bindings.is_empty()
+            || !self
+                .surrounding_with_object_environment_ids(owner_id)
+                .is_empty()
+            || self.environment_plans[&owner.activation_environment_id]
+                .binding_modes
+                .values()
+                .any(|mode| *mode == BindingMode::Var)
+        {
+            return false;
+        }
+        let mut initialized = BTreeSet::new();
+        for parameter in parameters {
+            let Binding::Identifier(binding) = parameter.variable().binding() else {
+                return false;
+            };
+            if parameter.is_rest_param() {
+                return false;
+            }
+            if let Some(init) = parameter.init() {
+                match init {
+                    Expression::Literal(_) => {}
+                    Expression::ArrayLiteral(array) if array.as_ref().is_empty() => {}
+                    Expression::Identifier(identifier) => {
+                        if !initialized.contains(&identifier.sym()) {
+                            // Read an outer binding normally, with no assumption
+                            // about its value. Its name must be absent from all
+                            // formals and body declarations in the shared record.
+                            let name = interner.resolve_expect(identifier.sym()).to_string();
+                            if !class_callable
+                                || name == "arguments"
+                                || owner.root_bindings.contains(&name)
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            initialized.insert(binding.sym());
+        }
+        true
     }
 }

@@ -8,6 +8,7 @@ use crate::function_layout::LocalArgumentsFunctionIndex;
 pub(crate) enum LocalArgumentsArity {
     Narrow,
     Wide,
+    Extended,
 }
 
 impl LocalArgumentsArity {
@@ -15,11 +16,12 @@ impl LocalArgumentsArity {
         match self {
             Self::Narrow => 2,
             Self::Wide => 6,
+            Self::Extended => 12,
         }
     }
 
     pub(crate) fn for_actuals(count: usize) -> Option<Self> {
-        [Self::Narrow, Self::Wide]
+        [Self::Narrow, Self::Wide, Self::Extended]
             .into_iter()
             .find(|arity| count <= arity.slot_count())
     }
@@ -27,9 +29,9 @@ impl LocalArgumentsArity {
     /// The wide ABI includes the actual count and a nullable original argv.
     /// A local call passes null and has at most six actuals. The adapter
     /// passes its original vector so it can forward any actual count.
-    pub(super) const fn projection_parameters(self) -> Option<(u32, u32)> {
+    pub(crate) const fn projection_parameters(self) -> Option<(u32, u32)> {
         match self {
-            Self::Narrow => None,
+            Self::Narrow | Self::Extended => None,
             Self::Wide => {
                 let argc = self.argument_parameters_end();
                 Some((argc, argc + 1))
@@ -52,6 +54,7 @@ impl LocalArgumentsArity {
         match self {
             Self::Narrow => StaticSignature::LocalArgumentsFunction,
             Self::Wide => StaticSignature::WideLocalArgumentsFunction,
+            Self::Extended => StaticSignature::ExtendedLocalArgumentsFunction,
         }
     }
 }
@@ -75,8 +78,26 @@ enum LocalArgumentsObservation {
 
 impl LocalArgumentsObservation {
     fn admit(source: &FunctionIr) -> Option<Self> {
+        let single_parameter_method = matches!(
+            source.protocol,
+            FunctionProtocolIr::ObjectMethod(FunctionExecutionKind::Ordinary)
+        ) && source.params.len() == 1;
+        if !(single_parameter_method
+            || matches!(
+                source.protocol,
+                FunctionProtocolIr::OrdinaryCallAndConstruct | FunctionProtocolIr::Arrow
+            ))
+            || source
+                .params
+                .iter()
+                .any(|p| p.default_init.is_some() || p.is_rest)
+        {
+            return None;
+        }
         if UnobservedStrictArguments::admit(source).is_some() {
             Some(Self::Unobserved)
+        } else if single_parameter_method {
+            None
         } else {
             StrictArgumentsProjection::admit_local(source).map(|_| Self::Projected)
         }
@@ -127,6 +148,15 @@ mod tests {
             ),
             ("export function make(...a) { return a[0]; }", false),
             ("export function make(a=1) { return a; }", false),
+            ("export function make(a,b,c,d,e,f,g) { return g; }", true),
+            (
+                "export function make(a,b,c,d,e,f,g,h,i,j,k,l) { return l; }",
+                true,
+            ),
+            (
+                "export function make(a,b,c,d,e,f,g,h,i,j,k,l,m) { return m; }",
+                false,
+            ),
             ("export async function make(a) { return a; }", false),
         ] {
             let parsed = parse(source, ParseOptions::module()).unwrap();
@@ -266,10 +296,13 @@ impl LocalArgumentsPlan {
         };
         let arity =
             if [observation, partner_observation].contains(&LocalArgumentsObservation::Projected) {
+                if formal_arity == LocalArgumentsArity::Extended {
+                    return None;
+                }
                 LocalArgumentsArity::Wide
             } else {
-                // Keep the existing formal admission for unobserved bodies.
-                if parameter_count > 5 {
+                // Preserve the existing admission decisions for shorter bodies.
+                if parameter_count == 6 {
                     return None;
                 }
                 formal_arity

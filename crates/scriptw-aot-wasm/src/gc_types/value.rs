@@ -1070,6 +1070,7 @@ impl GcStructType<ExecutableCode> {
         binary_numeric: Option<&FunctionLocal<BinaryNumericCallback>>,
         local_arguments: Option<&FunctionLocal<LocalArgumentsCallable>>,
         wide_local_arguments: Option<&FunctionLocal<WideLocalArgumentsCallable>>,
+        extended_local_arguments: Option<&FunctionLocal<ExtendedLocalArgumentsCallable>>,
         metadata: ExecutableCodeMetadata,
         function: &mut Function,
     ) -> Result<GcStackReference<ExecutableCode>, crate::EmitError> {
@@ -1092,33 +1093,48 @@ impl GcStructType<ExecutableCode> {
                 metadata.standard_builtin.is_none() && metadata.host_builtin.is_some()
             }
         };
-        let local_arguments_valid =
-            match (local_arguments.is_some(), wide_local_arguments.is_some()) {
-                (false, false) => true,
-                (true, true) => false,
-                (narrow, _) => entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
+        use crate::function_entry::{LocalArgumentsArity, NativeLocalArgumentsBuiltin};
+        let local_arguments_valid = match (
+            local_arguments.is_some(),
+            wide_local_arguments.is_some(),
+            extended_local_arguments.is_some(),
+        ) {
+            (false, false, false) => true,
+            (true, false, false) | (false, true, false) | (false, false, true) => {
+                entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
                     && metadata.class_element_execution
                         == scriptw_ir::ClassElementExecutionKind::None
                     && match metadata.kind {
-                        ExecutableCodeKind::JavaScript => matches!(
-                            metadata.protocol,
-                            scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
-                                | scriptw_ir::FunctionProtocolIr::Arrow
-                        ),
+                        ExecutableCodeKind::JavaScript => {
+                            matches!(
+                                metadata.protocol,
+                                scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
+                                    | scriptw_ir::FunctionProtocolIr::Arrow
+                            ) || (local_arguments.is_some()
+                                && matches!(
+                                    metadata.protocol,
+                                    scriptw_ir::FunctionProtocolIr::ObjectMethod(
+                                        scriptw_ir::FunctionExecutionKind::Ordinary
+                                    )
+                                ))
+                        }
                         ExecutableCodeKind::StandardBuiltin => {
-                            crate::function_entry::NativeLocalArgumentsBuiltin::from_builtin_option(
-                                metadata.standard_builtin,
-                            )
-                            .is_some_and(|native| {
-                                (native.arity()
-                                    == crate::function_entry::LocalArgumentsArity::Narrow)
-                                    == narrow
-                            }) && metadata.protocol
-                                == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
+                            extended_local_arguments.is_none()
+                                && NativeLocalArgumentsBuiltin::from_builtin_option(
+                                    metadata.standard_builtin,
+                                )
+                                .is_some_and(|native| {
+                                    (native.arity() == LocalArgumentsArity::Narrow)
+                                        == local_arguments.is_some()
+                                })
+                                && metadata.protocol
+                                    == scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly
                         }
                         ExecutableCodeKind::HostBuiltin => false,
-                    },
-            };
+                    }
+            }
+            _ => false,
+        };
         if metadata.protocol.execution_kind() != entry_execution
             || !origin_valid
             || (binary_numeric.is_some()
@@ -1177,6 +1193,10 @@ impl GcStructType<ExecutableCode> {
                     None => GcOperand::null_function(),
                 },
                 match wide_local_arguments {
+                    Some(entry) => GcOperand::function_reference(entry),
+                    None => GcOperand::null_function(),
+                },
+                match extended_local_arguments {
                     Some(entry) => GcOperand::function_reference(entry),
                     None => GcOperand::null_function(),
                 },
@@ -2021,6 +2041,15 @@ impl CompletionLocals {
         let GcCallResult { .. } = result;
         self.value
             .store_call_result(self.kind, self.target, function);
+    }
+    /// Convert a source Return into the Normal value of an ordinary Call.
+    pub(crate) fn normalize_call(&self, function: &mut Function) {
+        self.kind.load(function);
+        function.instruction(&Instruction::I32Const(crate::COMPLETION_KIND_RETURN as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.set_normal(&self.value, function);
+        function.instruction(&Instruction::End);
     }
 }
 

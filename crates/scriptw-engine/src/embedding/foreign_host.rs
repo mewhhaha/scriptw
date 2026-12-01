@@ -11,6 +11,7 @@ use wasmtime::{ArrayRef, ArrayRefPre, ArrayType, Caller, ExternType, FuncType, R
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForeignValue {
     Number(f64),
+    NumberPair([f64; 2]),
     StringUtf16(Vec<u16>),
     Bytes(Vec<u8>),
     SharedBuffer(wasmtime::SharedMemory),
@@ -25,6 +26,7 @@ impl ForeignValue {
         matches!(
             (self, expected),
             (Self::Number(_), ForeignResultType::Number)
+                | (Self::NumberPair(_), ForeignResultType::NumberPair)
                 | (Self::StringUtf16(_), ForeignResultType::StringUtf16)
                 | (Self::Bytes(_), ForeignResultType::Bytes)
                 | (Self::MemoryBuffer(_), ForeignResultType::MemoryBuffer)
@@ -166,6 +168,7 @@ pub(super) fn allocate_array(
             ArrayRef::new_from_i8_slice(&mut *store, &allocator, bytes)?
         }
         ForeignValue::Number(_)
+        | ForeignValue::NumberPair(_)
         | ForeignValue::Void
         | ForeignValue::SharedBuffer(_)
         | ForeignValue::MemoryBuffer(_) => {
@@ -321,6 +324,10 @@ impl EmbeddedRuntime {
                     }
                     match value {
                         ForeignValue::Number(number) => outputs[0] = Val::F64(number.to_bits()),
+                        ForeignValue::NumberPair([first, second]) => {
+                            outputs[0] = Val::F64(first.to_bits());
+                            outputs[1] = Val::F64(second.to_bits());
+                        }
                         ForeignValue::StringUtf16(_) | ForeignValue::Bytes(_) => {
                             outputs[0] = allocate_array(
                                 &mut caller,

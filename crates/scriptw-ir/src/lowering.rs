@@ -1891,6 +1891,7 @@ pub(crate) struct ScriptLowerer<'a> {
     private_environment_id: Option<PrivateEnvironmentId>,
     with_environment_chain: TrackedWithEnvironmentChain,
     captured_binding_positions: BTreeMap<String, CapturedBindingPosition>,
+    generated_capture_cells: BTreeMap<String, ProvenBindingCellIr>,
     error_proto_to_strings: usize,
 }
 
@@ -2478,6 +2479,7 @@ impl<'a> ScriptLowerer<'a> {
             private_environment_id,
             with_environment_chain: TrackedWithEnvironmentChain::default(),
             captured_binding_positions: BTreeMap::new(),
+            generated_capture_cells: BTreeMap::new(),
             error_proto_to_strings: 0,
         };
         if matches!(
@@ -7953,6 +7955,16 @@ impl<'a> ScriptLowerer<'a> {
                         binding.name
                     )
                 });
+            if let Some(cell) = ProvenBindingCellIr::analyze_generated_capture(
+                self.analysis,
+                &function_id,
+                binding,
+                capture_environment_id,
+            ) {
+                lowerer
+                    .generated_capture_cells
+                    .insert(binding.name.clone(), cell);
+            }
             let capture_owner_id =
                 &self.analysis.environment_plans[&capture_environment_id].owner_id;
             let info = if generated_capture_can_use_definition_time_facts(

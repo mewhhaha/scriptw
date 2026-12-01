@@ -19,6 +19,7 @@ mod async_host;
 mod foreign_host;
 mod layout;
 mod operations;
+pub use operations::{HttpRequestArguments, HttpRequestEntry};
 mod precompiled;
 mod values;
 use async_host::ForeignAsyncState;
@@ -104,6 +105,7 @@ enum StorePhase {
     Registered,
     Instantiated,
     Evaluated,
+    EvaluatedNormally,
     Failed,
 }
 
@@ -855,6 +857,8 @@ pub struct EmbeddedSnapshot {
     weak_snapshot: wasm_gc_weak_host::WeakGcSnapshot,
     values: Vec<CapturedJsValue>,
     dynamic_modules: Vec<WasmtimeModule>,
+    // Admission evidence stays with live captures and adds no on-disk fields.
+    entry_evaluated_normally: bool,
 }
 
 impl EmbeddedSnapshot {
@@ -1021,6 +1025,7 @@ impl EmbeddedSnapshot {
             weak_snapshot,
             values,
             dynamic_modules,
+            entry_evaluated_normally: false,
         })
     }
 }
@@ -1034,6 +1039,8 @@ impl EmbeddedInstance {
         values: &[&JsValue],
     ) -> Result<EmbeddedSnapshot, EngineError> {
         self.check_ready(store)?;
+        let entry_evaluated_normally =
+            store.data().embedding.as_ref().unwrap().phase == StorePhase::EvaluatedNormally;
         for value in values {
             value.check(store)?;
         }
@@ -1074,6 +1081,7 @@ impl EmbeddedInstance {
             weak_snapshot,
             values: captured_values,
             dynamic_modules,
+            entry_evaluated_normally,
         })
     }
 
@@ -1172,6 +1180,15 @@ impl EmbeddedInstance {
                 reference,
                 store: Arc::clone(&self.store),
             });
+        }
+        if snapshot.entry_evaluated_normally && self.entry.is_some() {
+            roots
+                .as_context_mut()
+                .data_mut()
+                .embedding
+                .as_mut()
+                .unwrap()
+                .phase = StorePhase::EvaluatedNormally;
         }
         Ok(out)
     }
@@ -1281,9 +1298,19 @@ impl EmbeddedInstance {
             Some(WasmModuleEvaluationStatus::NotStarted) => Err(EngineError::new(
                 "embedded Module did not reach evaluation completion",
             )),
-            Some(WasmModuleEvaluationStatus::Settled) | None => Ok(EmbeddedEvaluation::Settled(
-                retained_completion(&mut roots, completion)?,
-            )),
+            Some(WasmModuleEvaluationStatus::Settled) | None => {
+                let completion = retained_completion(&mut roots, completion)?;
+                if matches!(&completion, JsCompletion::Normal(_)) && self.entry.is_some() {
+                    roots
+                        .as_context_mut()
+                        .data_mut()
+                        .embedding
+                        .as_mut()
+                        .unwrap()
+                        .phase = StorePhase::EvaluatedNormally;
+                }
+                Ok(EmbeddedEvaluation::Settled(completion))
+            }
         }
     }
 

@@ -356,6 +356,15 @@ impl<'a> FunctionBuilder<'a> {
             }
             None => None,
         };
+        if static_regexp_compilation.is_none()
+            && self.try_emit_extended_argument_construct(&target, args, &result, function)?
+        {
+            self.emit_finish_construct(&result, output, function);
+            result.clear(function);
+            target.clear(function);
+            self.emit_propagate_current_throw_if_needed(function);
+            return Ok(());
+        }
         let arguments = self.emit_call_args_vector(args, function)?;
         // A retained compilation plan applies to the actual acquired native
         // function only. All operands run before either validation or Call.
@@ -438,14 +447,7 @@ impl<'a> FunctionBuilder<'a> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        self.completion().copy_from(&result, function);
-        result.kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        output.copy_from(result.value(), function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        self.emit_finish_construct(&result, output, function);
         schema.release_i32_local(native_regexp, function);
         arguments.clear(function);
         if let Some(handled) = bound_regexp {
@@ -457,6 +459,22 @@ impl<'a> FunctionBuilder<'a> {
         target.clear(function);
         self.emit_propagate_current_throw_if_needed(function);
         Ok(())
+    }
+
+    fn emit_finish_construct(
+        &mut self,
+        result: &CompletionLocals,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) {
+        self.completion().copy_from(result, function);
+        result.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        output.copy_from(result.value(), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
     }
 
     pub(crate) fn compile_truthy_i32(
