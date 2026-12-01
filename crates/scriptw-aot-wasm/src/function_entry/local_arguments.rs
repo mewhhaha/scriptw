@@ -78,20 +78,26 @@ enum LocalArgumentsObservation {
 
 impl LocalArgumentsObservation {
     fn admit(source: &FunctionIr) -> Option<Self> {
-        // A body can omit its arguments object while still requiring its original
-        // entry ABI for method receivers or parameter initialization.
-        if !matches!(
+        let single_parameter_method = matches!(
             source.protocol,
-            FunctionProtocolIr::OrdinaryCallAndConstruct | FunctionProtocolIr::Arrow
-        ) || source
-            .params
-            .iter()
-            .any(|p| p.default_init.is_some() || p.is_rest)
+            FunctionProtocolIr::ObjectMethod(FunctionExecutionKind::Ordinary)
+        ) && source.params.len() == 1;
+        if !(single_parameter_method
+            || matches!(
+                source.protocol,
+                FunctionProtocolIr::OrdinaryCallAndConstruct | FunctionProtocolIr::Arrow
+            ))
+            || source
+                .params
+                .iter()
+                .any(|p| p.default_init.is_some() || p.is_rest)
         {
             return None;
         }
         if UnobservedStrictArguments::admit(source).is_some() {
             Some(Self::Unobserved)
+        } else if single_parameter_method {
+            None
         } else {
             StrictArgumentsProjection::admit_local(source).map(|_| Self::Projected)
         }

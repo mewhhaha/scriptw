@@ -1105,11 +1105,19 @@ impl GcStructType<ExecutableCode> {
                     && metadata.class_element_execution
                         == scriptw_ir::ClassElementExecutionKind::None
                     && match metadata.kind {
-                        ExecutableCodeKind::JavaScript => matches!(
-                            metadata.protocol,
-                            scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
-                                | scriptw_ir::FunctionProtocolIr::Arrow
-                        ),
+                        ExecutableCodeKind::JavaScript => {
+                            matches!(
+                                metadata.protocol,
+                                scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
+                                    | scriptw_ir::FunctionProtocolIr::Arrow
+                            ) || (local_arguments.is_some()
+                                && matches!(
+                                    metadata.protocol,
+                                    scriptw_ir::FunctionProtocolIr::ObjectMethod(
+                                        scriptw_ir::FunctionExecutionKind::Ordinary
+                                    )
+                                ))
+                        }
                         ExecutableCodeKind::StandardBuiltin => {
                             extended_local_arguments.is_none()
                                 && NativeLocalArgumentsBuiltin::from_builtin_option(

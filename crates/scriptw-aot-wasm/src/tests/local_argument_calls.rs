@@ -742,3 +742,19 @@ fn extended_call_and_construct_use_the_published_body_and_keep_the_vector_fallba
         );
     }
 }
+
+#[test]
+fn a_strict_method_with_one_formal_and_lexical_for_of_gets_the_narrow_entry() {
+    let artifact = emit_script(
+        "'use strict';         const receiver = {delta:10, method(items){let total=this.delta; for (const x of items) total+=x; return total;},         observes(items){for (const x of items) return arguments[2]+x;}};         globalThis.receiver=receiver;",
+    ).unwrap();
+    let narrow = LocalArgumentsCallable::SIGNATURE.type_index();
+    canonical_index_for(&artifact, "method", narrow);
+    let signatures = declarations(&artifact);
+    let observers = function_names(&artifact)
+        .into_iter()
+        .filter(|(_, name)| name.contains("::observes#"))
+        .collect::<Vec<_>>();
+    assert_eq!(observers.len(), 1);
+    assert_ne!(signatures[observers[0].0 as usize], narrow);
+}

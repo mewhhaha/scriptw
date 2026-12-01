@@ -3,9 +3,10 @@
 //! can observe it; all ordinary activation storage and entry logic stay live.
 use super::*;
 use scriptw_ir::{
-    BlockIr, ClassElementExecutionKind, DestructuringPropertyKeyIr, DestructuringTargetIr,
-    EnvironmentIdentifierOperationIr, ExprIr, ForInitIr, ObjectDestructuringPatternIr,
-    ObjectPropertyIr, PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME,
+    BindingMode, BlockIr, ClassElementExecutionKind, DestructuringPropertyKeyIr,
+    DestructuringTargetIr, EnvironmentIdentifierOperationIr, ExprIr, ForInitIr, ForOfAssignmentIr,
+    ForOfIteratorHeadIr, IteratorProtocolWitness, ObjectDestructuringPatternIr, ObjectPropertyIr,
+    PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME,
 };
 
 pub(crate) struct UnobservedStrictArguments<'a>(&'a FunctionIr);
@@ -227,6 +228,23 @@ impl BodyWalk {
                     && test.as_ref().is_none_or(|value| self.expression(value))
                     && update.as_ref().is_none_or(|value| self.expression(value))
                     && self.statement(body)
+            }
+            StatementIr::ForOfIterator {
+                head:
+                    ForOfIteratorHeadIr::Assignment {
+                        binding:
+                            ForOfAssignmentIr {
+                                mode: BindingMode::Const | BindingMode::Let,
+                                name,
+                            },
+                        async_plan: None,
+                        protocol,
+                    },
+                iterable,
+                body,
+                ..
+            } if *protocol == IteratorProtocolWitness::SYNC_ITERATOR_PROTOCOL => {
+                unobserved_name(name) && self.expression(iterable) && self.statement(body)
             }
             StatementIr::ForInObject {
                 name, target, body, ..
@@ -591,9 +609,9 @@ mod tests {
     }
 
     #[test]
-    fn strict_methods_and_default_parameters_keep_their_vector_entry() {
+    fn two_parameter_methods_accessors_and_defaults_keep_their_vector_entry() {
         for source in [
-            "export const record = { make(x) { return x?.value; } };",
+            "export const record = { make(x, y) { return x?.value ?? y; } };",
             "export const record = { get make() { return this.value; } };",
             "export function make(x = 3) { return x + 1; }",
         ] {
