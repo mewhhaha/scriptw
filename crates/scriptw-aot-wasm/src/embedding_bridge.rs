@@ -19,6 +19,13 @@ pub const EMBEDDING_BYTES_READ: &str = "scriptw.embed.bytes.read";
 pub const EMBEDDING_PROMISE: &str = "scriptw.embed.promise";
 pub const EMBEDDING_CANCEL: &str = "scriptw.embed.cancel";
 pub const EMBEDDING_ASYNC_CONTEXT: &str = "scriptw.embed.async_context";
+/// Optional host witnesses for an immediately following idle checkpoint.
+pub const EMBEDDING_CHECKPOINT_QUEUE_HEADS: [&str; 4] = [
+    "scriptw.embed.checkpoint.jobs",
+    "scriptw.embed.checkpoint.unhandled",
+    "scriptw.embed.checkpoint.timers",
+    "scriptw.embed.checkpoint.wait_async",
+];
 
 impl FunctionBuilder<'_> {
     /// A returned intrinsic Promise has crossed to a host observer before the

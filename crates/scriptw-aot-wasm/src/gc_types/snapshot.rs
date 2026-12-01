@@ -285,6 +285,19 @@ impl RuntimeSchema {
             wasm_encoder::ExportKind::Global,
             self.well_known_symbols.raw(),
         );
+        // Project the existing runtime roots. Optional aliases with no new
+        // state or helper entries allow older images to use the normal pump.
+        for (name, global) in crate::embedding_bridge::EMBEDDING_CHECKPOINT_QUEUE_HEADS
+            .into_iter()
+            .zip([
+                self.pending_jobs_head.raw(),
+                self.unhandled_promises_head.raw(),
+                self.timer_queue.raw(),
+                self.atomics_async_waiters_head.raw(),
+            ])
+        {
+            exports.export(name, wasm_encoder::ExportKind::Global, global);
+        }
     }
     pub(crate) fn retain_snapshot_realm(
         &self,

@@ -253,6 +253,7 @@ print('sync');
     );
 
     let waiting = invoke(&instance, &mut store, "waiting", &[]);
+    assert!(!instance.checkpoint_has_no_work(&mut store).unwrap());
     assert!(matches!(
         instance.promise_state(&mut store, &waiting).unwrap(),
         JsPromiseState::Pending
@@ -345,6 +346,8 @@ fn top_level_await_keeps_each_stores_queued_settlement_and_initializes_exactly_o
     ));
     assert_eq!(first_instance.pending_host_operations(&first).unwrap(), 1);
     assert_eq!(second_instance.pending_host_operations(&second).unwrap(), 1);
+    assert!(!first_instance.checkpoint_has_no_work(&mut first).unwrap());
+    assert!(!second_instance.checkpoint_has_no_work(&mut second).unwrap());
     first.gc(None).unwrap();
     settled(first_instance.pump(&mut first).unwrap());
     assert_eq!(

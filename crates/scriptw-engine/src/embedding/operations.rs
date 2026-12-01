@@ -4,7 +4,8 @@ use super::foreign_host::copy_array;
 use super::values::{dynamic_completion, retained_completion, retained_value};
 use super::*;
 use scriptw_aot_wasm::{
-    check_gc_main_completion, GcHostField, GcHostValue, EMBEDDING_BYTES, EMBEDDING_OWNED_BYTES,
+    check_gc_main_completion, GcHostField, GcHostValue, EMBEDDING_BYTES,
+    EMBEDDING_CHECKPOINT_QUEUE_HEADS, EMBEDDING_OWNED_BYTES,
 };
 use wasmtime::{
     ArrayRef, ArrayRefPre, ArrayType, EqRef, Func, Global, OwnedRooted, Rooted, StorageType,
@@ -32,6 +33,7 @@ pub(super) struct Bridges {
     string: OnceLock<StringBridge>,
     bytes: OnceLock<BytesBridge>,
     checkpoint: OnceLock<CheckpointBridge>,
+    checkpoint_queue_heads: OnceLock<Option<[Global; 4]>>,
     promise: Option<(Func, usize)>,
     realm: Option<Global>,
     pub(super) module_status: Option<WasmtimeExtern>,
@@ -118,6 +120,7 @@ impl Bridges {
             string: OnceLock::new(),
             bytes: OnceLock::new(),
             checkpoint: OnceLock::new(),
+            checkpoint_queue_heads: OnceLock::new(),
             promise,
             realm,
             module_status,
@@ -288,7 +291,12 @@ impl EmbeddedInstance {
             .embedding
             .as_ref()
             .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
-        if !Arc::ptr_eq(&state.store, &self.store) || state.phase != StorePhase::Evaluated {
+        if !Arc::ptr_eq(&state.store, &self.store)
+            || !matches!(
+                state.phase,
+                StorePhase::Evaluated | StorePhase::EvaluatedNormally
+            )
+        {
             return Err(EngineError::new(
                 "instance belongs to a different Store, has not initialized, or failed",
             ));
@@ -966,6 +974,54 @@ impl EmbeddedInstance {
             .unwrap()
             .async_host
             .pending_count())
+    }
+
+    /// Returns whether an immediate follow-up Scriptw pump would have no
+    /// work after a successfully drained call. The embedder must separately
+    /// guard its own I/O and inspector and must not run guest code between
+    /// this check and using it. A Store whose entry did not settle normally
+    /// during initialization, a Store restored from serialized bytes, or
+    /// missing optional witnesses require a pump.
+    pub fn checkpoint_has_no_work(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<bool, EngineError> {
+        self.check_store(store)?;
+        let store_state = store.data().embedding.as_ref().expect("checked Store");
+        // The native "settled" status by itself also describes a rejected
+        // module entry, which can still report a throw on the next pump.
+        if store_state.phase != StorePhase::EvaluatedNormally
+            || store_state.async_host.pending_count() != 0
+            || !store
+                .data()
+                .weak
+                .checkpoint_is_idle(store.gc_weak_retire_count())
+        {
+            return Ok(false);
+        }
+        let queue_heads = self.bridges.checkpoint_queue_heads.get_or_init(|| {
+            let [jobs, unhandled, timers, wait_async] = EMBEDDING_CHECKPOINT_QUEUE_HEADS;
+            Some([
+                self.roots.get_global(&mut *store, jobs)?,
+                self.roots.get_global(&mut *store, unhandled)?,
+                self.roots.get_global(&mut *store, timers)?,
+                self.roots.get_global(&mut *store, wait_async)?,
+            ])
+        });
+        let Some(queue_heads) = queue_heads else {
+            return Ok(false);
+        };
+        let mut roots = wasmtime::RootScope::new(store);
+        if !queue_heads
+            .iter()
+            .all(|head| matches!(head.get(&mut roots), Val::AnyRef(None)))
+        {
+            return Ok(false);
+        }
+        Ok(matches!(
+            module_entry_status(self.bridges.module_status.clone(), &mut roots)?,
+            None | Some(WasmModuleEvaluationStatus::Settled)
+        ))
     }
 
     /// Deliver a finite batch of completed/cancelled host work, then drain JS
