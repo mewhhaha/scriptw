@@ -328,13 +328,30 @@ impl ScriptLowerer<'_> {
             .map(|cell| cell.value_info(self));
         let cell = if self.with_environment_chain.is_empty() {
             self.lookup_binding(&name).and_then(|binding| {
-                ProvenBindingCellIr::analyze(
-                    self.analysis,
-                    &self.current_owner_id,
-                    self.current_output_function_id.as_deref()?,
-                    &binding.storage_name,
-                    &name,
-                )
+                if let Some(output_owner) = self.current_output_function_id.as_deref() {
+                    ProvenBindingCellIr::analyze(
+                        self.analysis,
+                        &self.current_owner_id,
+                        output_owner,
+                        &binding.storage_name,
+                        &name,
+                    )
+                } else if matches!(
+                    operation,
+                    EnvironmentIdentifierOperationIr::Read
+                        | EnvironmentIdentifierOperationIr::Typeof
+                        | EnvironmentIdentifierOperationIr::Call {
+                            direct_eval: None,
+                            ..
+                        }
+                ) {
+                    self.generated_capture_cells
+                        .get(&binding.storage_name)
+                        .filter(|cell| cell.source_name() == name)
+                        .cloned()
+                } else {
+                    None
+                }
             })
         } else {
             None

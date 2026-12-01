@@ -4,17 +4,22 @@ use super::*;
 /// Module reuse may expose names without permitting dynamic binding creation.
 /// Arguments storage alone does not invalidate unrelated cell identities.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct ModuleCellOwners(BTreeSet<FunctionId>);
+pub(crate) struct ModuleCellOwners {
+    ordinary: BTreeSet<FunctionId>,
+    generated_captures: BTreeSet<FunctionId>,
+}
 
 impl ModuleCellOwners {
     pub(crate) fn contains(&self, owner_id: &str) -> bool {
-        self.0.contains(owner_id)
+        self.ordinary.contains(owner_id)
     }
 
     /// Keep the existing narrow proof for sloppy arrows. In strict source,
     /// changing the invocation or parameter protocol changes which lexical
     /// records exist, but cannot intercept a proven declarative binding.
     pub(super) fn collect(builder: &AnalysisBuilder<'_>) -> Self {
+        // The caller has admitted static Module bindings. Its decision is
+        // made before Module reuse marks the Environment Records visible.
         let mut owners = builder.plain_module_owner_ids(
             &[FunctionProtocolIr::Arrow],
             PlainParameters::ExpressionFreePatterns,
@@ -32,7 +37,24 @@ impl ModuleCellOwners {
                 })
                 .map(|function| function.id.clone()),
         );
-        Self(owners)
+        let generated_captures = builder
+            .class_execution_ids
+            .values()
+            .filter(|id| {
+                builder.owner_plans.get(*id).is_some_and(|owner| {
+                    owner.strict
+                        && owner.execution_kind == FunctionExecutionKind::Ordinary
+                        && builder
+                            .surrounding_with_object_environment_ids(id)
+                            .is_empty()
+                })
+            })
+            .cloned()
+            .collect();
+        Self {
+            ordinary: owners,
+            generated_captures,
+        }
     }
 }
 
@@ -56,6 +78,72 @@ pub struct ProvenBindingCellIr {
 }
 
 impl ProvenBindingCellIr {
+    /// Generated class bodies already have finalized capture slots and
+    /// entry hops, even though their owners have no ordinary FunctionPlan.
+    /// Admit stable declarative identities for their reads. A declared
+    /// function's cell is still read live and may hold a replacement value.
+    pub(crate) fn analyze_generated_capture(
+        analysis: &Analysis<'_>,
+        owner_id: &str,
+        capture: &crate::CapturedBindingIr,
+        environment_id: EnvironmentId,
+    ) -> Option<Self> {
+        if !analysis
+            .module_cell_owners
+            .generated_captures
+            .contains(owner_id)
+            || matches!(
+                capture.source_name.as_str(),
+                "arguments" | LEXICAL_ARGUMENTS_NAME
+            )
+            || capture.name == LEXICAL_ARGUMENTS_NAME
+        {
+            return None;
+        }
+        let environment = analysis.environment_plans.get(&environment_id)?;
+        let owner = analysis.owner_plans.get(owner_id)?;
+        let storage_name = &capture.name;
+        if !Self::declarative(environment.kind)
+            || environment.owner_id == SCRIPT_OWNER_ID
+            || environment.owned_env_slots.get(storage_name) != Some(&capture.slot)
+            || owner.root_bindings.contains(storage_name)
+            || analysis
+                .physical_binding_environments
+                .get(storage_name)
+                .is_some_and(|ids| {
+                    ids.iter()
+                        .any(|id| analysis.environment_plans[id].owner_id == owner_id)
+                })
+        {
+            return None;
+        }
+        let mut ancestor = owner.parent_owner_id.as_deref();
+        while let Some(id) = ancestor {
+            let plan = analysis.owner_plans.get(id)?;
+            if plan.execution_kind != FunctionExecutionKind::Ordinary {
+                return None;
+            }
+            if id == environment.owner_id {
+                if capture.mode != BindingMode::Const
+                    && !plan.function_bindings.contains_key(storage_name)
+                {
+                    return None;
+                }
+                return Some(Self {
+                    owner: owner_id.to_string(),
+                    source_name: capture.source_name.clone(),
+                    storage_name: storage_name.clone(),
+                    slot: capture.slot,
+                    origin: ProvenBindingCellOrigin::Captured {
+                        entry_hops: capture.hops,
+                    },
+                });
+            }
+            ancestor = plan.parent_owner_id.as_deref();
+        }
+        None
+    }
+
     pub(crate) fn analyze(
         analysis: &Analysis<'_>,
         owner_id: &str,
@@ -63,8 +151,8 @@ impl ProvenBindingCellIr {
         storage_name: &str,
         source_name: &str,
     ) -> Option<Self> {
-        // Collected before Module reuse is folded into eval_visible; actual
-        // eval and Annex-B binding creation never receive this evidence.
+        // Actual eval and Annex-B binding creation never receive this
+        // evidence, regardless of the Environment Record visibility bit.
         if !analysis.module_cell_owners.contains(owner_id)
             || source_name == "arguments"
             || source_name == LEXICAL_ARGUMENTS_NAME
