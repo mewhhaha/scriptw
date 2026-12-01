@@ -12,5 +12,26 @@ pub(super) use bindings::NativeArrayConstructorCache;
 
 mod initializer;
 mod instance;
+pub(super) use cache::module as compile_module;
 pub(super) use initializer::arguments as initializer_arguments;
-pub(super) use instance::{instantiate, restore_dynamic_instance};
+pub(super) use instance::{instantiate_with, restore_dynamic_instance};
+
+pub(crate) fn instantiate(
+    store: &mut impl AsContextMut<Data = WasmHostState>,
+    engine: &WasmtimeEngine,
+    context: &NativeSourceCompilerContext,
+    template: &NativeProgramTemplate,
+    trace: Option<&CallbackTrace<'_>>,
+) -> wasmtime::Result<Instance> {
+    instance::instantiate_with(
+        store,
+        engine,
+        context,
+        template,
+        || {
+            cache::module(engine, context.native_compilation_mode, template.bytes())
+                .map(|(module, hit)| (module, Some(hit)))
+        },
+        trace,
+    )
+}

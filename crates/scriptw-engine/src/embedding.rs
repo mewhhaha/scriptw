@@ -83,6 +83,20 @@ impl WasmStoreState {
         })
     }
 
+    /// Attaches one deployment's compiled functions to this Cargo NativeHost Store.
+    /// Instantiating them still binds this Store's imports, Realm, and initialization data.
+    #[cfg(feature = "native-source-compiler")]
+    pub fn use_native_function_artifacts(
+        &mut self,
+        artifacts: crate::NativeFunctionArtifacts,
+    ) -> Result<(), EngineError> {
+        let compiler = self
+            .native_source_compiler
+            .as_ref()
+            .ok_or_else(|| EngineError::new("function artifacts require a NativeHost Store"))?;
+        compiler.attach_function_artifacts(artifacts)
+    }
+
     /// Retrieve only this Store's application data, with checked Rust typing.
     pub fn user_data<T: Any>(&self) -> Option<&T> {
         self.user_data.as_ref()?.downcast_ref()

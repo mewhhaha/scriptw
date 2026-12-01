@@ -27,6 +27,14 @@ struct NativeFunctionTemplateCache {
     total_bytes: usize,
 }
 
+mod deployment;
+pub use deployment::NativeFunctionArtifacts;
+
+pub(super) struct MatchedFunction {
+    pub(super) entry: Arc<CachedNativeFunction>,
+    module: Option<WasmtimeModule>,
+}
+
 fn template_cache() -> &'static Mutex<NativeFunctionTemplateCache> {
     static CACHE: OnceLock<Mutex<NativeFunctionTemplateCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(NativeFunctionTemplateCache::default()))
@@ -54,21 +62,35 @@ fn request_digest(kind: DynamicFunctionKind, arguments: &[Vec<u16>]) -> [u8; 32]
 pub(super) fn lookup_cached_template(
     context: &NativeSourceCompilerContext,
     request: &ConvertedRequest,
-) -> wasmtime::Result<Option<Arc<CachedNativeFunction>>> {
+) -> wasmtime::Result<Option<MatchedFunction>> {
     let runtime = context.validated_runtime()?;
     let digest = request_digest(request.kind, &request.arguments);
-    let cache = template_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    for entry in &cache.entries {
-        if entry.digest == digest
+    let matches = |entry: &CachedNativeFunction| {
+        entry.digest == digest
             && entry.kind == request.kind
             && entry.policy == context.policy
             && Arc::ptr_eq(entry.template.runtime(), runtime.runtime())
             && entry.arguments == request.arguments
-        {
-            return Ok(Some(Arc::clone(entry)));
-        }
+    };
+    if let Some(hit) = context
+        .deployment_artifacts
+        .get()
+        .and_then(|owner| owner.find(context, matches))
+    {
+        return Ok(Some(hit));
+    }
+    let existing = template_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entries
+        .iter()
+        .find(|e| matches(e))
+        .cloned();
+    if let Some(entry) = existing {
+        return Ok(Some(MatchedFunction {
+            entry,
+            module: None,
+        }));
     }
     Ok(None)
 }
@@ -155,9 +177,10 @@ pub(super) fn instantiate_and_create(
         engine,
         context,
         request,
-        &entry.template,
-        &entry.program_initialize_export,
-        &entry.factory_export,
+        &MatchedFunction {
+            entry,
+            module: None,
+        },
         signature,
         trace,
     )
@@ -169,26 +192,40 @@ pub(super) fn instantiate_and_create_from_template(
     engine: &WasmtimeEngine,
     context: &NativeSourceCompilerContext,
     request: &ConvertedRequest,
-    template: &NativeProgramTemplate,
-    program_initialize_export: &str,
-    factory_export: &str,
+    matched: &MatchedFunction,
     signature: &NativeFunctionSignature,
     trace: Option<&CallbackTrace<'_>>,
 ) -> wasmtime::Result<[Val; 5]> {
-    let instance = crate::wasm_native_program_template::instantiate(
+    let entry = &matched.entry;
+    let template = &entry.template;
+    let instance = crate::wasm_native_program_template::instantiate_with(
         &mut *store,
         engine,
         context,
         template,
+        || {
+            if let Some(module) = &matched.module {
+                return Ok((module.clone(), None));
+            }
+            let (module, hit) = crate::wasm_native_program_template::compile_module(
+                engine,
+                context.native_compilation_mode,
+                template.bytes(),
+            )?;
+            if let Some(owner) = context.deployment_artifacts.get() {
+                owner.retain(context, entry, &module);
+            }
+            Ok((module, Some(hit)))
+        },
         trace,
     )?;
     context.check_budget()?;
     let _invoke = trace.map(|trace| trace.phase(Phase::FactoryInvoke));
     let initialize = instance
-        .get_func(&mut *store, program_initialize_export)
+        .get_func(&mut *store, &entry.program_initialize_export)
         .ok_or_else(|| abi_error("P has no declared program initializer export"))?;
     let factory = instance
-        .get_func(&mut *store, factory_export)
+        .get_func(&mut *store, &entry.factory_export)
         .ok_or_else(|| abi_error("P has no declared function factory export"))?;
     let initialization = crate::wasm_native_program_template::initializer_arguments(
         &mut *store,
