@@ -2034,6 +2034,15 @@ impl CompletionLocals {
         self.value
             .store_call_result(self.kind, self.target, function);
     }
+    /// Convert a source Return into the Normal value of an ordinary Call.
+    pub(crate) fn normalize_call(&self, function: &mut Function) {
+        self.kind.load(function);
+        function.instruction(&Instruction::I32Const(crate::COMPLETION_KIND_RETURN as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.set_normal(&self.value, function);
+        function.instruction(&Instruction::End);
+    }
 }
 
 /// Created only by a call whose registered result is the complete JS ABI.

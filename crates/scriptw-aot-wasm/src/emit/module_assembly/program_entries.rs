@@ -131,6 +131,8 @@ impl ProgramExports {
             // source function indices or mutable compiler ownership state.
             for (name, helper) in [
                 (EMBEDDING_CALL, RuntimeHelperId::EmbeddingCall),
+                (EMBEDDING_HTTP_REQUEST_ADMISSION, RuntimeHelperId::EmbeddingHttpRequestAdmission),
+                (EMBEDDING_HTTP_REQUEST, RuntimeHelperId::EmbeddingHttpRequest),
                 (EMBEDDING_READ, RuntimeHelperId::EmbeddingRead),
                 (EMBEDDING_STRING, RuntimeHelperId::EmbeddingString),
                 (EMBEDDING_BYTES, RuntimeHelperId::EmbeddingBytes),

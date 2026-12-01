@@ -1,5 +1,8 @@
 //! Operations execute compiler-emitted bridges using the owning Realm/program.
 use super::async_host::ForeignAsyncSettlement;
+mod http_request;
+pub use http_request::{HttpRequestArguments, HttpRequestEntry};
+
 use super::foreign_host::copy_array;
 use super::values::{dynamic_completion, retained_completion, retained_value};
 use super::*;
@@ -872,7 +875,7 @@ impl EmbeddedInstance {
             None => (JsValueKind::Undefined.tag(), 0, None),
         };
         let (realm, environment, program) = self.context(store)?;
-        let completion = match bridge.function.call(
+        let completion = bridge.function.call(
             &mut *store,
             (
                 callee_tag,
@@ -886,16 +889,8 @@ impl EmbeddedInstance {
                 environment,
                 program,
             ),
-        ) {
-            Ok(completion) => completion,
-            Err(error) => {
-                if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {
-                    state.phase = StorePhase::Failed;
-                }
-                return Err(embedded_error(error));
-            }
-        };
-        retained_completion(store, completion)
+        );
+        retained_call_completion(store, completion)
     }
 
     /// Copy an attached, in-bounds Uint8Array view into host-owned bytes.
@@ -1204,4 +1199,19 @@ fn eqref(
                 .ok_or_else(|| EngineError::new("embedding context reference is not eqref"))
         })
         .transpose()
+}
+
+fn retained_call_completion(
+    store: &mut impl AsContextMut<Data = WasmStoreState>,
+    completion: wasmtime::Result<GcMainCompletion>,
+) -> Result<JsCompletion, EngineError> {
+    match completion {
+        Ok(completion) => retained_completion(store, completion),
+        Err(error) => {
+            if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {
+                state.phase = StorePhase::Failed;
+            }
+            Err(embedded_error(error))
+        }
+    }
 }

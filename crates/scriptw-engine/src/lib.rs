@@ -80,7 +80,8 @@ pub use embedding::NativeImagePrefetch;
 pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
     EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignArguments,
-    ForeignCompleter, ForeignValue, HostArgument, JsCompletion, JsPromiseState, JsValue,
+    ForeignCompleter, ForeignValue, HostArgument, HttpRequestArguments, HttpRequestEntry,
+    JsCompletion, JsPromiseState, JsValue,
     JsValueKind, NativeCompilationPolicy, NativeFunctionPlacement, NativeLayoutFunction,
     NativeLayoutMap, NativeStartupLayoutMap, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
     WasmStoreState,

@@ -229,7 +229,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // the host operation for shared backing identity.
 // ABI 105 adds a separate extended unboxed argument entry for source functions.
 // ABI 106 adds two inline Symbol data slots to ordinary property storage.
-const LAYOUT_VERSION: u32 = 106;
+// ABI 107 appends the packed HTTP embedding call and admission helpers.
+const LAYOUT_VERSION: u32 = 107;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

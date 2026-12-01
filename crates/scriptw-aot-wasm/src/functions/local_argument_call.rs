@@ -516,7 +516,7 @@ impl FunctionBuilder<'_> {
         Ok(handled)
     }
 
-    fn emit_local_argument_callable_or_branch(
+    pub(crate) fn emit_local_argument_callable_or_branch(
         &self,
         callee: &ValueLocals,
         fallback: ControlTarget,

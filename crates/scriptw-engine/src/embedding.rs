@@ -19,6 +19,7 @@ mod async_host;
 mod foreign_host;
 mod layout;
 mod operations;
+pub use operations::{HttpRequestArguments, HttpRequestEntry};
 mod precompiled;
 mod values;
 use async_host::ForeignAsyncState;

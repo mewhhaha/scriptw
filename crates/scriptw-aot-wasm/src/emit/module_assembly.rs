@@ -1640,6 +1640,8 @@ fn emit_script_module_with_factory(
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;
             AsyncGeneratorAwaitReturnReactions, compile_async_generator_await_return_reactions_helper;
             EmbeddingCall, compile_embedding_call;
+            EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;
+            EmbeddingHttpRequest, compile_embedding_http_request;
             EmbeddingRead, compile_embedding_read;
             EmbeddingString, compile_embedding_string;
             EmbeddingBytes, compile_embedding_bytes;
