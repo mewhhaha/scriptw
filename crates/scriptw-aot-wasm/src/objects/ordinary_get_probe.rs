@@ -131,8 +131,9 @@ impl FunctionBuilder<'_> {
         brand: &ValueLocals,
         key: &ValueLocals,
         witness: &ValueLocals,
+        require_non_thenable: bool,
         f: &mut Function,
-    ) {
+    ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let decline = self.open_frame(ControlFrameKind::Block, f);
         let header = s.reserve_non_null_gc_local(f).initialize(
@@ -197,6 +198,45 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
+        if require_non_thenable {
+            // The receiver's InlineSymbolPropertyStorage has no string keys.
+            // Prove the captured prototype and its unedited Object ancestor
+            // before a caller elides the otherwise observable Get of `then`.
+            let prototype = s.reserve_non_null_gc_local(f).initialize(
+                prototype.sealed_reference_or_branch::<OrdinaryObject>(
+                    s,
+                    self.local_branch_label(decline),
+                    f,
+                ),
+                f,
+            );
+            let parent = s.reserve_gc_local(f).initialize(
+                s.field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(&prototype, s, f)
+                    .reference(),
+                f,
+            );
+            self.emit_protected_prototype_holder_or_branch(
+                &[ProtectedPrototype::Object],
+                &parent,
+                decline,
+                f,
+            )
+            .clear(f);
+            parent.clear(f);
+            let name = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_interned_string_reference("then", f)?, f);
+            let key = PropertyKeyLocals::from_string(s, &name, f);
+            let absent = self.emit_ordinary_header_own_property_absent_i32(&prototype, &key, f)?;
+            absent.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(decline, f);
+            s.release_i32_local(absent, f);
+            key.clear(f);
+            name.clear(f);
+            prototype.clear(f);
+        }
         self.completion().set_normal(&value, f);
         expected.clear(f);
         record.clear(f);
@@ -206,6 +246,7 @@ impl FunctionBuilder<'_> {
         header.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        Ok(())
     }
 
     /// Reads an own data property of an ordinary or function object into
