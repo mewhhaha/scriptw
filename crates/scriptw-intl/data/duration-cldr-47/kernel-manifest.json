@@ -3,7 +3,7 @@
     {
       "bytes": 91112,
       "path": "Cargo.lock",
-      "sha256": "cf03e189b8137ca2869b3ef79d6e8360aec96be63b5e435936180e8534ae5f19"
+      "sha256": "81a75b06d6b815007357d5d376cf2afb29d0432018c483f29b3a1d888e3f9c37"
     },
     {
       "bytes": 6675,
@@ -16,9 +16,9 @@
       "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
     },
     {
-      "bytes": 101375,
+      "bytes": 101725,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "0397de08dc917f75aa3f00aba45e20cf6ebffe53ea4a9c0902e565fb2acc8b33"
+      "sha256": "a5ddae5f144f722a6aeaddab9ce81a428d996b7fa81f87220ff53bb76056903e"
     },
     {
       "bytes": 33961,
@@ -193,7 +193,7 @@
     {
       "bytes": 13222,
       "path": "crates/scriptw-intl/data/list-icu-2/manifest.json",
-      "sha256": "43b2f34c0eae524155ca0fb226f902a750d3e6929e97383c5cdf862223c77de1"
+      "sha256": "96eabaa52dbc4c7ad37e1a6f4a83c66dd9d25f62e64ba2c56183df6ca4e481da"
     },
     {
       "bytes": 3352,
@@ -378,7 +378,7 @@
     {
       "bytes": 327,
       "path": "crates/scriptw-intl/src/list_format/identity.rs",
-      "sha256": "541cc79d8638b7a6bc55537bf324d4d4b81d5ee6ec9ac60b47071743e5de8f3a"
+      "sha256": "6d3f03bd2adc3781a894907fc6057357df3985fde6675a7e0468c4fa240d90d9"
     },
     {
       "bytes": 5033,
@@ -1088,7 +1088,7 @@
       "version": "1.0.23"
     }
   ],
-  "provider_data_sha256": "230a8530c3eb0781f42294a2e899a23ac99b25986581b51c3ab90a1cb3efd491",
+  "provider_data_sha256": "067b5c735ae5da08e9ba4da60e3a29b4b8982ba7945bcd433627095eff109027",
   "schema_version": 1,
   "scope": "actual immutable native Duration image, retained selected Number/List owners, global/native/host source, complete primitive codecs and primary CLDR47 authority; native and AOT execution pending",
   "service": "DurationFormat"

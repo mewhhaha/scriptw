@@ -171,7 +171,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32WrapI64);
         extent.store(f);
-        access.shared.load(f);
+        access.linear.load(f);
         extent.load(f);
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32Ne);

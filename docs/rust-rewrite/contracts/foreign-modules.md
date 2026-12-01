@@ -44,7 +44,7 @@ and non-Numbers throw `TypeError`; no `ToNumber`, `valueOf` or `toString` runs.
 Extra JavaScript arguments retain their normal evaluation and abrupt effects,
 then are ignored by the declared native signature. The receiver is ignored.
 `NaN`, infinities and negative zero remain Numbers rather than sentinel values.
-Results are Number, StringUtf16, Bytes or `ForeignResultType::Void` (`undefined`).
+Results may be Number, StringUtf16, Bytes, or `ForeignResultType::Void` (`undefined`). Synchronous functions can also return a `SharedBuffer` backed by a native shared Wasm memory, or a `MemoryBuffer` backed by a private Wasm memory view. JavaScript and Wasm see each other's writes. On successful growth a private view detaches, while a shared view retains its original byte length. Native views require the wtime host on Linux.
 String and byte arguments follow the strict contracts below.
 
 Registry construction rejects duplicate module specifiers, duplicate export
@@ -400,6 +400,13 @@ declaration or execution fails with a host error. Allocation sizes are checked
 against Wasm32 and use fallible host allocation. Numeric-only imports can still
 use ordinary `Linker::func_wrap`.
 
+`EmbeddedRuntime::register_foreign_borrowed` uses the same declaration and Store
+authority. Its `ForeignArguments` can inspect string and byte lengths before
+allocating host storage. `with_utf16` lends a string's exact code units only
+for the duration of the reader callback. `copy_bytes` takes an owned copy
+on demand. Release the borrowed code units before executing guest code or
+changing the caller's Store.
+
 ## Retained exports and invocation
 
 After successful entry, `get_export(store, name)` reads the live module binding.
@@ -411,6 +418,13 @@ uses the compiler runtime's ordinary callable/Proxy dispatch, preserving bound
 functions, receivers, Realm entry, source-depth checks and exceptions. Omit the
 receiver for `undefined`; pass the default exported object when calling one of
 its methods.
+
+`call_with_host_arguments` applies the same invocation rules. It constructs
+scalars, strings, and mutable byte arrays from borrowed host data in the
+call's guarded stack and root scope. A retained `HostArgument::Value` keeps
+its JavaScript identity and must belong to the caller's Store. Current
+program images copy the bytes into the final private ArrayBuffer backing
+and keep its logical length separate from zeroed allocator padding.
 
 `JsValue` retains exact GC identity using RAII roots. Cloning a handle retains
 the same object. Every reference operation checks Store authority before any

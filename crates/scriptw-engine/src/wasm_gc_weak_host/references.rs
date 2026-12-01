@@ -46,7 +46,7 @@ pub(super) fn link(linker: &mut FixedHostFunctions<'_, '_>) -> Result<(), Engine
                 let retire_count = caller.gc_weak_retire_count();
                 let weak = &mut caller.data_mut().weak;
                 weak.kept.clear();
-                if weak.finalization_dirty || retire_count != weak.last_swept_weak_retire_count {
+                if weak.needs_finalization_sweep(retire_count) {
                     weak.poll_cursor = 0;
                     weak.sweeping_weak_retire_count = retire_count;
                     weak.finalization_dirty = true;

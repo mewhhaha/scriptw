@@ -2,7 +2,7 @@
 use super::*;
 use scriptw_ir::{GlobalBindingPlan, GlobalPropertyInitializerIr};
 
-enum ImmutableGlobalValue {
+pub(crate) enum ImmutableGlobalValue {
     Undefined,
     NaN,
     Infinity,
@@ -26,7 +26,7 @@ impl ImmutableGlobalValue {
         }
     }
 
-    fn emit(self, output: &ValueLocals, function: &mut Function) {
+    pub(crate) fn emit(self, output: &ValueLocals, function: &mut Function) {
         match self {
             Self::Undefined => output.set_undefined(function),
             Self::NaN => {
@@ -41,24 +41,23 @@ impl ImmutableGlobalValue {
 }
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn immutable_global_value(&self, name: &str) -> Option<ImmutableGlobalValue> {
+        if !self.has_source_execution_environment() {
+            return None;
+        }
+        ImmutableGlobalValue::new(self.script_global_bindings?, name)
+    }
+
     pub(super) fn emit_immutable_global_read(
         &mut self,
         name: &str,
         output: &ValueLocals,
         function: &mut Function,
     ) -> bool {
-        if !self.has_source_execution_environment() {
-            return false;
-        }
-        let Some(bindings) = self.script_global_bindings else {
+        let Some(value) = self.immutable_global_value(name) else {
             return false;
         };
-        let Some(value) = ImmutableGlobalValue::new(bindings, name) else {
-            return false;
-        };
-        // Only the resolved GlobalPropertyRead owner may consume this proof.
-        // Locals, with scopes and eval-visible names use binding reads or
-        // EnvironmentIdentifier instead, including their shadowing and TDZ.
+        // GlobalPropertyRead has resolved its binding before calling here.
         value.emit(output, function);
         true
     }

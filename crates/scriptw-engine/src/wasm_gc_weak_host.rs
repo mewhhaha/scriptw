@@ -31,6 +31,16 @@ pub(super) struct WeakGcSnapshot {
 }
 
 impl WeakGcState {
+    fn needs_finalization_sweep(&self, retire_count: u64) -> bool {
+        self.finalization_dirty || retire_count != self.last_swept_weak_retire_count
+    }
+
+    pub(super) fn checkpoint_is_idle(&self, retire_count: u64) -> bool {
+        self.kept.is_empty()
+            && !self.needs_finalization_sweep(retire_count)
+            && self.poll_cursor == self.registries.len()
+    }
+
     pub(super) fn capture_snapshot(&self) -> Result<WeakGcSnapshot, EngineError> {
         if !self.kept.is_empty() {
             return Err(EngineError::new(

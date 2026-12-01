@@ -221,3 +221,42 @@ void 0;
         &["0,1,2:true", "restored:true"],
     );
 }
+
+#[test]
+fn generator_method_resumes_through_a_conditional_inside_a_lexical_block() {
+    assert_generator_trace(
+        r#"
+class Validator {
+  *validate(options) {
+    yield "start";
+    {
+      const { enabled, item } = options;
+      if (enabled) {
+        const message = item + ":selected";
+        yield message;
+        print(message + ":resumed");
+      }
+    }
+    return "end";
+  }
+}
+function report(result) { print(result.value + ":" + result.done); }
+const validator = new Validator();
+const left = validator.validate({ enabled: true, item: "a" });
+const right = validator.validate({ enabled: false, item: "b" });
+report(left.next());
+report(right.next());
+report(left.next());
+report(right.next());
+report(left.next());
+"#,
+        &[
+            "start:false",
+            "start:false",
+            "a:selected:false",
+            "end:true",
+            "a:selected:resumed",
+            "end:true",
+        ],
+    );
+}

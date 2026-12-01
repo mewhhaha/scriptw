@@ -917,15 +917,7 @@ impl FunctionBuilder<'_> {
             .store(result, function);
         self.replace_current_realm(&caller_realm, function);
         caller_realm.clear(function);
-        // Every raw dispatch path forwards one whole Completion. A source
-        // Return becomes a normal Call value here; native Normal values survive.
-        result.kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Return as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        result.set_normal(result.value(), function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        result.normalize_call(function);
         Ok(())
     }
 

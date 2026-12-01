@@ -898,7 +898,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const(element.encode()));
             f.instruction(&Instruction::I32Eq);
             self.open_frame(ControlFrameKind::If, f);
-            access.backing.shared.load(f);
+            access.backing.linear.load(f);
             self.open_frame(ControlFrameKind::If, f);
             if let Some(import) = self
                 .functions

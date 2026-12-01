@@ -291,6 +291,26 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        self.emit_bytes_result(bytes, None, output, f)
+    }
+
+    pub(crate) fn emit_embed_owned_bytes_result(
+        &mut self,
+        bytes: &GcLocal<ByteArray>,
+        length: I32Local,
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_bytes_result(bytes, Some(length), output, f)
+    }
+
+    fn emit_bytes_result(
+        &mut self,
+        bytes: &GcLocal<ByteArray>,
+        logical_length: Option<I32Local>,
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let realm = self.emit_execution_realm(f);
         let pending = s.reserve_completion(f);
@@ -300,9 +320,10 @@ impl FunctionBuilder<'_> {
         let length = s.reserve_i64_local(f);
         let offset = s.reserve_i64_local(f);
         let fixed = s.reserve_i32_local(f);
-        let byte = s.reserve_i32_local(f);
-        let index = s.reserve_i32_local(f);
-        s.array_type::<ByteArray>().length(bytes, s, f);
+        match logical_length {
+            Some(length) => length.load(f),
+            None => s.array_type::<ByteArray>().length(bytes, s, f),
+        };
         f.instruction(&Instruction::I64ExtendI32U);
         length.store(f);
         offset.set_constant(0, f);
@@ -314,32 +335,44 @@ impl FunctionBuilder<'_> {
             &prototype,
             f,
         );
-        let buffer = self.emit_binary_allocate_array_buffer(
-            &prototype, length, length, fixed, false, &pending, exit, f,
-        )?;
+        let buffer = if logical_length.is_some() {
+            self.emit_binary_adopt_array_buffer(
+                &prototype, bytes, length, fixed, &pending, exit, f,
+            )?
+        } else {
+            self.emit_binary_allocate_array_buffer(
+                &prototype, length, length, fixed, false, &pending, exit, f,
+            )?
+        };
         buffer_value.set_reference(&buffer, s, f);
         let owner = self.emit_binary_buffer_owner(&buffer_value, &pending, exit, f)?;
-        let access = self.emit_binary_buffer_access(&owner, f);
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let next = self.open_frame(ControlFrameKind::Loop, f);
-        offset.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I64GeU);
-        self.emit_branch_if_to_target(done, f);
-        offset.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        index.store(f);
-        s.array_type::<ByteArray>()
-            .read(bytes, index, s, f)
-            .store(byte, f);
-        access.write_byte(offset, byte, self, f)?;
-        self.emit_increment_local(offset, 1, f);
-        self.emit_branch_to_target(next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        access.clear(s, f);
+        if logical_length.is_none() {
+            let byte = s.reserve_i32_local(f);
+            let index = s.reserve_i32_local(f);
+            let access = self.emit_binary_buffer_access(&owner, f);
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I64GeU);
+            self.emit_branch_if_to_target(done, f);
+            offset.load(f);
+            f.instruction(&Instruction::I32WrapI64);
+            index.store(f);
+            s.array_type::<ByteArray>()
+                .read(bytes, index, s, f)
+                .store(byte, f);
+            access.write_byte(offset, byte, self, f)?;
+            self.emit_increment_local(offset, 1, f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            access.clear(s, f);
+            s.release_i32_local(index, f);
+            s.release_i32_local(byte, f);
+        }
         offset.set_constant(0, f);
         self.emit_load_non_array_realm_intrinsic(
             &realm,
@@ -367,8 +400,6 @@ impl FunctionBuilder<'_> {
         pending.clear(f);
         buffer_value.clear(f);
         prototype.clear(f);
-        s.release_i32_local(index, f);
-        s.release_i32_local(byte, f);
         s.release_i32_local(fixed, f);
         s.release_i64_local(offset, f);
         s.release_i64_local(length, f);

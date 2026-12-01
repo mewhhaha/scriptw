@@ -46,12 +46,15 @@ impl<'a> FunctionBuilder<'a> {
             // Embedding entries take explicit Realm/program operands without callable context.
             RuntimeHelperId::EmbeddingExport
             | RuntimeHelperId::EmbeddingCall
+            | RuntimeHelperId::EmbeddingHttpRequestAdmission
+            | RuntimeHelperId::EmbeddingHttpRequest
             | RuntimeHelperId::EmbeddingRead
             | RuntimeHelperId::EmbeddingCheckpoint
             // A source body's outlined depth rejection: no inline facade.
             | RuntimeHelperId::SourceDepthOverflow
             | RuntimeHelperId::EmbeddingString
             | RuntimeHelperId::EmbeddingBytes
+            | RuntimeHelperId::EmbeddingOwnedBytes
             | RuntimeHelperId::EmbeddingBytesRead
             | RuntimeHelperId::EmbeddingPromise
             | RuntimeHelperId::EmbeddingCancel

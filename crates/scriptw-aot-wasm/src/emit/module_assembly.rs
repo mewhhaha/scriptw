@@ -107,6 +107,13 @@ fn emit_script_module_with_factory(
         Vec::new()
     };
     let uses_shared_memory = uses_agent_host
+        || script.foreign_modules.functions().any(|(_, decl)| {
+            matches!(
+                decl.result(),
+                scriptw_ir::foreign::ForeignResultType::MemoryBuffer
+                    | scriptw_ir::foreign::ForeignResultType::SharedBuffer
+            )
+        })
         || compiled_standard_builtins.contains(&StandardBuiltinId::SetTimeout)
         || script_references_memory_atomics(script)
         || compiled_standard_builtins.iter().copied().any(|builtin| {
@@ -1633,9 +1640,12 @@ fn emit_script_module_with_factory(
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;
             AsyncGeneratorAwaitReturnReactions, compile_async_generator_await_return_reactions_helper;
             EmbeddingCall, compile_embedding_call;
+            EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;
+            EmbeddingHttpRequest, compile_embedding_http_request;
             EmbeddingRead, compile_embedding_read;
             EmbeddingString, compile_embedding_string;
             EmbeddingBytes, compile_embedding_bytes;
+            EmbeddingOwnedBytes, compile_embedding_owned_bytes;
             EmbeddingBytesRead, compile_embedding_bytes_read;
             EmbeddingPromise, compile_embedding_promise;
             EmbeddingCancel, compile_embedding_cancel;

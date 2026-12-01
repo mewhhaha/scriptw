@@ -157,6 +157,17 @@ fn bounded_static_data_literals_reach_the_compact_allocator() {
         literal_definition_calls(&format!("({{{seventeen}}})"), control),
         (17, 0, 0)
     );
+    assert_eq!(
+        literal_definition_calls("({first: input, __proto__: null})", control),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        literal_definition_calls(
+            &format!("({{__proto__: null,{seventeen},extra:input}})"),
+            control,
+        ),
+        (0, 0, 1)
+    );
 }
 
 #[test]
@@ -179,7 +190,7 @@ fn special_and_duplicate_literal_properties_keep_generic_definition() {
             "({first: input, method() { return 2; }})",
             Some("({method() { return 2; }})"),
         ),
-        ("({first: input, __proto__: null})", None),
+        ("({first: input, __proto__: input})", None),
     ] {
         // Creating the nested callable also publishes its own metadata. Match
         // that callable in the control, so its append calls are not attributed

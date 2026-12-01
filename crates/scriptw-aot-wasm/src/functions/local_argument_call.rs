@@ -6,9 +6,9 @@ use crate::function_entry::{
     PlannedLocalArgumentsEntry,
 };
 use crate::gc_types::{
-    CompletionLocals, ExecutableCode, FunctionContextSchema, FunctionLocal, FunctionObject,
-    FunctionObjectSchema, GcI32Constant, GcLocal, I32Local, LocalArgumentsCallable, ValueLocals,
-    WideLocalArgumentsCallable,
+    CompletionLocals, ExecutableCode, ExtendedLocalArgumentsCallable, FunctionContextSchema,
+    FunctionLocal, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
+    LocalArgumentsCallable, ValueLocals, WideLocalArgumentsCallable,
 };
 
 impl FunctionBuilder<'_> {
@@ -26,6 +26,12 @@ impl FunctionBuilder<'_> {
         // Full dispatch still handles an eligible replacement correctly.
         let known_entry = known_target.and_then(|meta| meta.entry.local_arguments());
         if known_target.is_some() && known_entry.is_none() {
+            return Ok(false);
+        }
+        if known_entry.is_some_and(|entry| {
+            entry.arity() == LocalArgumentsArity::Wide && arguments.len() > entry.slot_count()
+        }) {
+            // Its projected reads may observe surplus indexed arguments.
             return Ok(false);
         }
         if arguments.iter().any(|argument| {
@@ -93,6 +99,128 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::Unreachable);
         }
         result.clear(function);
+        for value in values.into_iter().rev() {
+            value.clear(function);
+        }
+        Ok(true)
+    }
+
+    /// Extended body entries are ordinary source functions whose arguments
+    /// cannot escape. A constructible one can use the same body with a real
+    /// newTarget, once the standard prototype lookup has created its receiver.
+    pub(crate) fn try_emit_extended_argument_construct(
+        &mut self,
+        callee: &ValueLocals,
+        arguments: &[TypedExpr],
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        if LocalArgumentsArity::for_actuals(arguments.len()) != Some(LocalArgumentsArity::Extended)
+            || arguments.iter().any(|arg| {
+                matches!(
+                    arg.expr,
+                    ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+                )
+            })
+        {
+            return Ok(false);
+        }
+        let schema = self.runtime_schema();
+        let mut values = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let value = schema.reserve_value_local(function);
+            self.compile_expr_to_value(argument, &value, function)?;
+            self.emit_propagate_current_throw_if_needed(function);
+            values.push(value);
+        }
+        let arguments = values.iter().collect::<Vec<_>>();
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        let callable = self.emit_local_argument_callable_or_branch(callee, fallback, function);
+        let code = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, function)
+                .reference(),
+            function,
+        );
+        let optional = ExtendedLocalArgumentsCallable::load_optional_entry(&code, schema, function);
+        optional.load(function).is_null(function);
+        self.emit_branch_if_to_target(fallback, function);
+        let protocol = schema.reserve_i32_local(function);
+        schema
+            .field(crate::gc_types::ExecutableCodeSchema::PROTOCOL)
+            .read(&code, schema, function)
+            .store(protocol, function);
+        protocol.load(function);
+        schema.release_i32_local(protocol, function);
+        function.instruction(&Instruction::I32Const(
+            FunctionProtocolIr::OrdinaryCallAndConstruct.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback, function);
+        let entry = schema
+            .reserve_function_local::<ExtendedLocalArgumentsCallable, _>(function)
+            .initialize(optional.load(function).require_non_null(function), function);
+        let caller_realm = self.load_current_realm(function);
+        let receiver = schema.reserve_value_local(function);
+        self.emit_prepare_base_source_constructor_receiver(
+            callee, &receiver, result, done, function,
+        )?;
+        let realm = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionContextSchema::REALM)
+                .read_top(
+                    schema
+                        .field(FunctionObjectSchema::CONTEXT)
+                        .read(&callable, schema, function)
+                        .reference(),
+                    function,
+                )
+                .reference(),
+            function,
+        );
+        self.replace_current_realm(&realm, function);
+        let inputs = LocalArgumentCallInputs::<ExtendedLocalArgumentsCallable>::construct(
+            &receiver,
+            callee,
+            &arguments,
+            &caller_realm,
+            self.current_program(),
+        );
+        result.store_call(
+            inputs.emit_call(&callable, &entry, schema, function),
+            function,
+        );
+        self.replace_current_realm(&caller_realm, function);
+        result.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.emit_branch_if_to_target(done, function);
+        self.emit_object_value_i32(result.value(), function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        result.set_normal(&receiver, function);
+        function.instruction(&Instruction::Else);
+        result.set_normal(result.value(), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        realm.clear(function);
+        receiver.clear(function);
+        caller_realm.clear(function);
+        entry.clear(function);
+        optional.clear(function);
+        code.clear(function);
+        callable.clear(function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        let vector = self.emit_pre_evaluated_arg_vector(&arguments, function);
+        self.emit_function_or_proxy_construct_with_argv(callee, callee, &vector, result, function)?;
+        vector.clear(function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         for value in values.into_iter().rev() {
             value.clear(function);
         }
@@ -227,6 +355,14 @@ impl FunctionBuilder<'_> {
                     result,
                     function,
                 ),
+            LocalArgumentsArity::Extended => self
+                .emit_entered_local_argument_call::<ExtendedLocalArgumentsCallable>(
+                    &target,
+                    LocalCallEntry::Planned(planned),
+                    continuation,
+                    result,
+                    function,
+                ),
         }
         callable.clear(function);
         if matches!(continuation, CallContinuation::Continue) {
@@ -321,6 +457,15 @@ impl FunctionBuilder<'_> {
                     result,
                     function,
                 ),
+            Some(LocalArgumentsArity::Extended) => self
+                .emit_local_argument_call_values::<ExtendedLocalArgumentsCallable>(
+                    callee,
+                    receiver,
+                    arguments,
+                    continuation,
+                    result,
+                    function,
+                ),
             None => {
                 let handled = self.runtime_schema().reserve_i32_local(function);
                 handled.set_constant(0, function);
@@ -371,7 +516,7 @@ impl FunctionBuilder<'_> {
         Ok(handled)
     }
 
-    fn emit_local_argument_callable_or_branch(
+    pub(crate) fn emit_local_argument_callable_or_branch(
         &self,
         callee: &ValueLocals,
         fallback: ControlTarget,
@@ -455,7 +600,7 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
             narrow_optional.clear(function);
-        } else {
+        } else if R::ARITY == LocalArgumentsArity::Narrow {
             // A wide local-arguments entry pads omitted arguments with
             // undefined and carries the actual count, so a 0..=2 argument call
             // site can invoke it directly without allocating a ValueArray.

@@ -120,6 +120,135 @@ impl OrdinaryGetProbe {
 }
 
 impl FunctionBuilder<'_> {
+    /// Borrow a compact data record reached through a branded ordinary object.
+    /// The caller can use the witness's own writable data keys until an effect
+    /// executes user code. A miss leaves the completion undefined and observes
+    /// no property access, including on an exotic receiver or record.
+    pub(crate) fn emit_borrow_branded_data_record(
+        &mut self,
+        target: &ValueLocals,
+        prototype: &ValueLocals,
+        brand: &ValueLocals,
+        key: &ValueLocals,
+        witness: &ValueLocals,
+        require_non_thenable: bool,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let decline = self.open_frame(ControlFrameKind::Block, f);
+        let header = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::PROTOTYPE)
+            .read(&header, s, f)
+            .reference();
+        prototype.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        let symbols = s.reserve_non_null_gc_local(f).initialize(
+            storage.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        let value = s.reserve_value_local(f);
+        let branded = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, brand, &value, branded, f);
+        self.emit_branch_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        brand.reference().load(f);
+        value.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+
+        let found = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, key, &value, found, f);
+        self.emit_branch_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let record = self.emit_plain_data_object_storage(&value, f);
+        let expected = self.emit_plain_data_object_storage(witness, f);
+        record.load(s, f).is_null(f);
+        expected.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Or);
+        self.emit_branch_if_to_target(decline, f);
+        s.field(CompactDataStorageSchema::SHAPE)
+            .read(&record, s, f)
+            .reference();
+        s.field(CompactDataStorageSchema::SHAPE)
+            .read(&expected, s, f)
+            .reference();
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        if require_non_thenable {
+            // The receiver's InlineSymbolPropertyStorage has no string keys.
+            // Prove the captured prototype and its unedited Object ancestor
+            // before a caller elides the otherwise observable Get of `then`.
+            let prototype = s.reserve_non_null_gc_local(f).initialize(
+                prototype.sealed_reference_or_branch::<OrdinaryObject>(
+                    s,
+                    self.local_branch_label(decline),
+                    f,
+                ),
+                f,
+            );
+            let parent = s.reserve_gc_local(f).initialize(
+                s.field(OrdinaryObjectSchema::PROTOTYPE)
+                    .read(&prototype, s, f)
+                    .reference(),
+                f,
+            );
+            self.emit_protected_prototype_holder_or_branch(
+                &[ProtectedPrototype::Object],
+                &parent,
+                decline,
+                f,
+            )
+            .clear(f);
+            parent.clear(f);
+            let name = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_interned_string_reference("then", f)?, f);
+            let key = PropertyKeyLocals::from_string(s, &name, f);
+            let absent = self.emit_ordinary_header_own_property_absent_i32(&prototype, &key, f)?;
+            absent.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(decline, f);
+            s.release_i32_local(absent, f);
+            key.clear(f);
+            name.clear(f);
+            prototype.clear(f);
+        }
+        self.completion().set_normal(&value, f);
+        expected.clear(f);
+        record.clear(f);
+        value.clear(f);
+        symbols.clear(f);
+        storage.clear(f);
+        header.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
     /// Reads an own data property of an ordinary or function object into
     /// `value` and reports whether it did. Absence, an accessor and every
     /// other object kind report false and leave the Get to its owner.
@@ -505,6 +634,87 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(never, f);
     }
 
+    /// Symbol-only storage proves a static String is absent from the receiver.
+    /// The first ordinary prototype can answer an accessor without repeating
+    /// the chain walk or training a data cache that cannot record it.
+    pub(in crate::objects) fn emit_inline_symbol_prototype_getter(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        result: &CompletionLocals,
+        done: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let miss = self.open_frame(ControlFrameKind::Block, f);
+        let label = self.local_branch_label(miss);
+        let receiver = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        let own = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&receiver, s, f)
+                .reference(),
+            f,
+        );
+        own.is_subtype::<InlineSymbolPropertyStorage>(s, f);
+        own.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let prototype = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&receiver, s, f)
+                .reference(),
+            f,
+        );
+        receiver.clear(f);
+        let parent = s.reserve_non_null_gc_local(f).initialize(
+            prototype.sealed_subtype_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        prototype.clear(f);
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&parent, s, f)
+                .reference(),
+            f,
+        );
+        storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
+        storage.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let entry = self.emit_ordinary_property_entry(&parent, key, f)?;
+        parent.clear(f);
+        let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
+        entry.clear(f);
+        descriptor.load(s, f).is_null(f);
+        self.emit_branch_if_to_target(miss, f);
+        s.field(PropertyDescriptorSchema::FLAGS)
+            .read(&descriptor, s, f);
+        f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let stored = s.reserve_non_null_gc_local(f).initialize(
+            s.field(PropertyDescriptorSchema::GETTER)
+                .read(&descriptor, s, f)
+                .reference(),
+            f,
+        );
+        descriptor.clear(f);
+        let getter = s.reserve_value_local(f);
+        s.struct_type::<StoredValue>()
+            .read_into(&stored, &getter, s, f);
+        stored.clear(f);
+        self.emit_found_getter_call(&getter, target, result, f)?;
+        getter.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
     fn emit_ordinary_get_from_header(
         &mut self,
         object: &GcLocal<OrdinaryObject>,
@@ -599,11 +809,31 @@ impl FunctionBuilder<'_> {
         self.emit_global_builtin_get(&backing, key, probe, f)?;
         backing.clear(f);
         f.instruction(&Instruction::Else);
+        base.is_subtype::<InlineSymbolPropertyStorage>(schema, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let symbols = schema.reserve_gc_local(f).initialize(
+            base.load(schema, f)
+                .cast_subtype::<InlineSymbolPropertyStorage>(schema, f),
+            f,
+        );
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let found = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_inline_symbol_probe(&symbols, key.value(), &probe.value, found, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        probe.set_state(OrdinaryGetState::Data, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        symbols.clear(f);
+        f.instruction(&Instruction::Else);
         let entry = self.emit_ordinary_property_entry(object, key, f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
         self.emit_ordinary_get_from_descriptor(&descriptor, probe, f);
         descriptor.clear(f);
         entry.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);

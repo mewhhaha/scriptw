@@ -879,35 +879,7 @@ pub(crate) fn linear_generator_plan_with_reason(
                 .ok_or(GeneratorPlanRejection::IfBranchYieldNotDirect)?;
                 continue;
             }
-            if contains(if_statement.cond(), ContainsSymbol::YieldExpression) {
-                return Err(GeneratorPlanRejection::YieldInIfCondition);
-            }
-            let then_yields = simple_generator_if_branch_yield_count(if_statement.body())
-                .ok_or(GeneratorPlanRejection::IfBranchYieldNotDirect)?;
-            let else_yields = match if_statement.else_node() {
-                Some(branch) => simple_generator_if_branch_yield_count(branch)
-                    .ok_or(GeneratorPlanRejection::IfBranchYieldNotDirect)?,
-                None => 0,
-            };
-            let yield_count = then_yields
-                .checked_add(else_yields)
-                .and_then(|count| u32::try_from(count).ok())
-                .ok_or(GeneratorPlanRejection::StateOverflow)?;
-            if yield_count == 0 {
-                continue;
-            }
-            for resume_offset in 1..=yield_count {
-                suspension_points.push(GeneratorSuspensionPointIr {
-                    suspend_state: current_state,
-                    resume_state: current_state
-                        .checked_add(resume_offset)
-                        .ok_or(GeneratorPlanRejection::StateOverflow)?,
-                });
-            }
-            current_state = current_state
-                .checked_add(yield_count)
-                .and_then(|state| state.checked_add(1))
-                .ok_or(GeneratorPlanRejection::StateOverflow)?;
+            append_simple_generator_if(if_statement, &mut current_state, &mut suspension_points)?;
             continue;
         }
         if let Statement::Try(try_statement) = statement.as_ref() {
@@ -1297,6 +1269,43 @@ fn staged_generator_invocation_argument_yield_count(
     })
 }
 
+fn append_simple_generator_if(
+    if_statement: &If,
+    current_state: &mut u32,
+    suspension_points: &mut Vec<GeneratorSuspensionPointIr>,
+) -> Result<(), GeneratorPlanRejection> {
+    if contains(if_statement.cond(), ContainsSymbol::YieldExpression) {
+        return Err(GeneratorPlanRejection::YieldInIfCondition);
+    }
+    let then_yields = simple_generator_if_branch_yield_count(if_statement.body())
+        .ok_or(GeneratorPlanRejection::IfBranchYieldNotDirect)?;
+    let else_yields = match if_statement.else_node() {
+        Some(branch) => simple_generator_if_branch_yield_count(branch)
+            .ok_or(GeneratorPlanRejection::IfBranchYieldNotDirect)?,
+        None => 0,
+    };
+    let yield_count = then_yields
+        .checked_add(else_yields)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or(GeneratorPlanRejection::StateOverflow)?;
+    if yield_count == 0 {
+        return Ok(());
+    }
+    for resume_offset in 1..=yield_count {
+        suspension_points.push(GeneratorSuspensionPointIr {
+            suspend_state: *current_state,
+            resume_state: current_state
+                .checked_add(resume_offset)
+                .ok_or(GeneratorPlanRejection::StateOverflow)?,
+        });
+    }
+    *current_state = current_state
+        .checked_add(yield_count)
+        .and_then(|state| state.checked_add(1))
+        .ok_or(GeneratorPlanRejection::StateOverflow)?;
+    Ok(())
+}
+
 fn append_discarded_generator_block_suspensions(
     statements: &[StatementListItem],
     current_state: &mut u32,
@@ -1354,6 +1363,9 @@ fn append_discarded_generator_block_suspensions(
                     current_state,
                     suspension_points,
                 )?;
+            }
+            Statement::If(source) => {
+                append_simple_generator_if(source, current_state, suspension_points).ok()?;
             }
             Statement::Block(block) => append_discarded_generator_block_suspensions(
                 block.statement_list().statements(),

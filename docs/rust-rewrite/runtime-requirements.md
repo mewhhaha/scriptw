@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **103**. Portable bundles and native images built under an
+The downstream runtime ABI is **104**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -219,7 +219,8 @@ preserving CFI type checks, minor-GC `WeakArrays::prepare` fast-skip, monotonic
 ABI 101 shares first-use property record construction. ABI 102 adds typed
 program-local Array prototype guards and argument vector helpers. ABI 103
 adds a shared static read helper that owns its site record lookup.
-`LAYOUT_VERSION` in
+The DD integration’s ABI 104 adds native Wasm memory views and shared
+backing identity checks. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

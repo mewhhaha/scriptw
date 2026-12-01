@@ -13,6 +13,18 @@ function data(array, key, expected) {
 
 var numbers = [-0, NaN, Infinity, -Infinity, 7];
 var negativeZero = data(numbers, '0', -0), notANumber = data(numbers, '1', NaN);
+var numeric = data(numbers, -0, -0);
+check(numeric !== negativeZero && Object.getPrototypeOf(numeric) === Object.prototype, 'fresh numeric descriptor prototype');
+same(Object.keys(numeric).join(','), 'value,writable,enumerable,configurable', 'descriptor field order');
+numbers[1.5] = 'fraction';
+numbers[4294967295] = 'named';
+same(Object.getOwnPropertyDescriptor(numbers, 1.5).value, 'fraction', 'fractional key falls back');
+same(Object.getOwnPropertyDescriptor(numbers, 4294967295).value, 'named', 'maximum u32 key falls back');
+Object.defineProperty(Object.prototype, 'get', {
+  configurable: true, get: function () { return this.value; },
+});
+try { same(Object.getOwnPropertyDescriptor(numbers, 4).get, 7, 'absent descriptor field uses its prototype'); }
+finally { delete Object.prototype.get; }
 data(numbers, '2', Infinity); data(numbers, '3', -Infinity);
 numbers[0] = 9; numbers[1] = 11; collect();
 same(negativeZero.value, -0, 'Number snapshot survives overwrite');
@@ -35,6 +47,7 @@ Object.defineProperty(prototype, '1', { configurable: true, get: function () {
 }});
 Object.setPrototypeOf(hole, prototype);
 same(Object.getOwnPropertyDescriptor(hole, '1'), undefined, 'own query does not visit prototype');
+same(Object.getOwnPropertyDescriptor(hole, 1), undefined, 'numeric own query does not visit prototype');
 check('1' in hole && !Object.hasOwn(hole, '1'), 'presence follows prototype without Get');
 same(inheritedReads, 0, 'presence invokes no getter');
 var caught = false; try { hole[1]; } catch (error) { caught = error === token; }

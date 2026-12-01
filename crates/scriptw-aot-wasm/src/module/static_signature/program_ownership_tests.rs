@@ -10,6 +10,10 @@ fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slot
         StaticSignature::WideLocalArgumentsFunction.parameter_count(),
         29
     );
+    assert_eq!(
+        StaticSignature::ExtendedLocalArgumentsFunction.parameter_count(),
+        45
+    );
     for (signature, program_position, context_position, context_layout) in [
         (
             StaticSignature::JavaScriptFunction,
@@ -27,6 +31,12 @@ fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slot
             StaticSignature::WideLocalArgumentsFunction,
             28,
             27,
+            GcLayout::RealmRecord,
+        ),
+        (
+            StaticSignature::ExtendedLocalArgumentsFunction,
+            44,
+            43,
             GcLayout::RealmRecord,
         ),
         (

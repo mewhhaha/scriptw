@@ -63,6 +63,9 @@ impl ForeignCompleter {
             ForeignResultType::StringUtf16 => matches!(value, ForeignValue::StringUtf16(_)),
             ForeignResultType::Bytes => matches!(value, ForeignValue::Bytes(_)),
             ForeignResultType::Void => matches!(value, ForeignValue::Void),
+            ForeignResultType::MemoryBuffer
+            | ForeignResultType::SharedBuffer
+            | ForeignResultType::NumberPair => false,
         };
         if !matches {
             return Err(EngineError::new(

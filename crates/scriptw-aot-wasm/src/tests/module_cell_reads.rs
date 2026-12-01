@@ -185,14 +185,16 @@ fn proven_module_reads_load_cells_without_reference_or_name_lookup() {
 }
 
 #[test]
-fn proven_typeof_keeps_tdz_while_non_simple_owner_keeps_named_fallback() {
+fn proven_typeof_keeps_tdz_and_split_parameters_keep_realm_fallback() {
     let artifact = emit(&module(
         r#"
         export function diagnostics() { return arguments[0]; }
         let moduleCell = 1;
         export function rootType() { return typeof moduleCell; }
         export function typed(cell) { function hold() { return cell; } return typeof cell; }
-        export function fallback(cell = 0) { return cell; }
+        export function split(first = second, second = moduleCell) { return first; }
+        export function fallback(cell = 0) { return missingRealmBinding; }
+        export const methods = { witness(value = moduleCell) { return value + moduleCell; } };
     "#,
     ))
     .expect("typeof and fallback emit");
@@ -215,10 +217,81 @@ fn proven_typeof_keeps_tdz_while_non_simple_owner_keeps_named_fallback() {
             );
         }
     }
+    for (variant, reads) in inspect(&artifact, "split") {
+        assert_eq!(
+            reads.calls("helper::lexical_binding_uninitialized"),
+            1,
+            "{variant}: captured Module binding retains its TDZ: {reads:?}"
+        );
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            1,
+            "{variant}: the later parameter without a cell proof keeps lookup: {reads:?}"
+        );
+    }
+    for (variant, reads) in inspect(&artifact, "witness") {
+        assert_eq!(
+            reads.calls("helper::lexical_binding_uninitialized"),
+            2,
+            "{variant}: both captured Module reads check TDZ: {reads:?}"
+        );
+        assert!(
+            !reads
+                .calls
+                .keys()
+                .any(|name| name.starts_with("helper::environment_identifier_")),
+            "{variant}: object method parameters and captures bypass lookup: {reads:?}"
+        );
+    }
     for (variant, reads) in inspect(&artifact, "fallback") {
         assert!(
             reads.calls("helper::environment_identifier_read_strict") > 0,
             "{variant}: original resolver remains: {reads:?}"
+        );
+    }
+}
+
+#[test]
+fn resolved_module_read_substitutes_only_the_canonical_immutable_global() {
+    let mut program = module("export function read(value = 0) { return undefined; }");
+    let canonical = emit(&program).expect("canonical global emits");
+    super::immutable_global_read::replace_initializer(
+        program.script.as_mut().unwrap(),
+        "undefined",
+        Some(scriptw_ir::GlobalPropertyInitializerIr::FreshUndefined),
+    );
+    let writable = emit(&program).expect("writable global falls back");
+    let writable = inspect(&writable, "read");
+    for (variant, reads) in inspect(&canonical, "read") {
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            0,
+            "{variant}"
+        );
+        assert_eq!(
+            writable[&variant].calls("helper::environment_identifier_read_strict"),
+            1,
+            "{variant}"
+        );
+    }
+}
+
+#[test]
+fn split_parameter_capture_and_body_shadow_keep_separate_cells() {
+    let program = module(
+        r#"
+        let alpha = 0;
+        let outer = 42;
+        function shadowed(a = outer) { let outer = 0; return a + outer; }
+        export function run() { return alpha + shadowed(); }
+        "#,
+    );
+    let artifact = emit(&program).expect("same storage spelling can name two split records");
+    for (variant, reads) in inspect(&artifact, "shadowed") {
+        assert_eq!(
+            reads.calls("helper::environment_identifier_read_strict"),
+            2,
+            "{variant}: both ambiguous cells preserve named resolution: {reads:?}"
         );
     }
 }

@@ -24,6 +24,87 @@ fn boolean(completion: JsCompletion) -> bool {
 }
 
 #[test]
+fn immediate_checkpoint_requires_no_rejection_or_weak_job() {
+    let app = artifact(
+        r#"
+        let value = 0;
+        const registry = new FinalizationRegistry((held) => { value = held; });
+        export function idle() { Promise.resolve().then(() => { value = 7; }); }
+        export function read() { return value; }
+        export function reject() { Promise.resolve().then(() => { throw 19; }); }
+        export function weak() { const target = {}; return new WeakRef(target).deref() === target; }
+        export function register() { registry.register({}, 37); }
+        "#,
+        ForeignModuleRegistry::default(),
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &app).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = linker(&runtime);
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(instance.checkpoint_has_no_work(&mut store).is_err());
+    instance.initialize(&mut store).unwrap();
+    let idle = export(&instance, &mut store, "idle");
+    let read = export(&instance, &mut store, "read");
+    let reject = export(&instance, &mut store, "reject");
+    let weak = export(&instance, &mut store, "weak");
+    let register = export(&instance, &mut store, "register");
+
+    normal(instance.call(&mut store, &idle, None, &[]).unwrap());
+    assert!(instance.checkpoint_has_no_work(&mut store).unwrap());
+    assert_eq!(
+        normal(instance.call(&mut store, &read, None, &[]).unwrap()).as_number(),
+        Some(7.0)
+    );
+
+    normal(instance.call(&mut store, &reject, None, &[]).unwrap());
+    assert!(!instance.checkpoint_has_no_work(&mut store).unwrap());
+    assert!(
+        matches!(instance.pump(&mut store).unwrap(), EmbeddedEvaluation::Settled(JsCompletion::Throw(error)) if error.as_number() == Some(19.0))
+    );
+    assert!(instance.checkpoint_has_no_work(&mut store).unwrap());
+
+    assert!(boolean(
+        instance.call(&mut store, &weak, None, &[]).unwrap()
+    ));
+    assert!(instance.checkpoint_has_no_work(&mut store).unwrap());
+
+    normal(instance.call(&mut store, &register, None, &[]).unwrap());
+    store.gc(None).unwrap();
+    assert!(!instance.checkpoint_has_no_work(&mut store).unwrap());
+    assert!(matches!(
+        instance.pump(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    assert_eq!(
+        normal(instance.call(&mut store, &read, None, &[]).unwrap()).as_number(),
+        Some(37.0)
+    );
+}
+
+#[test]
+fn immediate_checkpoint_requires_normally_initialized_entry() {
+    let app = artifact(
+        "throw 27; export function value() { return 1; }",
+        ForeignModuleRegistry::default(),
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &app).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = linker(&runtime);
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Throw(error)) if error.as_number() == Some(27.0)
+    ));
+    assert!(!instance.checkpoint_has_no_work(&mut store).unwrap());
+    assert!(matches!(
+        instance.pump(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Throw(error)) if error.as_number() == Some(27.0)
+    ));
+}
+
+#[test]
 fn direct_snapshot_restore_rebinds_weak_entries_roots_and_host_hooks_per_store() {
     struct PrintLog(Arc<Mutex<Vec<String>>>);
     impl HostHooks for PrintLog {
@@ -74,6 +155,15 @@ fn direct_snapshot_restore_rebinds_weak_entries_roots_and_host_hooks_per_store()
     let (mut b, app_b, roots_b) = runtime
         .instantiate_from_snapshot(realm(&log_b), 2u8, &snapshot)
         .unwrap();
+    assert!(app_a.checkpoint_has_no_work(&mut a).unwrap());
+    assert!(app_b.checkpoint_has_no_work(&mut b).unwrap());
+    let bytes = snapshot.to_bytes().unwrap();
+    // SAFETY: this test generated the snapshot for the same runtime above.
+    let snapshot = unsafe { EmbeddedSnapshot::from_bytes(&runtime.engine, &bytes) }.unwrap();
+    let (mut restored, app, _) = runtime
+        .instantiate_from_snapshot(realm(&Arc::new(Mutex::new(Vec::new()))), 3u8, &snapshot)
+        .unwrap();
+    assert!(!app.checkpoint_has_no_work(&mut restored).unwrap());
     assert_eq!(a.data().user_data::<u8>(), Some(&1));
     assert_eq!(b.data().user_data::<u8>(), Some(&2));
     assert!(app_b.call(&mut b, &roots_a[0], None, &[]).is_err());

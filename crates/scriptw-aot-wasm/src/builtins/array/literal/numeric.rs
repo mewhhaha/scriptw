@@ -51,7 +51,13 @@ impl FunctionBuilder<'_> {
                 self.emit_propagate_current_throw_if_needed(f);
                 bits.push(payload);
             }
-            self.emit_dense_number_literal_backing(&literal, &source, bits.iter().copied(), f);
+            self.emit_dense_number_literal_backing(
+                &literal,
+                source.length(),
+                source.capacity(),
+                bits.iter().copied(),
+                f,
+            );
             for payload in bits {
                 s.release_i64_local(payload, f);
             }
@@ -79,7 +85,8 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_dense_number_literal_backing(
             &literal,
-            &source,
+            source.length(),
+            source.capacity(),
             values.iter().map(ValueLocals::scalar),
             f,
         );
@@ -98,10 +105,23 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    pub(crate) fn emit_packed_number_pair(
+        &mut self,
+        bits: [I64Local; 2],
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let literal = FreshArrayLiteral::new(2, self, f)?;
+        self.emit_dense_number_literal_backing(&literal, 2, 4, bits, f);
+        literal.finish(output, self, f);
+        Ok(())
+    }
+
     fn emit_dense_number_literal_backing(
         &self,
         literal: &FreshArrayLiteral,
-        source: &SmallDenseArrayLiteral<'_>,
+        length: u32,
+        capacity: u32,
         bits: impl IntoIterator<Item = I64Local>,
         f: &mut Function,
     ) {
@@ -110,14 +130,14 @@ impl FunctionBuilder<'_> {
             s.array_type::<NumberBitsI64Array>().fixed(
                 bits.into_iter()
                     .map(GcOperand::i64_local)
-                    .chain((source.length()..source.capacity()).map(|_| GcOperand::i64(0))),
+                    .chain((length..capacity).map(|_| GcOperand::i64(0))),
                 f,
             ),
             f,
         );
         let presence = s.reserve_gc_local(f).initialize(
             s.array_type::<NumberPresenceU64Array>()
-                .fixed([GcOperand::i64((1_i64 << source.length()) - 1)], f),
+                .fixed([GcOperand::i64((1_i64 << length) - 1)], f),
             f,
         );
         // FreshArrayLiteral alone owns this initially empty PackedNumbers
@@ -137,7 +157,7 @@ impl FunctionBuilder<'_> {
         );
         s.field(ArrayObjectSchema::COUNT).write(
             &literal.array,
-            GcOperand::i64(i64::from(source.length())),
+            GcOperand::i64(i64::from(length)),
             s,
             f,
         );

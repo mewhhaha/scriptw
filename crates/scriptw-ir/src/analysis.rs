@@ -419,6 +419,7 @@ pub(crate) struct AnalysisBuilder<'a> {
     script_instantiation: ScriptInstantiation,
     eval_visible: bool,
     realm_reusable_module_environments: bool,
+    static_module_bindings: bool,
     module_local_candidates: BTreeMap<FunctionId, BTreeSet<String>>,
     source_names_by_storage: BTreeMap<String, String>,
     source_identifiers: BTreeSet<String>,
@@ -442,6 +443,7 @@ pub(crate) struct AnalysisBuilder<'a> {
     function_expr_ids: BTreeMap<String, FunctionId>,
     class_execution_ids: BTreeMap<String, FunctionId>,
     class_method_bodies: BTreeMap<FunctionId, &'a FunctionBody>,
+    class_local_candidate_owners: BTreeSet<FunctionId>,
     class_name_environment_ids: BTreeMap<String, EnvironmentId>,
     private_environment_plans: BTreeMap<PrivateEnvironmentId, PrivateEnvironmentPlan>,
     class_private_environment_ids: BTreeMap<String, PrivateEnvironmentId>,
@@ -512,7 +514,7 @@ impl<'a> AnalysisBuilder<'a> {
         // nonlocals but cannot expose private strict-function locals; actual eval
         // or Annex-B binding creation still disables both static storage paths.
         let dynamically_visible = self.eval_visible;
-        let static_module_bindings = self.realm_reusable_module_environments && !self.eval_visible;
+        self.static_module_bindings = self.realm_reusable_module_environments && !self.eval_visible;
         self.eval_visible |= self.realm_reusable_module_environments;
         self.source_identifiers = eval_environment::source_identifiers(script, interner);
         let direct_context = match &self.script_instantiation {
@@ -653,12 +655,12 @@ impl<'a> AnalysisBuilder<'a> {
             );
         }
         self.finalize_with_continuation_owners();
-        let module_cell_owners = if static_module_bindings {
+        let module_cell_owners = if self.static_module_bindings {
             ModuleCellOwners::collect(&self)
         } else {
             ModuleCellOwners::default()
         };
-        if static_module_bindings {
+        if self.static_module_bindings {
             self.plan_module_local_candidates();
         }
         self.finalize_capture_plans(interner);
@@ -3632,6 +3634,7 @@ impl<'a> AnalysisBuilder<'a> {
                             private_environment_id: self.current_private_environment_id(),
                         },
                     );
+                    self.record_class_local_candidate(&id, method.parameters().as_ref());
                     self.scan_owner_items(
                         &id,
                         method.parameters().as_ref(),
@@ -3945,6 +3948,7 @@ impl<'a> AnalysisBuilder<'a> {
                 private_environment_id: self.current_private_environment_id(),
             },
         );
+        self.record_class_local_candidate(&id, constructor.parameters().as_ref());
         self.scan_owner_items(
             &id,
             constructor.parameters().as_ref(),

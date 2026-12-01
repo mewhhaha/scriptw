@@ -143,6 +143,54 @@ print('ok');
 }
 
 #[test]
+fn computed_symbol_add_observes_the_live_prototype_and_own_descriptor() {
+    assert_set_behavior(
+        r#"
+const slot = Symbol('slot'), other = Symbol('other'), value = {};
+const parent = Object.create(null);
+function assign(object, key) { 'use strict'; return (object[key] = value); }
+let child = {__proto__: parent, named: 7};
+child[other] = 'first';
+assert(assign(child, slot) === value, 'assignment result');
+let own = Object.getOwnPropertyDescriptor(child, slot);
+assert(own.value === value && own.writable && own.enumerable && own.configurable, 'own flags');
+const keys = Reflect.ownKeys(child);
+assert(keys.length === 3 && keys[0] === 'named' && keys[1] === other && keys[2] === slot, 'key order');
+delete child[slot];
+let setterCalls = 0;
+Object.defineProperty(parent, slot, {
+  set(v) { assert(this === child && v === value, 'setter receiver'); setterCalls++; },
+  configurable: true
+});
+Object.preventExtensions(child);
+assert(assign(child, slot) === value && setterCalls === 1 && !Object.hasOwn(child, slot), 'live inherited setter');
+delete parent[slot];
+let rejected = false;
+try { assign(child, slot); } catch (e) { rejected = e instanceof TypeError; }
+assert(rejected, 'reject absent property on a closed object');
+
+const existing = {__proto__: parent};
+Object.defineProperty(existing, slot, {value: 1});
+rejected = false;
+try { assign(existing, slot); } catch (e) { rejected = e instanceof TypeError; }
+assert(rejected && existing[slot] === 1, 'own readonly rejects');
+const events = [];
+const proxyParent = new Proxy(parent, {
+  set(target, key, incoming, receiver) {
+    events.push(key);
+    return Reflect.set(target, key, incoming, receiver);
+  }
+});
+child = {__proto__: proxyParent, named: 9};
+assert(assign(child, slot) === value && events.length === 1 && events[0] === slot,
+       'proxy prototype is dispatched once');
+assert(child[slot] === value && child.named === 9, 'proxy receiver state');
+print('ok');
+"#,
+    );
+}
+
+#[test]
 fn proxy_receivers_keep_descriptor_presence_attributes_order_and_boolean_results() {
     assert_set_behavior(
         r#"

@@ -442,11 +442,12 @@ fn authority_has_twenty_six_scalar_roles_and_one_required_role_plus_gc_imports()
     }
     let host = rust_code(GC_HOST_SOURCE).normalized;
     let domain = bounded(&host, "gc_host_imports!{", "}");
-    assert_eq!(domain.matches("=>(").count(), 32);
+    assert_eq!(domain.matches("=>(").count(), 33);
     for marker in [
         "CollectGc=>(\"collect_gc\",HostCollectGc)",
         "ByteArrayAllocate=>(\"byte_array_allocate\",HostByteArrayAllocate)",
         "SharedBufferAllocate=>(\"shared_buffer_allocate\",HostSharedBufferAllocate)",
+        "SharedBufferSameBacking=>(\"shared_buffer_same_backing\",HostSharedBufferSameBacking)",
         "SharedBufferBase=>(\"shared_buffer_base\",HostSharedBufferBase)",
         "SharedBufferLength=>(\"shared_buffer_length\",HostSharedBufferLength)",
         "SharedBufferMaximum=>(\"shared_buffer_maximum\",HostSharedBufferMaximum)",

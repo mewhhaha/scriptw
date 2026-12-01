@@ -106,6 +106,160 @@ print('transfer-ok');
 }
 
 #[test]
+fn foreign_numeric_pair_is_a_fresh_array_with_ordered_ieee_values() {
+    let registry = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "host:clock",
+        vec![ForeignFunctionDeclaration::new(
+            "clock",
+            "ticker",
+            "read",
+            vec![],
+            ForeignResultType::NumberPair,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let compiled = artifact(
+        r#"
+import { clock } from 'host:clock';
+const first = clock(), second = clock();
+if (first === second || Object.getPrototypeOf(first) !== Array.prototype || first.length !== 2) {
+    throw 'clock result shape';
+}
+if (!Object.is(first[0], -0) || !Number.isNaN(first[1])) throw 'clock result values';
+first[0] = 3;
+if (first[0] !== 3 || !Object.is(second[0], -0)) throw 'clock result ownership';
+print('clock-ok');
+"#,
+        registry,
+    );
+    let bundle = compiled
+        .encode_portable_bundle(&IntlCompilationProfile::Minimal)
+        .unwrap();
+    let loaded = Engine::new(RealmBuilder::new().build())
+        .load_portable_bundle(&bundle)
+        .unwrap();
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &loaded).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign_borrowed(&mut linker, "ticker", "read", |_, _| {
+            Ok(ForeignValue::NumberPair([-0.0, f64::NAN]))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert_output(instance.evaluate(&mut store).unwrap(), "clock-ok");
+}
+
+#[test]
+fn host_arguments_and_borrowed_foreign_transfers_preserve_values_and_ownership() {
+    let declarations = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "dd:transfer",
+        vec![ForeignFunctionDeclaration::new(
+            "consume",
+            "transfer",
+            "consume",
+            vec![
+                ForeignValueType::Number,
+                ForeignValueType::StringUtf16,
+                ForeignValueType::Bytes,
+            ],
+            ForeignResultType::Number,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let program = artifact(
+        r#"
+import {consume} from 'dd:transfer';
+export const identity = {};
+export function invoke(n, text, bytes, bool, nil, missing, value) {
+  if (arguments.length !== 7 || this !== identity || value !== identity ||
+      !Object.is(n, -0) || bool !== true || nil !== null || missing !== undefined ||
+      !(bytes instanceof Uint8Array)) throw 'host arguments';
+  if (bytes.byteLength !== 3 || bytes.buffer.byteLength !== 3 ||
+      bytes.buffer.maxByteLength !== 3 || bytes.buffer.resizable) throw 'backing extent';
+  const result = consume(n, text, bytes);
+  bytes[0] = 99;
+  const moved = new Uint8Array(bytes.buffer.transfer());
+  if (bytes.byteLength !== 0 || moved.length !== 3 || moved[0] !== 99 ||
+      moved[2] !== 255) throw 'mutable private backing';
+  return result;
+}
+export function wide() {
+  return arguments.length * 10 + arguments[16];
+}
+export function loneSurrogate() {
+  return consume(1, '\ud800', new Uint8Array(0));
+}
+"#,
+        declarations,
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &program).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign_borrowed(&mut linker, "transfer", "consume", |caller, arguments| {
+            assert!(arguments.number(2).is_err());
+            if arguments.number(0)? == 1.0 {
+                assert_eq!(arguments.utf16_len(caller, 1)?, 1);
+                assert!(arguments.with_utf16(caller, 1, |units| units == [0xd800])?);
+                assert_eq!(arguments.bytes_len(caller, 2)?, 0);
+                return Ok(ForeignValue::Number(1.0));
+            }
+            assert_eq!(arguments.number(0)?.to_bits(), (-0.0_f64).to_bits());
+            assert_eq!(arguments.utf16_len(caller, 1)?, 4);
+            let text = arguments
+                .with_utf16(caller, 1, String::from_utf16)?
+                .unwrap();
+            assert_eq!(text, "a😀\0");
+            assert_eq!(arguments.bytes_len(caller, 2)?, 3);
+            assert_eq!(arguments.copy_bytes(caller, 2)?, [0, 128, 255]);
+            Ok(ForeignValue::Number(42.0))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    let identity = normal(instance.get_export(&mut store, "identity").unwrap());
+    let invoke = normal(instance.get_export(&mut store, "invoke").unwrap());
+    let wide = normal(instance.get_export(&mut store, "wide").unwrap());
+    let lone = normal(instance.get_export(&mut store, "loneSurrogate").unwrap());
+    let bytes = [0, 128, 255];
+    let args = [
+        HostArgument::Number(-0.0),
+        HostArgument::String("a😀\0"),
+        HostArgument::Bytes(&bytes),
+        HostArgument::Boolean(true),
+        HostArgument::Null,
+        HostArgument::Undefined,
+        HostArgument::Value(&identity),
+    ];
+    for _ in 0..2 {
+        let result = instance
+            .call_with_host_arguments(&mut store, &invoke, Some(&identity), &args)
+            .unwrap();
+        assert_eq!(normal(result).as_number(), Some(42.0));
+        assert_eq!(bytes, [0, 128, 255]);
+        store.gc(None).unwrap();
+    }
+    let result = instance
+        .call_with_host_arguments(&mut store, &wide, None, &[HostArgument::Number(2.0); 17])
+        .unwrap();
+    assert_eq!(normal(result).as_number(), Some(172.0));
+    assert_eq!(
+        normal(instance.call(&mut store, &lone, None, &[]).unwrap()).as_number(),
+        Some(1.0)
+    );
+}
+
+#[test]
 fn retained_exports_preserve_live_bindings_receivers_proxies_throws_and_gc_roots() {
     let artifact = artifact(
         r#"
@@ -255,4 +409,69 @@ print('initialized');
         instance.take_output(&mut store).unwrap(),
         [HostOutputEvent::PrintLine("initialized".into())]
     );
+}
+
+#[test]
+fn private_memory_buffer_validity_is_shared_by_streams_and_element_access() {
+    let declarations = ForeignModuleRegistry::new(vec![ForeignModuleDeclaration::new(
+        "memory:host",
+        vec![ForeignFunctionDeclaration::new(
+            "view",
+            "memory",
+            "view",
+            vec![],
+            ForeignResultType::MemoryBuffer,
+        )
+        .unwrap()],
+    )
+    .unwrap()])
+    .unwrap();
+    let artifact = artifact(
+        r#"
+import {view} from 'memory:host';
+const buffer = view(), bytes = new Uint8Array(buffer), data = new DataView(buffer);
+let controller;
+new ReadableStream({type: 'bytes', start(c) { controller = c; }});
+try { controller.enqueue(bytes); throw 'transferred memory'; }
+catch (e) { if (!(e instanceof TypeError)) throw e; }
+data.setUint16(2, 0x1234);
+const copy = buffer.slice(2, 4);
+controller.enqueue(new Uint8Array(copy));
+if (!copy.detached || buffer.detached || bytes[2] !== 0x12) throw 'stream transfer';
+export function afterGrow() {
+  if (!buffer.detached || buffer.byteLength || buffer.maxByteLength ||
+      bytes.length || bytes[2] !== undefined || data.buffer !== buffer) return false;
+  try { data.getUint8(2); } catch (e) { return e instanceof TypeError; }
+  return false;
+}
+"#,
+        declarations,
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &artifact).unwrap();
+    let mut config = WasmtimeConfig::new();
+    config.wasm_memory_views(true);
+    let guest_engine = WasmtimeEngine::new(&config).unwrap();
+    let mut guest = WasmtimeStore::new(&guest_engine, ());
+    let memory = WasmtimeMemory::new(&mut guest, wasmtime::MemoryType::new(1, Some(2))).unwrap();
+    // SAFETY: a single JS agent uses the view. The test uses the source Store
+    // only while that agent is idle, with no memory borrow crossing a JS call.
+    let view = unsafe { memory.private_buffer_view(&mut guest) }.unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime
+        .register_foreign(&mut linker, "memory", "view", move |_, _| {
+            Ok(ForeignValue::MemoryBuffer(view.clone()))
+        })
+        .unwrap();
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(matches!(
+        instance.initialize(&mut store).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    assert_eq!(&memory.data(&guest)[2..4], &[0x12, 0x34]);
+    memory.grow(&mut guest, 0).unwrap();
+    let after_grow = normal(instance.get_export(&mut store, "afterGrow").unwrap());
+    let result = normal(instance.call(&mut store, &after_grow, None, &[]).unwrap());
+    assert_eq!(result.as_boolean(), Some(true));
 }

@@ -24,13 +24,13 @@
   ],
   "decimal_numbering_systems": 78,
   "domain": "scriptw-locale-numbering-systems-native-v1",
-  "kernel_sha256": "6b5948fede39fd16a1ec788d7d0d00589179faa602d9744e5bd517c73d887d75",
+  "kernel_sha256": "39919ac98116a39192c8ee7cb811718eb0a5a44cecda596d5e8f5b743236e69f",
   "number_locales": 1082,
   "production_sources": [
     {
       "bytes": 91112,
       "path": "Cargo.lock",
-      "sha256": "cf03e189b8137ca2869b3ef79d6e8360aec96be63b5e435936180e8534ae5f19"
+      "sha256": "81a75b06d6b815007357d5d376cf2afb29d0432018c483f29b3a1d888e3f9c37"
     },
     {
       "bytes": 6675,
@@ -43,9 +43,9 @@
       "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
     },
     {
-      "bytes": 101375,
+      "bytes": 101725,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "0397de08dc917f75aa3f00aba45e20cf6ebffe53ea4a9c0902e565fb2acc8b33"
+      "sha256": "a5ddae5f144f722a6aeaddab9ce81a428d996b7fa81f87220ff53bb76056903e"
     },
     {
       "bytes": 33961,

@@ -218,6 +218,16 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         use EnvironmentIdentifierOperationIr as Operation;
         let resolution = identifier.resolution_start();
+        if matches!(
+            resolution,
+            EnvironmentIdentifierResolutionStart::GlobalEnvironment
+        ) && matches!(identifier.operation, Operation::Read)
+        {
+            if let Some(value) = self.immutable_global_value(&identifier.name) {
+                value.emit(output, function);
+                return Ok(());
+            }
+        }
         if matches!(identifier.operation, Operation::Read | Operation::Typeof) {
             if let EnvironmentIdentifierResolutionStart::Cell(proof) = &resolution {
                 // Resolving this identity cannot run source code. Read its

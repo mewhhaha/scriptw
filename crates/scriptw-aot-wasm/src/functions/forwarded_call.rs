@@ -8,7 +8,7 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionObject, FunctionObjectSchema, GcI32Constant,
-    ScalarValue, ValueLocals,
+    GcLocal, ScalarValue, ValueArray, ValueLocals,
 };
 
 impl FunctionBuilder<'_> {
@@ -57,6 +57,64 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, function);
         code.clear(function);
+    }
+
+    /// Fold a bound %Function.prototype.call% after evaluating its arguments.
+    /// Its receiver must be an actual callable, so skipping the transparent
+    /// intrinsic cannot skip its throwing Realm or an observable lookup.
+    /// Repeated forwarding handles call.bind(call) with one final argv slice.
+    pub(super) fn emit_bound_call_forwarding(
+        &mut self,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        list: &GcLocal<ValueArray>,
+        bound_arguments: &GcLocal<ValueArray>,
+        forwarded: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let generic = self.open_frame(ControlFrameKind::Block, function);
+        schema
+            .array_type::<ValueArray>()
+            .length(bound_arguments, schema, function);
+        self.emit_branch_if_to_target(generic, function);
+        let consumed = schema.reserve_i32_local(function);
+        consumed.set_constant(0, function);
+        let finished = self.open_frame(ControlFrameKind::Block, function);
+        let next = self.open_frame(ControlFrameKind::Loop, function);
+        self.emit_forwarded_builtin_or_branch(
+            callee,
+            StandardBuiltinId::FunctionPrototypeCall,
+            finished,
+            function,
+        );
+        // Both ordinary and bound functions carry the Function tag. Callable
+        // proxies retain the complete forwarding path and its Realm checks.
+        receiver.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(finished, function);
+        callee.copy_from(receiver, function);
+        self.emit_argument_vector_entry_to_value(list, consumed, receiver, function);
+        consumed.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        consumed.store(function);
+        self.emit_branch_to_target(next, function);
+        self.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        consumed.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(generic, function);
+        let suffix = self.emit_argument_vector_suffix(list, consumed, function);
+        list.replace(suffix.load(schema, function), function);
+        suffix.clear(function);
+        schema.release_i32_local(consumed, function);
+        self.emit_branch_to_target(forwarded, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
     }
 
     pub(super) fn try_emit_function_call_forwarding(

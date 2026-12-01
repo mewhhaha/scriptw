@@ -595,7 +595,7 @@ impl FunctionBuilder<'_> {
     /// One object's own lookup: branches to `found` with its data value in
     /// `value`, falls through when the object lacks the key, and branches to
     /// `decline` otherwise.
-    fn emit_header_own_lookup(
+    pub(super) fn emit_header_own_lookup(
         &mut self,
         object: &GcLocal<OrdinaryObject>,
         key: ChainKey<'_>,
@@ -714,6 +714,24 @@ impl FunctionBuilder<'_> {
         self.emit_stored_value_to_locals(&stored, value, f);
         stored.clear(f);
         self.emit_branch_to_target(found, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let symbols = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
+            f,
+        );
+        if let ChainKey::Symbol(symbol) = key {
+            let key = PropertyKeyLocals::from_symbol(s, symbol, f);
+            self.emit_inline_symbol_probe(&symbols, key.value(), value, found, f);
+            key.clear(f);
+        }
+        symbols.clear(f);
+        self.emit_branch_to_target(absent, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         // Only intrinsic rows can prove the remainder here. The global

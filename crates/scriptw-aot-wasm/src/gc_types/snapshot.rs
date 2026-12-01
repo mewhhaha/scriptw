@@ -26,7 +26,8 @@ snapshot_layouts!(PropertyValue => PropertyValue, Stored => StoredValue, String 
     IntrinsicStorage => IntrinsicPropertyStorage,
     GlobalBuiltinBacking => GlobalBuiltinBacking,
     CompactStorage => CompactDataStorage, ArrayCompactStorage => ArrayCompactDataStorage,
-    InlineCompactStorage => InlineCompactDataStorage, CompactShape => CompactDataShape,
+    InlineCompactStorage => InlineCompactDataStorage, InlineSymbolStorage => InlineSymbolPropertyStorage,
+    CompactShape => CompactDataShape,
     CompactKeys => CompactShapeKeys, CompactTags => CompactTagArray,
     CompactScalars => CompactScalarArray, CompactReferences => CompactReferenceArray,
     Properties => PropertyTable, Property => PropertyEntry,
@@ -88,6 +89,7 @@ snapshot_fields!(StoredTag => Stored, StoredValueSchema::TAG,
     CompactScalars => ArrayCompactStorage, ArrayCompactDataStorageSchema::SCALARS,
     CompactReferences => ArrayCompactStorage, ArrayCompactDataStorageSchema::REFERENCES,
     InlineCompactShape => InlineCompactStorage, InlineCompactDataStorageSchema::SHAPE,
+    InlineSymbolSecondKey => InlineSymbolStorage, InlineSymbolPropertyStorageSchema::KEY1,
     InlinePackedTags => InlineCompactStorage, InlineCompactDataStorageSchema::PACKED_TAGS,
     InlineScalar0 => InlineCompactStorage, InlineCompactDataStorageSchema::SCALAR0,
     InlineScalar1 => InlineCompactStorage, InlineCompactDataStorageSchema::SCALAR1,
@@ -283,6 +285,19 @@ impl RuntimeSchema {
             wasm_encoder::ExportKind::Global,
             self.well_known_symbols.raw(),
         );
+        // Project the existing runtime roots. Optional aliases with no new
+        // state or helper entries allow older images to use the normal pump.
+        for (name, global) in crate::embedding_bridge::EMBEDDING_CHECKPOINT_QUEUE_HEADS
+            .into_iter()
+            .zip([
+                self.pending_jobs_head.raw(),
+                self.unhandled_promises_head.raw(),
+                self.timer_queue.raw(),
+                self.atomics_async_waiters_head.raw(),
+            ])
+        {
+            exports.export(name, wasm_encoder::ExportKind::Global, global);
+        }
     }
     pub(crate) fn retain_snapshot_realm(
         &self,

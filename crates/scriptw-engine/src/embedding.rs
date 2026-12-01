@@ -19,15 +19,17 @@ mod async_host;
 mod foreign_host;
 mod layout;
 mod operations;
+pub use operations::{HttpRequestArguments, HttpRequestEntry};
 mod precompiled;
 mod values;
 use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
-pub use foreign_host::ForeignValue;
+pub use foreign_host::{ForeignArguments, ForeignValue};
 use layout::NativeLayoutBuild;
 pub use layout::{
     NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
 };
+pub use operations::HostArgument;
 #[cfg(all(target_os = "linux", not(miri)))]
 pub use precompiled::NativeImagePrefetch;
 pub use precompiled::{
@@ -71,6 +73,16 @@ pub struct WasmStoreState {
 }
 
 impl WasmStoreState {
+    /// Whether this agent's JS heap owns native Wasm memory views.
+    pub fn has_external_memory_views(&self) -> bool {
+        self.shared_memory_backing.as_ref().is_some_and(|backing| {
+            backing
+                .live_external_views
+                .load(std::sync::atomic::Ordering::Relaxed)
+                != 0
+        })
+    }
+
     /// Retrieve only this Store's application data, with checked Rust typing.
     pub fn user_data<T: Any>(&self) -> Option<&T> {
         self.user_data.as_ref()?.downcast_ref()
@@ -93,6 +105,7 @@ enum StorePhase {
     Registered,
     Instantiated,
     Evaluated,
+    EvaluatedNormally,
     Failed,
 }
 
@@ -844,6 +857,8 @@ pub struct EmbeddedSnapshot {
     weak_snapshot: wasm_gc_weak_host::WeakGcSnapshot,
     values: Vec<CapturedJsValue>,
     dynamic_modules: Vec<WasmtimeModule>,
+    // Admission evidence stays with live captures and adds no on-disk fields.
+    entry_evaluated_normally: bool,
 }
 
 impl EmbeddedSnapshot {
@@ -1010,6 +1025,7 @@ impl EmbeddedSnapshot {
             weak_snapshot,
             values,
             dynamic_modules,
+            entry_evaluated_normally: false,
         })
     }
 }
@@ -1023,6 +1039,8 @@ impl EmbeddedInstance {
         values: &[&JsValue],
     ) -> Result<EmbeddedSnapshot, EngineError> {
         self.check_ready(store)?;
+        let entry_evaluated_normally =
+            store.data().embedding.as_ref().unwrap().phase == StorePhase::EvaluatedNormally;
         for value in values {
             value.check(store)?;
         }
@@ -1063,6 +1081,7 @@ impl EmbeddedInstance {
             weak_snapshot,
             values: captured_values,
             dynamic_modules,
+            entry_evaluated_normally,
         })
     }
 
@@ -1161,6 +1180,15 @@ impl EmbeddedInstance {
                 reference,
                 store: Arc::clone(&self.store),
             });
+        }
+        if snapshot.entry_evaluated_normally && self.entry.is_some() {
+            roots
+                .as_context_mut()
+                .data_mut()
+                .embedding
+                .as_mut()
+                .unwrap()
+                .phase = StorePhase::EvaluatedNormally;
         }
         Ok(out)
     }
@@ -1270,9 +1298,19 @@ impl EmbeddedInstance {
             Some(WasmModuleEvaluationStatus::NotStarted) => Err(EngineError::new(
                 "embedded Module did not reach evaluation completion",
             )),
-            Some(WasmModuleEvaluationStatus::Settled) | None => Ok(EmbeddedEvaluation::Settled(
-                retained_completion(&mut roots, completion)?,
-            )),
+            Some(WasmModuleEvaluationStatus::Settled) | None => {
+                let completion = retained_completion(&mut roots, completion)?;
+                if matches!(&completion, JsCompletion::Normal(_)) && self.entry.is_some() {
+                    roots
+                        .as_context_mut()
+                        .data_mut()
+                        .embedding
+                        .as_mut()
+                        .unwrap()
+                        .phase = StorePhase::EvaluatedNormally;
+                }
+                Ok(EmbeddedEvaluation::Settled(completion))
+            }
         }
     }
 
