@@ -131,18 +131,31 @@ fn inspect_dynamic_call(tail: bool, wide: bool) {
                 .windows(3)
                 .enumerate()
                 .find_map(|(position, window)| {
-                    let [Operator::LocalGet { local_index }, Operator::I32Eqz, Operator::If { .. }] = window else {
-                        return None;
-                    };
                     if position <= call {
                         return None;
                     }
-                    operators[call + 1..position]
-                        .windows(2)
-                        .any(|window| matches!(window,
-                            [Operator::I32Const { value: 1 }, Operator::LocalSet { local_index: handled }]
-                            if handled == local_index))
-                        .then_some(position)
+                    match window {
+                        [Operator::LocalGet { local_index }, Operator::I32Eqz, Operator::If { .. }] => {
+                            operators[call + 1..position]
+                                .windows(2)
+                                .any(|window| {
+                                    matches!(
+                                        window,
+                                        [Operator::I32Const { value: 1 }, Operator::LocalSet { local_index: handled }]
+                                            if handled == local_index
+                                    )
+                                })
+                                .then_some(position)
+                        }
+                        // After a tail `return_call_ref`, only the miss path falls through,
+                        // so `code_sink` folds `local.get $handled` to `i32.const 0`.
+                        [Operator::I32Const { value: 0 }, Operator::I32Eqz, Operator::If { .. }]
+                            if tail =>
+                        {
+                            Some(position)
+                        }
+                        _ => None,
+                    }
                 })
                 .expect("typed hit sets the flag tested by the guard-miss branch");
             let mut depth = 0;

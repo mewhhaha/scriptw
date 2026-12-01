@@ -581,21 +581,18 @@ impl<'a> FunctionBuilder<'a> {
         self.write_env_slot_from_locals(this, 0, &value, function);
         value.set_scalar(crate::gc_types::ScalarValue::Boolean(false), function);
         self.write_env_slot_from_locals(status, 0, &value, function);
+        let entry = "derived constructor owns an entry";
         value.copy_from(
-            self.body_entry_locals()
-                .expect("derived constructor owns an entry")
-                .new_target(),
+            self.body_entry_locals().expect(entry).new_target(),
             function,
         );
         self.write_env_slot_from_locals(new_target, 0, &value, function);
-        value.set_reference(
-            self.body_entry_locals()
-                .expect("derived constructor owns an entry")
-                .function_object()
-                .expect("derived constructor owns its function"),
-            schema,
-            function,
-        );
+        let fn_obj = self
+            .body_entry_locals()
+            .expect(entry)
+            .function_object()
+            .expect("derived constructor owns its function");
+        value.set_reference(fn_obj, schema, function);
         self.write_env_slot_from_locals(active_function, 0, &value, function);
         value.clear(function);
         Ok(())

@@ -201,7 +201,7 @@ fn primitive_length_branches<'a>(
     };
     let units = crate::GcSnapshotField::StringUnits.index();
     operators.windows(4).enumerate().filter_map(|(i, window)| match window {
-        [Operator::LocalGet { .. }, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }]
+        [Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }]
             if *value == WasmRuntimeValueTag::String as i32 => {
                 let branch = then_branch(operators, i + 4);
                 // ArrayLen also bounds packed storage and compact shape keys.

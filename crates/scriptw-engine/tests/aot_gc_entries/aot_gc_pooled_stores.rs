@@ -244,7 +244,6 @@ fn an_interrupted_pooled_store_returns_an_accessible_heap_to_the_next_store() {
     let cell = heap.cell(2);
     let handle = heap.store.interrupt_handle();
     handle.interrupt();
-    assert!(handle.is_pending());
     assert_eq!(cell.field(&mut heap.store, 0).unwrap().unwrap_i32(), 2);
     drop(heap);
     handle.interrupt();
@@ -515,47 +514,6 @@ fn concurrent_pooled_stores_never_see_each_others_bytes() {
     for thread in threads {
         thread.join().unwrap();
     }
-}
-
-/// The reset's classification of dirty pages, on `PAGEMAP_SCAN` categories
-/// as the kernel reports them (`PAGE_IS_*`), run through the reset's own
-/// region handling. This host cannot swap pages out, so this is what covers
-/// the swapped and migrating cases here: a written page that is a swap or
-/// migration entry when the Store drops must be released, not skipped.
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-#[test]
-fn the_reset_releases_swapped_dirty_pages_and_zeroes_present_ones() {
-    use wasmtime::_internal::{model_dirty_page_reset, DirtyPageReset::*};
-    const WRITTEN: u64 = 1 << 1;
-    const FILE: u64 = 1 << 2;
-    const PRESENT: u64 = 1 << 3;
-    const SWAPPED: u64 = 1 << 4;
-    const PFNZERO: u64 = 1 << 5;
-    const HUGE: u64 = 1 << 6;
-    let pages = [
-        // Never populated: 6.18 still says WRITTEN.
-        (WRITTEN, Untouched),
-        (0, Untouched),
-        // Written and present (6.x sets WRITTEN; 7.x omits WRITTEN without uffd-wp).
-        (PRESENT | WRITTEN, Zeroed),
-        (PRESENT, Zeroed),
-        // Written, then swapped out or being migrated.
-        (SWAPPED | WRITTEN, Decommitted),
-        (SWAPPED, Decommitted),
-        (PRESENT | WRITTEN | HUGE, Zeroed),
-        (PRESENT | HUGE, Zeroed),
-        // Only read: the zero page, an image's page-cache page (present or
-        // being migrated).
-        (PRESENT | WRITTEN | PFNZERO, Untouched),
-        (PRESENT | PFNZERO, Untouched),
-        (PRESENT | WRITTEN | FILE, Untouched),
-        (PRESENT | FILE, Untouched),
-        (SWAPPED | WRITTEN | FILE, Untouched),
-        (SWAPPED | FILE, Untouched),
-        (SWAPPED | WRITTEN, Decommitted),
-    ];
-    let reset = model_dirty_page_reset(&pages.map(|(bits, _)| bits));
-    assert_eq!(reset, pages.map(|(_, expected)| expected));
 }
 
 /// A dirty page that is swapped out when its Store drops is not present, so

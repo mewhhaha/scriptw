@@ -548,6 +548,9 @@ mod tests {
                 size_optimizer: None,
                 native_layout: None,
                 native_layout_map: None,
+                native_outline: None,
+                native_startup: None,
+                native_startup_map: None,
                 output: "app.swep".into(),
                 #[cfg(feature = "profile-experiments")]
                 profile: None,

@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.3).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.4).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -70,6 +70,8 @@ The React SSR rows use a Scriptw snapshot and Node 26 with a persisted code cach
 
 On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
 
+In November 30–December 1 worker embeddings with DD, finite-source lowering deduplication and deployment-owned function reuse brought bundled React 19.3.1 Flight clean deployment from **14.38 s to 2.71 s** and fresh-Store first response from **13.99 s to 7.78 ms** ([React Flight results](docs/rust-rewrite/benchmarks.md#dd-react-flight-deployment-and-first-request)). On the warm `/text` worker with packed HTTP entry, typed method dispatch, and the fast `wtime` host path, DD reached **16.32 µs** p50 (**2.04×** paired p50 against Cloudflare `workerd` at **33.23 µs**; [DD warm-text results](docs/rust-rewrite/benchmarks.md#dd-warm-text-worker-2026-11-30)).
+
 ## Conformance
 
 Scriptw passes **102,561 of 102,994** pinned Test262 executions. The rest fall into two groups:
@@ -120,7 +122,7 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
 - **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Runtime ABI 104.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Runtime ABI 107.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 - **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
 
 [Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)

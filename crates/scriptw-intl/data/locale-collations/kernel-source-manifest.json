@@ -396,7 +396,7 @@
     {
       "bytes": 10166,
       "path": "crates/scriptw-intl/data/collator-icu-2/manifest.json",
-      "sha256": "279ef229781214edc04e6e340b3750c9e71177a1b7d411b0e109d2dbaa03f311"
+      "sha256": "f5ab45637c9a6a2cb6bc004c2e0bec438bf9d7f645fe9c5d00554a5dc53588e6"
     },
     {
       "bytes": 8076,
@@ -437,7 +437,7 @@
   ],
   "formatting_DefaultLocale_selection": false,
   "global_union_selection": false,
-  "kernel_sha256": "f70a44e00e4be55752062ad46e4de9637010d9280bc8c60e6852327abf6eab00",
+  "kernel_sha256": "21d592d5c2499c459d4f12841d238661f44d2cc2a859935d701a03fec3cd82eb",
   "locale_independent_profile_admission": {
     "current_native_admission": "Setup loads and retains both profiles through existing checked ICU constructors; source-only recipe does not claim current execution.",
     "historical_admission_receipt_sha256": "3fe60ad649669c2e0a99e4374e3871bfaef222e339ebb3b6f1c808dd710f46e6",
@@ -551,7 +551,7 @@
     {
       "bytes": 91112,
       "path": "Cargo.lock",
-      "sha256": "81a75b06d6b815007357d5d376cf2afb29d0432018c483f29b3a1d888e3f9c37"
+      "sha256": "030726efbf270e8ee7fe6b7edeb1682c63adddb8ff442e2f0681f6c5b2b77f24"
     },
     {
       "bytes": 6675,
@@ -564,9 +564,9 @@
       "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
     },
     {
-      "bytes": 101725,
+      "bytes": 101876,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "a5ddae5f144f722a6aeaddab9ce81a428d996b7fa81f87220ff53bb76056903e"
+      "sha256": "bb63726c85d17c1630edeaa13014345a9b24ca729804dcf2d559b7acb655d76e"
     },
     {
       "bytes": 33961,
@@ -621,7 +621,7 @@
     {
       "bytes": 324,
       "path": "crates/scriptw-intl/src/collator/identity.rs",
-      "sha256": "482804df183d975c9f8a371c45f9415763410e1e7729cc74bbfd316600530f7e"
+      "sha256": "5d7fac68d6f713477eb0da83a3a40ee91c531eb45b6495deb6cec38212b0a4ee"
     },
     {
       "bytes": 37235,

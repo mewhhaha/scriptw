@@ -2,73 +2,26 @@ use super::*;
 
 #[test]
 fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slots() {
-    assert_eq!(
-        StaticSignature::LocalArgumentsFunction.parameter_count(),
-        15
-    );
-    assert_eq!(
-        StaticSignature::WideLocalArgumentsFunction.parameter_count(),
-        29
-    );
-    assert_eq!(
-        StaticSignature::ExtendedLocalArgumentsFunction.parameter_count(),
-        45
-    );
+    use GcLayout as L;
+    use StaticSignature as S;
+    assert_eq!(S::LocalArgumentsFunction.parameter_count(), 15);
+    assert_eq!(S::WideLocalArgumentsFunction.parameter_count(), 29);
+    assert_eq!(S::ExtendedLocalArgumentsFunction.parameter_count(), 45);
     for (signature, program_position, context_position, context_layout) in [
-        (
-            StaticSignature::JavaScriptFunction,
-            10,
-            9,
-            GcLayout::RealmRecord,
-        ),
-        (
-            StaticSignature::LocalArgumentsFunction,
-            14,
-            13,
-            GcLayout::RealmRecord,
-        ),
-        (
-            StaticSignature::WideLocalArgumentsFunction,
-            28,
-            27,
-            GcLayout::RealmRecord,
-        ),
-        (
-            StaticSignature::ExtendedLocalArgumentsFunction,
-            44,
-            43,
-            GcLayout::RealmRecord,
-        ),
-        (
-            StaticSignature::GeneratorFunction,
-            7,
-            4,
-            GcLayout::GeneratorActivation,
-        ),
-        (
-            StaticSignature::AsyncFunction,
-            7,
-            4,
-            GcLayout::AsyncActivation,
-        ),
-        (
-            StaticSignature::AsyncGeneratorFunction,
-            7,
-            4,
-            GcLayout::AsyncGeneratorActivation,
-        ),
-        (
-            StaticSignature::PreparedScript,
-            12,
-            11,
-            GcLayout::DirectEvalExecutionContext,
-        ),
+        (S::JavaScriptFunction, 10, 9, L::RealmRecord),
+        (S::LocalArgumentsFunction, 14, 13, L::RealmRecord),
+        (S::WideLocalArgumentsFunction, 28, 27, L::RealmRecord),
+        (S::ExtendedLocalArgumentsFunction, 44, 43, L::RealmRecord),
+        (S::GeneratorFunction, 7, 4, L::GeneratorActivation),
+        (S::AsyncFunction, 7, 4, L::AsyncActivation),
+        (S::AsyncGeneratorFunction, 7, 4, L::AsyncGeneratorActivation),
+        (S::PreparedScript, 12, 11, L::DirectEvalExecutionContext),
     ] {
         let parameters = signature.parameter_types();
         assert_eq!(parameters.len(), program_position + 1);
         assert!(matches!(
             parameters.last(),
-            Some(Gc(GcLayout::ProgramInstance, NonNullable))
+            Some(Gc(L::ProgramInstance, NonNullable))
         ));
         assert!(matches!(parameters[context_position], Gc(layout, _) if layout == context_layout));
         assert_eq!(signature.result_types(), &COMPLETION_TYPES);

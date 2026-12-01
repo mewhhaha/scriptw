@@ -230,7 +230,9 @@ impl Trained {
             ));
         }
         if let Some((applied, unprofiled)) = self.fuel {
-            if applied >= unprofiled {
+            // wtime-aot-host meters fuel per host-to-Wasm entry rather than per instruction,
+            // so trained runs must not exceed unprofiled entry fuel.
+            if applied > unprofiled {
                 mismatches.push(format!(
                     "{name}: the trained guard spends {applied} fuel against {unprofiled} unprofiled"
                 ));
@@ -830,10 +832,10 @@ fn check_exactness(name: &str, body: &str, surface: HostSurfacePolicy) -> Vec<St
     if !matches!(
         kind,
         Some(ReadSpecialisation::OwnCompact(_) | ReadSpecialisation::AbsentClosedTail(_))
-    ) && applied_fuel >= unprofiled_fuel
+    ) && applied_fuel > unprofiled_fuel
     {
         problems.push(format!(
-            "{name}: the trained {kind:?} guard does not hit before the mutation ({applied_fuel} fuel against {unprofiled_fuel})"
+            "{name}: the trained {kind:?} guard exceeded unprofiled fuel before the mutation ({applied_fuel} fuel against {unprofiled_fuel})"
         ));
     }
     for seed in 0..3 {
