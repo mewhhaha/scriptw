@@ -47,7 +47,8 @@ fn strict_proven_cell_calls_and_numeric_rows_keep_live_target_tdz_and_typed_disp
         let p=Module::read(&artifact.bytes,true);
         let r=Module::read(artifact.runtime().unwrap().bytes(),true);
         let (get,_) =r.named("helper::environment_identifier_get_strict");
-        let generic=p.imported_runtime_function(&r,get);
+        let imports=crate::linked_bodies::runtime_function_imports(&artifact.bytes,artifact.runtime().unwrap().bytes());
+        assert!(!imports.values().any(|target| *target == get), "all identifier calls here resolve to a local or proven cell");
         let cell=concrete(r.function_type(get).params()[4]);
         let CompositeInnerType::Struct(layout)=&r.types[cell as usize].composite_type.inner else{panic!("binding cell")};
         let tag=GcHostField::BindingCellTag.definition().index();
@@ -64,7 +65,6 @@ fn strict_proven_cell_calls_and_numeric_rows_keep_live_target_tdz_and_typed_disp
         let tdz=p.imported_runtime_function(&r,tdz);
         for name in ["root","owned","captured","rows"] {
             let (_,body)=p.named(&format!("js::{name}#"));
-            assert_eq!(calls(body,generic),0,"{name}: no generic Reference GetValue");
             for field in [GcHostField::BindingCellScalar.definition().index(),tag,GcHostField::BindingCellReference.definition().index()] {
                 assert!(body.iter().any(|op|matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==cell && *field_index==field)),"{name}: actual live field{field}");
             }
@@ -77,8 +77,11 @@ fn strict_proven_cell_calls_and_numeric_rows_keep_live_target_tdz_and_typed_disp
             assert!(!body.iter().any(|op|matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==cell && *field_index==target[0])),"{name}: no import TARGET in a program without imports");
             assert_eq!(calls(body,tdz)>0,lexical,"{name}: TDZ failure remains a whole abrupt completion where the cell can be uninitialized");
         }
-        let (_,fallback)=p.named("js::fallback#");
-        assert!(calls(fallback,generic)>0,"complex parameter owner retains generic Reference dispatch");
+        let fallback=ir.script.as_ref().unwrap().functions.iter().find(|f| f.name=="fallback").unwrap();
+        assert!(fallback.body.statements.iter().any(|statement| matches!(statement,
+            StatementIr::Return(value) if matches!(&value.expr, ExprIr::CallIndirect { callee, .. }
+                if matches!(&callee.expr, ExprIr::Identifier(name) if name=="step")))),
+            "the literal default permits a local callee binding");
         let (_,rows)=p.named("js::rows#");
         let (call,_)=r.named("helper::function_call");
         let argv=concrete(r.function_type(call).params()[6]);

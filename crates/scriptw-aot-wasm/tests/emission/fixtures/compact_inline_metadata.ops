@@ -30,6 +30,8 @@
 # Layout 95 (Wave 8B): adds `GlobalBuiltinBacking` after `ObjectPropertyStorage`
 # (type 80), shifting later GC type indices up by one (85, 99, 100, 150, 158
 # become 86, 100, 101, 151, 159).
+# InlineSymbolPropertyStorage moves the inline storage and later types up by
+# one. The split/join plan types move the final scratch type up two more.
 I32Const { value: 8 }
 I32Const { value: 0 }
 I32Store8 { memarg: MemArg { align: 0, max_align: 0, offset: 0, memory: 0 } }
@@ -71,16 +73,16 @@ RefNull { hty: Concrete(Module(73)) }
 LocalSet local11
 RefNull { hty: Concrete(Module(80)) }
 LocalSet local12
-RefNull { hty: Concrete(Module(86)) }
+RefNull { hty: Concrete(Module(87)) }
 LocalSet local13
-RefNull { hty: Concrete(Module(159)) }
+RefNull { hty: Concrete(Module(162)) }
 LocalSet local14
-RefNull { hty: Concrete(Module(101)) }
+RefNull { hty: Concrete(Module(102)) }
 LocalSet local15
 Block { blockty: Empty }
 LocalGet local16
 LocalGet local8
-ArrayGet { array_type_index: 100 }
+ArrayGet { array_type_index: 101 }
 LocalSet local10
 LocalGet local10
 StructGet { struct_type_index: 63, field_index: 1 }
@@ -98,21 +100,21 @@ Br operator149
 End
 StructGet { struct_type_index: 73, field_index: 1 }
 LocalSet local12
-Block { blockty: Type(Ref((ref (module 86)))) }
+Block { blockty: Type(Ref((ref (module 87)))) }
 LocalGet local12
-BrOnCast { relative_depth: 0, from_ref_type: (ref null (module 80)), to_ref_type: (ref (module 86)) }
+BrOnCast { relative_depth: 0, from_ref_type: (ref null (module 80)), to_ref_type: (ref (module 87)) }
 Drop
 Br operator149
 End
 LocalSet local13
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 0 }
+StructGet { struct_type_index: 87, field_index: 0 }
 LocalGet local18
 RefEq
 I32Eqz
 BrIf operator149
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 1 }
+StructGet { struct_type_index: 87, field_index: 1 }
 LocalGet local19
 I32Const { value: 8 }
 I32Mul
@@ -124,11 +126,11 @@ LocalGet local19
 I32Eqz
 If { blockty: Empty }
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 2 }
+StructGet { struct_type_index: 87, field_index: 2 }
 LocalSet local21
 Else
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 3 }
+StructGet { struct_type_index: 87, field_index: 3 }
 LocalSet local21
 End
 LocalGet local20
@@ -139,7 +141,7 @@ LocalGet local21
 F64ReinterpretI64
 LocalSet local1
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 1 }
+StructGet { struct_type_index: 87, field_index: 1 }
 LocalGet local22
 I32Const { value: 8 }
 I32Mul
@@ -151,11 +153,11 @@ LocalGet local22
 I32Eqz
 If { blockty: Empty }
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 6 }
+StructGet { struct_type_index: 87, field_index: 6 }
 LocalSet local17
 Else
 LocalGet local13
-StructGet { struct_type_index: 86, field_index: 7 }
+StructGet { struct_type_index: 87, field_index: 7 }
 LocalSet local17
 End
 LocalGet local20
@@ -163,14 +165,14 @@ I32Const { value: 4 }
 I32Ne
 BrIf operator149
 LocalGet local17
-RefTestNonNull { hty: Concrete(Module(151)) }
+RefTestNonNull { hty: Concrete(Module(152)) }
 I32Eqz
 BrIf operator149
 LocalGet local17
-RefCastNonNull { hty: Concrete(Module(151)) }
+RefCastNonNull { hty: Concrete(Module(152)) }
 LocalSet local23
 LocalGet local23
-StructGet { struct_type_index: 151, field_index: 1 }
+StructGet { struct_type_index: 152, field_index: 1 }
 LocalSet local24
 LocalGet local24
 ArrayLen

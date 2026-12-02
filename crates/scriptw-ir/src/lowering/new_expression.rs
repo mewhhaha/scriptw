@@ -3,6 +3,21 @@ use super::*;
 impl<'a> ScriptLowerer<'a> {
     pub(super) fn lower_new(&mut self, new_expr: &New) -> TypedExpr {
         self.register_dynamic_source_candidates(new_expr.constructor(), new_expr.arguments());
+        // Zero-argument Construct already sends the acquired value to the shared
+        // constructor dispatcher as both target and newTarget. A dormant read of
+        // the writable Map binding can invoke a getter or select any constructor.
+        // Widen before that read so neither the callee nor its result shape
+        // depends on an entry-time intrinsic proof.
+        if self.is_function_body
+            && new_expr.arguments().is_empty()
+            && self.with_environment_chain.is_empty()
+            && matches!(Self::unwrap_parenthesized_expr(new_expr.constructor()),
+                Expression::Identifier(id) if self.interner.resolve_expect(id.sym()).to_string() == MAP_NAME)
+            && self.lookup_binding(MAP_NAME).is_none()
+        {
+            self.observe_all_planned_source_as_unknown_property_hooks();
+            self.invalidate_unknown_user_code_effects();
+        }
         let mut callee = self.lower_expression(new_expr.constructor());
         if callee
             .function_targets

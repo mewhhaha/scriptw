@@ -629,27 +629,27 @@ impl StatusCompletionCallResult {
 pub(crate) struct RealmImportCallResult {
     private: (),
 }
-/// OwnKeys returns its whole completion and a separately typed, rooted List.
-/// The private table is not a JavaScript value and is null on abrupt completion.
-#[must_use = "root the accepted-key table and completion before checking for Throw"]
-pub(crate) struct OwnPropertyKeysCallResult {
-    private: (),
+/// Keep the private result separate from the JavaScript completion. A helper
+/// can return a rooted iterator, key table, or descriptor, and null on Throw.
+#[must_use = "root the private result and completion before checking for Throw"]
+pub(crate) struct CompletionReferenceCallResult<T: GcHeapType> {
+    private: std::marker::PhantomData<T>,
 }
-impl OwnPropertyKeysCallResult {
+impl<T: GcHeapType> CompletionReferenceCallResult<T> {
     pub(crate) fn bind(
         self,
         schema: &RuntimeSchema,
         completion: &CompletionLocals,
         function: &mut Function,
-    ) -> GcLocal<PropertyKeyTable, Nullable> {
-        let table = ReferenceHelperResult {
+    ) -> GcLocal<T, Nullable> {
+        let reference = ReferenceHelperResult {
             private: std::marker::PhantomData,
         }
         .bind(schema, schema.reserve_gc_local(function), function);
         completion
             .value()
             .store_call_result(completion.kind(), completion.target(), function);
-        table
+        reference
     }
 }
 /// The rooted snapshot host reads both typed projections together.
@@ -657,29 +657,6 @@ pub(crate) struct SnapshotGlobalBuiltinRowCallResult {
     private: (),
 }
 
-/// GetOwnProperty returns its whole completion and a rooted descriptor snapshot.
-/// Null represents absence on success and is also returned on abrupt completion.
-#[must_use = "root the descriptor snapshot and completion before checking for Throw"]
-pub(crate) struct OwnPropertyDescriptorCallResult {
-    private: (),
-}
-impl OwnPropertyDescriptorCallResult {
-    pub(crate) fn bind(
-        self,
-        schema: &RuntimeSchema,
-        completion: &CompletionLocals,
-        function: &mut Function,
-    ) -> GcLocal<PropertyDescriptor, Nullable> {
-        let descriptor = ReferenceHelperResult {
-            private: std::marker::PhantomData,
-        }
-        .bind(schema, schema.reserve_gc_local(function), function);
-        completion
-            .value()
-            .store_call_result(completion.kind(), completion.target(), function);
-        descriptor
-    }
-}
 /// ResolveBinding returns its complete completion and the held Reference.
 /// Root every GC edge before the caller can propagate an abrupt completion.
 #[must_use = "the completion and held Reference must be consumed together"]
@@ -925,6 +902,7 @@ macro_rules! helper_field {
         helper_field!(@reverse_release $self, $function; $($rest:$rest_shape),*);
         helper_field!(@release $self.$field, $function, $shape);
     };
+    (@result_type (CompletionRef $ty:ident)) => { CompletionReferenceCallResult<$ty> };
     (@result_type Completion) => { HelperCompletion };
     (@result_type Void) => { () };
     (@result_type I32) => { I32HelperResult };
@@ -941,11 +919,14 @@ macro_rules! helper_field {
     (@result_type RegExpCompile) => { RegExpCompileCallResult };
     (@result_type StatusCompletion) => { StatusCompletionCallResult };
     (@result_type RealmImport) => { RealmImportCallResult };
-    (@result_type OwnPropertyKeys) => { OwnPropertyKeysCallResult };
     (@result_type SnapshotGlobalBuiltinRow) => { SnapshotGlobalBuiltinRowCallResult };
-    (@result_type OwnPropertyDescriptor) => { OwnPropertyDescriptorCallResult };
     (@result_type EnvironmentIdentifierResolution) => { EnvironmentIdentifierResolutionCallResult };
     (@result_type ModuleGather) => { ModuleGatherCallResult };
+    (@result_abi (CompletionRef $ty:ident)) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.push(AbiType::Gc(GcLayout::$ty, GcNullability::Nullable));
+        types
+    } };
     (@result_abi Completion) => { crate::module::COMPLETION_TYPES.to_vec() };
     (@result_abi Void) => { Vec::new() };
     (@result_abi I32) => { vec![AbiType::I32] };
@@ -962,17 +943,7 @@ macro_rules! helper_field {
     (@result_abi RegExpCompile) => { vec![AbiType::Gc(GcLayout::RegExpProgram, GcNullability::Nullable), AbiType::I32, AbiType::I64, AbiType::I64] };
     (@result_abi StatusCompletion) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.push(AbiType::I32); types } };
     (@result_abi RealmImport) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.extend([AbiType::I32, AbiType::I64, AbiType::EqRef]); types } };
-    (@result_abi OwnPropertyKeys) => { {
-        let mut types = crate::module::COMPLETION_TYPES.to_vec();
-        types.push(AbiType::Gc(GcLayout::PropertyKeyTable, GcNullability::Nullable));
-        types
-    } };
     (@result_abi SnapshotGlobalBuiltinRow) => { vec![AbiType::Gc(GcLayout::StringValue, GcNullability::NonNullable), AbiType::Gc(GcLayout::PropertyDescriptor, GcNullability::NonNullable)] };
-    (@result_abi OwnPropertyDescriptor) => { {
-        let mut types = crate::module::COMPLETION_TYPES.to_vec();
-        types.push(AbiType::Gc(GcLayout::PropertyDescriptor, GcNullability::Nullable));
-        types
-    } };
     (@result_abi EnvironmentIdentifierResolution) => { {
         let mut types = crate::module::COMPLETION_TYPES.to_vec();
         types.extend([
@@ -985,6 +956,7 @@ macro_rules! helper_field {
         types
     } };
     (@result_abi ModuleGather) => { vec![AbiType::Gc(GcLayout::ModuleRegistry, GcNullability::NonNullable), AbiType::I64] };
+    (@result (CompletionRef $ty:ident)) => { CompletionReferenceCallResult { private: std::marker::PhantomData } };
     (@result Completion) => { HelperCompletion { private: () } };
     (@result Void) => { () };
     (@result I32) => { I32HelperResult { private: () } };
@@ -1001,9 +973,7 @@ macro_rules! helper_field {
     (@result RegExpCompile) => { RegExpCompileCallResult { private: () } };
     (@result StatusCompletion) => { StatusCompletionCallResult { private: () } };
     (@result RealmImport) => { RealmImportCallResult { private: () } };
-    (@result OwnPropertyKeys) => { OwnPropertyKeysCallResult { private: () } };
     (@result SnapshotGlobalBuiltinRow) => { SnapshotGlobalBuiltinRowCallResult { private: () } };
-    (@result OwnPropertyDescriptor) => { OwnPropertyDescriptorCallResult { private: () } };
     (@result EnvironmentIdentifierResolution) => { EnvironmentIdentifierResolutionCallResult { private: () } };
     (@result ModuleGather) => { ModuleGatherCallResult { private: () } };
 }
@@ -1477,8 +1447,8 @@ runtime_helper_domain! {
     InstanceofRecord / InstanceofRecordArguments / InstanceofRecordParameters / "instanceof_record" { constructor:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref InstanceofSiteRecord NonNullable);
     GlobalReadRecord / GlobalReadRecordArguments / GlobalReadRecordParameters / "global_read_record" { name:(Ref StringValue NonNullable),global_environment:(Ref Environment Nullable),remakes:I32 } => (Ref GlobalReadSiteRecord NonNullable);
     ForInAdvance / ForInAdvanceArguments / ForInAdvanceParameters / "for_in_advance" { record:(Ref ForInEnumerationRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ObjectOwnKeys / ObjectOwnKeysArguments / ObjectOwnKeysParameters / "object_own_keys" { target:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => OwnPropertyKeys;
-    ObjectGetOwnProperty / ObjectGetOwnPropertyArguments / ObjectGetOwnPropertyParameters / "object_get_own_property" { target:Value,key:Key,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => OwnPropertyDescriptor;
+    ObjectOwnKeys / ObjectOwnKeysArguments / ObjectOwnKeysParameters / "object_own_keys" { target:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef PropertyKeyTable);
+    ObjectGetOwnProperty / ObjectGetOwnPropertyArguments / ObjectGetOwnPropertyParameters / "object_get_own_property" { target:Value,key:Key,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef PropertyDescriptor);
     BigIntEquality / BigIntEqualityArguments / BigIntEqualityParameters / "bigint_equality" { left:(Ref BigIntValue NonNullable),right:(Ref BigIntValue NonNullable) } => I32;
     PrivateElementAdd / PrivateElementAddArguments / PrivateElementAddParameters / "private_element_add" { receiver:Value,element:(Ref PrivateElement NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     PrivateFieldDefine / PrivateFieldDefineArguments / PrivateFieldDefineParameters / "private_field_define" { receiver:Value,private_environment:(Ref PrivateEnvironment Nullable),class_scope:I64,name_ordinal:I32,value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1506,6 +1476,7 @@ runtime_helper_domain! {
     EmbeddingHttpRequestAdmission / EmbeddingHttpRequestAdmissionArguments / EmbeddingHttpRequestAdmissionParameters / "embedding_http_request_admission" { callee:Value,entry_realm:(Ref RealmRecord NonNullable),entry_program:(Ref ProgramInstance NonNullable) } => I32;
     EmbeddingHttpRequest / EmbeddingHttpRequestArguments / EmbeddingHttpRequestParameters / "embedding_http_request" { callee:(Ref FunctionObject NonNullable),request_id:(Ref StringValue NonNullable),url:(Ref StringValue NonNullable),input_request_id:(Ref StringValue Nullable),headers:(Ref StringValue Nullable),handles:I64,limits:I64,options:I32,now_bits:I64,perf_bits:I64 } => Completion;
     ProgramWaiterPoll / ProgramWaiterPollArguments / ProgramWaiterPollParameters / "program_waiter_poll" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
+    ProgramCheckpointRun / ProgramCheckpointRunArguments / ProgramCheckpointRunParameters / "program_checkpoint_run" { pending:Completion,mode:I32,policy:I32,module_promise:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramCheckpointDiagnostics / ProgramCheckpointDiagnosticsArguments / ProgramCheckpointDiagnosticsParameters / "program_checkpoint_diagnostics" { pending:Completion,policy:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramTimerDrain / ProgramTimerDrainArguments / ProgramTimerDrainParameters / "program_timer_drain" { queue:(Ref TimerQueue NonNullable),wait:I32,pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
     ProgramWaiterDrain / ProgramWaiterDrainArguments / ProgramWaiterDrainParameters / "program_waiter_drain" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
@@ -1521,6 +1492,7 @@ runtime_helper_domain! {
     StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
@@ -1546,10 +1518,12 @@ impl RuntimeHelperId {
         match self {
             Self::EmbeddingExport | Self::EmbeddingCheckpoint => HelperOwner::Program,
             Self::ProgramWaiterPoll
+            | Self::ProgramCheckpointRun
             | Self::ProgramCheckpointDiagnostics
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose => HelperOwner::Runtime,
             // Every source body's rejected entry tail-calls this one P body;
@@ -1779,10 +1753,12 @@ impl RuntimeHelperId {
             Self::EmbeddingExport
             | Self::EmbeddingCheckpoint
             | Self::ProgramWaiterPoll
+            | Self::ProgramCheckpointRun
             | Self::ProgramCheckpointDiagnostics
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose
             | Self::SourceDepthOverflow

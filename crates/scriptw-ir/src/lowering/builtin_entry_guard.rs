@@ -369,6 +369,12 @@ mod tests {
     fn self_guarded_application_calls_have_one_body_per_source_function() {
         let fixtures: &[(&str, &[&str])] = &[
             (
+                include_str!(
+                    "../../../scriptw-cli/tests/fixtures/edge_rendering/edge-middleware.js"
+                ),
+                &["run", "handle"],
+            ),
+            (
                 include_str!("../../../scriptw-cli/tests/fixtures/edge_rendering/edge-query.js"),
                 &["respond", "decode"],
             ),

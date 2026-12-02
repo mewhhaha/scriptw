@@ -29,18 +29,27 @@ fn compact_source_packs_six_snapshots_locally_and_keeps_seven_inline() {
         )
         .unwrap();
         let module = Module::read(&artifact.bytes, true);
-        let (factory, factory_body) = module.named("helper::value_array_6");
         let (_, pack) = module.named("js::pack#f0");
-        assert_eq!(calls(pack, factory), compact);
         assert!(pack
             .iter()
             .any(|op| matches!(op, Operator::ArrayNewFixed { array_size: 7, .. })));
+        if !compact {
+            assert!(crate::linked_bodies::module_bodies(&artifact.bytes)
+                .iter()
+                .all(|body| body.name != "helper::value_array_6"));
+            assert!(pack
+                .iter()
+                .any(|op| matches!(op, Operator::ArrayNewFixed { array_size: 6, .. })));
+            continue;
+        }
+        let (factory, factory_body) = module.named("helper::value_array_6");
+        assert!(calls(pack, factory));
         assert_eq!(
             factory_body
                 .iter()
                 .filter(|op| matches!(op, Operator::ArrayNewFixed { array_size: 6, .. }))
                 .count(),
-            usize::from(compact)
+            1
         );
     }
 }

@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **110**. Portable bundles and native images built under an
+The runtime ABI is **111**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,21 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 111 moves synchronous `for..of` iterator acquisition into R. The helper
+returns the completion and a separate nullable iterator record. P checks for
+a throw before taking the record. The dense-array fast path stays in P.
+Zero-argument `new Map()` in dormant functions reads the current global and
+uses the shared constructor dispatcher, including when a getter or replacement
+constructor is installed.
+
+Both program entry points now run their job checkpoint in R. Main drains
+Promise jobs and timers until Atomics waiters stop making progress. The
+retained `scriptw.embed.checkpoint` export polls without waiting. Each passes
+its Realm, environment, program, and pending completion. R finishes weak jobs,
+settles an adopted module entry Promise when present, and applies the caller's
+rejection policy. Intermediate embedding operations drain ready jobs and leave
+rejections for the explicit checkpoint.
 
 ABI 110 gives structurally identical standalone helpers a common function type.
 P retains the exact R recursion group and the indices of every live declaration

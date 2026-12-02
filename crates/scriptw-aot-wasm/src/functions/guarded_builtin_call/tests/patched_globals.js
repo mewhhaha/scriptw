@@ -46,3 +46,27 @@ function replace() {
     return 42;
 }
 if (![receiver.parse(replace())][0] || reads !== 1) throw "saved call reference";
+
+function makeMap() { return new Map(); }
+if (makeMap().size !== 0) throw "empty Map";
+let mapReads = 0;
+function Replacement() {
+    if (new.target !== Replacement || arguments.length !== 0) throw "Map construction";
+    return { replacement: true };
+}
+Object.defineProperty(globalThis, "Map", {
+    configurable: true,
+    get() { ++mapReads; return Replacement; }
+});
+if (!makeMap().replacement || mapReads !== 1) throw "live Map binding";
+
+function middleware() {
+    const buckets = new Map();
+    function handle(now) { return [buckets, Math.floor(now / 60000)]; }
+    return handle;
+}
+const handle = middleware();
+globalThis.Math = { floor(n) { return n + 4; } };
+const pair = handle(90000);
+if (!pair[0].replacement || pair[1] !== 5.5 || mapReads !== 2)
+    throw "nested middleware bindings";

@@ -48,10 +48,10 @@ fn publishes_narrow_entry(bytes: &[u8], code_type: u32, ordinary: u32, local: u3
                         matches!(op,
                             Operator::LocalGet { local_index } if *local_index == ordinary_local)
                     });
-                    let local_tail = record.windows(3).any(|ops| {
+                    let local_tail = record.windows(4).any(|ops| {
                         matches!(ops,
                         [Operator::LocalGet { local_index }, Operator::RefNull { .. },
-                            Operator::StructNew { struct_type_index }]
+                            Operator::RefNull { .. }, Operator::StructNew { struct_type_index }]
                             if *local_index == local_arguments_local && *struct_type_index == code_type)
                     });
                     if ordinary_entry && local_tail {
@@ -147,7 +147,7 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             else {
                 panic!("ExecutableCode is the published GC record");
             };
-            assert_eq!(code_layout.fields.len(), 13);
+            assert_eq!(code_layout.fields.len(), 14);
             let published_signature = |field: usize| {
                 let StorageType::Val(ValType::Ref(reference)) =
                     &code_layout.fields[field].element_type
@@ -195,7 +195,7 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             };
             assert!(
                 runtime_publication || program_publication,
-                "one actual ExecutableCode construction loads the argv entry and canonical local entry into their declared fields, then nulls the unsupported wide field"
+                "one actual ExecutableCode construction loads the argv entry and canonical local entry into their declared fields, then nulls the unsupported wide and extended fields"
             );
         })
         .expect("compiler worker starts")

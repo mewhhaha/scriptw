@@ -198,18 +198,18 @@ fn all_protocol_operations_borrow_before_the_owner_is_consumed() {
 #[test]
 fn release_ownership_contract_and_recursive_census_remain_closed() {
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    assert_eq!(count_in_rust_sources(&source_root, "OwnedSyncIterator"), 38);
+    assert_eq!(count_in_rust_sources(&source_root, "OwnedSyncIterator"), 41);
     assert_eq!(
         ARRAY_ITERATOR_HELPERS_SOURCE
             .matches("OwnedSyncIterator")
             .count(),
-        8
+        10
     );
-    // The census includes the for-of step owner rebuilt from its nullable
-    // record (abrupt close delegates to shared R ForOfAbruptClose).
+    // The census includes the for-of acquire/step owners rebuilt from their
+    // iterator records (abrupt close delegates to shared R ForOfAbruptClose).
     assert_eq!(
         count_in_rust_sources(&source_root, "OwnedSyncIterator {"),
-        12
+        13
     );
     let helper_owner = bounded(
         ARRAY_ITERATOR_HELPERS_SOURCE,

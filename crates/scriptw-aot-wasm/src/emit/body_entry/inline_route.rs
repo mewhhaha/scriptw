@@ -17,10 +17,12 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::EmbeddingRead
             | RuntimeHelperId::EmbeddingCheckpoint
             | RuntimeHelperId::ProgramWaiterPoll
+            | RuntimeHelperId::ProgramCheckpointRun
             | RuntimeHelperId::ProgramCheckpointDiagnostics
             | RuntimeHelperId::ProgramTimerDrain
             | RuntimeHelperId::ProgramWaiterDrain
             | RuntimeHelperId::CompactDataShapeResolve
+            | RuntimeHelperId::ForOfIteratorAcquire
             | RuntimeHelperId::ForOfIteratorStep
             | RuntimeHelperId::ForOfAbruptClose
             | RuntimeHelperId::SourceDepthOverflow

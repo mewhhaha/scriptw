@@ -1572,6 +1572,7 @@ fn emit_script_module_with_factory(
             CompactDataShapeResolve, compile_compact_data_shape_resolve_helper;
             ForOfAbruptClose, compile_for_of_abrupt_close_helper;
             ProgramWaiterPoll, compile_program_waiter_poll;
+            ProgramCheckpointRun, compile_program_checkpoint_run;
             ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
             EmbeddingCall, compile_embedding_call;
             EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;

@@ -5,8 +5,9 @@ use crate::runtime_helpers::{
     ArrayAccumulationStepValueArguments, ArrayAccumulationStepValueParameters,
     ArrayIteratorCloseArguments, ArrayIteratorCloseParameters, ArrayIteratorElisionArguments,
     ArrayIteratorElisionParameters, ArrayIteratorStepValueArguments,
-    ArrayIteratorStepValueParameters, ForOfAbruptCloseParameters, ForOfIteratorStepArguments,
-    ForOfIteratorStepParameters, HelperParameters,
+    ArrayIteratorStepValueParameters, ForOfAbruptCloseParameters, ForOfIteratorAcquireArguments,
+    ForOfIteratorAcquireParameters, ForOfIteratorStepArguments, ForOfIteratorStepParameters,
+    HelperParameters,
 };
 
 impl FunctionBuilder<'_> {
@@ -281,6 +282,71 @@ impl FunctionBuilder<'_> {
         Ok(self.finish_function(function))
     }
 
+    pub(super) fn emit_for_of_iterator_acquire_call(
+        &mut self,
+        source: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<OwnedSyncIterator, EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let acquired = schema
+            .call_helper(
+                ForOfIteratorAcquireArguments::new(
+                    source,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, self.completion(), function);
+        realm.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        let record = schema.reserve_gc_local(function).initialize(
+            acquired.load(schema, function).require_non_null(function),
+            function,
+        );
+        acquired.clear(function);
+        Ok(OwnedSyncIterator {
+            record,
+            consumer: SyncIteratorConsumer::ForOf,
+        })
+    }
+
+    pub(crate) fn compile_for_of_iterator_acquire_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ForOfIteratorAcquire);
+        let parameters = self.helper_parameters::<ForOfIteratorAcquireParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let record = schema
+            .reserve_gc_local::<IteratorRecord, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        // Keep the private record null on every abrupt edge from GetIterator.
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let acquired = self.emit_get_sync_iterator_inline(
+            &parameters.source,
+            SyncIteratorConsumer::ForOf,
+            &mut function,
+        )?;
+        record.replace(
+            acquired.record().load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        acquired.clear(&mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        record.load(schema, &mut function);
+        record.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     pub(crate) fn compile_for_of_iterator_step_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ForOfIteratorStep);
         let parameters = self.helper_parameters::<ForOfIteratorStepParameters>(&mut function);
@@ -536,6 +602,7 @@ mod tests {
                     };
                     // A hole in the dense lane needs a decimal index for Get.
                     assert_eq!(calls("helper::integer_decimal_string"), !cold);
+                    assert!(calls("helper::for_of_iterator_acquire"));
                     assert!(calls("helper::for_of_iterator_step"));
                     assert!(calls("helper::for_of_abrupt_close"));
                     seen[usize::from(cold)] = true;

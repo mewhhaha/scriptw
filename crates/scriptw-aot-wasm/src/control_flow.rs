@@ -9249,6 +9249,18 @@ impl<'a> FunctionBuilder<'a> {
         consumer: SyncIteratorConsumer,
         function: &mut Function,
     ) -> Result<OwnedSyncIterator, EmitError> {
+        if matches!(consumer, SyncIteratorConsumer::ForOf) {
+            return self.emit_for_of_iterator_acquire_call(source, function);
+        }
+        self.emit_get_sync_iterator_inline(source, consumer, function)
+    }
+
+    fn emit_get_sync_iterator_inline(
+        &mut self,
+        source: &ValueLocals,
+        consumer: SyncIteratorConsumer,
+        function: &mut Function,
+    ) -> Result<OwnedSyncIterator, EmitError> {
         let schema = self.runtime_schema();
         let boxed = schema.reserve_completion(function);
         self.emit_value_to_object_locals(source, &boxed, function)?;
