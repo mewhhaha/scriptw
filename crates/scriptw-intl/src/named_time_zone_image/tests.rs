@@ -73,7 +73,7 @@ fn identical_image_bytes_have_distinct_retained_iana_country_foundations() {
 
 #[test]
 fn altered_or_incomplete_iana_payload_rejects_even_with_consistent_outer_checksum() {
-    let mut altered = PINNED_PAYLOAD.to_vec();
+    let mut altered = Asset::NamedTimeZones.bytes().unwrap().to_vec();
     let last = altered.len() - 1;
     altered[last] ^= 1;
     for payload in [altered.as_slice(), MAGIC.as_slice()] {

@@ -1,6 +1,6 @@
 //! Exact native row projection from the admitted pinned RelativeTime catalogue.
 
-use super::PINNED_PROFILE;
+use crate::data_pack::Asset;
 use crate::number_format::options::LocaleMatcher;
 use crate::number_format::{NumberLocaleRequest, PartitionLimits};
 use crate::provider::LocaleCanonicalizationData;
@@ -23,7 +23,8 @@ pub(crate) fn number_dependency_locales(
     locale: &LocaleDataImage,
     source_numbers: &crate::number_image::PinnedNumberSource,
 ) -> Result<Box<[Box<str>]>, IntlDataImageError> {
-    let source = core::str::from_utf8(PINNED_PROFILE).map_err(IntlDataImageError::consumer)?;
+    let source =
+        core::str::from_utf8(Asset::RelativeTime.bytes()?).map_err(IntlDataImageError::consumer)?;
     let full = RelativeProfiles::from_json(source, source_numbers.profiles())
         .map_err(IntlDataImageError::consumer)?;
     let selected = match requested {
@@ -37,8 +38,8 @@ pub(crate) fn number_dependency_locales(
         .into_boxed_slice())
 }
 
-pub(crate) fn source_profile_sha256() -> [u8; 32] {
-    Sha256::digest(PINNED_PROFILE).into()
+pub(crate) fn source_profile_sha256() -> Result<[u8; 32], IntlDataImageError> {
+    Ok(Sha256::digest(Asset::RelativeTime.bytes()?).into())
 }
 
 /// Only this producer can derive a selected domain from the complete admitted
@@ -131,7 +132,8 @@ fn project(
     }
     let source_numbers = crate::number_image::pinned_number_source()?;
     let number_profiles = source_numbers.profiles();
-    let source = core::str::from_utf8(PINNED_PROFILE).map_err(IntlDataImageError::consumer)?;
+    let pinned = Asset::RelativeTime.bytes()?;
+    let source = core::str::from_utf8(pinned).map_err(IntlDataImageError::consumer)?;
     // The same complete field/category/plural decoder admits the source before
     // any row is selected. Public support never comes from Number's larger set.
     let full = RelativeProfiles::from_json(source, number_profiles)
@@ -163,7 +165,7 @@ fn project(
         schema: 1,
         custom_id: id.as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_profile_sha256: Sha256::digest(PINNED_PROFILE).into(),
+        full_profile_sha256: Sha256::digest(pinned).into(),
         locale_image_sha256: *locale.digest().as_bytes(),
         number_image_sha256: *numbers.digest().as_bytes(),
         public_locales: catalogue
@@ -174,7 +176,7 @@ fn project(
         number_associations,
     };
     let mut raw: serde_json::Value =
-        serde_json::from_slice(PINNED_PROFILE).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let rows = raw["locales"].as_array().ok_or_else(|| {
         IntlDataImageError::consumer("pinned RelativeTime source locale rows are absent")
     })?;
@@ -215,7 +217,7 @@ fn canonical_objects(value: serde_json::Value) -> serde_json::Value {
 
 fn frame_payload(descriptor: &Descriptor, blob: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
     let descriptor = serde_json::to_vec(descriptor).map_err(IntlDataImageError::consumer)?;
-    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > PINNED_PROFILE.len() {
+    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > Asset::RelativeTime.bytes()?.len() {
         return Err(IntlDataImageError::consumer(
             "RelativeTime projection extent",
         ));
@@ -300,11 +302,10 @@ fn split_payload(payload: &[u8]) -> Result<(Descriptor, &[u8]), IntlDataImageErr
             .map_err(IntlDataImageError::consumer)?,
     ))
     .map_err(IntlDataImageError::consumer)?;
+    let pinned_len = Asset::RelativeTime.bytes()?.len();
     let blob_start = HEADER_BYTES
         .checked_add(descriptor_length)
-        .filter(|_| {
-            descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= PINNED_PROFILE.len()
-        })
+        .filter(|_| descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= pinned_len)
         .ok_or_else(|| IntlDataImageError::consumer("invalid RelativeTime projection extent"))?;
     if blob_start.checked_add(blob_length) != Some(payload.len()) {
         return Err(IntlDataImageError::consumer(

@@ -1,8 +1,9 @@
 use super::*;
+use crate::data_pack::Asset;
 
 #[test]
 fn profile_reader_rejects_truncation_and_unknown_header_before_publication() {
-    let bytes = include_bytes!("../../../data/number-cldr-47/profiles.bin");
+    let bytes = Asset::NumberProfiles.bytes().unwrap();
     let locale = crate::embedded_locale_data_image().unwrap();
     for length in [0, 1, 7, 8, 11, bytes.len() - 1] {
         assert!(
@@ -25,11 +26,7 @@ fn profile_reader_rejects_truncation_and_unknown_header_before_publication() {
 #[test]
 fn typed_profile_validation_rejects_cross_table_and_pattern_role_forgery() {
     let locale = crate::embedded_locale_data_image().unwrap();
-    let mut profiles = read::decode(
-        include_bytes!("../../../data/number-cldr-47/profiles.bin"),
-        &locale,
-    )
-    .unwrap();
+    let mut profiles = read::decode(Asset::NumberProfiles.bytes().unwrap(), &locale).unwrap();
     let profile = profiles.locale_profiles[0].0;
     let original = profiles.profiles[profile].default_numbering;
     profiles.profiles[profile].default_numbering = u8::MAX;

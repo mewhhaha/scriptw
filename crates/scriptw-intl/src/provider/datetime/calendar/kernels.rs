@@ -50,9 +50,10 @@ impl CalendarKernels {
 pub(in crate::provider::datetime) fn pinned() -> &'static CalendarKernels {
     static KERNELS: std::sync::OnceLock<CalendarKernels> = std::sync::OnceLock::new();
     KERNELS.get_or_init(|| {
-        let data =
-            BlobDataProvider::try_new_from_static_blob(crate::datetime_image::PINNED_CALENDAR)
-                .expect("locked calendar blob");
+        let data = BlobDataProvider::try_new_from_static_blob(
+            crate::data_pack::Asset::CalendarBlob.bytes().unwrap(),
+        )
+        .expect("locked calendar blob");
         CalendarKernels::from_data(&data).expect("complete admitted calendar kernels")
     })
 }

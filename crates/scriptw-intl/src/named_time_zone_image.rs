@@ -1,5 +1,6 @@
 //! Actual IANA2026a catalogue, TZif records and explicit country membership.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::locale_time_zones::LocaleTimeZoneProfiles;
 use crate::provider::NamedTimeZones;
@@ -12,8 +13,6 @@ pub const INTL_NAMED_TIME_ZONE_DATA_CUSTOM_SECTION: &str = "scriptw.intl-named-t
 // A native catalogue/record schema, rather than an ICU data marker.
 pub(crate) const NAMED_TIME_ZONE_IMAGE_MARKERS: &[&str] = &["scriptw/time-zone/iana/v1"];
 const MAGIC: &[u8; 8] = b"SCRWTZ01";
-const PINNED_PAYLOAD: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/named-time-zone-data.blob"));
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -83,7 +82,7 @@ impl NamedTimeZoneDataImage {
             DataImageComponent::NamedTimeZones,
             &profile,
             NAMED_TIME_ZONE_IMAGE_MARKERS,
-            PINNED_PAYLOAD,
+            Asset::NamedTimeZones.bytes()?,
         )?)
     }
     pub fn from_bytes(bytes: Arc<[u8]>) -> Result<Self, IntlDataImageError> {
@@ -92,7 +91,7 @@ impl NamedTimeZoneDataImage {
             DataImageComponent::NamedTimeZones,
             NAMED_TIME_ZONE_IMAGE_MARKERS,
         )?;
-        let (native, zones) = if envelope.blob() == PINNED_PAYLOAD {
+        let (native, zones) = if envelope.blob() == Asset::NamedTimeZones.bytes()? {
             let native = read_native(envelope.blob())?;
             if native.records.len() != 598 {
                 return Err(IntlDataImageError::consumer("named record domain"));

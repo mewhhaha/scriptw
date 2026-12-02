@@ -4,6 +4,16 @@
 //! emitter and runtime provider. Its host-embedded kernel handles pinned locale
 //! transforms and exact IANA time-zone snapshots without access to parser state,
 //! JavaScript IR, Wasmtime, JavaScript objects or observable operations.
+//!
+//! The default `embedded-intl-data` feature includes the compressed pack.
+//! Disable default features or enable `external-intl-data` to load it from
+//! disk. In external mode, call [`configure_data_pack_path`] before accessing
+//! Intl data or set `SCRIPTW_INTL_DATA_PATH` to the pack file. The loader
+//! checks the file against [`INTL_DATA_PACK_SHA256`] before decoding any asset.
+//!
+//! To ship the matching file, set `SCRIPTW_EXPORT_ASSETS_DIR` to an absolute
+//! directory path when building. The build script writes `intl-data.pack`
+//! there as well as in Cargo's build output directory.
 
 use core::fmt;
 
@@ -13,6 +23,7 @@ mod collator_image;
 mod collator_markers;
 mod collator_protocol;
 mod compilation_data;
+mod data_pack;
 mod datetime;
 mod datetime_image;
 mod datetime_protocol;
@@ -55,6 +66,7 @@ pub mod segmenter;
 mod segmenter_image;
 mod segmenter_protocol;
 pub use compilation_data::{IntlCompilationBytes, IntlCompilationData};
+pub use data_pack::{configure_data_pack_path, intl_data_pack_sha256, INTL_DATA_PACK_SHA256};
 pub use scriptw_intl_build_data::ImmutableIntlBuildData;
 mod selection;
 mod service_selection;

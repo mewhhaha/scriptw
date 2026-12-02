@@ -35,10 +35,11 @@ fn derive(
     let selection = named.named_time_zone_selection().ok_or_else(|| {
         IntlDataImageError::consumer("time-zone name projection requires selected IANA data")
     })?;
-    let _source = TimeZoneNames::from_json(PINNED_PAYLOAD, named.zones())
-        .map_err(IntlDataImageError::consumer)?;
+    let pinned = Asset::TimeZoneNames.bytes()?;
+    let _source =
+        TimeZoneNames::from_json(pinned, named.zones()).map_err(IntlDataImageError::consumer)?;
     let mut raw: serde_json::Value =
-        serde_json::from_slice(PINNED_PAYLOAD).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let aliases = raw["rows"]["aliases"]
         .as_array()
         .ok_or_else(|| IntlDataImageError::consumer("time-zone alias rows"))?;
@@ -90,7 +91,7 @@ fn derive(
     let descriptor = Descriptor {
         schema: 1,
         custom_id: id.as_str().into(),
-        source_sha256: Sha256::digest(PINNED_PAYLOAD).into(),
+        source_sha256: Sha256::digest(pinned).into(),
         named_sha256: *named.digest().as_bytes(),
         named_time_zones: selection
             .iter()

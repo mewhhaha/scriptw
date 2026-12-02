@@ -1,5 +1,6 @@
 //! The consumed CLDR47 native RelativeTimeFormat templates and numeric owner.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::NumberProfiles;
 use crate::{
@@ -13,7 +14,6 @@ pub(crate) mod projection;
 pub const INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION: &str = "scriptw.intl-relative-time.v1";
 // A genuine Scriptw-native schema descriptor, rather than an ICU marker.
 pub(crate) const RELATIVE_TIME_IMAGE_MARKERS: &[&str] = &["scriptw/relative-time/profiles/v1"];
-const PINNED_PROFILE: &[u8] = include_bytes!("relative_time_format/generated/profile.json");
 
 struct AdmittedRelativeTimeData {
     envelope: DataImageEnvelope,
@@ -36,7 +36,7 @@ impl core::fmt::Debug for RelativeTimeDataImage {
 }
 impl RelativeTimeDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.0.envelope.blob() != PINNED_PROFILE {
+        if self.0.envelope.blob() != Asset::RelativeTime.bytes()? {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -52,7 +52,7 @@ impl RelativeTimeDataImage {
                 DataImageComponent::RelativeTime,
                 &profile,
                 RELATIVE_TIME_IMAGE_MARKERS,
-                PINNED_PROFILE,
+                Asset::RelativeTime.bytes()?,
             )?,
             locale,
             numbers,
@@ -76,7 +76,7 @@ impl RelativeTimeDataImage {
                 "RelativeTime, Number and Locale profiles or foundations differ",
             ));
         }
-        let profiles = if envelope.blob() == PINNED_PROFILE {
+        let profiles = if envelope.blob() == Asset::RelativeTime.bytes()? {
             let source =
                 core::str::from_utf8(envelope.blob()).map_err(IntlDataImageError::consumer)?;
             RelativeProfiles::from_json(source, &numbers.profiles())

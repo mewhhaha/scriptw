@@ -1,5 +1,6 @@
 //! ICU Locale transforms and fallback consume one admitted immutable image.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::KeywordAliasData;
 use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile};
@@ -19,21 +20,21 @@ const MARKERS: [&str; 6] = [
     "locale/likely/subtags/script/region/v1",
     "locale/parents/v1",
 ];
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/locale-data.blob"));
-const PINNED_KEYWORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/keyword-data.json"));
 const MAGIC: &[u8; 8] = b"LLTI0001";
 
 fn selected_payload() -> Result<Vec<u8>, IntlDataImageError> {
+    let blob = Asset::LocaleBlob.bytes()?;
+    let keywords = Asset::Keywords.bytes()?;
     let size = 24usize
-        .checked_add(PINNED_BLOB.len())
-        .and_then(|n| n.checked_add(PINNED_KEYWORDS.len()))
+        .checked_add(blob.len())
+        .and_then(|size| size.checked_add(keywords.len()))
         .ok_or_else(|| IntlDataImageError::consumer("Locale data payload extent"))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
         .map_err(IntlDataImageError::consumer)?;
     bytes.extend_from_slice(MAGIC);
-    for payload in [PINNED_BLOB, PINNED_KEYWORDS] {
+    for payload in [blob, keywords] {
         bytes.extend_from_slice(
             &u64::try_from(payload.len())
                 .map_err(IntlDataImageError::consumer)?
@@ -51,7 +52,7 @@ fn admit_payload(bytes: &[u8]) -> Result<(&[u8], KeywordAliasData), IntlDataImag
     }
     let mut position = 8usize;
     let mut inputs = [&[][..]; 2];
-    for (input, pinned) in inputs.iter_mut().zip([PINNED_BLOB, PINNED_KEYWORDS]) {
+    for (input, asset) in inputs.iter_mut().zip([Asset::LocaleBlob, Asset::Keywords]) {
         let end = position.checked_add(8).ok_or_else(fail)?;
         let size = bytes.get(position..end).ok_or_else(fail)?;
         let size = usize::try_from(u64::from_le_bytes(
@@ -61,7 +62,7 @@ fn admit_payload(bytes: &[u8]) -> Result<(&[u8], KeywordAliasData), IntlDataImag
         position = end;
         let end = position.checked_add(size).ok_or_else(fail)?;
         *input = bytes.get(position..end).ok_or_else(fail)?;
-        if *input != pinned {
+        if *input != asset.bytes()? {
             return Err(fail());
         }
         position = end;

@@ -64,7 +64,7 @@ fn projected_payload_formats_all_nine_choices_without_exposing_duration_dependen
     .unwrap();
     let (descriptor, blob) = split_payload(envelope.blob()).unwrap();
     assert!(
-        blob.len() < PINNED_BLOB.len(),
+        blob.len() < Asset::ListBlob.bytes().unwrap().len(),
         "actual raw data must be projected"
     );
     assert_eq!(descriptor.public_locales, ["en-US", "es", "he"]);
@@ -316,7 +316,8 @@ fn projection_admission_recomputes_real_width_rows_and_refuses_forged_pins() {
             )
         })
         .collect::<BTreeSet<_>>();
-    let full = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB).unwrap();
+    let full =
+        BlobDataProvider::try_new_from_static_blob(Asset::ListBlob.bytes().unwrap()).unwrap();
     let missing_width = export::export_rows(&full, &rows).unwrap();
     let missing = frame_payload(&descriptor, &missing_width).unwrap();
     // This is a real exported subset with a valid frame/digest and one consumed
@@ -353,7 +354,7 @@ fn canonical_projection_is_reproducible_and_keeps_full_profiles_byte_exact() {
         super::super::LIST_IMAGE_MARKERS,
     )
     .unwrap();
-    assert_eq!(full_envelope.blob(), PINNED_BLOB);
+    assert_eq!(full_envelope.blob(), Asset::ListBlob.bytes().unwrap());
     let minimal = crate::embedded_list_data_image().unwrap();
     let minimal_envelope = DataImageEnvelope::decode(
         minimal.bytes(),
@@ -361,5 +362,5 @@ fn canonical_projection_is_reproducible_and_keeps_full_profiles_byte_exact() {
         super::super::LIST_IMAGE_MARKERS,
     )
     .unwrap();
-    assert_eq!(minimal_envelope.blob(), PINNED_BLOB);
+    assert_eq!(minimal_envelope.blob(), Asset::ListBlob.bytes().unwrap());
 }

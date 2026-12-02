@@ -1,5 +1,6 @@
 //! Collator profile admission and comparison consume immutable image payloads.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::{
     CollatorProfiles, IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage,
@@ -25,8 +26,6 @@ macro_rules! envelope_markers {
     };
 }
 crate::collator_markers::for_each!(envelope_markers);
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/collator-data.blob"));
-const PINNED_LOCALES: &[u8] = include_bytes!("../data/collator-icu-2/locale-inventory.json");
 const MAGIC: &[u8; 8] = b"LCLI0001";
 const EXTENT_BYTES: usize = std::mem::size_of::<u64>();
 const FRAMING_BYTES: usize = MAGIC.len() + 2 * EXTENT_BYTES;
@@ -75,16 +74,18 @@ impl CollatorLocaleInventory {
 }
 
 fn pinned_payload() -> Result<Vec<u8>, IntlDataImageError> {
+    let inventory = Asset::CollatorLocales.bytes()?;
+    let blob = Asset::CollatorBlob.bytes()?;
     let size = FRAMING_BYTES
-        .checked_add(PINNED_LOCALES.len())
-        .and_then(|size| size.checked_add(PINNED_BLOB.len()))
+        .checked_add(inventory.len())
+        .and_then(|size| size.checked_add(blob.len()))
         .ok_or_else(|| IntlDataImageError::consumer("Collator data payload extent"))?;
     let mut bytes = Vec::new();
     bytes
         .try_reserve_exact(size)
         .map_err(IntlDataImageError::consumer)?;
     bytes.extend_from_slice(MAGIC);
-    for payload in [PINNED_LOCALES, PINNED_BLOB] {
+    for payload in [inventory, blob] {
         bytes.extend_from_slice(
             &u64::try_from(payload.len())
                 .map_err(IntlDataImageError::consumer)?
@@ -102,7 +103,10 @@ fn admit_payload(bytes: &[u8]) -> Result<(&[u8], CollatorLocaleInventory), IntlD
     }
     let mut position = MAGIC.len();
     let mut inputs = [&[][..]; 2];
-    for (input, pinned) in inputs.iter_mut().zip([PINNED_LOCALES, PINNED_BLOB]) {
+    for (input, asset) in inputs
+        .iter_mut()
+        .zip([Asset::CollatorLocales, Asset::CollatorBlob])
+    {
         let end = position.checked_add(EXTENT_BYTES).ok_or_else(fail)?;
         let size = bytes.get(position..end).ok_or_else(fail)?;
         let size = usize::try_from(u64::from_le_bytes(
@@ -112,7 +116,7 @@ fn admit_payload(bytes: &[u8]) -> Result<(&[u8], CollatorLocaleInventory), IntlD
         position = end;
         let end = position.checked_add(size).ok_or_else(fail)?;
         *input = bytes.get(position..end).ok_or_else(fail)?;
-        if *input != pinned {
+        if *input != asset.bytes()? {
             return Err(fail());
         }
         position = end;
@@ -233,7 +237,7 @@ impl CollatorImageProvider {
             ),
             metadata_ids,
             locale: locale.clone(),
-            locale_inventory: CollatorLocaleInventory::from_bytes(PINNED_LOCALES)?,
+            locale_inventory: CollatorLocaleInventory::from_bytes(Asset::CollatorLocales.bytes()?)?,
             recordings: None,
         })
     }

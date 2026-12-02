@@ -2,7 +2,7 @@
 //! private associations. Neither a source label nor a self-consistent digest
 //! admits replacement data: readers recompute these exact bytes.
 
-use super::PINNED_BLOB;
+use crate::data_pack::Asset;
 use crate::duration_format::DurationProfiles;
 use crate::provider::LocaleCanonicalizationData;
 use crate::{
@@ -34,7 +34,7 @@ pub(crate) struct ListCatalogue {
 
 impl ListCatalogue {
     pub(crate) fn full(locale: &LocaleDataImage) -> Result<Self, IntlDataImageError> {
-        let image = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB)
+        let image = BlobDataProvider::try_new_from_static_blob(Asset::ListBlob.bytes()?)
             .map_err(IntlDataImageError::consumer)?;
         let canonicalizer = locale.canonicalizer();
         let mut names = BTreeSet::new();
@@ -255,7 +255,8 @@ fn project(
     locale: &LocaleDataImage,
 ) -> Result<(Vec<u8>, ListCatalogue), IntlDataImageError> {
     check_profile(selection, locale)?;
-    let full = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB)
+    let pinned_blob = Asset::ListBlob.bytes()?;
+    let full = BlobDataProvider::try_new_from_static_blob(pinned_blob)
         .map_err(IntlDataImageError::consumer)?;
     let catalogue = ListCatalogue::projected(&ListCatalogue::full(locale)?, selection, locale)?;
     let recorder = RecordingProvider {
@@ -274,7 +275,7 @@ fn project(
         schema: 1,
         custom_id: selection.id().as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_list_blob_sha256: Sha256::digest(PINNED_BLOB).into(),
+        full_list_blob_sha256: Sha256::digest(pinned_blob).into(),
         locale_image_sha256: *locale.digest().as_bytes(),
         duration_profile_sha256: crate::duration_format::DURATION_PROFILE_SHA256,
         public_locales: catalogue

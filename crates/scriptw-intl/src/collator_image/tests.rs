@@ -45,9 +45,9 @@ fn units(value: &str) -> Vec<u16> {
 fn metadata_inventory_support_matches_actual_icu_fallback() {
     let locale = crate::embedded_locale_data_image().unwrap();
     let provider = CollatorImageProvider::checked(
-        PINNED_BLOB,
+        Asset::CollatorBlob.bytes().unwrap(),
         &locale,
-        CollatorLocaleInventory::from_bytes(PINNED_LOCALES).unwrap(),
+        CollatorLocaleInventory::from_bytes(Asset::CollatorLocales.bytes().unwrap()).unwrap(),
     )
     .unwrap();
     for (name, attributes, supported) in [
@@ -193,11 +193,12 @@ fn self_consistent_manifest_and_digest_cannot_substitute_other_payload_bytes() {
     ));
 
     // A well-framed ICU image cannot silently narrow the admitted locale domain.
-    let mut descriptor: serde_json::Value = serde_json::from_slice(PINNED_LOCALES).unwrap();
+    let mut descriptor: serde_json::Value =
+        serde_json::from_slice(Asset::CollatorLocales.bytes().unwrap()).unwrap();
     descriptor["locales"].as_array_mut().unwrap().remove(0);
     let descriptor = serde_json::to_vec(&descriptor).unwrap();
     let mut payload = MAGIC.to_vec();
-    for part in [descriptor.as_slice(), PINNED_BLOB] {
+    for part in [descriptor.as_slice(), Asset::CollatorBlob.bytes().unwrap()] {
         payload.extend_from_slice(&u64::try_from(part.len()).unwrap().to_le_bytes());
         payload.extend_from_slice(part);
     }

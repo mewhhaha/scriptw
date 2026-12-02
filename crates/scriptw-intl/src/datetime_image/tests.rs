@@ -114,12 +114,13 @@ fn selected_iana_closure_prunes_localized_names_and_binds_dst_plans_to_available
     )
     .unwrap();
     let (native, kernels) = split_payload(envelope.blob()).unwrap();
-    assert_eq!(kernels, PINNED_CALENDAR);
+    assert_eq!(kernels, Asset::CalendarBlob.bytes().unwrap());
     let authority = LocaleCanonicalizationData::from_image(&locale).unwrap();
     let catalogue =
         projection::admit(native, image.profile(), &locale, &named, &authority).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(catalogue.bytes()).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     for field in [
         "calendar_pool",
         "numbering_systems",
@@ -286,12 +287,13 @@ fn selected_calendar_associations_compact_real_service_pools_and_keep_original_d
     )
     .unwrap();
     let (native, kernels) = split_payload(envelope.blob()).unwrap();
-    assert_eq!(kernels, PINNED_CALENDAR);
+    assert_eq!(kernels, Asset::CalendarBlob.bytes().unwrap());
     let authority = LocaleCanonicalizationData::from_image(&locale).unwrap();
     let catalogue =
         projection::admit(native, image.profile(), &locale, &named, &authority).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(catalogue.bytes()).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     assert_eq!(
         catalogue.calendar_types().unwrap(),
         [DateTimeCalendar::Chinese, DateTimeCalendar::Japanese]
@@ -400,7 +402,8 @@ fn localized_calendar_fallback_is_separate_from_full_kernel_and_locale_informati
     let (native, _) = split_payload(envelope.blob()).unwrap();
     let catalogue =
         projection::admit(native, image.profile(), &locale, &named, &authority).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     assert_eq!(
         catalogue.locales().len(),
         source["locales"].as_array().unwrap().len()
@@ -521,12 +524,13 @@ fn selected_numbering_symbols_preserve_actual_locale_defaults_and_calendar_overr
     )
     .unwrap();
     let (native, kernels) = split_payload(envelope.blob()).unwrap();
-    assert_eq!(kernels, PINNED_CALENDAR);
+    assert_eq!(kernels, Asset::CalendarBlob.bytes().unwrap());
     let authority = LocaleCanonicalizationData::from_image(&locale).unwrap();
     let catalogue =
         projection::admit(native, image.profile(), &locale, &named, &authority).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(catalogue.bytes()).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     assert_eq!(raw["numbering_systems"], source["numbering_systems"]);
     assert_eq!(raw["algorithmic_fields"], source["algorithmic_fields"]);
     assert_eq!(raw["numbering_supplement"], source["numbering_supplement"]);
@@ -810,12 +814,12 @@ fn selected_iana_owner_drives_dst_parts_and_range_and_rejects_foreign_foundation
 fn framed_altered_native_calendar_payloads_and_mixed_profiles_cannot_claim_locked_identity() {
     let locale = embedded_locale_data_image().unwrap();
     let named = embedded_named_time_zone_data_image().unwrap();
-    let exact = payload();
+    let exact = payload().unwrap();
     let (native, calendar) = split_payload(&exact).unwrap();
-    assert_eq!(native, PINNED_NATIVE);
-    assert_eq!(calendar, PINNED_CALENDAR);
-    for offset in [16, 24 + PINNED_NATIVE.len()] {
-        let mut altered = payload();
+    assert_eq!(native, Asset::DateTimeProfile.bytes().unwrap());
+    assert_eq!(calendar, Asset::CalendarBlob.bytes().unwrap());
+    for offset in [16, 24 + Asset::DateTimeProfile.bytes().unwrap().len()] {
+        let mut altered = payload().unwrap();
         altered[offset] ^= 1;
         let frame = DataImageEnvelope::encode(
             DataImageComponent::DateTime,
@@ -874,12 +878,13 @@ fn projected_native_rows_compact_both_pools_and_keep_all_global_data_and_calenda
     )
     .unwrap();
     let (native, calendars) = split_payload(envelope.blob()).unwrap();
-    assert_eq!(calendars, PINNED_CALENDAR);
+    assert_eq!(calendars, Asset::CalendarBlob.bytes().unwrap());
     let authority = LocaleCanonicalizationData::from_image(&locale).unwrap();
     let catalogue =
         projection::admit(native, image.profile(), &locale, &named, &authority).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(catalogue.bytes()).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     assert_eq!(
         raw["selector"]["locales"],
         serde_json::json!(["ar-EG", "en-US", "zh"])
@@ -964,7 +969,8 @@ fn projected_calendars_numbering_and_lunar_fields_match_the_retained_complete_so
             );
         }
     }
-    let source: serde_json::Value = serde_json::from_slice(PINNED_NATIVE).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::DateTimeProfile.bytes().unwrap()).unwrap();
     for row in source["numbering_systems"].as_array().unwrap() {
         let numbering = DateTimeKeyword::parse(row["identifier"].as_str().unwrap()).unwrap();
         let resolve = |owner: &DateTimeDataImage| {

@@ -147,7 +147,7 @@ fn substituted_native_payload_and_mixed_profiles_cannot_claim_duration_admission
     let locale = crate::embedded_locale_data_image().unwrap();
     let numbers = crate::embedded_number_profiles_data_image().unwrap();
     let lists = crate::embedded_list_data_image().unwrap();
-    let mut altered = PINNED_PAYLOAD.to_vec();
+    let mut altered = Asset::Duration.bytes().unwrap().to_vec();
     altered.push(b' '); // Valid JSON, with a freshly coherent envelope digest.
     let bytes = DataImageEnvelope::encode(
         DataImageComponent::DurationFormat,

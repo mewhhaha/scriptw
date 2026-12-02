@@ -1,6 +1,7 @@
 //! Canonical physical Number/Plural closure with private dependent locale views.
 
-use super::{PinnedNumberSource, PINNED_BINARY, PINNED_DESCRIPTOR};
+use super::PinnedNumberSource;
+use crate::data_pack::Asset;
 use crate::number_format::options::CurrencyCode;
 use crate::number_format::{
     encode_selected, encode_selected_currencies, encode_selected_numbering, NumberLocaleDomains,
@@ -271,11 +272,11 @@ fn project_data(
         },
         custom_id: id.as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_number_binary_sha256: Sha256::digest(PINNED_BINARY).into(),
-        full_number_descriptor_sha256: Sha256::digest(PINNED_DESCRIPTOR).into(),
+        full_number_binary_sha256: Sha256::digest(Asset::NumberProfiles.bytes()?).into(),
+        full_number_descriptor_sha256: Sha256::digest(Asset::NumberManifest.bytes()?).into(),
         relative_time_source_sha256: crate::relative_time_image::projection::source_profile_sha256(
-        ),
-        duration_source_sha256: crate::duration_image::projection::source_profile_sha256(),
+        )?,
+        duration_source_sha256: crate::duration_image::projection::source_profile_sha256()?,
         locale_image_sha256: *locale.digest().as_bytes(),
         list_image_sha256: *lists.digest().as_bytes(),
         public_locales: names(&public),
@@ -322,7 +323,9 @@ fn project_data(
 
 fn frame_payload(descriptor: &Descriptor, binary: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
     let descriptor = serde_json::to_vec(descriptor).map_err(IntlDataImageError::consumer)?;
-    if descriptor.len() > MAX_DESCRIPTOR_BYTES || binary.len() > PINNED_BINARY.len() {
+    if descriptor.len() > MAX_DESCRIPTOR_BYTES
+        || binary.len() > Asset::NumberProfiles.bytes()?.len()
+    {
         return Err(IntlDataImageError::consumer("Number projection extent"));
     }
     let extent = HEADER_BYTES
@@ -513,11 +516,10 @@ fn split_payload(payload: &[u8]) -> Result<(Descriptor, &[u8]), IntlDataImageErr
             .map_err(IntlDataImageError::consumer)?,
     ))
     .map_err(IntlDataImageError::consumer)?;
+    let max_binary_len = Asset::NumberProfiles.bytes()?.len();
     let binary_start = HEADER_BYTES
         .checked_add(descriptor_length)
-        .filter(|_| {
-            descriptor_length <= MAX_DESCRIPTOR_BYTES && binary_length <= PINNED_BINARY.len()
-        })
+        .filter(|_| descriptor_length <= MAX_DESCRIPTOR_BYTES && binary_length <= max_binary_len)
         .ok_or_else(|| IntlDataImageError::consumer("invalid Number projection extent"))?;
     if binary_start.checked_add(binary_length) != Some(payload.len()) {
         return Err(IntlDataImageError::consumer(

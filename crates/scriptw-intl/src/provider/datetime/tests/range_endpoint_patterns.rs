@@ -168,7 +168,7 @@ fn genuine_range_companions_survive_date_glue_styles_and_zone_composition() {
 fn range_endpoint_companions_reject_changed_domains_and_nested_or_connector_owners() {
     use super::super::profile::Profile;
     let original: serde_json::Value =
-        serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
     let index = original["calendar_pool"]
         .as_array()
         .unwrap()

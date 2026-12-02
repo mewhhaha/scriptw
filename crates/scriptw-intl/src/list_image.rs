@@ -1,5 +1,6 @@
 //! Image-backed List data admitted by all nine actual formatter constructors.
 
+use crate::data_pack::Asset;
 use crate::image::DataImageEnvelope;
 use crate::locale_image::{embedded_locale_data_image, LocaleDataImage};
 use crate::{
@@ -16,7 +17,6 @@ pub(crate) mod projection;
 
 pub(crate) const LIST_IMAGE_MARKERS: &[&str] = &["list/and/v1", "list/or/v1", "list/unit/v1"];
 pub const INTL_LIST_DATA_CUSTOM_SECTION: &str = "scriptw.intl-list-data.v1";
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/list-data.blob"));
 
 struct ListImageInner {
     envelope: DataImageEnvelope,
@@ -46,7 +46,7 @@ impl fmt::Debug for ListDataImage {
 
 impl ListDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.inner.envelope.blob() != PINNED_BLOB {
+        if self.inner.envelope.blob() != Asset::ListBlob.bytes()? {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -61,7 +61,7 @@ impl ListDataImage {
                 DataImageComponent::ListFormat,
                 &profile,
                 LIST_IMAGE_MARKERS,
-                PINNED_BLOB,
+                Asset::ListBlob.bytes()?,
             )?,
             locale,
         )
@@ -86,7 +86,7 @@ impl ListDataImage {
                 "List and Locale image profiles differ",
             ));
         }
-        let profiles = if envelope.blob() == PINNED_BLOB {
+        let profiles = if envelope.blob() == Asset::ListBlob.bytes()? {
             let provider = BlobDataProvider::try_new_from_blob(envelope.blob().into())
                 .map_err(IntlDataImageError::consumer)?;
             ListProfiles::from_image_data(&provider, locale)

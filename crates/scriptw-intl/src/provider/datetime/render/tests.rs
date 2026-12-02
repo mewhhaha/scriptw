@@ -6,7 +6,7 @@ use super::super::{
 use super::*;
 
 fn profile() -> Profile {
-    Profile::from_json(include_str!("../generated/profile.json")).unwrap()
+    Profile::from_json(crate::datetime_image::pinned_profile().unwrap()).unwrap()
 }
 fn iso(year: i32, month: u8, day: u8) -> DateTimeIsoFields {
     DateTimeIsoFields {
@@ -352,7 +352,7 @@ fn signed_single_era_years_keep_native_sign_until_numeric_formatting() {
 #[test]
 fn native_profile_constructor_rejects_missing_expanded_names_and_week_data() {
     let source: serde_json::Value =
-        serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
     let mut missing = source.clone();
     missing["locales"][0]
         .as_object_mut()

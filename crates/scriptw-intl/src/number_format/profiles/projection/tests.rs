@@ -1,4 +1,5 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::number_format::numeric::{
     normalize_numeric_input, round_decimal, NumericLimits, ObservedNumericInput, RoundingSettings,
 };
@@ -67,10 +68,12 @@ fn format(
 fn complete_typed_encoder_reproduces_the_exact_pinned_binary() {
     let source = crate::number_image::pinned_number_source().unwrap();
     let encoded = encode_full(&source).unwrap();
-    assert_eq!(
-        encoded.as_slice(),
-        include_bytes!("../../../../data/number-cldr-47/profiles.bin")
-    );
+    let original = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/data/number-cldr-47/profiles.bin"
+    ))
+    .unwrap();
+    assert_eq!(encoded, original);
     let decoded = read::decode(&encoded, &source.profiles().locale_data).unwrap();
     assert_eq!(decoded.locales.len(), 1082);
     assert_eq!(decoded.systems.len(), 78);
@@ -328,7 +331,7 @@ fn selected_tables_keep_currency_units_compact_and_all_global_numeric_data() {
     let source = crate::number_image::pinned_number_source().unwrap();
     let locales = names(&["de", "en-US", "fr"]);
     let encoded = encode_selected(&source, &locales).unwrap();
-    assert!(encoded.len() < include_bytes!("../../../../data/number-cldr-47/profiles.bin").len());
+    assert!(encoded.len() < Asset::NumberProfiles.bytes().unwrap().len());
     let projected = Arc::new(read::decode(&encoded, &source.profiles().locale_data).unwrap());
     assert_eq!(projected.locales.as_ref(), locales.as_slice());
     assert!(projected.profile("ja").is_none());

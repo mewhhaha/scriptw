@@ -1,7 +1,8 @@
 //! A projected frame contains only actual consumed pinned raw ICU rows.
 //! Admission reconstructs the complete payload; source bytes are never replaced
 //! by typed reserialization, and the provider retains no full-blob fallback.
-use super::{CollatorImageProvider, CollatorLocaleInventory, PINNED_BLOB, PINNED_LOCALES};
+use super::{CollatorImageProvider, CollatorLocaleInventory};
+use crate::data_pack::Asset;
 use crate::provider::LocaleCanonicalizationData;
 use crate::{
     CanonicalLocaleId, CollatorProfiles, CustomProfileId, IntlDataImageError, IntlDataProfile,
@@ -119,10 +120,12 @@ pub(super) fn project(
     }
     // The full catalogue validates the original 1,082 candidate associations.
     // Only its small preference authority survives in the projected image.
+    let pinned_blob = Asset::CollatorBlob.bytes()?;
+    let pinned_locales = Asset::CollatorLocales.bytes()?;
     let full_data = Arc::new(CollatorImageProvider::checked(
-        PINNED_BLOB,
+        pinned_blob,
         locale,
-        CollatorLocaleInventory::from_bytes(PINNED_LOCALES)?,
+        CollatorLocaleInventory::from_bytes(pinned_locales)?,
     )?);
     let full = CollatorProfiles::from_image(full_data).map_err(IntlDataImageError::consumer)?;
     let full_names = full.available_locales().cloned().collect::<BTreeSet<_>>();
@@ -154,9 +157,9 @@ pub(super) fn project(
     };
     let recorder = Arc::new(Recordings::default());
     let mut recorded = CollatorImageProvider::checked(
-        PINNED_BLOB,
+        pinned_blob,
         locale,
-        CollatorLocaleInventory::from_bytes(PINNED_LOCALES)?,
+        CollatorLocaleInventory::from_bytes(pinned_locales)?,
     )?;
     recorded.recordings = Some(recorder.clone());
     // Existing complete profile admission consumes default/search, all actual
@@ -168,14 +171,14 @@ pub(super) fn project(
         .0
         .lock()
         .map_err(|_| IntlDataImageError::consumer("poisoned Collator projection recorder"))?;
-    let source = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB)
+    let source = BlobDataProvider::try_new_from_static_blob(pinned_blob)
         .map_err(IntlDataImageError::consumer)?;
     let rows = RawRows::from_pinned(&source, &keys)?;
     let descriptor = Descriptor {
         schema: 1,
         custom_id: id.as_str().to_owned(),
-        source_blob_sha256: sha(PINNED_BLOB),
-        source_inventory_sha256: sha(PINNED_LOCALES),
+        source_blob_sha256: sha(pinned_blob),
+        source_inventory_sha256: sha(pinned_locales),
         locale_digest: locale
             .digest()
             .as_bytes()

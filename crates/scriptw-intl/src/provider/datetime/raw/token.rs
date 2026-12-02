@@ -218,7 +218,8 @@ mod tests {
                 _ => {}
             }
         }
-        let profile = serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        let profile =
+            serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
         let mut count = 0;
         visit(&profile, &mut count);
         assert!(count > 140_000, "embedded profile tokens were not visited");

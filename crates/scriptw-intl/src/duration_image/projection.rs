@@ -1,6 +1,7 @@
 //! Complete native Duration rows derived from the pinned source and selected owners.
 
-use super::{DurationDataImage, PINNED_PAYLOAD};
+use super::DurationDataImage;
+use crate::data_pack::Asset;
 use crate::number_format::options::LocaleMatcher;
 use crate::number_format::NumberLocaleRequest;
 use crate::provider::LocaleCanonicalizationData;
@@ -30,7 +31,7 @@ pub(crate) fn number_dependency_locales(
         ));
     }
     let full = DurationProfiles::from_image_data(
-        PINNED_PAYLOAD,
+        Asset::Duration.bytes()?,
         source_numbers.profiles(),
         &lists.profiles(),
     )
@@ -50,8 +51,8 @@ pub(crate) fn number_dependency_locales(
         .into_boxed_slice())
 }
 
-pub(crate) fn source_profile_sha256() -> [u8; 32] {
-    Sha256::digest(PINNED_PAYLOAD).into()
+pub(crate) fn source_profile_sha256() -> Result<[u8; 32], IntlDataImageError> {
+    Ok(Sha256::digest(Asset::Duration.bytes()?).into())
 }
 
 struct SelectedLocales(Box<[CanonicalLocaleId]>);
@@ -148,9 +149,9 @@ fn project(
         numbers,
         lists,
     )?;
-    if <[u8; 32]>::from(Sha256::digest(PINNED_PAYLOAD))
-        != crate::duration_format::DURATION_PROFILE_SHA256
-    {
+    let pinned = Asset::Duration.bytes()?;
+    let pinned_sha = Sha256::digest(pinned).into();
+    if pinned_sha != crate::duration_format::DURATION_PROFILE_SHA256 {
         return Err(IntlDataImageError::consumer(
             "Duration pinned source checksum mismatch",
         ));
@@ -160,7 +161,7 @@ fn project(
     let list_profiles = lists.profiles();
     // Validate every original locale, unit, List witness and digital field before
     // deriving any subset. Retain the actual selected immutable foundations.
-    let full = DurationProfiles::from_image_data(PINNED_PAYLOAD, number_profiles, &list_profiles)
+    let full = DurationProfiles::from_image_data(pinned, number_profiles, &list_profiles)
         .map_err(IntlDataImageError::consumer)?;
     let selected = SelectedLocales::new(&full, requested, locale)?;
     let associations = selected
@@ -192,7 +193,7 @@ fn project(
         schema: 1,
         custom_id: id.as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_profile_sha256: Sha256::digest(PINNED_PAYLOAD).into(),
+        full_profile_sha256: pinned_sha,
         locale_image_sha256: *locale.digest().as_bytes(),
         number_image_sha256: *numbers.digest().as_bytes(),
         list_image_sha256: *lists.digest().as_bytes(),
@@ -204,7 +205,7 @@ fn project(
         associations,
     };
     let mut raw: serde_json::Value =
-        serde_json::from_slice(PINNED_PAYLOAD).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let rows = raw["locales"]
         .as_array()
         .ok_or_else(|| IntlDataImageError::consumer("pinned Duration locale rows are absent"))?;
@@ -244,7 +245,7 @@ fn canonical_objects(value: serde_json::Value) -> serde_json::Value {
 }
 fn frame_payload(descriptor: &Descriptor, blob: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
     let descriptor = serde_json::to_vec(descriptor).map_err(IntlDataImageError::consumer)?;
-    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > PINNED_PAYLOAD.len() {
+    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > Asset::Duration.bytes()?.len() {
         return Err(IntlDataImageError::consumer("Duration projection extent"));
     }
     let extent = HEADER_BYTES
@@ -329,11 +330,10 @@ fn split_payload(payload: &[u8]) -> Result<(Descriptor, &[u8]), IntlDataImageErr
             .map_err(IntlDataImageError::consumer)?,
     ))
     .map_err(IntlDataImageError::consumer)?;
+    let pinned_len = Asset::Duration.bytes()?.len();
     let blob_start = HEADER_BYTES
         .checked_add(descriptor_length)
-        .filter(|_| {
-            descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= PINNED_PAYLOAD.len()
-        })
+        .filter(|_| descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= pinned_len)
         .ok_or_else(|| IntlDataImageError::consumer("invalid Duration projection extent"))?;
     if blob_start.checked_add(blob_length) != Some(payload.len()) {
         return Err(IntlDataImageError::consumer(

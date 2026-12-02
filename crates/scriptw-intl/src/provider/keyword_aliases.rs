@@ -7,10 +7,11 @@ use icu_locale::extensions::{transform, unicode};
 use icu_locale::subtags::Subtag;
 use icu_locale::Locale;
 
+use crate::data_pack::Asset;
+
 #[cfg(test)]
 mod generated;
 pub(super) const PROVIDER_DATA_SHA256: [u8; 32] = include!("keyword_aliases/identity.rs");
-const PINNED_KEYWORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/keyword-data.json"));
 
 #[cfg(test)]
 struct UnicodeKeywordAliases {
@@ -107,7 +108,7 @@ fn checked_rows(rows: &[RawAliases], count: usize) -> Result<(), crate::IntlData
 
 impl KeywordAliasData {
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, crate::IntlDataImageError> {
-        if bytes != PINNED_KEYWORDS {
+        if bytes != Asset::Keywords.bytes()? {
             return Err(crate::IntlDataImageError::consumer(
                 "keyword aliases differ from exact locked producer bytes",
             ));

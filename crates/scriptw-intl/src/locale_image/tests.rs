@@ -80,7 +80,7 @@ fn genuine_icu_blob_without_the_native_keyword_authority_is_incomplete() {
         DataImageComponent::LocaleTransforms,
         &IntlDataProfile::Minimal,
         &MARKERS,
-        PINNED_BLOB,
+        Asset::LocaleBlob.bytes().unwrap(),
     )
     .unwrap();
     assert!(matches!(

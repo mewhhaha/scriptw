@@ -187,7 +187,7 @@ fn self_consistent_altered_native_data_and_unavailable_profiles_are_rejected() {
     let image = embedded_display_names_data_image().unwrap();
     // A valid JSON whitespace change and a newly computed outer digest still
     // cannot claim the exact captured CLDR native payload.
-    let mut changed = DISPLAY_NAMES_PROFILE.to_vec();
+    let mut changed = Asset::DisplayNames.bytes().unwrap().to_vec();
     changed.push(b' ');
     let bytes = DataImageEnvelope::encode(
         DataImageComponent::DisplayNames,

@@ -1,5 +1,6 @@
 //! Actual native Duration template data, admitted with selected Number/List owners.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::NumberProfiles;
 use crate::{
@@ -15,7 +16,6 @@ pub(crate) use projection::DurationCatalogue;
 pub const INTL_DURATION_DATA_CUSTOM_SECTION: &str = "scriptw.intl-duration-data.v1";
 // This describes the actual native JSON schema, rather than an ICU marker.
 const MARKERS: &[&str] = &["scriptw/duration/profiles/v1"];
-const PINNED_PAYLOAD: &[u8] = include_bytes!("duration_format/generated/profile.json");
 
 struct AdmittedDurationData {
     envelope: DataImageEnvelope,
@@ -43,7 +43,7 @@ impl core::fmt::Debug for DurationDataImage {
 }
 impl DurationDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.0.envelope.blob() != PINNED_PAYLOAD {
+        if self.0.envelope.blob() != Asset::Duration.bytes()? {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -61,7 +61,7 @@ impl DurationDataImage {
                 DataImageComponent::DurationFormat,
                 &profile,
                 MARKERS,
-                PINNED_PAYLOAD,
+                Asset::Duration.bytes()?,
             )?,
             locale,
             numbers,
@@ -77,7 +77,7 @@ impl DurationDataImage {
         let envelope =
             DataImageEnvelope::decode(bytes, DataImageComponent::DurationFormat, MARKERS)?;
         Self::check_foundations(envelope.profile(), locale, numbers, lists)?;
-        let profiles = if envelope.blob() == PINNED_PAYLOAD {
+        let profiles = if envelope.blob() == Asset::Duration.bytes()? {
             if Sha256::digest(envelope.blob()).as_slice()
                 != crate::duration_format::DURATION_PROFILE_SHA256
             {

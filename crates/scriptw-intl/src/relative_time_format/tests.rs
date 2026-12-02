@@ -1,4 +1,5 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::number_format::options::LocaleMatcher;
 use crate::number_format::{
     embedded_number_profiles_arc, NumberLocaleRequest, NumberPartKind, NumberProfiles,
@@ -600,7 +601,7 @@ fn combined_pattern_and_numeric_parts_enforce_bytes_and_part_limits() {
 #[test]
 fn malformed_relative_profile_domains_and_patterns_are_rejected() {
     let source: serde_json::Value =
-        serde_json::from_str(include_str!("generated/profile.json")).unwrap();
+        serde_json::from_slice(Asset::RelativeTime.bytes().unwrap()).unwrap();
     let reject = |value: serde_json::Value| {
         assert!(RelativeProfiles::from_json(&value.to_string(), &numbers()).is_err())
     };

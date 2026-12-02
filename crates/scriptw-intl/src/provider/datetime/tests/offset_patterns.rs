@@ -33,7 +33,7 @@ fn genuine_english_and_french_offset_patterns_keep_captured_signs_and_seconds() 
     ] {
         // This private carrier checks the actual formatter with genuine en/fr
         // pattern scalars. Complete French locale admission belongs to208 data.
-        let source = include_str!("../generated/profile.json");
+        let source = crate::datetime_image::pinned_profile().unwrap();
         let mut profile = Profile::from_json(source).unwrap();
         let raw_profile: serde_json::Value = serde_json::from_str(source).unwrap();
         let index = raw_profile["locales"][0]["zone_name_ref"].as_u64().unwrap() as usize;

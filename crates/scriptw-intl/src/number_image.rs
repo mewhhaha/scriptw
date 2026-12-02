@@ -1,5 +1,6 @@
 //! The actual native NumberFormat/PluralRules tables and their pinned descriptor.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::{NumberProfiles, NUMBER_FORMAT_DATA_SHA256};
 use crate::{
@@ -14,8 +15,6 @@ pub const INTL_NUMBER_DATA_CUSTOM_SECTION: &str = "scriptw.intl-number-profiles.
 // This is one genuine Scriptw-native schema descriptor, not an ICU data marker.
 pub(crate) const NUMBER_IMAGE_MARKERS: &[&str] = &["scriptw/number/profiles/v2"];
 const MAGIC: &[u8; 8] = b"LNPI0001";
-const PINNED_DESCRIPTOR: &[u8] = include_bytes!("../data/number-cldr-47/payload-manifest.json");
-const PINNED_BINARY: &[u8] = include_bytes!("../data/number-cldr-47/profiles.bin");
 
 pub(crate) mod projection;
 
@@ -37,7 +36,7 @@ pub(crate) fn pinned_number_source() -> Result<PinnedNumberSource, IntlDataImage
     if crate::number_format::encode_full(&source)
         .map_err(IntlDataImageError::consumer)?
         .as_slice()
-        != PINNED_BINARY
+        != Asset::NumberProfiles.bytes()?
     {
         return Err(IntlDataImageError::consumer(
             "Number canonical serializer differs from its exact pinned source",
@@ -68,9 +67,11 @@ struct NumberingSupplement {
 }
 
 fn native_payload() -> Result<Vec<u8>, IntlDataImageError> {
+    let descriptor = Asset::NumberManifest.bytes()?;
+    let binary = Asset::NumberProfiles.bytes()?;
     let extent = 20usize
-        .checked_add(PINNED_DESCRIPTOR.len())
-        .and_then(|size| size.checked_add(PINNED_BINARY.len()))
+        .checked_add(descriptor.len())
+        .and_then(|size| size.checked_add(binary.len()))
         .ok_or_else(|| IntlDataImageError::consumer("native Number payload extent"))?;
     let mut output = Vec::new();
     output
@@ -78,17 +79,17 @@ fn native_payload() -> Result<Vec<u8>, IntlDataImageError> {
         .map_err(IntlDataImageError::consumer)?;
     output.extend_from_slice(MAGIC);
     output.extend_from_slice(
-        &u32::try_from(PINNED_DESCRIPTOR.len())
+        &u32::try_from(descriptor.len())
             .map_err(IntlDataImageError::consumer)?
             .to_le_bytes(),
     );
-    output.extend_from_slice(PINNED_DESCRIPTOR);
+    output.extend_from_slice(descriptor);
     output.extend_from_slice(
-        &u64::try_from(PINNED_BINARY.len())
+        &u64::try_from(binary.len())
             .map_err(IntlDataImageError::consumer)?
             .to_le_bytes(),
     );
-    output.extend_from_slice(PINNED_BINARY);
+    output.extend_from_slice(binary);
     Ok(output)
 }
 
@@ -132,7 +133,7 @@ fn admit_native_payload(
     let binary = &bytes[binary_start..];
     // Current Minimal/Custom frames must carry the exact locked data and source
     // descriptor; arbitrary self-consistent metadata cannot claim its provenance.
-    if descriptor != PINNED_DESCRIPTOR || binary != PINNED_BINARY {
+    if descriptor != Asset::NumberManifest.bytes()? || binary != Asset::NumberProfiles.bytes()? {
         return Err(IntlDataImageError::consumer(
             "native Number payload differs from its locked inputs",
         ));

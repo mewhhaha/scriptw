@@ -60,7 +60,8 @@ fn comparison(
 #[test]
 fn metadata_inventory_support_does_not_borrow_absent_projection_rows() {
     let (_, locale) = locale("collator-metadata-domain");
-    let source = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB).unwrap();
+    let source =
+        BlobDataProvider::try_new_from_static_blob(Asset::CollatorBlob.bytes().unwrap()).unwrap();
     let keys = BTreeSet::from([RowKey {
         marker: Marker::Metadata,
         id: DataIdentifierCow::default(),
@@ -101,7 +102,8 @@ fn physical_rows_preserve_complete_selected_sort_search_options_and_private_loca
         &locale,
     )
     .unwrap();
-    let source = BlobDataProvider::try_new_from_static_blob(PINNED_BLOB).unwrap();
+    let source =
+        BlobDataProvider::try_new_from_static_blob(Asset::CollatorBlob.bytes().unwrap()).unwrap();
     let mut full_rows = 0;
     for marker in [
         icu_collator::provider::CollationRootV1::INFO,
@@ -310,7 +312,7 @@ fn conditional_numeric_shifted_data_is_required_by_the_real_projected_constructo
         .map(|(key, _)| key.clone())
         .collect();
     let rows = RawRows::from_pinned(
-        &BlobDataProvider::try_new_from_static_blob(PINNED_BLOB).unwrap(),
+        &BlobDataProvider::try_new_from_static_blob(Asset::CollatorBlob.bytes().unwrap()).unwrap(),
         &keys,
     )
     .unwrap();

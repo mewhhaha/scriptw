@@ -171,7 +171,7 @@ fn same_number_owner_cannot_exchange_foreign_auto_templates_and_wire_remints_sel
 fn self_consistent_altered_native_templates_cannot_claim_pinned_image_identity() {
     let locale = crate::embedded_locale_data_image().unwrap();
     let numbers = crate::embedded_number_profiles_data_image().unwrap();
-    let mut altered = PINNED_PROFILE.to_vec();
+    let mut altered = Asset::RelativeTime.bytes().unwrap().to_vec();
     let position = altered
         .windows(b"yesterday".len())
         .position(|bytes| bytes == b"yesterday")

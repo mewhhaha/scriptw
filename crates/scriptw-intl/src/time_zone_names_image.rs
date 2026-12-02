@@ -1,5 +1,6 @@
 //! Complete CLDR47 English timezone-name catalogue with actual IANA ownership.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::{NamedTimeZones, TimeZoneNames};
 use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile, NamedTimeZoneDataImage};
@@ -8,7 +9,6 @@ pub(crate) mod projection;
 
 pub const INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION: &str = "scriptw.intl-time-zone-names-data.v1";
 pub(crate) const TIME_ZONE_NAMES_IMAGE_MARKERS: &[&str] = &["scriptw/time-zone/names/cldr47/v1"];
-const PINNED_PAYLOAD: &[u8] = include_bytes!("../data/zone-names-cldr-47/native-profile.json");
 
 struct AdmittedTimeZoneNamesData {
     envelope: DataImageEnvelope,
@@ -51,7 +51,7 @@ impl TimeZoneNamesDataImage {
                 DataImageComponent::TimeZoneNames,
                 &profile,
                 TIME_ZONE_NAMES_IMAGE_MARKERS,
-                PINNED_PAYLOAD,
+                Asset::TimeZoneNames.bytes()?,
             )?,
             named,
         )
@@ -70,7 +70,7 @@ impl TimeZoneNamesDataImage {
                 "timezone names/IANA profile mismatch",
             ));
         }
-        let names = if envelope.blob() == PINNED_PAYLOAD {
+        let names = if envelope.blob() == Asset::TimeZoneNames.bytes()? {
             if named.named_time_zone_selection().is_some() {
                 return Err(IntlDataImageError::consumer(
                     "unprojected time-zone names paired with selected transition owner",

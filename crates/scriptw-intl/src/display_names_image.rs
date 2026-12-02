@@ -1,8 +1,8 @@
 //! The actual native DisplayNames tables and their selected Locale data owner.
 
+use crate::data_pack::Asset;
 use crate::display_names::{
     DisplayNameRequest, DisplayNameResult, DisplayNamesError, DisplayNamesProfiles,
-    DISPLAY_NAMES_PROFILE,
 };
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::locale_image::{embedded_locale_data_image, LocaleDataImage};
@@ -47,7 +47,7 @@ impl fmt::Debug for DisplayNamesDataImage {
 
 impl DisplayNamesDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.0.envelope.blob() != DISPLAY_NAMES_PROFILE {
+        if self.0.envelope.blob() != Asset::DisplayNames.bytes()? {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -62,7 +62,7 @@ impl DisplayNamesDataImage {
                 DataImageComponent::DisplayNames,
                 &profile,
                 DISPLAY_NAMES_IMAGE_MARKERS,
-                DISPLAY_NAMES_PROFILE,
+                Asset::DisplayNames.bytes()?,
             )?,
             locale,
         )
@@ -127,7 +127,7 @@ impl DisplayNamesDataImage {
         // rather than rebuilt for each name key in the native catalogue.
         let canonicalizer =
             LocaleCanonicalizationData::from_image(locale).map_err(IntlDataImageError::consumer)?;
-        let (profiles, currency_codes) = if envelope.blob() == DISPLAY_NAMES_PROFILE {
+        let (profiles, currency_codes) = if envelope.blob() == Asset::DisplayNames.bytes()? {
             (
                 DisplayNamesProfiles::from_image_data(envelope.blob(), &canonicalizer),
                 None,

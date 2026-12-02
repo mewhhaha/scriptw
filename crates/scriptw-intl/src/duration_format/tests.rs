@@ -1,4 +1,5 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::embedded_list_data_image;
 use crate::number_format::options::LocaleMatcher;
 use crate::number_format::{embedded_number_profiles_arc, NumberLocaleRequest, PartitionLimits};
@@ -409,7 +410,7 @@ fn all78_numbering_systems_are_consumed_by_real_numeric_partitions() {
 fn malformed_profile_domain_and_digital_metadata_reject_before_owner_publication() {
     let numbers = &embedded_number_profiles_arc().unwrap();
     let lists = &embedded_list_data_image().unwrap().profiles();
-    let raw = include_str!("generated/profile.json");
+    let raw = std::str::from_utf8(Asset::Duration.bytes().unwrap()).unwrap();
     for damaged in [
         raw.replacen("\"en-US\"", "\"en\"", 1),
         raw.replacen("h:mm:ss", "h:mm:ss z", 1),

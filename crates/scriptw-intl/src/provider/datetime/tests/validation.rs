@@ -124,7 +124,7 @@ fn plain_domain_checks_terminal_days_and_reference_fields() {
 
 #[test]
 fn corrupted_required_profile_records_fail_at_construction() {
-    let source = include_str!("../generated/profile.json");
+    let source = crate::datetime_image::pinned_profile().unwrap();
     let original: serde_json::Value = serde_json::from_str(source).unwrap();
     let mut duplicate_locale = original.clone();
     let duplicate = duplicate_locale["locales"][0].clone();
@@ -191,7 +191,7 @@ fn corrupted_required_profile_records_fail_at_construction() {
 #[test]
 fn pooled_references_reject_unknown_missing_mismatched_and_unowned_records() {
     let original: serde_json::Value =
-        serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
     let rejects = |value: serde_json::Value| {
         assert!(matches!(
             Profile::from_json(&value.to_string()),
@@ -236,7 +236,7 @@ fn pooled_references_reject_unknown_missing_mismatched_and_unowned_records() {
 #[test]
 fn name_construction_rejects_unconsumed_calendar_domains_and_nonweekday_short_widths() {
     let original: serde_json::Value =
-        serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
     let record = |calendar, kind| {
         calendar_record(&original, calendar)["names"]
             .as_array()

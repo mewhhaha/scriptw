@@ -16,6 +16,18 @@ const LOCALES: [&str; 13] = [
     "hi",
 ];
 
+fn provider() -> EmbeddedIntlProvider {
+    #[cfg(any(not(feature = "embedded-intl-data"), feature = "external-intl-data"))]
+    {
+        static CONFIGURED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        CONFIGURED.get_or_init(|| {
+            configure_data_pack_path(std::path::Path::new(env!("OUT_DIR")).join("intl-data.pack"))
+                .unwrap();
+        });
+    }
+    EmbeddedIntlProvider::new().unwrap()
+}
+
 fn resolve(provider: &EmbeddedIntlProvider, locale: &str, calendar: &str) -> DateTimeLocaleResult {
     <EmbeddedIntlProvider as IntlOperationProvider<ResolveDateTimeLocale>>::execute(
         provider,
@@ -97,7 +109,7 @@ fn value(parts: &DateTimeParts, kind: DateTimePartKind) -> &str {
 
 #[test]
 fn all208_public_associations_select_and_format_without_calendar_tag_fallback() {
-    let provider = EmbeddedIntlProvider::new().unwrap();
+    let provider = provider();
     let mut associations = 0;
     for locale in LOCALES {
         for &calendar in DateTimeCalendar::ALL {
@@ -152,7 +164,7 @@ fn all208_public_associations_select_and_format_without_calendar_tag_fallback() 
 
 #[test]
 fn independently_pinned_calendar_dates_reach_public_parts_with_genuine_names() {
-    let provider = EmbeddedIntlProvider::new().unwrap();
+    let provider = provider();
     // Hebrew vectors are ICU4X's authored ISO vectors, already verified by the
     // retained eight-control foundation. Names are genuine CLDR47 en/root.
     for (iso, year, month, day) in [
@@ -191,7 +203,7 @@ fn independently_pinned_calendar_dates_reach_public_parts_with_genuine_names() {
 
 #[test]
 fn genuine_whole_value_aliases_canonicalize_options_without_entering_the_catalogue() {
-    let provider = EmbeddedIntlProvider::new().unwrap();
+    let provider = provider();
     for (alias, expected) in [
         ("islamicc", DateTimeCalendar::IslamicCivil),
         ("ethiopic-amete-alem", DateTimeCalendar::Ethioaa),

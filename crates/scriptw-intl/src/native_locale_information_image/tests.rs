@@ -23,9 +23,10 @@ fn all_four_actual_tables_and_selected_calendar_kernels_enter_the_image() {
         &MARKERS,
     )
     .unwrap();
-    assert_eq!(admit_tables(envelope.blob()).unwrap(), TABLES);
+    let tables = pinned_tables().unwrap();
+    assert_eq!(admit_tables(envelope.blob()).unwrap(), tables);
     assert_eq!(
-        TABLES.iter().map(|table| table.len()).sum::<usize>(),
+        tables.iter().map(|table| table.len()).sum::<usize>(),
         122_201
     );
     assert!(image.uses_foundations(&locale, &date_time.provider()));

@@ -89,7 +89,8 @@ fn complete_selected_rows_shrink_and_keep_all_styles_units_and_actual_fallback()
     let framed = envelope(&image);
     let (descriptor, blob) = split_payload(framed.blob()).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(blob).unwrap();
-    let source: serde_json::Value = serde_json::from_slice(PINNED_PAYLOAD).unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::Duration.bytes().unwrap()).unwrap();
     let rows = raw["locales"].as_array().unwrap();
     assert_eq!(
         rows.iter()
@@ -109,7 +110,7 @@ fn complete_selected_rows_shrink_and_keep_all_styles_units_and_actual_fallback()
                 .find(|original| original["locale"] == row["locale"])
         );
     }
-    assert!(blob.len() < PINNED_PAYLOAD.len());
+    assert!(blob.len() < Asset::Duration.bytes().unwrap().len());
     assert!(image.bytes().len() < full.bytes().len());
     assert_eq!(descriptor.public_locales, ["en-US", "fr", "sr"]);
     assert_eq!(descriptor.associations.len(), 3);

@@ -65,7 +65,8 @@ fn derive(
         }
     }
     selected.insert("UTC".into());
-    let source = read_native(PINNED_PAYLOAD)?;
+    let pinned_payload = Asset::NamedTimeZones.bytes()?;
+    let source = read_native(pinned_payload)?;
     let records = source
         .records
         .iter()
@@ -101,7 +102,7 @@ fn derive(
     let descriptor = Descriptor {
         schema: 1,
         custom_id: id.as_str().to_owned(),
-        full_payload_sha256: Sha256::digest(PINNED_PAYLOAD).into(),
+        full_payload_sha256: Sha256::digest(pinned_payload).into(),
         named_time_zones: selected.iter().cloned().collect(),
     };
     let mut payload = Vec::new();

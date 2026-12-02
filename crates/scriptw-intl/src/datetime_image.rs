@@ -1,5 +1,6 @@
 //! Native DateTime patterns, all consumed calendar payloads and selected zones.
 
+use crate::data_pack::Asset;
 use crate::datetime::*;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::{DateTimeProvider, LocaleCanonicalizationData, NamedTimeZones};
@@ -22,9 +23,6 @@ pub(crate) const DATETIME_IMAGE_MARKERS: &[&str] = &[
     "scriptw/datetime/profiles/v2",
 ];
 const PAYLOAD_MAGIC: &[u8; 8] = b"LDTI0001";
-const PINNED_NATIVE: &[u8] = include_bytes!("provider/datetime/generated/profile.json");
-pub(crate) const PINNED_CALENDAR: &[u8] =
-    include_bytes!(concat!(env!("OUT_DIR"), "/calendar-data.blob"));
 
 struct AdmittedDateTimeData {
     envelope: DataImageEnvelope,
@@ -50,7 +48,7 @@ impl PreparedPinnedDateTimeImage {
                 DataImageComponent::DateTime,
                 &IntlDataProfile::Minimal,
                 DATETIME_IMAGE_MARKERS,
-                &payload(),
+                &payload()?,
             )?,
             DataImageComponent::DateTime,
             DATETIME_IMAGE_MARKERS,
@@ -61,7 +59,7 @@ impl PreparedPinnedDateTimeImage {
             ));
         }
         let (native, calendars) = split_payload(envelope.blob())?;
-        if native != PINNED_NATIVE || calendars != PINNED_CALENDAR {
+        if native != Asset::DateTimeProfile.bytes()? || calendars != Asset::CalendarBlob.bytes()? {
             return Err(IntlDataImageError::consumer(
                 "prepared DateTime payload differs from exact locked data",
             ));
@@ -128,7 +126,7 @@ impl core::fmt::Debug for DateTimeDataImage {
 }
 impl DateTimeDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.0.envelope.blob() != payload().as_slice() {
+        if self.0.envelope.blob() != payload()?.as_slice() {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -159,7 +157,7 @@ impl DateTimeDataImage {
                 DataImageComponent::DateTime,
                 &profile,
                 DATETIME_IMAGE_MARKERS,
-                &payload(),
+                &payload()?,
             )?,
             locale,
             named,
@@ -219,7 +217,7 @@ impl DateTimeDataImage {
             ));
         }
         let (native, calendars) = split_payload(envelope.blob())?;
-        if calendars != PINNED_CALENDAR {
+        if calendars != Asset::CalendarBlob.bytes()? {
             return Err(IntlDataImageError::consumer(
                 "DateTime calendar payload differs from exact locked data",
             ));
@@ -228,7 +226,7 @@ impl DateTimeDataImage {
             LocaleCanonicalizationData::from_image(locale).map_err(IntlDataImageError::consumer)?;
         let calendar_data = BlobDataProvider::try_new_from_blob(calendars.into())
             .map_err(IntlDataImageError::consumer)?;
-        let (provider, numbering_systems) = if native == PINNED_NATIVE {
+        let (provider, numbering_systems) = if native == Asset::DateTimeProfile.bytes()? {
             if named.named_time_zone_selection().is_some() {
                 return Err(IntlDataImageError::consumer(
                     "unprojected DateTime names paired with selected IANA owner",
@@ -376,24 +374,18 @@ impl DateTimeDataImage {
     }
 }
 
-fn payload() -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(24 + PINNED_NATIVE.len() + PINNED_CALENDAR.len());
-    bytes.extend_from_slice(PAYLOAD_MAGIC);
-    for data in [PINNED_NATIVE, PINNED_CALENDAR] {
-        // Both are compile-time byte slices, bounded by the shared component limit.
-        bytes.extend_from_slice(
-            &u64::try_from(data.len())
-                .expect("bounded pinned data")
-                .to_le_bytes(),
-        );
-        bytes.extend_from_slice(data);
-    }
-    bytes
+pub(crate) fn pinned_profile() -> Result<&'static str, IntlDataImageError> {
+    core::str::from_utf8(Asset::DateTimeProfile.bytes()?).map_err(IntlDataImageError::consumer)
+}
+
+fn payload() -> Result<Vec<u8>, IntlDataImageError> {
+    payload_with_native(Asset::DateTimeProfile.bytes()?)
 }
 fn payload_with_native(native: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
+    let calendars = Asset::CalendarBlob.bytes()?;
     let extent = 24usize
         .checked_add(native.len())
-        .and_then(|n| n.checked_add(PINNED_CALENDAR.len()))
+        .and_then(|n| n.checked_add(calendars.len()))
         .filter(|&n| n <= crate::MAX_INTL_COMPONENT_IMAGE_BYTES)
         .ok_or_else(|| IntlDataImageError::consumer("DateTime/calendar payload extent"))?;
     let mut bytes = Vec::new();
@@ -401,7 +393,7 @@ fn payload_with_native(native: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
         .try_reserve_exact(extent)
         .map_err(IntlDataImageError::consumer)?;
     bytes.extend_from_slice(PAYLOAD_MAGIC);
-    for data in [native, PINNED_CALENDAR] {
+    for data in [native, calendars] {
         bytes.extend_from_slice(
             &u64::try_from(data.len())
                 .map_err(IntlDataImageError::consumer)?

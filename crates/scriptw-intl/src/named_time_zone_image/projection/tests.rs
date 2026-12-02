@@ -27,7 +27,7 @@ fn selected_transitions_keep_all_actual_alias_records_and_full_identity_country_
     )
     .unwrap();
     let admitted = admit(envelope.blob(), &profile).unwrap();
-    let original = read_native(PINNED_PAYLOAD).unwrap();
+    let original = read_native(Asset::NamedTimeZones.bytes().unwrap()).unwrap();
     assert_eq!(admitted.native.catalogue, original.catalogue);
     assert_eq!(admitted.native.zone_tab, original.zone_tab);
     assert_eq!(admitted.native.regions, original.regions);

@@ -174,7 +174,7 @@ fn buddhist_range_sources_and_exact_terminal_instants_keep_calendar_projection()
 fn incomplete_buddhist_era_or_recipe_cannot_publish_a_profile() {
     use super::super::profile::Profile;
     let original: serde_json::Value =
-        serde_json::from_str(include_str!("../generated/profile.json")).unwrap();
+        serde_json::from_str(crate::datetime_image::pinned_profile().unwrap()).unwrap();
     let mut incomplete = original.clone();
     let names = calendar_record_mut(&mut incomplete, "buddhist")["names"]
         .as_array_mut()

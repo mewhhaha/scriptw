@@ -1,5 +1,6 @@
 //! Actual immutable Segmenter rules, complex models and locale associations.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::{
     CustomProfileId, IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage,
@@ -24,7 +25,6 @@ const MARKERS: [&str; 7] = [
     "segmenter/dictionary/auto/v1",
     "segmenter/lstm/auto/v1",
 ];
-const PINNED_PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/segmenter-data.blob"));
 
 mod projection;
 pub(crate) use projection::SegmenterCatalogue;
@@ -173,7 +173,7 @@ struct AdmittedSegmenterData {
 pub struct SegmenterDataImage(Arc<AdmittedSegmenterData>);
 impl SegmenterDataImage {
     pub(crate) fn require_complete_source(&self) -> Result<(), IntlDataImageError> {
-        if self.0.envelope.blob() != PINNED_PAYLOAD {
+        if self.0.envelope.blob() != Asset::SegmenterBlob.bytes()? {
             return Err(IntlDataImageError::IncompleteConformance);
         }
         Ok(())
@@ -204,7 +204,7 @@ impl SegmenterDataImage {
                 DataImageComponent::Segmenter,
                 &profile,
                 &MARKERS,
-                PINNED_PAYLOAD,
+                Asset::SegmenterBlob.bytes()?,
             )?,
             locale,
         )
@@ -227,7 +227,7 @@ impl SegmenterDataImage {
             )
             .map_err(IntlDataImageError::consumer)?
         } else {
-            if envelope.blob() != PINNED_PAYLOAD {
+            if envelope.blob() != Asset::SegmenterBlob.bytes()? {
                 return Err(IntlDataImageError::consumer(
                     "Segmenter payload differs from the exact locked component image",
                 ));

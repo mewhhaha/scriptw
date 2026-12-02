@@ -90,7 +90,8 @@ fn selected_rows_keep_complete_reachable_pools_and_the_real_fallback_catalogue()
     let frame = envelope(&image);
     let (descriptor, blob) = split_payload(frame.blob()).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(blob).unwrap();
-    let original: serde_json::Value = serde_json::from_slice(DISPLAY_NAMES_PROFILE).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_slice(Asset::DisplayNames.bytes().unwrap()).unwrap();
     let rows = raw["locales"].as_array().unwrap();
     let pools = raw["name_pool"].as_array().unwrap();
     assert_eq!(descriptor.public_locales, ["ar", "en-US", "fr"]);
@@ -127,7 +128,7 @@ fn selected_rows_keep_complete_reachable_pools_and_the_real_fallback_catalogue()
         used.into_iter().collect::<Vec<_>>(),
         (0..pools.len()).collect::<Vec<_>>()
     );
-    assert!(blob.len() < DISPLAY_NAMES_PROFILE.len());
+    assert!(blob.len() < Asset::DisplayNames.bytes().unwrap().len());
     assert!(image.bytes().len() < full.bytes().len());
     let profiles = image.profiles();
     assert_eq!(
@@ -251,10 +252,13 @@ fn canonical_selection_keeps_full_legacy_bytes_and_refuses_absent_or_mixed_found
     }
     let minimal_locale = embedded_locale_data_image().unwrap();
     let minimal = embedded_display_names_data_image().unwrap();
-    assert_eq!(envelope(&minimal).blob(), DISPLAY_NAMES_PROFILE);
+    assert_eq!(
+        envelope(&minimal).blob(),
+        Asset::DisplayNames.bytes().unwrap()
+    );
     let full =
         DisplayNamesDataImage::for_profile(IntlDataProfile::Custom(id.clone()), &locale).unwrap();
-    assert_eq!(envelope(&full).blob(), DISPLAY_NAMES_PROFILE);
+    assert_eq!(envelope(&full).blob(), Asset::DisplayNames.bytes().unwrap());
     assert_eq!(minimal.profiles().available_locales().len(), 13);
     assert_eq!(full.profiles().available_locales().len(), 13);
     let all = full
@@ -496,7 +500,8 @@ fn currency_projection_filters_real_pools_and_retains_other_domains_and_fallback
     assert_eq!(descriptor.currency_codes.unwrap(), ["EUR", "USD"]);
     assert_eq!(descriptor.public_locales, ["ar", "en-US", "fr"]);
     let raw: serde_json::Value = serde_json::from_slice(blob).unwrap();
-    let original: serde_json::Value = serde_json::from_slice(DISPLAY_NAMES_PROFILE).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_slice(Asset::DisplayNames.bytes().unwrap()).unwrap();
     let pools = raw["name_pool"].as_array().unwrap();
     let encoded = pools
         .iter()
@@ -600,7 +605,8 @@ fn currency_projection_filters_real_pools_and_retains_other_domains_and_fallback
 #[test]
 fn full_locale_currency_projection_admits_only_rederived_empty_currency_pools() {
     let (id, locale) = setup();
-    let original: serde_json::Value = serde_json::from_slice(DISPLAY_NAMES_PROFILE).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_slice(Asset::DisplayNames.bytes().unwrap()).unwrap();
     let rows = original["locales"].as_array().unwrap();
     let pools = original["name_pool"].as_array().unwrap();
     let default = rows.iter().find(|row| row["locale"] == "en-US").unwrap();

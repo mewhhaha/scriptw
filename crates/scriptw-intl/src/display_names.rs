@@ -14,7 +14,6 @@ mod raw;
 #[cfg(test)]
 mod tests;
 pub use code::DisplayNameCode;
-pub(crate) use profiles::DISPLAY_NAMES_PROFILE;
 pub use profiles::{DisplayNamesProfiles, DISPLAY_NAMES_DATA_SHA256};
 
 macro_rules! display_domain {

@@ -56,7 +56,7 @@ fn tols_fractional_seconds_and_range_sources_keep_localized_utf16_digits() {
 
 #[test]
 fn unreviewed_numbering_supplement_metadata_cannot_publish_a_datetime_profile() {
-    let source = include_str!("../generated/profile.json");
+    let source = crate::datetime_image::pinned_profile().unwrap();
     let mut raw: serde_json::Value = serde_json::from_str(source).unwrap();
     raw["numbering_supplement"]["cldr_commit"] = serde_json::Value::String("unreviewed".into());
     assert!(super::super::profile::Profile::from_json(&raw.to_string()).is_err());

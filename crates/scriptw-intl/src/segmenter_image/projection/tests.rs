@@ -67,7 +67,7 @@ fn exact_prefix_buffers_global_models_and_unicode_rules_survive_locale_projectio
                 .map(|(_, row)| row.payload.get().len())
                 .sum::<usize>()
     );
-    let (_, blob) = split_payload(PINNED_PAYLOAD).unwrap();
+    let (_, blob) = split_payload(Asset::SegmenterBlob.bytes().unwrap()).unwrap();
     let source = BlobDataProvider::try_new_from_blob(blob.into()).unwrap();
     check_prefixes(&source, &selected.rows).unwrap();
     for (key, row) in selected.rows.iter() {

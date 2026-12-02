@@ -1,6 +1,6 @@
 //! Exact native locale rows and reachable typed pools from the pinned source.
 
-use super::DISPLAY_NAMES_PROFILE;
+use crate::data_pack::Asset;
 use crate::number_format::options::CurrencyCode;
 use crate::provider::LocaleCanonicalizationData;
 use crate::{
@@ -133,11 +133,12 @@ fn project(
     }
     // Admit the complete original identity, all thirteen locale rows and every
     // typed pool before selecting any subset of the source JSON.
-    let full = DisplayNamesProfiles::from_image_data(DISPLAY_NAMES_PROFILE, canonicalizer)
+    let pinned = Asset::DisplayNames.bytes()?;
+    let full = DisplayNamesProfiles::from_image_data(pinned, canonicalizer)
         .map_err(IntlDataImageError::consumer)?;
     let catalogue = SelectedLocales::projected(&full, requested, canonicalizer)?;
     let mut raw: serde_json::Value =
-        serde_json::from_slice(DISPLAY_NAMES_PROFILE).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let rows = raw["locales"].as_array().ok_or_else(|| {
         IntlDataImageError::consumer("pinned DisplayNames source locale rows are absent")
     })?;
@@ -190,7 +191,7 @@ fn project(
         schema: 1,
         custom_id: id.as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_profile_sha256: Sha256::digest(DISPLAY_NAMES_PROFILE).into(),
+        full_profile_sha256: Sha256::digest(pinned).into(),
         locale_image_sha256: *locale.digest().as_bytes(),
         public_locales: catalogue
             .locales()
@@ -212,11 +213,12 @@ fn project_data(
     locale: &LocaleDataImage,
     canonicalizer: &LocaleCanonicalizationData,
 ) -> Result<(Vec<u8>, SelectedLocales, Box<[CurrencyCode]>), IntlDataImageError> {
+    let pinned = Asset::DisplayNames.bytes()?;
     let all_locales;
     let requested = match requested {
         Some(locales) => locales,
         None => {
-            let full = DisplayNamesProfiles::from_image_data(DISPLAY_NAMES_PROFILE, canonicalizer)
+            let full = DisplayNamesProfiles::from_image_data(pinned, canonicalizer)
                 .map_err(IntlDataImageError::consumer)?;
             all_locales = full
                 .available_locales()
@@ -232,7 +234,7 @@ fn project_data(
     let mut raw: serde_json::Value =
         serde_json::from_slice(blob).map_err(IntlDataImageError::consumer)?;
     let original: serde_json::Value =
-        serde_json::from_slice(DISPLAY_NAMES_PROFILE).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let source_pools = original["name_pool"]
         .as_array()
         .ok_or_else(|| IntlDataImageError::consumer("pinned DisplayNames pools absent"))?;
@@ -348,7 +350,7 @@ fn canonical_objects(value: serde_json::Value) -> serde_json::Value {
 
 fn frame_payload(descriptor: &Descriptor, blob: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
     let descriptor = serde_json::to_vec(descriptor).map_err(IntlDataImageError::consumer)?;
-    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > DISPLAY_NAMES_PROFILE.len() {
+    if descriptor.len() > MAX_DESCRIPTOR_BYTES || blob.len() > Asset::DisplayNames.bytes()?.len() {
         return Err(IntlDataImageError::consumer(
             "DisplayNames projection extent",
         ));
@@ -470,11 +472,10 @@ fn split_payload(payload: &[u8]) -> Result<(Descriptor, &[u8]), IntlDataImageErr
             .map_err(IntlDataImageError::consumer)?,
     ))
     .map_err(IntlDataImageError::consumer)?;
+    let pinned_len = Asset::DisplayNames.bytes()?.len();
     let blob_start = HEADER_BYTES
         .checked_add(descriptor_length)
-        .filter(|_| {
-            descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= DISPLAY_NAMES_PROFILE.len()
-        })
+        .filter(|_| descriptor_length <= MAX_DESCRIPTOR_BYTES && blob_length <= pinned_len)
         .ok_or_else(|| IntlDataImageError::consumer("invalid DisplayNames projection extent"))?;
     if blob_start.checked_add(blob_length) != Some(payload.len()) {
         return Err(IntlDataImageError::consumer(

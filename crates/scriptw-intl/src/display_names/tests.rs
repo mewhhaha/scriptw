@@ -1,4 +1,5 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::display_names_protocol::*;
 use crate::EmbeddedIntlProvider;
 use std::sync::OnceLock;
@@ -567,7 +568,7 @@ fn locale_resolution_strips_irrelevant_extensions_and_supported_lists_preserve_r
 #[test]
 fn checked_profile_rejects_bad_identity_maps_domains_refs_and_unused_pools() {
     let original: serde_json::Value =
-        serde_json::from_slice(profiles::DISPLAY_NAMES_PROFILE).unwrap();
+        serde_json::from_slice(Asset::DisplayNames.bytes().unwrap()).unwrap();
     let bad = |mut value: serde_json::Value, change: fn(&mut serde_json::Value)| {
         change(&mut value);
         let raw = serde_json::from_value(value);
@@ -629,7 +630,7 @@ fn checked_profile_rejects_bad_identity_maps_domains_refs_and_unused_pools() {
         }
     }
     bad(unused, |_| {});
-    let mut tampered = profiles::DISPLAY_NAMES_PROFILE.to_vec();
+    let mut tampered = Asset::DisplayNames.bytes().unwrap().to_vec();
     tampered[0] ^= 1;
     assert!(DisplayNamesProfiles::from_json(&tampered, &foundation().canonicalizer).is_err());
 }

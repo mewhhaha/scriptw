@@ -252,7 +252,7 @@ fn public_number_and_plural_catalogue_excludes_actual_hidden_dependency_rows() {
         .available_locales()
         .iter()
         .any(|name| name.as_ref() == "bn-BD"));
-    assert!(binary.len() < PINNED_BINARY.len());
+    assert!(binary.len() < Asset::NumberProfiles.bytes().unwrap().len());
     assert_eq!(descriptor.required_relative_time_locales.len(), 14);
     assert_eq!(descriptor.required_duration_locales.len(), 15);
     assert_eq!(profiles.numbering_systems().len(), 78);

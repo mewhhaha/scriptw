@@ -90,7 +90,8 @@ fn mixed_profiles_and_checksum_consistent_altered_native_rows_reject() {
     .unwrap();
     assert!(TimeZoneNamesDataImage::from_bytes(image.bytes(), &custom).is_err());
     assert!(TimeZoneNamesDataImage::for_profile(IntlDataProfile::Minimal, &custom).is_err());
-    let mut altered: serde_json::Value = serde_json::from_slice(PINNED_PAYLOAD).unwrap();
+    let mut altered: serde_json::Value =
+        serde_json::from_slice(Asset::TimeZoneNames.bytes().unwrap()).unwrap();
     altered["rows"]["zones"][0]["city"] = "Changed city".into();
     let payload = serde_json::to_vec(&altered).unwrap();
     let bytes = DataImageEnvelope::encode(
@@ -144,7 +145,8 @@ fn selected_name_rows_prune_actual_zone_and_metazone_data_without_changing_selec
     .unwrap();
     let catalogue = projection::admit(envelope.blob(), &profile, &named).unwrap();
     let raw: serde_json::Value = serde_json::from_slice(catalogue.bytes()).unwrap();
-    let original: serde_json::Value = serde_json::from_slice(PINNED_PAYLOAD).unwrap();
+    let original: serde_json::Value =
+        serde_json::from_slice(Asset::TimeZoneNames.bytes().unwrap()).unwrap();
     for field in ["locales", "fallback"] {
         assert_eq!(raw[field], original[field]);
     }

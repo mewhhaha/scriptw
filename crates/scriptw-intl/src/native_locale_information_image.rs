@@ -1,5 +1,6 @@
 //! Native Locale information consumes checked tables and selected foundations.
 
+use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::locale_calendars::{self, LocaleCalendarsProfile};
 use crate::provider::locale_hour_cycles::{self, LocaleHourCyclesProfile};
@@ -23,14 +24,19 @@ const MARKERS: [&str; 4] = [
     "scriptw/locale/week/profiles/v1",
 ];
 const MAGIC: &[u8; 8] = b"LLNI0001";
-const CALENDARS: &[u8] = include_bytes!("../data/locale-calendars-cldr-47/profile.json");
-const HOUR_CYCLES: &[u8] = include_bytes!("../data/locale-hour-cycles-cldr-47/profile.json");
-const TEXT: &[u8] = include_bytes!("../data/locale-text-cldr-47/profile.json");
-const WEEK: &[u8] = include_bytes!("../data/locale-week-cldr-47/profile.json");
-const TABLES: [&[u8]; 4] = [CALENDARS, HOUR_CYCLES, TEXT, WEEK];
+
+fn pinned_tables() -> Result<[&'static [u8]; 4], IntlDataImageError> {
+    Ok([
+        Asset::LocaleCalendars.bytes()?,
+        Asset::LocaleHourCycles.bytes()?,
+        Asset::LocaleText.bytes()?,
+        Asset::LocaleWeek.bytes()?,
+    ])
+}
 
 fn native_payload() -> Result<Vec<u8>, IntlDataImageError> {
-    let size = TABLES.iter().try_fold(8usize, |size, table| {
+    let tables = pinned_tables()?;
+    let size = tables.iter().try_fold(8usize, |size, table| {
         size.checked_add(8)
             .and_then(|size| size.checked_add(table.len()))
             .ok_or_else(|| IntlDataImageError::consumer("native Locale information extent"))
@@ -40,7 +46,7 @@ fn native_payload() -> Result<Vec<u8>, IntlDataImageError> {
         .try_reserve_exact(size)
         .map_err(IntlDataImageError::consumer)?;
     bytes.extend_from_slice(MAGIC);
-    for table in TABLES {
+    for table in tables {
         bytes.extend_from_slice(
             &u64::try_from(table.len())
                 .map_err(IntlDataImageError::consumer)?
@@ -58,7 +64,7 @@ fn admit_tables(bytes: &[u8]) -> Result<[&[u8]; 4], IntlDataImageError> {
     }
     let mut position = 8usize;
     let mut tables = [&[][..]; 4];
-    for (table, pinned) in tables.iter_mut().zip(TABLES) {
+    for (table, pinned) in tables.iter_mut().zip(pinned_tables()?) {
         let end = position.checked_add(8).ok_or_else(fail)?;
         let size = bytes.get(position..end).ok_or_else(fail)?;
         let size = usize::try_from(u64::from_le_bytes(

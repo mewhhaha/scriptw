@@ -1,4 +1,5 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::provider::LocaleCanonicalizationData;
 use crate::{LocaleId, LocaleTransformError, LocaleTransformRequest};
 use code::LanguageCode;
@@ -8,7 +9,6 @@ use std::collections::BTreeMap;
 #[path = "profile_identity.rs"]
 mod identity;
 pub use identity::DISPLAY_NAMES_DATA_SHA256;
-pub const DISPLAY_NAMES_PROFILE: &[u8] = include_bytes!("profile.json");
 const CLDR_COMMIT: &str = "2ef784e3a4168bc2a43cd1b5b9839b6636f5899c";
 const LOCALES: &[&str] = &[
     "ar",
@@ -398,7 +398,10 @@ impl DisplayNamesProfiles {
     pub fn from_pinned_data<P: IntlOperationProvider<CanonicalizeLocale>>(
         canonicalizer: &P,
     ) -> Result<Self, DisplayNamesError> {
-        Self::from_json(DISPLAY_NAMES_PROFILE, canonicalizer)
+        Self::from_json(
+            Asset::DisplayNames.bytes().map_err(data_error)?,
+            canonicalizer,
+        )
     }
     pub fn from_json<P: IntlOperationProvider<CanonicalizeLocale>>(
         bytes: &[u8],

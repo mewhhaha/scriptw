@@ -97,7 +97,7 @@ fn actual_selected_rows_preserve_all_fields_and_only_publish_the_selected_catalo
     assert!(actual
         .iter()
         .all(|row| row["fields"].as_array().unwrap().len() == 24));
-    assert!(blob.len() < PINNED_PROFILE.len());
+    assert!(blob.len() < Asset::RelativeTime.bytes().unwrap().len());
     assert!(image.bytes().len() < full.bytes().len());
     assert_eq!(descriptor.public_locales, ["ar", "en-US", "fr", "pl"]);
     assert_eq!(descriptor.number_associations.len(), 4);
@@ -208,10 +208,10 @@ fn actual_selected_rows_preserve_all_fields_and_only_publish_the_selected_catalo
         .unwrap();
     assert_eq!(resolved.numbering_system(), "latn");
     // Full Minimal and named Custom producers still emit the original JSON.
-    assert_eq!(envelope(&full).blob(), PINNED_PROFILE);
+    assert_eq!(envelope(&full).blob(), Asset::RelativeTime.bytes().unwrap());
     assert_eq!(
         envelope(&crate::embedded_relative_time_data_image().unwrap()).blob(),
-        PINNED_PROFILE
+        Asset::RelativeTime.bytes().unwrap()
     );
 }
 

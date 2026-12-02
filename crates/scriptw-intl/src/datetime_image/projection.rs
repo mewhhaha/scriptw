@@ -1,6 +1,7 @@
 //! Canonical selected native rows and their two reachable physical pool domains.
 
-use super::PINNED_NATIVE;
+use super::pinned_profile;
+use crate::data_pack::Asset;
 use crate::provider::{DateTimeProvider, LocaleCanonicalizationData};
 use crate::{
     CanonicalLocaleId, CustomProfileId, DateTimeCalendar, IntlDataImageError, IntlDataProfile,
@@ -27,11 +28,9 @@ impl SelectedLocales {
     ) -> Result<Self, IntlDataImageError> {
         // This validates the exact complete source identity, every original
         // locale, both full pools and all globals before a subset is derived.
-        let available = DateTimeProvider::projection_source_locales(
-            core::str::from_utf8(PINNED_NATIVE).map_err(IntlDataImageError::consumer)?,
-            canonicalizer,
-        )
-        .map_err(IntlDataImageError::consumer)?;
+        let available =
+            DateTimeProvider::projection_source_locales(pinned_profile()?, canonicalizer)
+                .map_err(IntlDataImageError::consumer)?;
         if requested.is_empty() || requested.len() > available.len() {
             return Err(invalid("DateTime projection locale extent"));
         }
@@ -154,8 +153,9 @@ fn project(
         ));
     }
     let selected = SelectedLocales::new(requested, canonicalizer)?;
+    let pinned = Asset::DateTimeProfile.bytes()?;
     let mut raw: serde_json::Value =
-        serde_json::from_slice(PINNED_NATIVE).map_err(IntlDataImageError::consumer)?;
+        serde_json::from_slice(pinned).map_err(IntlDataImageError::consumer)?;
     let rows = raw["locales"]
         .as_array()
         .ok_or_else(|| invalid("pinned DateTime locale rows are absent"))?;
@@ -243,7 +243,7 @@ fn project(
         },
         custom_id: id.as_str().to_owned(),
         default_locale: "en-US".to_owned(),
-        full_profile_sha256: Sha256::digest(PINNED_NATIVE).into(),
+        full_profile_sha256: Sha256::digest(pinned).into(),
         locale_image_sha256: *locale.digest().as_bytes(),
         named_time_zone_image_sha256: *named.digest().as_bytes(),
         public_locales,
@@ -283,14 +283,14 @@ fn project_data(
     let requested = match requested {
         Some(locales) => locales,
         None => {
-            all_locales = DateTimeProvider::projection_source_locales(
-                core::str::from_utf8(PINNED_NATIVE).map_err(IntlDataImageError::consumer)?,
-                canonicalizer,
-            )
-            .map_err(IntlDataImageError::consumer)?
-            .iter()
-            .map(|name| LocaleId::parse(name.as_str()).map_err(IntlDataImageError::consumer))
-            .collect::<Result<Vec<_>, _>>()?;
+            all_locales =
+                DateTimeProvider::projection_source_locales(pinned_profile()?, canonicalizer)
+                    .map_err(IntlDataImageError::consumer)?
+                    .iter()
+                    .map(|name| {
+                        LocaleId::parse(name.as_str()).map_err(IntlDataImageError::consumer)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
             &all_locales
         }
     };
@@ -466,8 +466,7 @@ fn project_numbering(
                 Some(locales) => locales,
                 None => {
                     all = DateTimeProvider::projection_source_locales(
-                        core::str::from_utf8(PINNED_NATIVE)
-                            .map_err(IntlDataImageError::consumer)?,
+                        pinned_profile()?,
                         canonicalizer,
                     )
                     .map_err(IntlDataImageError::consumer)?
@@ -556,7 +555,9 @@ fn project_numbering(
 
 fn frame(descriptor: &Descriptor, native: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
     let descriptor = serde_json::to_vec(descriptor).map_err(IntlDataImageError::consumer)?;
-    if descriptor.len() > MAX_DESCRIPTOR_BYTES || native.len() > PINNED_NATIVE.len() {
+    if descriptor.len() > MAX_DESCRIPTOR_BYTES
+        || native.len() > Asset::DateTimeProfile.bytes()?.len()
+    {
         return Err(invalid("DateTime projection extent"));
     }
     let extent = HEADER_BYTES
@@ -602,14 +603,11 @@ pub(super) fn produce_named(
 ) -> Result<Vec<u8>, IntlDataImageError> {
     let authority =
         LocaleCanonicalizationData::from_image(locale).map_err(IntlDataImageError::consumer)?;
-    let requested = DateTimeProvider::projection_source_locales(
-        core::str::from_utf8(PINNED_NATIVE).map_err(IntlDataImageError::consumer)?,
-        &authority,
-    )
-    .map_err(IntlDataImageError::consumer)?
-    .iter()
-    .map(|name| LocaleId::parse(name.as_str()).map_err(IntlDataImageError::consumer))
-    .collect::<Result<Vec<_>, _>>()?;
+    let requested = DateTimeProvider::projection_source_locales(pinned_profile()?, &authority)
+        .map_err(IntlDataImageError::consumer)?
+        .iter()
+        .map(|name| LocaleId::parse(name.as_str()).map_err(IntlDataImageError::consumer))
+        .collect::<Result<Vec<_>, _>>()?;
     project(id, &requested, locale, named, &authority).map(|(payload, _)| payload)
 }
 
@@ -840,11 +838,10 @@ fn split(payload: &[u8]) -> Result<(Descriptor, &[u8]), IntlDataImageError> {
             .map_err(IntlDataImageError::consumer)?,
     ))
     .map_err(IntlDataImageError::consumer)?;
+    let max_native_len = Asset::DateTimeProfile.bytes()?.len();
     let start = HEADER_BYTES
         .checked_add(descriptor_length)
-        .filter(|_| {
-            descriptor_length <= MAX_DESCRIPTOR_BYTES && native_length <= PINNED_NATIVE.len()
-        })
+        .filter(|_| descriptor_length <= MAX_DESCRIPTOR_BYTES && native_length <= max_native_len)
         .ok_or_else(|| invalid("invalid DateTime projection extent"))?;
     if start.checked_add(native_length) != Some(payload.len()) {
         return Err(invalid("invalid DateTime projection extent"));

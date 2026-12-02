@@ -1,6 +1,7 @@
 //! A bounded selected frame is rederived from the complete pinned source before
 //! its private catalogue or exact raw-row provider can be published.
-use super::{split_payload, SegmenterImageProvider, PINNED_PAYLOAD};
+use super::{split_payload, SegmenterImageProvider};
+use crate::data_pack::Asset;
 use crate::provider::LocaleCanonicalizationData;
 use crate::{
     CanonicalLocaleId, CustomProfileId, IntlDataImageError, IntlDataProfile, LocaleDataImage,
@@ -188,7 +189,8 @@ pub(super) fn project(
             "Segmenter projection requires nonempty locales and matching Custom Locale",
         ));
     }
-    let (descriptor, blob) = split_payload(PINNED_PAYLOAD)?;
+    let pinned_payload = Asset::SegmenterBlob.bytes()?;
+    let (descriptor, blob) = split_payload(pinned_payload)?;
     let data = Arc::new(SegmenterImageProvider::checked(blob, locale)?);
     // Full source validation retains all17 original associations and all
     // mandatory tailored rows before authorizing any reduced publication.
@@ -224,7 +226,7 @@ pub(super) fn project(
     let description = Descriptor {
         schema: 1,
         custom_id: id.as_str().into(),
-        source_payload_sha256: sha(PINNED_PAYLOAD),
+        source_payload_sha256: sha(pinned_payload),
         source_descriptor_sha256: sha(descriptor),
         locale_digest: locale
             .digest()

@@ -1,14 +1,13 @@
 use super::*;
+use crate::data_pack::Asset;
 use crate::provider::time_zone_snapshot::NamedTimeZoneTransition;
 use crate::{FixedTimeZoneOffset, NamedTimeZoneIdentity, TimeZoneEpochSeconds};
 
 #[test]
 fn complete_native_constructor_rejects_broken_periods_aliases_and_patterns() {
     let named = crate::embedded_named_time_zone_data_image().unwrap();
-    let source: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../../data/zone-names-cldr-47/native-profile.json"
-    ))
-    .unwrap();
+    let source: serde_json::Value =
+        serde_json::from_slice(Asset::TimeZoneNames.bytes().unwrap()).unwrap();
     for broken in 0..4 {
         let mut value = source.clone();
         match broken {
