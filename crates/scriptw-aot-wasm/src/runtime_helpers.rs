@@ -463,6 +463,30 @@ pub(crate) struct HelperCompletion {
     private: (),
 }
 impl HelperCompletion {
+    /// Carries the complete helper result to the block's normal exit. On
+    /// Throw, transfers the original five lanes to the caller's completion.
+    pub(crate) fn store_throw_or_branch(
+        self,
+        normal: crate::LabelDepth,
+        destination: &CompletionLocals,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let kind = schema.reserve_i32_local(function);
+        let target = schema.reserve_i32_local(function);
+        target.store(function);
+        kind.store(function);
+        kind.load(function);
+        target.load(function);
+        kind.load(function);
+        function.instruction(&Instruction::I32Const(crate::COMPLETION_KIND_THROW as i32));
+        function.instruction(&Instruction::I32Ne);
+        function.branch_if_to_label(normal);
+        schema.release_i32_local(target, function);
+        schema.release_i32_local(kind, function);
+        self.store(destination, function);
+    }
+
     pub(crate) fn store(self, destination: &CompletionLocals, function: &mut Function) {
         destination
             .value()
@@ -1060,14 +1084,75 @@ macro_rules! runtime_helper_domain {
             pub(crate) const fn type_region(self) -> HelperTypeRegion {
                 self.owner().type_region()
             }
-            /// Guards with identical operands can share a standalone type
-            /// without sharing function identity or a dispatch route.
+            /// Helpers with identical standalone signatures use one declaration.
+            /// Prefer the core declaration when both R and P need the type.
             pub(crate) const fn type_declaration(self) -> Self {
                 match self {
-                    Self::StringGuardedTrim0
+                    Self::ProxyCall
+                    | Self::ProxyConstruct => Self::EmbeddingCall,
+                    Self::WithEnvironmentGetBindingValueSloppy
+                    | Self::WithEnvironmentGetBindingValueStrict => Self::EmbeddingRead,
+                    Self::EmbeddingCheckpoint
+                    | Self::EmbeddingAsyncContext
+                    | Self::ModuleInitialize => Self::EmbeddingCancel,
+                    Self::ModuleExecute => Self::ModuleEvaluate,
+                    Self::ModuleRejected => Self::ModuleFulfilled,
+                    Self::LiteralAccessRuntime => Self::PooledStringResolve,
+                    Self::TemporalUmmAlQuraYear => Self::TransientByteAlloc,
+                    Self::ComputedPropertyWrite
+                    | Self::ObjectReadProxy
+                    | Self::DynamicPropertyRead
+                    | Self::OrdinarySetDataOnReceiver => Self::ObjectRead,
+                    Self::ObjectHeaderProjection => Self::CompactObjectAllocate,
+                    Self::IntrinsicConstructorAllocate => Self::IntrinsicAccessorAllocate,
+                    Self::NativeConstructorHeaderAllocate => Self::NativeFunctionAllocate,
+                    Self::CachedPropertyReadMiss => Self::CachedPropertyRead,
+                    Self::CachedPropertyWriteMiss => Self::CachedPropertyWrite,
+                    Self::RealmEnsureIntl => Self::RealmEnsureTemporal,
+                    Self::RealmEnsureErrors
+                    | Self::RealmEnsureDate
+                    | Self::RealmEnsureRegExp => Self::RealmEnsureBinaryData,
+                    Self::ArrayIteratorElision
+                    | Self::ArrayAccumulationStepValue
+                    | Self::ForOfIteratorStep => Self::ArrayIteratorStepValue,
+                    Self::DecimalToBinary64 => Self::StringToNumber,
+                    Self::ValueToNumber
+                    | Self::ValueToNumeric
+                    | Self::ObjectGetPrototypeOf
+                    | Self::ObjectIsExtensible
+                    | Self::ObjectPreventExtensions
+                    | Self::ValueToPrimitiveDefault
+                    | Self::ValueToPrimitiveNumber
+                    | Self::ValueToPrimitiveString
+                    | Self::ValueToPropertyKey => Self::ValueToString,
+                    Self::RelationalComparison
+                    | Self::LooseEquality
+                    | Self::GlobalVarDeclarationCheck
+                    | Self::LocalCall0
+                    | Self::StringGuardedTrim0
                     | Self::StringGuardedToLowerCase0
-                    | Self::DecodeUriComponentPlusToSpace => Self::LocalCall0,
+                    | Self::DecodeUriComponentPlusToSpace => Self::CoerciveAdd,
+                    Self::TemporalDangiYear => Self::TemporalChineseYear,
+                    Self::ObjectSetPrototypeOf
+                    | Self::ObjectDelete => Self::ObjectHasProperty,
+                    Self::AsyncGeneratorYieldReactions
+                    | Self::AsyncGeneratorYieldReturnReactions
+                    | Self::AsyncGeneratorAwaitReturnReactions => Self::AsyncGeneratorAwaitReactions,
+                    Self::EnvironmentIdentifierReadStrict
+                    | Self::EnvironmentIdentifierReadTypeofSloppy
+                    | Self::EnvironmentIdentifierReadTypeofStrict => Self::EnvironmentIdentifierReadSloppy,
+                    Self::EnvironmentIdentifierGetStrict
+                    | Self::EnvironmentIdentifierTypeofSloppy
+                    | Self::EnvironmentIdentifierTypeofStrict => Self::EnvironmentIdentifierGetSloppy,
+                    Self::EnvironmentIdentifierPutStrict => Self::EnvironmentIdentifierPutSloppy,
+                    Self::GlobalIdentifierReadStrict
+                    | Self::GlobalIdentifierTypeofSloppy
+                    | Self::GlobalIdentifierTypeofStrict
+                    | Self::GlobalLexicalDeclarationCheck => Self::GlobalIdentifierReadSloppy,
                     Self::ArrayGuardedPush1
+                    | Self::JsonStringifyGuarded1
+                    | Self::JsonParseGuarded1
+                    | Self::StringCoerceGuarded1
                     | Self::StringGuardedIndexOf1
                     | Self::StringGuardedSlice1 => Self::LocalCall1,
                     Self::StringGuardedSlice2 => Self::LocalCall2,
@@ -1427,12 +1512,16 @@ runtime_helper_domain! {
     CompactDataShapeResolve / CompactDataShapeResolveArguments / CompactDataShapeResolveParameters / "compact_data_shape_resolve" { caller_program:Program,site:I32,ordinals:(Ref OrdinaryPropertyIndex NonNullable),own_keys_ordered:I32,lacks_to_json:I32 } => (Ref CompactDataShape NonNullable);
     ForOfAbruptClose / ForOfAbruptCloseArguments / ForOfAbruptCloseParameters / "for_of_abrupt_close" { fast_array:(Ref ArrayObject Nullable),fast_index:I64,iterator:(Ref IteratorRecord Nullable),pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ArrayGuardedPush1 / ArrayGuardedPush1Arguments / ArrayGuardedPush1Parameters / "array_guarded_push1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    JsonStringifyGuarded1 / JsonStringifyGuarded1Arguments / JsonStringifyGuarded1Parameters / "json_stringify_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    JsonParseGuarded1 / JsonParseGuarded1Arguments / JsonParseGuarded1Parameters / "json_parse_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringCoerceGuarded1 / StringCoerceGuarded1Arguments / StringCoerceGuarded1Parameters / "string_coerce_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedIndexOf1 / StringGuardedIndexOf1Arguments / StringGuardedIndexOf1Parameters / "string_guarded_index_of1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedSlice1 / StringGuardedSlice1Arguments / StringGuardedSlice1Parameters / "string_guarded_slice1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedSlice2 / StringGuardedSlice2Arguments / StringGuardedSlice2Parameters / "string_guarded_slice2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1461,6 +1550,7 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose => HelperOwner::Runtime,
             // Every source body's rejected entry tail-calls this one P body;
             // it never enters R's index space or type section.
@@ -1670,6 +1760,9 @@ impl RuntimeHelperId {
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun => HelperOwner::Runtime,
             Self::ArrayGuardedPush1
+            | Self::JsonStringifyGuarded1
+            | Self::JsonParseGuarded1
+            | Self::StringCoerceGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
@@ -1690,6 +1783,7 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose
             | Self::SourceDepthOverflow
             | Self::EmbeddingCall
@@ -1892,6 +1986,9 @@ impl RuntimeHelperId {
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun => true,
             Self::ArrayGuardedPush1
+            | Self::JsonStringifyGuarded1
+            | Self::JsonParseGuarded1
+            | Self::StringCoerceGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2

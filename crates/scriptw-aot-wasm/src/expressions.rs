@@ -5,8 +5,8 @@ use crate::gc_types::{
     CompactScalarArray, CompactShapeKeys, CompactTagArray, GcLocal, GcOperand, I32Local,
     InlineCompactDataStorage, InlineCompactDataStorageSchema, NonNullable, Nullable,
     NumberBitsI64Array, NumberPresenceU64Array, OrdinaryObject, OrdinaryObjectSchema,
-    PackedValueTable, PooledStringTable, ScalarValue, StoredValue, StringValue, StringValueSchema,
-    ValueLocals,
+    PackedValueTable, PooledStringTable, ScalarValue, SplitJoinPlanTable, StoredValue, StringValue,
+    StringValueSchema, ValueLocals,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -2626,7 +2626,12 @@ impl<'a> FunctionBuilder<'a> {
         };
         let mut receiver_expr = outer.split.receiver;
         let mut stages = vec![outer];
-        while stages.len() < crate::runtime_helpers::SPLIT_JOIN_CHAIN_LIMIT {
+        // The helper uses one length delta. A shrinking stage can mask an
+        // earlier stage's RangeError, so compile it as its own operation.
+        while self.has_source_execution_environment()
+            && !stages[0].replacement.is_empty()
+            && stages.len() < crate::runtime_helpers::SPLIT_JOIN_CHAIN_LIMIT
+        {
             let ExprIr::MaterializeBinding { name, value, body } = &receiver_expr.expr else {
                 break;
             };
@@ -2637,11 +2642,13 @@ impl<'a> FunctionBuilder<'a> {
                 break;
             };
             let replacement = StringPool::runtime_code_units_for_string(inner.replacement);
-            if stages.iter().any(|later| {
-                one_code_unit(later.split.separator).is_none_or(|later_unit| {
-                    unit == later_unit || replacement.contains(&later_unit)
+            if replacement.is_empty()
+                || stages.iter().any(|later| {
+                    one_code_unit(later.split.separator).is_none_or(|later_unit| {
+                        unit == later_unit || replacement.contains(&later_unit)
+                    })
                 })
-            }) {
+            {
                 break;
             }
             receiver_expr = inner.split.receiver;
@@ -2659,36 +2666,56 @@ impl<'a> FunctionBuilder<'a> {
             receiver.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let literals = stages
-            .iter()
-            .map(|stage| {
-                let separator = schema.reserve_gc_local(function).initialize(
-                    self.emit_interned_string_reference(stage.split.separator, function)?,
+        let (plan, cache) = if stages.len() > 1 {
+            let site = self.next_split_join_plan_site()?;
+            let (page, slot, plan) = self
+                .current_program()
+                .split_join_plan(site, schema, function);
+            plan.load(schema, function).is_null(function);
+            self.open_frame(ControlFrameKind::If, function);
+            function.rarely_reached();
+            (plan, Some((page, slot)))
+        } else {
+            (
+                schema
+                    .reserve_gc_local::<PooledStringTable, Nullable>(function)
+                    .initialize_null(schema, function),
+                None,
+            )
+        };
+        let mut literals = Vec::with_capacity(2 * stages.len());
+        for stage in &stages {
+            for literal in [stage.split.separator, stage.replacement] {
+                literals.push(schema.reserve_gc_local(function).initialize(
+                    self.emit_interned_string_reference(literal, function)?,
                     function,
-                );
-                let replacement = schema.reserve_gc_local(function).initialize(
-                    self.emit_interned_string_reference(stage.replacement, function)?,
-                    function,
-                );
-                Ok((separator, replacement))
-            })
-            .collect::<Result<Vec<_>, EmitError>>()?;
-        let plan_slot = schema.reserve_gc_local::<PooledStringTable, Nullable>(function);
-        let plan = if literals.len() > 1 {
+                ));
+            }
+        }
+        let (separator, replacement) = if let Some((page, slot)) = cache {
             let table = schema.array_type::<PooledStringTable>().fixed(
-                literals.iter().flat_map(|(separator, replacement)| {
-                    [
-                        GcOperand::nullable_reference(separator, schema),
-                        GcOperand::nullable_reference(replacement, schema),
-                    ]
-                }),
+                literals
+                    .iter()
+                    .map(|lit| GcOperand::nullable_reference(lit, schema)),
                 function,
             );
-            plan_slot.initialize(table.nullable(), function)
+            plan.replace(table.nullable(), function);
+            schema.array_type::<SplitJoinPlanTable>().write(
+                &page,
+                slot,
+                GcOperand::reference(&plan, schema),
+                schema,
+                function,
+            );
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            page.clear(function);
+            schema.release_i32_local(slot, function);
+            // The helper exits its chain branch before reading either scalar operand.
+            (&input, &input)
         } else {
-            plan_slot.initialize_null(schema, function)
+            (&literals[0], &literals[1])
         };
-        let (separator, replacement) = &literals[0];
         let fused = schema
             .call_helper(
                 crate::runtime_helpers::StringSplitJoinArguments::new(
@@ -2702,9 +2729,8 @@ impl<'a> FunctionBuilder<'a> {
             )
             .bind(schema, schema.reserve_gc_local(function), function);
         plan.clear(function);
-        for (separator, replacement) in literals {
-            separator.clear(function);
-            replacement.clear(function);
+        for literal in literals {
+            literal.clear(function);
         }
         input.clear(function);
         if stages.len() > 1 {

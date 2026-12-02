@@ -2,7 +2,7 @@
 use crate::{
     linked_bodies::module_bodies,
     property_read_plans::Module,
-    scalar_masked_rows::{loops, read_only, type_group_sizes},
+    scalar_masked_rows::{assert_linked_core_types, loops, read_only},
 };
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotField, GcSnapshotLayout, PromiseRejectionPolicy,
@@ -28,16 +28,7 @@ fn checks(source: &str, options: ParseOptions, expected: &[(&str, usize)]) {
     }
     let program = Module::read(&artifact.bytes, true);
     let runtime = Module::read(r, true);
-    assert!(program.types.len() >= runtime.types.len());
-    assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-    let p_groups = type_group_sizes(&artifact.bytes);
-    let r_groups = type_group_sizes(r);
-    assert!(p_groups.len() >= r_groups.len());
-    assert_eq!(
-        &p_groups[..r_groups.len()],
-        &r_groups,
-        "authenticate R witness indices in P"
-    );
+    assert_linked_core_types(&artifact.bytes, r);
     let storage = runtime.witness_type(GcSnapshotLayout::PropertyStorage);
     let table = runtime.witness_type(GcSnapshotLayout::Properties);
     let callable = runtime.witness_type(GcSnapshotLayout::Function);

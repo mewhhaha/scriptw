@@ -3,7 +3,8 @@
 use super::*;
 use crate::gc_types::{
     ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, IntrinsicPropertyStorage,
-    JavaScriptObject, NumberBitsI64Array, PackedValueTable, ValueArray,
+    JavaScriptObject, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
+    StoredValueSchema, ValueArray,
 };
 
 mod fixed_push;
@@ -469,19 +470,14 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    fn emit_try_packed_array_append(
+    pub(crate) fn emit_try_packed_array_push(
         &mut self,
         receiver: &ValueLocals,
         captured_length: I64Local,
+        arguments: &GcLocal<ValueArray>,
         count: I32Local,
         length: I64Local,
         f: &mut Function,
-        publish: impl FnOnce(
-            &mut Self,
-            &PackedArraySnapshot,
-            I64Local,
-            &mut Function,
-        ) -> Result<(), EmitError>,
     ) -> Result<I32Local, EmitError> {
         let s = self.runtime_schema();
         let handled = s.reserve_i32_local(f);
@@ -536,7 +532,15 @@ impl FunctionBuilder<'_> {
                 s.release_i32_local(permitted, f);
                 builder.emit_branch_if_to_target(decline, f);
                 // No user code runs after admission and before publication.
-                publish(builder, packed, captured_length, f)?;
+                builder.emit_packed_bulk_append(
+                    packed,
+                    arguments,
+                    captured_length,
+                    count,
+                    length,
+                    decline,
+                    f,
+                );
                 handled.set_constant(1, f);
                 Ok(())
             },
@@ -544,58 +548,325 @@ impl FunctionBuilder<'_> {
         Ok(handled)
     }
 
-    pub(crate) fn emit_try_packed_array_push(
+    #[allow(clippy::too_many_arguments)]
+    fn emit_packed_bulk_append(
         &mut self,
-        receiver: &ValueLocals,
-        captured_length: I64Local,
+        packed: &PackedArraySnapshot,
         arguments: &GcLocal<ValueArray>,
+        captured_length: I64Local,
         count: I32Local,
         length: I64Local,
+        decline: ControlTarget,
         f: &mut Function,
-    ) -> Result<I32Local, EmitError> {
+    ) {
         let s = self.runtime_schema();
-        self.emit_try_packed_array_append(
-            receiver,
-            captured_length,
-            count,
-            length,
+        let storage = packed.storage();
+        let numbers = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::NUMBERS)
+                .read(storage, s, f)
+                .reference(),
             f,
-            |builder, packed, captured_length, f| {
-                let position = s.reserve_i32_local(f);
-                position.set_constant(0, f);
-                let index = s.reserve_i64_local(f);
-                captured_length.load(f);
-                index.store(f);
-                let value = s.reserve_value_local(f);
-                let finished = builder.open_frame(ControlFrameKind::Block, f);
-                let next = builder.open_frame(ControlFrameKind::Loop, f);
-                position.load(f);
-                count.load(f);
-                f.instruction(&Instruction::I32GeU);
-                builder.emit_branch_if_to_target(finished, f);
-                builder.emit_argument_vector_entry_to_value(arguments, position, &value, f);
-                builder.emit_array_indexed_publish_default_data(&packed.array, index, &value, f)?;
-                builder.emit_increment_local(index, 1, f);
-                s.field(ArrayObjectSchema::LENGTH).write(
-                    &packed.array,
-                    GcOperand::i64_local(index),
-                    s,
-                    f,
-                );
-                position.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Add);
-                position.store(f);
-                builder.emit_branch_to_target(next, f);
-                builder.pop_control(ControlFrameKind::Loop);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                value.clear(f);
-                s.release_i64_local(index, f);
-                s.release_i32_local(position, f);
-                Ok(())
-            },
-        )
+        );
+        let values = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::VALUES)
+                .read(storage, s, f)
+                .reference(),
+            f,
+        );
+        let capacity = s.reserve_i32_local(f);
+        values.load(s, f).is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        s.array_type::<NumberBitsI64Array>().length(&numbers, s, f);
+        capacity.store(f);
+        f.instruction(&Instruction::Else);
+        s.array_type::<PackedValueTable>().length(&values, s, f);
+        capacity.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        let last = s.reserve_i64_local(f);
+        length.load(f);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Sub);
+        last.store(f);
+        // All preceding slots will be occupied at the last append. Use the
+        // normal packing bound with that prospective dense count.
+        self.emit_packed_capacity_admission(last, capacity, last, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        let first = s.reserve_i32_local(f);
+        captured_length.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        first.store(f);
+        let reserved = s.reserve_i32_local(f);
+        capacity.load(f);
+        reserved.store(f);
+        last.load(f);
+        capacity.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        // Growing capacity is bounded by packed admission. Round up to the
+        // usual power of two, starting at four.
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Const(32));
+        last.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Clz);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Shl);
+        reserved.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i64_local(last, f);
+
+        let commit = self.open_frame(ControlFrameKind::Block, f);
+        let append_values = self.open_frame(ControlFrameKind::Block, f);
+        values.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(append_values, f);
+        self.emit_packed_append_loop(count, f, |builder, offset, f| {
+            let argument = s
+                .array_type::<ValueArray>()
+                .read(arguments, offset, s, f)
+                .reference();
+            s.field(StoredValueSchema::TAG).read_top(argument, f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+            f.instruction(&Instruction::I32Ne);
+            builder.emit_branch_if_to_target(append_values, f);
+        });
+        self.emit_packed_bulk_append_numbers(
+            storage, &numbers, arguments, first, count, capacity, reserved, f,
+        );
+        self.emit_branch_to_target(commit, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let value_table = s.array_type::<PackedValueTable>();
+        values.load(s, f).is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        let promoted = s
+            .reserve_gc_local(f)
+            .initialize(value_table.filled(GcOperand::null(s), reserved, f), f);
+        let bits = s.reserve_i64_local(f);
+        let value = s.reserve_value_local(f);
+        // The entire old prefix is present. Copy only those numbers and reuse
+        // the immutable argv elements for all newly appended values.
+        self.emit_packed_append_loop(first, f, |_, slot, f| {
+            s.array_type::<NumberBitsI64Array>()
+                .read(&numbers, slot, s, f)
+                .store_i64(bits, f);
+            value.set_number(bits, f);
+            let edge = s
+                .reserve_gc_local(f)
+                .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
+            value_table.write(
+                &promoted,
+                slot,
+                GcOperand::nullable_reference(&edge, s),
+                s,
+                f,
+            );
+            edge.clear(f);
+        });
+        value.clear(f);
+        s.release_i64_local(bits, f);
+        values.replace(promoted.load(s, f).nullable(), f);
+        promoted.clear(f);
+        f.instruction(&Instruction::Else);
+        capacity.load(f);
+        reserved.load(f);
+        f.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, f);
+        let grown = s
+            .reserve_gc_local(f)
+            .initialize(value_table.filled(GcOperand::null(s), reserved, f), f);
+        let old = s
+            .reserve_gc_local(f)
+            .initialize(values.load(s, f).require_non_null(f), f);
+        value_table.copy_prefix_from(&grown, &old, first, s, f);
+        values.replace(grown.load(s, f).nullable(), f);
+        old.clear(f);
+        grown.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let slot = s.reserve_i32_local(f);
+        self.emit_packed_append_loop(count, f, |_, offset, f| {
+            first.load(f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Add);
+            slot.store(f);
+            let edge = s.reserve_gc_local(f).initialize(
+                s.array_type::<ValueArray>()
+                    .read(arguments, offset, s, f)
+                    .reference(),
+                f,
+            );
+            value_table.write(&values, slot, GcOperand::nullable_reference(&edge, s), s, f);
+            edge.clear(f);
+        });
+        s.field(ArrayObjectSchema::VALUES)
+            .write(storage, GcOperand::reference(&values, s), s, f);
+        s.array_storage_mode_is(storage, ArrayIndexedStorageMode::PackedNumbers, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let empty_numbers = s.reserve_gc_local(f).initialize(s.empty_number_bits(f), f);
+        let empty_presence = s
+            .reserve_gc_local(f)
+            .initialize(s.empty_number_presence(f), f);
+        s.field(ArrayObjectSchema::NUMBERS).write(
+            storage,
+            GcOperand::reference(&empty_numbers, s),
+            s,
+            f,
+        );
+        s.field(ArrayObjectSchema::NUMBER_PRESENT).write(
+            storage,
+            GcOperand::reference(&empty_presence, s),
+            s,
+            f,
+        );
+        empty_presence.clear(f);
+        empty_numbers.clear(f);
+        s.set_array_storage_mode(storage, ArrayIndexedStorageMode::PackedValues, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(slot, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        s.field(ArrayObjectSchema::COUNT)
+            .write(storage, GcOperand::i64_local(length), s, f);
+        s.field(ArrayObjectSchema::LENGTH)
+            .write(&packed.array, GcOperand::i64_local(length), s, f);
+        s.release_i32_local(reserved, f);
+        s.release_i32_local(capacity, f);
+        s.release_i32_local(first, f);
+        values.clear(f);
+        numbers.clear(f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_packed_bulk_append_numbers(
+        &mut self,
+        storage: &GcLocal<ArrayObject>,
+        numbers: &GcLocal<NumberBitsI64Array>,
+        arguments: &GcLocal<ValueArray>,
+        first: I32Local,
+        count: I32Local,
+        capacity: I32Local,
+        reserved: I32Local,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let bits = s.array_type::<NumberBitsI64Array>();
+        let bitmap = s.array_type::<NumberPresenceU64Array>();
+        let presence = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::NUMBER_PRESENT)
+                .read(storage, s, f)
+                .reference(),
+            f,
+        );
+        capacity.load(f);
+        reserved.load(f);
+        f.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, f);
+        let grown = s
+            .reserve_gc_local(f)
+            .initialize(bits.filled(GcOperand::i64(0), reserved, f), f);
+        bits.copy_prefix_from(&grown, numbers, first, s, f);
+        let words = s.reserve_i32_local(f);
+        reserved.load(f);
+        f.instruction(&Instruction::I32Const(63));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(6));
+        f.instruction(&Instruction::I32ShrU);
+        words.store(f);
+        let grown_presence = s
+            .reserve_gc_local(f)
+            .initialize(bitmap.filled(GcOperand::i64(0), words, f), f);
+        bitmap.length(&presence, s, f);
+        words.store(f);
+        bitmap.copy_prefix_from(&grown_presence, &presence, words, s, f);
+        s.field(ArrayObjectSchema::NUMBERS)
+            .write(storage, GcOperand::reference(&grown, s), s, f);
+        s.field(ArrayObjectSchema::NUMBER_PRESENT).write(
+            storage,
+            GcOperand::reference(&grown_presence, s),
+            s,
+            f,
+        );
+        numbers.replace(grown.load(s, f), f);
+        presence.replace(grown_presence.load(s, f), f);
+        grown_presence.clear(f);
+        grown.clear(f);
+        s.release_i32_local(words, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        let slot = s.reserve_i32_local(f);
+        let word = s.reserve_i32_local(f);
+        let payload = s.reserve_i64_local(f);
+        self.emit_packed_append_loop(count, f, |_, offset, f| {
+            first.load(f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Add);
+            slot.store(f);
+            let argument = s
+                .array_type::<ValueArray>()
+                .read(arguments, offset, s, f)
+                .reference();
+            s.field(StoredValueSchema::SCALAR)
+                .read_top(argument, f)
+                .store_i64(payload, f);
+            bits.write(numbers, slot, GcOperand::i64_local(payload), s, f);
+            slot.load(f);
+            f.instruction(&Instruction::I32Const(6));
+            f.instruction(&Instruction::I32ShrU);
+            word.store(f);
+            bitmap.read(&presence, word, s, f);
+            f.instruction(&Instruction::I64Const(1));
+            slot.load(f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Shl);
+            f.instruction(&Instruction::I64Or);
+            payload.store(f);
+            bitmap.write(&presence, word, GcOperand::i64_local(payload), s, f);
+        });
+        s.release_i64_local(payload, f);
+        s.release_i32_local(word, f);
+        s.release_i32_local(slot, f);
+        presence.clear(f);
+    }
+
+    fn emit_packed_append_loop(
+        &mut self,
+        count: I32Local,
+        f: &mut Function,
+        append: impl FnOnce(&mut Self, I32Local, &mut Function),
+    ) {
+        let s = self.runtime_schema();
+        let offset = s.reserve_i32_local(f);
+        offset.set_constant(0, f);
+        let finished = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        offset.load(f);
+        count.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(finished, f);
+        append(self, offset, f);
+        offset.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        offset.store(f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(offset, f);
     }
 }

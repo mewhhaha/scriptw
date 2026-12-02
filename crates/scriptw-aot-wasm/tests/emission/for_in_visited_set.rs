@@ -1,5 +1,6 @@
 //! The actual cursor uses canonical hashed Set storage in both R and P.
 use crate::property_read_plans::Module;
+use crate::scalar_masked_rows::assert_linked_core_types;
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower_with_host_surface_policy, HostSurfacePolicy};
 use wasmparser::{
@@ -54,11 +55,7 @@ fn for_in_defers_the_canonical_set_until_compact_keys_need_generic_observation()
     }
     let runtime = Module::read(artifact.runtime().unwrap().bytes(), true);
     let program = Module::read(&artifact.bytes, true);
-    assert_eq!(
-        &runtime.types[..],
-        &program.types[..runtime.types.len()],
-        "the complete recursive runtime type prefix agrees"
-    );
+    assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
     let (advance, body) = runtime.named("helper::for_in_advance");
     let imported = program.imported_runtime_function(&runtime, advance);
     assert_eq!(

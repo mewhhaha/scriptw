@@ -1,7 +1,7 @@
 //! Actual ordinary receivers define normalized fields through canonical storage.
 use crate::{
     property_read_plans::{calls, Module},
-    scalar_masked_rows::type_group_sizes,
+    scalar_masked_rows::assert_linked_core_types,
 };
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotField, GcSnapshotLayout, PromiseRejectionPolicy,
@@ -69,13 +69,8 @@ fn ordinary_receiver_definitions_skip_js_descriptor_carriers_and_keep_exotic_fal
                     .expect("actual receiver-definition R/P modules validate");
             }
             let runtime = Module::read(runtime_bytes, true);
-            let program = Module::read(&artifact.bytes, true);
-            assert!(program.types.len() >= runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-            let runtime_groups = type_group_sizes(runtime_bytes);
-            let program_groups = type_group_sizes(&artifact.bytes);
-            assert!(program_groups.len() >= runtime_groups.len());
-            assert_eq!(&program_groups[..runtime_groups.len()], &runtime_groups);
+            let _program = Module::read(&artifact.bytes, true);
+            assert_linked_core_types(&artifact.bytes, runtime_bytes);
 
             let object = runtime.witness_type(GcSnapshotLayout::Object);
             let descriptor = runtime.witness_type(GcSnapshotLayout::Descriptor);

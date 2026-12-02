@@ -599,6 +599,7 @@ impl FunctionBuilder<'_> {
             f,
         );
         captured.clear(f);
+        header.clear(f);
         let keys = self.emit_compact_shape_keys(&storage, f);
         let count = s.reserve_i32_local(f);
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
@@ -629,7 +630,9 @@ impl FunctionBuilder<'_> {
         count.load(f);
         f.instruction(&Instruction::I32Eq);
         self.emit_branch_if_to_target(finished, f);
-        self.emit_plain_data_header_value_or_branch(&header, &storage, index, &member, finished, f);
+        // The snapshot is current throughout this path: even Number and
+        // String serialization only use their primitive payloads.
+        s.emit_compact_recorded_value_at(&storage, index, &member, f);
         let omit = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_tag_test(&member, WasmRuntimeValueTag::Undefined, f);
         self.emit_json_tag_test(&member, WasmRuntimeValueTag::Symbol, f);
@@ -694,7 +697,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         keys.clear(f);
         storage.clear(f);
-        header.clear(f);
         s.release_i32_local(count, f);
         complete.load(f);
         f.instruction(&Instruction::I32Eqz);

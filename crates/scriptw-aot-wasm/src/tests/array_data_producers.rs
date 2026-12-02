@@ -87,17 +87,8 @@ fn calls(body: &[Operator<'_>], target: u32) -> bool {
     })
 }
 
-fn encoded_types(bytes: &[u8]) -> Vec<wasmparser::SubType> {
-    let mut types = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Payload::TypeSection(section) = payload.expect("producer module decodes") {
-            for group in section {
-                types.extend(group.expect("type group decodes").into_types());
-            }
-        }
-    }
-    types
-}
+#[path = "../functions/guarded_builtin_call/tests/linked_core_types.rs"]
+mod linked_core_types;
 
 #[test]
 fn fresh_array_producers_reach_number_storage_without_an_eager_descriptor() {
@@ -123,14 +114,7 @@ fn fresh_array_producers_reach_number_storage_without_an_eager_descriptor() {
         panic!("Number backing must name a concrete registered GC type");
     };
     let runtime = artifact.runtime().expect("producer program links R");
-    let runtime_types = encoded_types(runtime.bytes());
-    let program_types = encoded_types(&artifact.bytes);
-    assert!(program_types.len() >= runtime_types.len());
-    assert_eq!(
-        &program_types[..runtime_types.len()],
-        runtime_types.as_slice(),
-        "P and R retain the same actual core type indices"
-    );
+    linked_core_types::assert_linked_core_types(&artifact.bytes, runtime.bytes());
     let (publication, publication_body) = named_body(
         runtime.bytes(),
         "helper::array_indexed_publish_default_data",

@@ -72,6 +72,7 @@ impl FunctionBuilder<'_> {
                 function,
             )?;
         } else if known_target.is_some()
+            || !self.compact_source_operations()
             || !self.try_emit_shared_local_call(
                 callee,
                 receiver,
@@ -262,8 +263,8 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// In compact P the runtime owns ordinary continuing dispatch at these fixed
-    /// arities. Source-planned calls and proper-tail transfers retain their own path.
+    /// Share ordinary dispatch at these fixed arities for compact sites and
+    /// cold misses of planned calls. Proper-tail transfers retain their own path.
     fn try_emit_shared_local_call(
         &mut self,
         callee: &ValueLocals,
@@ -277,8 +278,7 @@ impl FunctionBuilder<'_> {
             LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
         };
 
-        if !self.compact_source_operations() || !matches!(continuation, CallContinuation::Continue)
-        {
+        if !matches!(continuation, CallContinuation::Continue) {
             return Ok(false);
         }
 
@@ -369,17 +369,26 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        // This guard and the vector entry use the same source identity. A
-        // miss goes straight to general dispatch with the evaluated callable.
+        // A replaced binding still has the already evaluated actual callee
+        // and operands. Fixed-arity continuing calls can reuse shared dispatch.
         function.rarely_reached();
-        self.emit_local_argument_call_fallback(
+        if !self.try_emit_shared_local_call(
             callee,
             receiver,
             arguments,
             continuation,
             result,
             function,
-        )?;
+        )? {
+            self.emit_local_argument_call_fallback(
+                callee,
+                receiver,
+                arguments,
+                continuation,
+                result,
+                function,
+            )?;
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(())
@@ -521,10 +530,8 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> GcLocal<FunctionObject> {
         let schema = self.runtime_schema();
-        callee.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
-        function.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(fallback, function);
+        // A concrete FunctionObject proves the callable kind. Bound
+        // functions and Proxies have separate sealed reference layouts.
         schema.reserve_non_null_gc_local(function).initialize(
             callee.sealed_reference_or_branch::<FunctionObject>(
                 schema,
@@ -653,22 +660,9 @@ impl FunctionBuilder<'_> {
             function,
         );
         let caller_realm = self.load_current_realm(function);
-        // The actual closure's Realm determines whether a direct source
-        // call can enter with the caller's ambient Realm already installed.
-        let realm_changed = if matches!(&entry, LocalCallEntry::Planned(_)) {
-            let changed = schema.reserve_i32_local(function);
-            caller_realm.load(schema, function);
-            realm.load(schema, function);
-            function.instruction(&Instruction::RefEq);
-            function.instruction(&Instruction::I32Eqz);
-            changed.store(function);
-            Some(changed)
-        } else {
-            None
-        };
         match continuation {
             CallContinuation::Continue => {
-                self.emit_local_call_realm(&realm, realm_changed, function);
+                self.emit_change_call_realm(&caller_realm, &realm, function);
                 let inputs = LocalArgumentCallInputs::<R>::call(
                     target.receiver,
                     target.arguments,
@@ -686,29 +680,17 @@ impl FunctionBuilder<'_> {
                     },
                     function,
                 );
-                // A strict same-Realm callee can tail-call a foreign-Realm
-                // function and return directly here, so recheck the live
-                // ambient Realm before skipping the restore write.
-                if realm_changed.is_some() {
-                    let live_realm = self.load_current_realm(function);
-                    live_realm.load(schema, function);
-                    caller_realm.load(schema, function);
-                    function.instruction(&Instruction::RefEq);
-                    function.instruction(&Instruction::I32Eqz);
-                    function.instruction(&Instruction::If(BlockType::Empty));
-                    function.rarely_reached();
-                    self.replace_current_realm(&caller_realm, function);
-                    function.instruction(&Instruction::End);
-                    live_realm.clear(function);
-                } else {
-                    self.replace_current_realm(&caller_realm, function);
-                }
+                // A strict body can return through a proper tail call in
+                // another Realm, even when its own entry needed no switch.
+                let live_realm = self.load_current_realm(function);
+                self.emit_change_call_realm(&live_realm, &caller_realm, function);
+                live_realm.clear(function);
             }
             CallContinuation::Return => {
                 // The frame-local program owner survives lexical unwind.
                 // Operand evaluation and the entry guard are complete.
                 self.emit_retire_tail_call_activation(function);
-                self.emit_local_call_realm(&realm, realm_changed, function);
+                self.emit_change_call_realm(&caller_realm, &realm, function);
                 let inputs = LocalArgumentCallInputs::<R>::call(
                     target.receiver,
                     target.arguments,
@@ -725,28 +707,24 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
-        if let Some(changed) = realm_changed {
-            schema.release_i32_local(changed, function);
-        }
         caller_realm.clear(function);
         realm.clear(function);
     }
 
-    fn emit_local_call_realm(
+    pub(super) fn emit_change_call_realm(
         &self,
-        realm: &GcLocal<crate::gc_types::RealmRecord>,
-        changed: Option<I32Local>,
+        installed: &GcLocal<crate::gc_types::RealmRecord>,
+        required: &GcLocal<crate::gc_types::RealmRecord>,
         function: &mut Function,
     ) {
-        if let Some(changed) = changed {
-            changed.load(function);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            function.rarely_reached();
-        }
-        self.replace_current_realm(realm, function);
-        if changed.is_some() {
-            function.instruction(&Instruction::End);
-        }
+        let schema = self.runtime_schema();
+        installed.load(schema, function);
+        required.load(schema, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        function.unlikely(&Instruction::If(BlockType::Empty));
+        self.replace_current_realm(required, function);
+        function.instruction(&Instruction::End);
     }
 }
 

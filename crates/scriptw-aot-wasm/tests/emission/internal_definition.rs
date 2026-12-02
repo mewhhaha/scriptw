@@ -2,7 +2,7 @@
 use super::{
     ordinary_receiver_definition::concrete_if_arms,
     property_read_plans::{calls, Module},
-    scalar_masked_rows::type_group_sizes,
+    scalar_masked_rows::assert_linked_core_types,
 };
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotField, GcSnapshotLayout, PromiseRejectionPolicy,
@@ -79,12 +79,7 @@ fn internal_definitions_skip_carriers_without_copying_array_code_into_source_acc
             }
             let runtime = Module::read(runtime_bytes, true);
             let program = Module::read(&artifact.bytes, true);
-            assert!(program.types.len() >= runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-            let runtime_groups = type_group_sizes(runtime_bytes);
-            let program_groups = type_group_sizes(&artifact.bytes);
-            assert!(program_groups.len() >= runtime_groups.len());
-            assert_eq!(&program_groups[..runtime_groups.len()], &runtime_groups);
+            assert_linked_core_types(&artifact.bytes, runtime_bytes);
 
             let object = runtime.witness_type(GcSnapshotLayout::Object);
             let array = runtime.witness_type(GcSnapshotLayout::Array);

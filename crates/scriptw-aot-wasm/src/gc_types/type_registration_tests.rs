@@ -83,6 +83,7 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
         "the suffix cannot renumber core roots"
     );
 
+    let mut standalone_signatures = Vec::new();
     let mut core_indexes = std::collections::BTreeSet::new();
     let mut program_indexes = std::collections::BTreeSet::new();
     for helper in RuntimeHelperId::ALL {
@@ -108,6 +109,31 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
             expected.results(),
             "{helper:?} results"
         );
+        let declaration = helper.type_declaration();
+        if !helper.declares_type() {
+            assert_eq!(
+                helper.parameter_types(),
+                declaration.parameter_types(),
+                "{helper:?}"
+            );
+            assert_eq!(
+                helper.result_types(),
+                declaration.result_types(),
+                "{helper:?}"
+            );
+        }
+        if !helper.requires_runtime_group() {
+            if let Some((_, canonical)) =
+                standalone_signatures.iter().find(|(sig, _)| *sig == actual)
+            {
+                assert_eq!(
+                    declaration, *canonical,
+                    "{helper:?} duplicates {canonical:?}"
+                );
+            } else {
+                standalone_signatures.push((actual, declaration));
+            }
+        }
         match helper.owner() {
             HelperOwner::Runtime | HelperOwner::Hook(_) | HelperOwner::ContextHook => {
                 assert!(index < core_end);
@@ -119,7 +145,12 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
                 assert_eq!(core[index], program[index]);
             }
             HelperOwner::Program => {
-                assert!(index >= core_end && program_indexes.insert(index));
+                if helper.declares_type() {
+                    assert!(index >= core_end && program_indexes.insert(index));
+                } else {
+                    assert!(declaration.declares_type());
+                    assert_eq!(index, declaration.type_index() as usize);
+                }
             }
         }
     }
@@ -147,7 +178,7 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
     let CompositeInnerType::Struct(instance) = &core[instance_index].composite_type.inner else {
         panic!("ProgramInstance must be an actual GC struct");
     };
-    assert_eq!(instance.fields.len(), 15);
+    assert_eq!(instance.fields.len(), 16);
     let payload_index = ProgramInstanceSchema::NATIVE_SOURCE_PAYLOAD.ordinal().raw() as usize;
     assert_eq!(payload_index, 12);
     assert!(!instance.fields[payload_index].mutable);
@@ -485,6 +516,11 @@ fn ordinary_storage_subtypes_and_cache_metadata_are_encoded_in_the_single_core_g
         (GcLayout::CompactShapeTable, GcLayout::CompactDataShape),
         (GcLayout::OwnDataReadCacheTable, GcLayout::OwnDataReadCache),
         (GcLayout::CompactShapePageTable, GcLayout::CompactShapeTable),
+        (
+            GcLayout::SplitJoinPlanPageTable,
+            GcLayout::SplitJoinPlanTable,
+        ),
+        (GcLayout::SplitJoinPlanTable, GcLayout::PooledStringTable),
     ] {
         let CompositeInnerType::Array(table) = &types[index(table) as usize].composite_type.inner
         else {

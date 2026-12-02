@@ -3,9 +3,124 @@
 //! including comparator NaN. All source reads precede this private operation;
 //! receiver writeback still belongs to the ordinary Array algorithm.
 use super::*;
-use crate::gc_types::{StoredValue, ValueArray};
+use crate::gc_types::{PackedValueTable, StoredValue, StoredValueSchema, StringValue, ValueArray};
 
 impl FunctionBuilder<'_> {
+    pub(super) fn emit_try_small_packed_array_sort(
+        &mut self,
+        receiver: &ValueLocals,
+        length: I64Local,
+        comparator: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<I32Local, EmitError> {
+        let s = self.runtime_schema();
+        let handled = s.reserve_i32_local(f);
+        handled.set_constant(0, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        length.load(f);
+        f.instruction(&Instruction::I64Const(2));
+        f.instruction(&Instruction::I64GtU);
+        self.emit_branch_if_to_target(done, f);
+        self.emit_with_packed_array_snapshot(
+            receiver,
+            length,
+            f,
+            |builder, packed, decline, f| {
+                let storage = packed.storage();
+                // Every packed own element is default writable data. A
+                // dense singleton's mandatory Set therefore has no effect.
+                s.field(ArrayObjectSchema::COUNT).read(storage, s, f);
+                length.load(f);
+                f.instruction(&Instruction::I64Ne);
+                builder.emit_branch_if_to_target(decline, f);
+                let sorted = builder.open_frame(ControlFrameKind::Block, f);
+                length.load(f);
+                f.instruction(&Instruction::I64Const(2));
+                f.instruction(&Instruction::I64LtU);
+                builder.emit_branch_if_to_target(sorted, f);
+                comparator.tag().load(f);
+                f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
+                f.instruction(&Instruction::I32Ne);
+                builder.emit_branch_if_to_target(decline, f);
+                s.array_storage_mode_is(storage, ArrayIndexedStorageMode::PackedValues, f);
+                f.instruction(&Instruction::I32Eqz);
+                builder.emit_branch_if_to_target(decline, f);
+                let values = s.reserve_gc_local(f).initialize(
+                    s.field(ArrayObjectSchema::VALUES)
+                        .read(storage, s, f)
+                        .reference()
+                        .require_non_null(f),
+                    f,
+                );
+                let first = s.reserve_i32_local(f);
+                first.set_constant(0, f);
+                let second = s.reserve_i32_local(f);
+                second.set_constant(1, f);
+                let left = s.reserve_gc_local(f).initialize(
+                    s.array_type::<PackedValueTable>()
+                        .read(&values, first, s, f)
+                        .reference()
+                        .require_non_null(f),
+                    f,
+                );
+                let right = s.reserve_gc_local(f).initialize(
+                    s.array_type::<PackedValueTable>()
+                        .read(&values, second, s, f)
+                        .reference()
+                        .require_non_null(f),
+                    f,
+                );
+                let text = s.reserve_value_local(f);
+                let [lhs, rhs] = [&left, &right].map(|entry| {
+                    s.field(StoredValueSchema::TAG).read(entry, s, f);
+                    f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
+                    f.instruction(&Instruction::I32Ne);
+                    builder.emit_branch_if_to_target(decline, f);
+                    s.field(StoredValueSchema::REFERENCE)
+                        .read(entry, s, f)
+                        .store_eq(text.reference(), f);
+                    s.reserve_gc_local(f)
+                        .initialize(text.cast_reference::<StringValue>(s, f), f)
+                });
+                builder.emit_string_payload_utf16_compare_i32(&lhs, &rhs, f);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32GtS);
+                builder.open_frame(ControlFrameKind::If, f);
+                s.array_type::<PackedValueTable>().write(
+                    &values,
+                    first,
+                    GcOperand::nullable_reference(&right, s),
+                    s,
+                    f,
+                );
+                s.array_type::<PackedValueTable>().write(
+                    &values,
+                    second,
+                    GcOperand::nullable_reference(&left, s),
+                    s,
+                    f,
+                );
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                rhs.clear(f);
+                lhs.clear(f);
+                text.clear(f);
+                right.clear(f);
+                left.clear(f);
+                s.release_i32_local(second, f);
+                s.release_i32_local(first, f);
+                values.clear(f);
+                builder.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                handled.set_constant(1, f);
+                Ok(())
+            },
+        )?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(handled)
+    }
+
     pub(super) fn emit_array_private_values_sort(
         &mut self,
         list: GcLocal<ValueArray>,

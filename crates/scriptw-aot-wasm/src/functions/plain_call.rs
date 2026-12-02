@@ -7,10 +7,11 @@
 //! FunctionObject itself; no effect precedes the choice.
 use super::*;
 use crate::function_entry::{EntryArguments, OrdinaryBodyInputs, PlannedBodyEntry};
+use crate::function_layout::SourceBodyOwner;
 use crate::gc_types::{
     CompletionLocals, ExecutableCode, ExecutableCodeKind, ExecutableCodeSchema,
-    FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal,
-    GcNullability, I32Local, ValueArray, ValueLocals,
+    FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
+    ValueArray, ValueLocals,
 };
 
 /// A known source target whose ordinary body this site may call by index.
@@ -58,6 +59,46 @@ pub(super) enum ArgvDispatch<'a> {
 }
 
 impl FunctionBuilder<'_> {
+    pub(super) fn nominate_global_source_call(&self, name: &str) -> Option<&WasmFunctionMeta> {
+        if self.compact_source_operations()
+            || !self.functions.allows_cached_executable_code_globals()
+            || !self.has_source_execution_environment()
+            || self
+                .planned_entry()
+                .and_then(|entry| entry.source_body_owner())
+                == Some(SourceBodyOwner::Runtime)
+        {
+            return None;
+        }
+        // The global declaration plan proves this is a top-level declaration.
+        // It retains only the winning initializer when declarations repeat.
+        let binding = self.script_global_bindings?.get(name)?;
+        let scriptw_ir::GlobalPropertyInitializerIr::SourceFunction(id) = &binding.initializer
+        else {
+            return None;
+        };
+        let meta = self.functions.get(id)?;
+        if meta.name != name
+            || meta.entry.source_body_owner() != Some(SourceBodyOwner::Program)
+            || !matches!(
+                meta.protocol(),
+                FunctionProtocolIr::OrdinaryCallOnly | FunctionProtocolIr::OrdinaryCallAndConstruct
+            )
+        {
+            return None;
+        }
+        // The registry also holds nested and generated bodies. Conservatively
+        // decline when it contains any other Program source with that name.
+        if self.functions.values().any(|other| {
+            other.name == name
+                && other.entry.source_body_owner() == Some(SourceBodyOwner::Program)
+                && other.entry.source_id() != meta.entry.source_id()
+        }) {
+            return None;
+        }
+        PlannedSourceCall::admit(meta).map(|planned| planned.meta)
+    }
+
     pub(super) fn emit_dispatched_call_with_argv(
         &mut self,
         callee: &ValueLocals,
@@ -174,21 +215,8 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        callee.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
-        function.instruction(&Instruction::I32Eq);
-        callee.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, function);
-        let callable = schema.reserve_gc_local(function).initialize(
-            callee.cast_reference::<FunctionObject>(schema, function),
-            function,
-        );
+        let miss = self.open_frame(ControlFrameKind::Block, function);
+        let callable = self.emit_local_argument_callable_or_branch(callee, miss, function);
         let code = schema.reserve_gc_local(function).initialize(
             schema
                 .field(FunctionObjectSchema::CODE)
@@ -276,7 +304,7 @@ impl FunctionBuilder<'_> {
         match route {
             SiteCallRoute::Continue { result, entered } => {
                 entered.set_constant(1, function);
-                self.replace_current_realm(&realm, function);
+                self.emit_change_call_realm(&caller_realm, &realm, function);
                 result.store_call(
                     entry.emit_source_call(
                         &callable,
@@ -291,7 +319,9 @@ impl FunctionBuilder<'_> {
                     ),
                     function,
                 );
-                self.replace_current_realm(&caller_realm, function);
+                let live_realm = self.load_current_realm(function);
+                self.emit_change_call_realm(&live_realm, &caller_realm, function);
+                live_realm.clear(function);
             }
             SiteCallRoute::Return => {
                 // The P owner and Realm survive lexical unwind. Operand work
@@ -299,7 +329,7 @@ impl FunctionBuilder<'_> {
                 // of this body restores its own Realm.
                 let calling_program = self.capture_current_program(function);
                 self.emit_retire_tail_call_activation(function);
-                self.replace_current_realm(&realm, function);
+                self.emit_change_call_realm(&caller_realm, &realm, function);
                 entry.emit_source_return_call(
                     &callable,
                     OrdinaryBodyInputs::call(
@@ -322,7 +352,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         callable.clear(function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(())
     }

@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **109**. Portable bundles and native images built under an
+The runtime ABI is **110**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -240,7 +240,28 @@ wide argument adapters. Shared R helpers drain nonempty timer and Atomics
 waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
-sleeping. `LAYOUT_VERSION` in
+sleeping.
+
+ABI 110 gives structurally identical standalone helpers a common function type.
+P retains the exact R recursion group and the indices of every live declaration
+during compaction. It replaces unused standalone function signatures with empty
+struct types so the engine can omit their call trampolines. Synchronous
+`for..of` uses a shared R helper for generic iterator stepping and value
+extraction. P keeps the dense-array protector checks and indexed loop inline.
+Each physical ProgramInstance lazily caches fused multi-stage string split/join
+plans in a paged site table. The first use resolves the literal pairs and
+publishes the finished plan. Later uses pass that plan directly to the helper.
+Programs without multi-stage sites allocate no plan table.
+
+Continuing one-argument calls to `JSON.stringify`, `JSON.parse`, and `String`
+can use R helpers with the existing `LocalCall1` type. P saves the callee and
+receiver before evaluating the argument. R checks the saved callee against the
+execution Realm's intrinsic and dispatches a miss through `LocalCall1` with
+the same three values. Strict tail calls retain their tail transfer. Dormant
+function lowering treats the qualifying writable global as a live lookup,
+so a replacement can return any value. Whole-function entry guards still
+apply when the guarded and proof-free bodies differ elsewhere.
+`LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

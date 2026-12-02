@@ -391,6 +391,7 @@ impl ProgramInstanceLocals {
                     GcOperand::reference(&source_payload, schema),
                     GcOperand::null(schema),
                     GcOperand::null(schema),
+                    GcOperand::null(schema),
                 ),
                 function,
             ),
@@ -417,6 +418,35 @@ impl ProgramInstanceLocals {
         CompactShapePageTable,
         COMPACT_SHAPES
     );
+    program_site_table!(
+        split_join_plan_page,
+        SplitJoinPlanTable,
+        SplitJoinPlanPageTable,
+        SPLIT_JOIN_PLANS
+    );
+    pub(crate) fn split_join_plan(
+        &self,
+        site: crate::emit::ProgramSiteId,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> (
+        GcLocal<SplitJoinPlanTable>,
+        I32Local,
+        GcLocal<PooledStringTable, Nullable>,
+    ) {
+        let index = schema.reserve_i32_local(function);
+        site.emit(index, function);
+        let (page, slot) = self.split_join_plan_page(index, schema, function);
+        schema.release_i32_local(index, function);
+        let cached = schema
+            .array_type::<SplitJoinPlanTable>()
+            .read(&page, slot, schema, function);
+        let plan = schema
+            .reserve_gc_local(function)
+            .initialize(cached.reference(), function);
+        (page, slot, plan)
+    }
+
     /// The per-site record table: one flat array indexed by site, so a use
     /// reaches its record with one array read. Null until the first record.
     pub(crate) fn own_data_records(

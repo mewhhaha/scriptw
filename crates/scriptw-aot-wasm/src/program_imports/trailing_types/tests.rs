@@ -2,31 +2,44 @@
 
 use super::*;
 use wasm_encoder::{
-    CompositeType, FuncType, Function, FunctionSection, Instruction, SubType, TypeSection, ValType,
+    CompositeType, EntityType, FuncType, Function, FunctionSection, HeapType, ImportSection,
+    Instruction, RefType, SubType, TypeSection, ValType,
 };
 
+fn reference(index: u32) -> ValType {
+    ValType::Ref(RefType {
+        nullable: true,
+        heap_type: HeapType::Concrete(index),
+    })
+}
+
 #[test]
-fn only_dead_suffix_signatures_change_and_block_only_uses_remain_live() {
+fn retire_unused_core_signatures_and_keep_live_type_dependencies() {
     let mut types = TypeSection::new();
-    types.ty().function([ValType::I32], []);
+    types.ty().function([], []); // 0, referenced only by dead slot 5.
+    types.ty().function([ValType::I32], []); // 1, referenced by the rec group.
     types.ty().rec([SubType {
         is_final: true,
         supertype_idx: None,
         composite_type: CompositeType {
-            inner: wasm_encoder::CompositeInnerType::Func(FuncType::new([], [])),
+            inner: wasm_encoder::CompositeInnerType::Func(FuncType::new([reference(1)], [])),
             shared: false,
             descriptor: None,
             describes: None,
         },
     }]);
-    types.ty().function([ValType::F32], []); // Unused standalone R signature.
-    types.ty().function([ValType::I64], []); // Retired.
-    types.ty().function([], [ValType::I32]); // Block type only.
+    types.ty().function([ValType::F32], []); // 3, unused core helper.
+    types.ty().function([ValType::I64], []); // 4, used transitively by import 6.
+    types.ty().function([reference(0)], []); // 5, dead.
+    types.ty().function([reference(4)], []); // 6, imported core helper.
+    types.ty().function([], [ValType::I32]); // 7, block signature only.
+    let mut imports = ImportSection::new();
+    imports.import("R", "helper", EntityType::Function(6));
     let mut functions = FunctionSection::new();
-    functions.function(1);
+    functions.function(2);
     let mut body = Function::new([]);
     body.instruction(&Instruction::Block(wasm_encoder::BlockType::FunctionType(
-        4,
+        7,
     )));
     body.instruction(&Instruction::I32Const(1));
     body.instruction(&Instruction::End);
@@ -35,9 +48,13 @@ fn only_dead_suffix_signatures_change_and_block_only_uses_remain_live() {
     let mut code = wasm_encoder::CodeSection::new();
     code.function(&body);
     let mut module = Module::new();
-    module.section(&types).section(&functions).section(&code);
+    module
+        .section(&types)
+        .section(&imports)
+        .section(&functions)
+        .section(&code);
     let before = module.finish();
-    let after = compact_after(before.clone(), 3).unwrap();
+    let after = compact(before.clone()).unwrap();
     let groups = |bytes: &[u8]| {
         for p in parser().parse_all(bytes) {
             if let Payload::TypeSection(types) = p.unwrap() {
@@ -56,8 +73,11 @@ fn only_dead_suffix_signatures_change_and_block_only_uses_remain_live() {
         panic!("test module has a type section")
     };
     let mut expected = groups(&before);
-    expected[3] = vec![0x5f, 0];
+    for slot in [0, 3, 5] {
+        expected[slot] = vec![0x5f, 0];
+    }
     assert_eq!(groups(&after), expected);
     wasmparser::Validator::new_with_features(crate::runtime_artifact::program_validation_features())
         .validate_all(&after).unwrap();
+    assert_eq!(compact(after.clone()).unwrap(), after);
 }

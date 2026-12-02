@@ -2,22 +2,15 @@
 use crate::{linked_bodies::module_bodies, property_read_plans::Module};
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotField, GcSnapshotLayout, PromiseRejectionPolicy,
+    RUNTIME_IMPORT_NAMESPACE,
 };
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
-use wasmparser::{HeapType, Operator, Parser, Payload, UnpackedIndex, Validator, WasmFeatures};
+use wasmparser::{HeapType, Operator, UnpackedIndex, Validator, WasmFeatures};
 
-pub(super) fn type_group_sizes(bytes: &[u8]) -> Vec<usize> {
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Payload::TypeSection(groups) = payload.expect("module decodes") {
-            return groups
-                .into_iter()
-                .map(|group| group.expect("recursive type group decodes").types().len())
-                .collect();
-        }
-    }
-    panic!("encoded module has a type section");
-}
+#[path = "../../src/functions/guarded_builtin_call/tests/linked_core_types.rs"]
+mod linked_core_types;
+pub(crate) use linked_core_types::assert_linked_core_types;
 
 pub(super) fn loops<'a>(body: &'a [Operator<'a>]) -> Vec<&'a [Operator<'a>]> {
     let mut frames = Vec::new();
@@ -144,17 +137,8 @@ export function dynamicTrip(array, seed, limit) {
         let module=Module::read(&artifact.bytes,true);
         let runtime_bytes=artifact.runtime().unwrap().bytes();
         let runtime=Module::read(runtime_bytes,false);
-        // Snapshot globals belong to R. Authenticate the complete encoded
-        // shared type prefix and recursion-group boundaries before using its
-        // concrete witness indices to classify P's instructions.
-        assert!(module.types.len()>=runtime.types.len());
-        assert_eq!(&module.types[..runtime.types.len()],&runtime.types,
-            "P and R retain the same core types at the same indices");
-        let program_groups=type_group_sizes(&artifact.bytes);
-        let runtime_groups=type_group_sizes(runtime_bytes);
-        assert!(program_groups.len()>=runtime_groups.len());
-        assert_eq!(&program_groups[..runtime_groups.len()],&runtime_groups,
-            "P's appended signatures preserve every shared recursive group");
+        // Authenticate R's GC witness indices before using them on P's instructions.
+        assert_linked_core_types(&artifact.bytes, runtime_bytes);
         let inline=runtime.witness_type(GcSnapshotLayout::InlineCompactStorage);
         let values=runtime.witness_type(GcSnapshotLayout::ArrayValues);
         let string=runtime.witness_type(GcSnapshotLayout::String);

@@ -1,9 +1,13 @@
+use super::guarded_builtin_call::GuardedBuiltinCall1;
 use super::guarded_string_call::GuardedStringCall;
 use super::*;
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContext, FunctionContextSchema,
     FunctionObject, FunctionObjectSchema, GcI32Constant, GcNullability, SourceDepthOverflow,
     ValueLocals,
+};
+use crate::runtime_helpers::{
+    JsonParseGuarded1Arguments, JsonStringifyGuarded1Arguments, StringCoerceGuarded1Arguments,
 };
 use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializationIr};
 
@@ -223,6 +227,17 @@ impl FunctionBuilder<'_> {
         let has_member_name = |name: &str| {
             this_expression.is_some() && callee_reads_static_property(callee_expression, name)
         };
+        if let Some((site, argument)) = GuardedBuiltinCall1::nominate(
+            callee_expression,
+            this_expression.is_some(),
+            arguments,
+            continuation,
+        ) {
+            site.emit(self, &callee, &receiver, argument, output, function)?;
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
+        }
         let known_packed_push = targets_builtin(StandardBuiltinId::ArrayPrototypePush);
         let packed_push_candidate = known_packed_push || has_member_name("push");
         let shared_push =
@@ -441,11 +456,24 @@ impl FunctionBuilder<'_> {
                     function,
                 )?)
         {
+            // A declaration is only a prediction for a mutable global read.
+            // Keep it out of the leaf and small-source paths above.
+            let guarded_target = known_target.or_else(|| {
+                if this_expression.is_some() {
+                    return None;
+                }
+                match &callee_expression.expr {
+                    ExprIr::GlobalIdentifierRead { name } | ExprIr::GlobalPropertyRead { name } => {
+                        self.nominate_global_source_call(name).cloned()
+                    }
+                    _ => None,
+                }
+            });
             self.emit_indirect_call_from_locals_with_known_target(
                 &callee,
                 Some(&receiver),
                 arguments,
-                known_target.as_ref(),
+                guarded_target.as_ref(),
                 continuation,
                 output,
                 function,
@@ -897,5 +925,210 @@ fn callee_nominates_identifier(callee: &TypedExpr, expected: &str) -> bool {
                 )
         }
         _ => callee_reads_static_property(callee, expected),
+    }
+}
+
+impl GuardedBuiltinCall1 {
+    fn nominate<'a>(
+        callee: &TypedExpr,
+        has_receiver: bool,
+        arguments: &'a [TypedExpr],
+        continuation: &CallContinuation,
+    ) -> Option<(Self, &'a TypedExpr)> {
+        let ([argument], CallContinuation::Continue) = (arguments, continuation) else {
+            return None;
+        };
+        if matches!(
+            argument.expr,
+            ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+        ) {
+            return None;
+        }
+        // Proof-free lowering preserves these names. Only the identity
+        // check in R authorizes the native operation.
+        let site = if has_receiver && callee_reads_static_property(callee, "stringify") {
+            Self::JsonStringify
+        } else if has_receiver && callee_reads_static_property(callee, "parse") {
+            Self::JsonParse
+        } else if !has_receiver && callee_nominates_identifier(callee, "String") {
+            Self::StringCoerce
+        } else {
+            return None;
+        };
+        Some((site, argument))
+    }
+
+    fn emit(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        argument: &TypedExpr,
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = builder.runtime_schema();
+        let saved = schema.reserve_value_local(f);
+        builder.compile_expr_to_value(argument, &saved, f)?;
+        builder.emit_propagate_current_throw_if_needed(f);
+        let realm = builder.load_current_realm(f);
+        let result = schema.reserve_completion(f);
+        let base = builder.runtime_helper_base()?;
+        macro_rules! invoke {
+            ($args:ident) => {
+                schema
+                    .call_helper(
+                        $args::new(
+                            callee,
+                            receiver,
+                            &saved,
+                            &realm,
+                            builder.current_environment(),
+                            builder.current_program(),
+                        ),
+                        base,
+                        f,
+                    )
+                    .store(&result, f)
+            };
+        }
+        match self {
+            Self::JsonStringify => invoke!(JsonStringifyGuarded1Arguments),
+            Self::JsonParse => invoke!(JsonParseGuarded1Arguments),
+            Self::StringCoerce => invoke!(StringCoerceGuarded1Arguments),
+        }
+        realm.clear(f);
+        builder.emit_propagate_pending_throw(&result, &[], f);
+        output.copy_from(result.value(), f);
+        result.clear(f);
+        saved.clear(f);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gc_types::{GlobalLedger, RuntimeModuleTypes};
+    use crate::tests::{
+        emitted_operators, function_names_in_bytes, imported_function_count_in_bytes,
+    };
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{HeapType, Operator, Parser, Payload, TypeRef, UnpackedIndex};
+
+    #[test]
+    fn edge_global_calls_guard_the_direct_source_entry() {
+        let fixtures = [
+            (
+                include_str!("../../../scriptw-cli/tests/fixtures/edge_rendering/edge-query.js"),
+                "js::decode#f0",
+                2,
+            ),
+            (
+                include_str!("../../../scriptw-cli/tests/fixtures/edge_rendering/edge-html.js"),
+                "js::escapeHtml#f0",
+                4,
+            ),
+        ];
+        let registered = RuntimeModuleTypes::register(crate::tests::standalone_kind())
+            .finalize_globals(GlobalLedger::new(), false, 0);
+        let wasm_encoder::HeapType::Concrete(callable_type) = registered
+            .globals()
+            .schema()
+            .reference_type::<FunctionObject>(GcNullability::NonNullable)
+            .heap_type
+        else {
+            panic!("FunctionObject has a concrete layout");
+        };
+        for (source, target_name, expected) in fixtures {
+            let parsed = parse(source, ParseOptions::script()).unwrap();
+            let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
+            wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+                .validate_all(&artifact.bytes)
+                .unwrap();
+            let names = function_names_in_bytes(&artifact.bytes);
+            let (&target, _) = names.iter().find(|(_, name)| *name == target_name).unwrap();
+            let runtime_names = function_names_in_bytes(artifact.runtime().unwrap().bytes());
+            let mut next_import = 0;
+            let mut fallback = None;
+            let mut index = imported_function_count_in_bytes(&artifact.bytes);
+            let mut guarded_calls = 0;
+            for payload in Parser::new(0).parse_all(&artifact.bytes) {
+                match payload.unwrap() {
+                    Payload::ImportSection(section) => {
+                        for row in section.into_imports().map(Result::unwrap) {
+                            if !matches!(row.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                                continue;
+                            }
+                            if row.module == crate::RUNTIME_IMPORT_NAMESPACE {
+                                let exported = row.name.strip_prefix('f').unwrap().parse().unwrap();
+                                if runtime_names
+                                    .get(&exported)
+                                    .is_some_and(|name| name == "helper::local_call_1")
+                                {
+                                    fallback = Some(next_import);
+                                }
+                            }
+                            next_import += 1;
+                        }
+                    }
+                    Payload::CodeSectionEntry(body) => {
+                        if names
+                            .get(&index)
+                            .is_some_and(|name| name.starts_with("js::handle#"))
+                        {
+                            let ops = emitted_operators(&body);
+                            let mut start = 0;
+                            for (position, op) in ops.iter().enumerate() {
+                                if !matches!(op, Operator::Call { function_index } if *function_index == target)
+                                {
+                                    continue;
+                                }
+                                let guard = &ops[start..position];
+                                assert!(guard.iter().any(|op| matches!(op,
+                                    Operator::BrOnCast { to_ref_type, .. }
+                                        if to_ref_type.heap_type() == HeapType::Concrete(UnpackedIndex::Module(callable_type))
+                                )));
+                                assert!(
+                                    guard.windows(4).any(|ops| matches!(
+                                        ops,
+                                        [
+                                            Operator::GlobalGet { .. },
+                                            Operator::RefEq,
+                                            Operator::I32Eqz,
+                                            Operator::BrIf { relative_depth: 0 },
+                                        ]
+                                    )),
+                                    "{target_name} must branch on ExecutableCode identity"
+                                );
+                                start = ops[position + 1..]
+                                    .iter()
+                                    .position(|op| {
+                                        matches!(op,
+                                            Operator::Call { function_index }
+                                                if Some(*function_index) == fallback
+                                        )
+                                    })
+                                    .map(|offset| position + 2 + offset)
+                                    .expect(
+                                        "guard miss uses shared dispatch for the saved argument",
+                                    );
+                                assert!(
+                                    ops[position + 1..start].windows(2).any(|ops| matches!(
+                                        ops,
+                                        [Operator::Br { relative_depth: 1 }, Operator::End]
+                                    )),
+                                    "the direct arm skips dispatch"
+                                );
+                                guarded_calls += 1;
+                            }
+                        }
+                        index += 1;
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(guarded_calls, expected, "{target_name}");
+        }
     }
 }

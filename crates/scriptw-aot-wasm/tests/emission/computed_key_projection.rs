@@ -2,7 +2,7 @@
 //! The generated benchmark corpus remains byte-identical and is not edited here.
 use crate::{
     property_read_plans::Module,
-    scalar_masked_rows::{loops, read_only, type_group_sizes},
+    scalar_masked_rows::{assert_linked_core_types, loops, read_only},
 };
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
@@ -19,9 +19,7 @@ fn actual_computed_property_sources_prevalidate_both_tables_before_numeric_loops
             let r=artifact.runtime().unwrap().bytes();
             for bytes in [artifact.bytes.as_slice(),r] {Validator::new_with_features(WasmFeatures::all()).validate_all(bytes).unwrap();}
             let program=Module::read(&artifact.bytes,true);let runtime=Module::read(r,true);
-            assert_eq!(&program.types[..runtime.types.len()],&runtime.types);
-            let pg=type_group_sizes(&artifact.bytes);let rg=type_group_sizes(r);
-            assert_eq!(&pg[..rg.len()],&rg,"authenticate actual R/P recursive GC identities");
+            assert_linked_core_types(&artifact.bytes, r);
             let numbers=runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
             let values=runtime.witness_type(GcSnapshotLayout::ArrayValues);
             let string=runtime.witness_type(GcSnapshotLayout::String);
@@ -60,8 +58,7 @@ export function captured(rows,keys,seed){var sum=seed;function read(){return sum
         let artifact=emit_with_rooted_snapshot(&ir,PromiseRejectionPolicy::Ignore,&scriptw_intl::IntlCompilationProfile::Minimal).unwrap();
         for bytes in [artifact.bytes.as_slice(), artifact.runtime().unwrap().bytes()] {Validator::new_with_features(WasmFeatures::all()).validate_all(bytes).unwrap();}
         let runtime=Module::read(artifact.runtime().unwrap().bytes(),true);let program=Module::read(&artifact.bytes,true);
-        assert_eq!(&program.types[..runtime.types.len()],&runtime.types);
-        let rg=type_group_sizes(artifact.runtime().unwrap().bytes());let pg=type_group_sizes(&artifact.bytes);assert_eq!(&pg[..rg.len()],&rg);
+        assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
         let numbers=runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
         for name in ["onePeriod","sparseKeyMask","aliasKey","keyWrite","callback","captured"] {
             let (_,body)=program.named(&format!("js::{name}#"));

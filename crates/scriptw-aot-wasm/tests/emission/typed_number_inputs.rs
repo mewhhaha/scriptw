@@ -2,7 +2,7 @@
 use crate::{
     linked_bodies::module_bodies,
     property_read_plans::Module,
-    scalar_masked_rows::{loops, read_only, type_group_sizes},
+    scalar_masked_rows::{assert_linked_core_types, loops, read_only},
 };
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
@@ -43,14 +43,7 @@ fn check(source: &str, names: &[(&str, Option<u32>)]) {
     }
     let program = Module::read(&artifact.bytes, true);
     let runtime = Module::read(r, false);
-    assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-    let pg = type_group_sizes(&artifact.bytes);
-    let rg = type_group_sizes(r);
-    assert_eq!(
-        &pg[..rg.len()],
-        &rg,
-        "authenticate the actual shared recursive types"
-    );
+    assert_linked_core_types(&artifact.bytes, r);
     let numbers = runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
     let values = runtime.witness_type(GcSnapshotLayout::ArrayValues);
     let (bigint_definition, _) = runtime.named("helper::bigint_equality");

@@ -247,7 +247,6 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 builder.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
-                s.release_i32_local(count32, f);
                 // Too long a result is the general join's RangeError, at the
                 // separator or element that crosses the limit; every value
                 // here is a String or nullish, so declining repeats no effect.
@@ -313,6 +312,30 @@ impl FunctionBuilder<'_> {
                 part_length.store(f);
                 let construction =
                     StringConstruction::allocate(s, s.reserve_gc_local(f), part_length, f);
+                let copy_complete = builder.open_frame(ControlFrameKind::Block, f);
+                // The all-string empty-separator case needs neither a tag
+                // read nor separator handling while copying.
+                all_strings.load(f);
+                separator_length.load(f);
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::I32And);
+                builder.open_frame(ControlFrameKind::If, f);
+                slot.set_constant(0, f);
+                offset.set_constant(0, f);
+                builder.emit_copy_packed_join_strings(
+                    &construction,
+                    &values,
+                    count32,
+                    slot,
+                    offset,
+                    part_length,
+                    &element,
+                    None,
+                    f,
+                );
+                builder.emit_branch_to_target(copy_complete, f);
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
                 let single_sep = s.reserve_i32_local(f);
                 let sep_unit = s.reserve_i32_local(f);
                 separator_length.load(f);
@@ -336,88 +359,27 @@ impl FunctionBuilder<'_> {
                 // separator: hoist element 0 before the loop so every iteration
                 // writes sep_unit and copies the element without tag/index tests.
                 slot.set_constant(0, f);
-                let first_stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                builder.emit_copy_packed_join_string(
+                    &construction,
+                    &values,
+                    slot,
+                    offset,
+                    part_length,
+                    &element,
                     f,
                 );
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&first_stored, s, f)
-                    .store_eq(element.reference(), f);
-                first_stored.clear(f);
-                let first_text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
-                let first_units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&first_text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&first_units, s, f);
-                part_length.store(f);
-                construction.copy_concatenated_units_from(offset, &first_units, part_length, s, f);
-                part_length.load(f);
-                offset.store(f);
-                first_units.clear(f);
-                first_text.clear(f);
-                let count32 = s.reserve_i32_local(f);
-                length.load(f);
-                f.instruction(&Instruction::I32WrapI64);
-                count32.store(f);
                 slot.set_constant(1, f);
-                let fast_done = builder.open_frame(ControlFrameKind::Block, f);
-                let fast_loop = builder.open_frame(ControlFrameKind::Loop, f);
-                slot.load(f);
-                count32.load(f);
-                f.instruction(&Instruction::I32GeU);
-                builder.emit_branch_if_to_target(fast_done, f);
-                construction.write(offset, sep_unit, s, f);
-                offset.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
-                let stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                builder.emit_copy_packed_join_strings(
+                    &construction,
+                    &values,
+                    count32,
+                    slot,
+                    offset,
+                    part_length,
+                    &element,
+                    Some(sep_unit),
                     f,
                 );
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&stored, s, f)
-                    .store_eq(element.reference(), f);
-                stored.clear(f);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
-                let units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&units, s, f);
-                part_length.store(f);
-                construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
-                offset.load(f);
-                part_length.load(f);
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
-                units.clear(f);
-                text.clear(f);
-                slot.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Add);
-                slot.store(f);
-                builder.emit_branch_to_target(fast_loop, f);
-                builder.pop_control(ControlFrameKind::Loop);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                s.release_i32_local(count32, f);
                 f.instruction(&Instruction::Else);
                 single_sep.load(f);
                 builder.open_frame(ControlFrameKind::If, f);
@@ -461,10 +423,6 @@ impl FunctionBuilder<'_> {
                 builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
                 first_stored.clear(f);
-                let count32 = s.reserve_i32_local(f);
-                length.load(f);
-                f.instruction(&Instruction::I32WrapI64);
-                count32.store(f);
                 slot.set_constant(1, f);
                 let mixed_done = builder.open_frame(ControlFrameKind::Block, f);
                 let mixed_loop = builder.open_frame(ControlFrameKind::Loop, f);
@@ -524,7 +482,6 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 builder.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
-                s.release_i32_local(count32, f);
                 f.instruction(&Instruction::Else);
                 index.set_constant(0, f);
                 let copied = builder.open_frame(ControlFrameKind::Block, f);
@@ -609,6 +566,8 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 s.release_i32_local(sep_unit, f);
                 s.release_i32_local(single_sep, f);
+                builder.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
                 let text = s
                     .reserve_gc_local(f)
                     .initialize(construction.publish(s, f), f);
@@ -620,6 +579,7 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
+                s.release_i32_local(count32, f);
                 s.release_i32_local(uniform, f);
                 s.release_i32_local(all_strings, f);
                 s.release_i32_local(tag, f);
@@ -638,6 +598,93 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(total, f);
         s.release_i64_local(index, f);
         Ok(handled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_strings(
+        &mut self,
+        construction: &StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        count: I32Local,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        element: &ValueLocals,
+        separator: Option<I32Local>,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        slot.load(f);
+        count.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        if let Some(unit) = separator {
+            construction.write(offset, unit, s, f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            offset.store(f);
+        }
+        self.emit_copy_packed_join_string(
+            construction,
+            values,
+            slot,
+            offset,
+            part_length,
+            element,
+            f,
+        );
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        slot.store(f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_string(
+        &self,
+        construction: &StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        element: &ValueLocals,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let stored = s
+            .array_type::<PackedValueTable>()
+            .read(values, slot, s, f)
+            .reference()
+            .require_non_null(f);
+        s.field(StoredValueSchema::REFERENCE)
+            .read_top(stored, f)
+            .store_eq(element.reference(), f);
+        let text = s
+            .reserve_gc_local(f)
+            .initialize(element.cast_reference::<StringValue>(s, f), f);
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&text, s, f)
+                .reference(),
+            f,
+        );
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        part_length.store(f);
+        construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
+        offset.load(f);
+        part_length.load(f);
+        f.instruction(&Instruction::I32Add);
+        offset.store(f);
+        units.clear(f);
+        text.clear(f);
     }
 
     /// Leave the first unmatched slot for the normal validation loop.

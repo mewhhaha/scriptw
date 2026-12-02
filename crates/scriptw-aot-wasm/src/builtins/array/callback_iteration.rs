@@ -41,8 +41,6 @@ impl FunctionBuilder<'_> {
         let target_index = s.reserve_i64_local(f);
         let present = s.reserve_i32_local(f);
         let selected = s.reserve_i32_local(f);
-        let default_species = s.reserve_i32_local(f);
-        default_species.set_constant(0, f);
         self.compile_this_to_locals(&receiver, f)?;
         self.emit_array_like_length_snapshot(&receiver, length, &pending, f)?;
         self.emit_builtin_arg_to_value(0, &callback, f);
@@ -56,23 +54,31 @@ impl FunctionBuilder<'_> {
         self.emit_builtin_arg_to_value(1, &this_arg, f);
         f.instruction(&Instruction::I64Const(0));
         target_index.store(f);
-        match kind {
-            ArrayCallbackIterationKind::Map => self.emit_array_species_create_with_default_flag(
+        let fresh = s
+            .reserve_gc_local::<ArrayObject, Nullable>(f)
+            .initialize_null(s, f);
+        let species_length = match kind {
+            ArrayCallbackIterationKind::Map => Some(length),
+            ArrayCallbackIterationKind::Filter => Some(target_index),
+            ArrayCallbackIterationKind::Every | ArrayCallbackIterationKind::Some => None,
+        };
+        if let Some(species_length) = species_length {
+            let default_species = s.reserve_i32_local(f);
+            self.emit_array_species_create_with_default_flag(
                 &receiver,
-                length,
+                species_length,
                 &target,
                 Some(default_species),
                 f,
-            )?,
-            ArrayCallbackIterationKind::Filter => self
-                .emit_array_species_create_with_default_flag(
-                    &receiver,
-                    target_index,
-                    &target,
-                    Some(default_species),
-                    f,
-                )?,
-            ArrayCallbackIterationKind::Every | ArrayCallbackIterationKind::Some => {}
+            )?;
+            default_species.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            // The protector selected an intrinsic ArrayCreate result. Only
+            // this result is private for the duration of the callback loop.
+            fresh.replace(target.cast_reference::<ArrayObject>(s, f).nullable(), f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(default_species, f);
         }
         let prepared = self.emit_prepare_array_callback(&callback, f);
         let source = self.emit_prepare_array_callback_receiver(&receiver, f);
@@ -107,53 +113,26 @@ impl FunctionBuilder<'_> {
         self.emit_propagate_pending_throw(&pending, &[], f);
         match kind {
             ArrayCallbackIterationKind::Map => {
-                element.copy_from(pending.value(), f);
-                default_species.load(f);
-                self.open_frame(ControlFrameKind::If, f);
-                let fresh = s
-                    .reserve_gc_local(f)
-                    .initialize(target.cast_reference::<ArrayObject>(s, f), f);
-                self.emit_fresh_callback_result_write(&fresh, index, &element, f)?;
-                fresh.clear(f);
-                f.instruction(&Instruction::Else);
-                let key = self.emit_array_native_index_key(index, f)?;
-                self.emit_create_data_property_or_throw(&target, &key, &element, &pending, f)?;
-                key.clear(f);
-                self.emit_array_native_propagate(&pending, f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+                self.emit_array_callback_result_write(
+                    &fresh,
+                    &target,
+                    index,
+                    pending.value(),
+                    false,
+                    f,
+                )?;
             }
             ArrayCallbackIterationKind::Filter => {
                 self.compile_truthy_tagged_i32(pending.value(), f)?;
                 self.open_frame(ControlFrameKind::If, f);
-                default_species.load(f);
-                self.open_frame(ControlFrameKind::If, f);
-                let fresh = s
-                    .reserve_gc_local(f)
-                    .initialize(target.cast_reference::<ArrayObject>(s, f), f);
-                self.emit_fresh_callback_result_write(&fresh, target_index, &element, f)?;
-                target_index.load(f);
-                f.instruction(&Instruction::I64Const(1));
-                f.instruction(&Instruction::I64Add);
-                target_index.store(f);
-                s.field(ArrayObjectSchema::LENGTH).write(
+                self.emit_array_callback_result_write(
                     &fresh,
-                    GcOperand::i64_local(target_index),
-                    s,
+                    &target,
+                    target_index,
+                    &element,
+                    true,
                     f,
-                );
-                fresh.clear(f);
-                f.instruction(&Instruction::Else);
-                let key = self.emit_array_native_index_key(target_index, f)?;
-                self.emit_create_data_property_or_throw(&target, &key, &element, &pending, f)?;
-                key.clear(f);
-                self.emit_array_native_propagate(&pending, f);
-                target_index.load(f);
-                f.instruction(&Instruction::I64Const(1));
-                f.instruction(&Instruction::I64Add);
-                target_index.store(f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+                )?;
                 self.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
             }
@@ -198,7 +177,7 @@ impl FunctionBuilder<'_> {
         }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(default_species, f);
+        fresh.clear(f);
         s.release_i32_local(selected, f);
         s.release_i32_local(present, f);
         s.release_i64_local(target_index, f);
@@ -366,6 +345,47 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         s.release_i32_local(slot, f);
         array.clear(f);
+    }
+
+    fn emit_array_callback_result_write(
+        &mut self,
+        fresh: &GcLocal<ArrayObject, Nullable>,
+        target: &ValueLocals,
+        index: I64Local,
+        value: &ValueLocals,
+        append: bool,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let written = self.open_frame(ControlFrameKind::Block, f);
+        let generic = self.open_frame(ControlFrameKind::Block, f);
+        let array = s.reserve_gc_local(f).initialize(
+            fresh.non_null_or_branch(self.local_branch_label(generic), f),
+            f,
+        );
+        self.emit_fresh_callback_result_write(&array, index, value, f)?;
+        if append {
+            self.emit_increment_local(index, 1, f);
+            s.field(ArrayObjectSchema::LENGTH)
+                .write(&array, GcOperand::i64_local(index), s, f);
+        }
+        array.clear(f);
+        self.emit_branch_to_target(written, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let pending = s.reserve_completion(f);
+        let key = self.emit_array_native_index_key(index, f)?;
+        self.emit_create_data_property_or_throw(target, &key, value, &pending, f)?;
+        key.clear(f);
+        self.emit_array_native_propagate(&pending, f);
+        pending.clear(f);
+        if append {
+            self.emit_increment_local(index, 1, f);
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
     }
 
     fn emit_fresh_callback_result_write(

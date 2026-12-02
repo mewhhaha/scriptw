@@ -1,4 +1,5 @@
 //! P calls shared R publication, physical Number/bitmap and descriptor owners.
+use crate::scalar_masked_rows::assert_linked_core_types;
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy, RUNTIME_IMPORT_NAMESPACE,
 };
@@ -13,7 +14,6 @@ use wasmparser::{
 #[derive(Default)]
 struct Module<'a> {
     types: Vec<wasmparser::SubType>,
-    type_group_sizes: Vec<usize>,
     names: BTreeMap<u32, String>,
     imports: BTreeMap<u32, (String, String)>,
     functions: BTreeMap<u32, Vec<Operator<'a>>>,
@@ -32,7 +32,6 @@ impl<'a> Module<'a> {
                 Payload::TypeSection(reader) => {
                     for group in reader {
                         let group = group.unwrap();
-                        output.type_group_sizes.push(group.types().len());
                         output.types.extend(group.types().cloned());
                     }
                 }
@@ -190,15 +189,21 @@ fn real_push_and_join_builtins_reach_guarded_canonical_packed_kernels() {
             let storage = runtime.witness_type(GcSnapshotLayout::Array);
             let values = runtime.witness_type(GcSnapshotLayout::ArrayValues);
             let units = runtime.witness_type(GcSnapshotLayout::CodeUnits);
-            let (publish, _) = runtime.named("helper::array_indexed_publish_default_data");
             let (own_descriptor, _) = runtime.named("helper::ordinary_own_descriptor");
             let (ordinary_set, _) = runtime.named("helper::ordinary_set");
             let (object_write, object_write_body) = runtime.named("helper::object_write");
             let (_, push) = runtime.named("builtin::Array.prototype.push");
             let publication = push
                 .iter()
-                .position(|op| matches!(op, Operator::Call { function_index } if *function_index == publish))
-                .expect("the actual push builtin reaches the sole canonical growth/publication helper");
+                .position(|op| matches!(op,
+                    Operator::StructSet { struct_type_index, field_index }
+                        if *struct_type_index == array && *field_index == scriptw_aot_wasm::GcSnapshotField::ArrayCount.index()))
+                .expect("the actual push builtin publishes packed count after bulk append");
+            assert!(
+                push[..publication].iter().any(|op| matches!(op,
+                    Operator::ArraySet { array_type_index } if *array_type_index == values)),
+                "bulk packed push writes value slots directly before publishing count"
+            );
             for (owner, field) in [
                 (array, scriptw_aot_wasm::GcSnapshotField::ArrayLengthWritable),
                 (storage, scriptw_aot_wasm::GcSnapshotField::ArrayCount),
@@ -672,15 +677,8 @@ fn compiled_numbers_use_bitmap_arrays_and_keep_real_descriptor_fallback() {
         // instance. P imports R's core and appends program-only signatures.
         // Verify the actual encoded index/type/recursion-group agreement before
         // using R's witness indices to classify any instruction in P.
-        assert!(program.types.len() >= runtime.types.len());
-        assert_eq!(&program.types[..runtime.types.len()], &runtime.types,
-            "P and R declare the exact same core types at the same indices");
-        assert!(control_program.types.len() >= runtime.types.len());
-        assert_eq!(&control_program.types[..runtime.types.len()], &runtime.types,
-            "the matched control uses the same concrete descriptor index");
-        assert!(program.type_group_sizes.len() >= runtime.type_group_sizes.len());
-        assert_eq!(&program.type_group_sizes[..runtime.type_group_sizes.len()], &runtime.type_group_sizes,
-            "P's program-only type suffix must not alter shared recursive groups");
+        assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
+        assert_linked_core_types(&control_artifact.bytes, artifact.runtime().unwrap().bytes());
         let numbers = runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
         let presence = runtime.witness_type(GcSnapshotLayout::ArrayNumberPresence);
         let values = runtime.witness_type(GcSnapshotLayout::ArrayValues);
@@ -764,9 +762,7 @@ fn many_short_array_literals_keep_publication_cfg_in_one_runtime_body() {
                     make_bodies.push((index, program.functions[&index].as_slice()));
                 }
             }
-            assert!(program.types.len() >= runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types,
-                "backing witnesses retain their actual shared core indices");
+            assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
             for array in [
                 runtime.witness_type(GcSnapshotLayout::ArrayNumbers),
                 runtime.witness_type(GcSnapshotLayout::ArrayNumberPresence),
@@ -852,7 +848,7 @@ fn bounded_dynamic_literals_guard_one_complete_number_backing_and_retain_the_run
             }
             let program = Module::read(&artifact.bytes);
             let runtime = Module::read(artifact.runtime().unwrap().bytes());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
+            assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
             let numbers = runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
             let presence = runtime.witness_type(GcSnapshotLayout::ArrayNumberPresence);
             let storage = runtime.witness_type(GcSnapshotLayout::Array);

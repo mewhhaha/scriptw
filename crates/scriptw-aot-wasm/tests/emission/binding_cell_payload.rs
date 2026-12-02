@@ -1,4 +1,5 @@
 use crate::property_read_plans::Module;
+use crate::scalar_masked_rows::assert_linked_core_types;
 use scriptw_aot_wasm::{emit, GcHostField};
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
@@ -18,7 +19,7 @@ fn captured_writes_publish_value_words_without_allocating_a_snapshot() {
         }
         let p = Module::read(&artifact.bytes, true);
         let r = Module::read(runtime.bytes(), true);
-        assert_eq!(&p.types[..r.types.len()], &r.types);
+        assert_linked_core_types(&artifact.bytes, runtime.bytes());
         let (get, _) = r.named("helper::environment_identifier_get_strict");
         let ValType::Ref(cell) = r.function_type(get).params()[4] else { panic!("actual cell reference"); };
         let HeapType::Concrete(UnpackedIndex::Module(cell)) = cell.heap_type() else { panic!("canonical cell type"); };

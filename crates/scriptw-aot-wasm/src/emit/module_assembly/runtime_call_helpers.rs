@@ -25,6 +25,7 @@ pub(super) fn compile(
     }
 
     register!(
+        ForOfIteratorStep, compile_for_of_iterator_step_helper;
         ArrayIndexedPublishDefaultData, compile_array_indexed_publish_default_data_helper;
         ArrayPackedJoin, compile_array_packed_join_helper;
         ArrayPackedPush1, compile_array_packed_push1_helper;
@@ -35,6 +36,9 @@ pub(super) fn compile(
         LocalCall0, compile_local_call_0_helper;
         LocalCall1, compile_local_call_1_helper;
         LocalCall2, compile_local_call_2_helper;
+        JsonStringifyGuarded1, compile_json_stringify_guarded1_helper;
+        JsonParseGuarded1, compile_json_parse_guarded1_helper;
+        StringCoerceGuarded1, compile_string_coerce_guarded1_helper;
         ArrayGuardedPush1, compile_array_guarded_push1_helper;
         StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
         StringGuardedSlice1, compile_string_guarded_slice1_helper;

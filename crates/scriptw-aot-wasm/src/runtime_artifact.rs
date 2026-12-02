@@ -239,7 +239,9 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // decoding, local index/declaration packing, and shared R cold interiors for
 // timer/waiter drains, literal shape resolution, and synchronous for-of abrupt
 // close.
-const LAYOUT_VERSION: u32 = 109;
+// ABI 110 canonicalizes standalone core helper signatures and retires unused
+// standalone function types in P while preserving all remaining type indices.
+const LAYOUT_VERSION: u32 = 110;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

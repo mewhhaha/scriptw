@@ -1,4 +1,5 @@
 //! JSON snapshots enumerable keys without observing ordinary property values.
+use crate::scalar_masked_rows::assert_linked_core_types;
 use crate::{
     ordinary_receiver_definition::concrete_if_arms,
     property_read_plans::{calls, Module},
@@ -29,8 +30,7 @@ fn stringify_and_reviver_read_ordinary_enumerability_without_descriptor_snapshot
                 Validator::new_with_features(WasmFeatures::all()).validate_all(bytes).unwrap();
             }
             let runtime = Module::read(runtime_bytes, true);
-            let program = Module::read(&artifact.bytes, true);
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
+            assert_linked_core_types(&artifact.bytes, runtime_bytes);
             let object = runtime.witness_type(GcSnapshotLayout::Object);
             let shape = runtime.witness_type(GcSnapshotLayout::CompactShape);
             let descriptor = runtime.witness_type(GcSnapshotLayout::Descriptor);

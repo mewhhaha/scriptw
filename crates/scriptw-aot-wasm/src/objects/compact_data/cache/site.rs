@@ -142,8 +142,8 @@ impl FunctionBuilder<'_> {
                 PooledLiteralDomain::Runtime(index) => (GcIndex::Constant(index.ordinal()), 1),
                 PooledLiteralDomain::Program(index) => (GcIndex::Literal(index), 0),
             };
-            let result = s.reserve_completion(f);
-            s.call_helper(
+            let normal = Self::open_read_result_block(f);
+            let result = s.call_helper(
                 SharedStaticPropertyReadArguments::new(
                     base,
                     slot,
@@ -154,11 +154,8 @@ impl FunctionBuilder<'_> {
                 ),
                 self.runtime_helper_base()?,
                 f,
-            )
-            .store(&result, f);
-            self.emit_propagate_pending_throw(&result, &[result.value()], f);
-            value.copy_from(result.value(), f);
-            result.clear(f);
+            );
+            self.finish_read_result(normal, result, value, f);
             return Ok(());
         }
         let global = self.profiled_site_global(&site)?;
@@ -176,8 +173,8 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
         }
-        let result = s.reserve_completion(f);
-        s.call_helper(
+        let normal = Self::open_read_result_block(f);
+        let result = s.call_helper(
             crate::runtime_helpers::CachedPropertyReadArguments::new(
                 base,
                 &record,
@@ -186,17 +183,39 @@ impl FunctionBuilder<'_> {
             ),
             self.runtime_helper_base()?,
             f,
-        )
-        .store(&result, f);
-        self.emit_propagate_pending_throw(&result, &[result.value()], f);
-        value.copy_from(result.value(), f);
-        result.clear(f);
+        );
+        self.finish_read_result(normal, result, value, f);
         if done.is_some() {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
         }
         record.clear(f);
         Ok(())
+    }
+
+    /// Both read helpers return the five-lane completion ABI of Main. A
+    /// normal result stays on the operand stack until it reaches its output;
+    /// a throwing getter never writes the output, even when it aliases base.
+    fn open_read_result_block(f: &mut Function) -> crate::LabelDepth {
+        f.instruction(&Instruction::Block(BlockType::FunctionType(
+            crate::module::StaticSignature::Main.type_index(),
+        )));
+        f.label_depth()
+    }
+
+    fn finish_read_result(
+        &self,
+        normal: crate::LabelDepth,
+        result: crate::runtime_helpers::HelperCompletion,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) {
+        result.store_throw_or_branch(normal, self.completion(), self.runtime_schema(), f);
+        self.emit_propagate_current_throw(f);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Drop); // target
+        f.instruction(&Instruction::Drop); // kind
+        value.store_value_result(f);
     }
 
     /// The [[Set]] of PutValue at a static assignment site, its Boolean
@@ -413,17 +432,12 @@ impl FunctionBuilder<'_> {
             f,
         );
         let slot = s.reserve_i32_local(f);
-        let matched_slot = self.open_frame(ControlFrameKind::Block, f);
         let _ = live_shape.load(s, f);
         s.field(OwnDataReadCacheSchema::SHAPE).read(record, s, f);
         f.instruction(&Instruction::RefEq);
-        self.open_frame(ControlFrameKind::If, f);
-        s.field(OwnDataReadCacheSchema::SLOT)
-            .read(record, s, f)
-            .store(slot, f);
-        self.emit_branch_to_target(matched_slot, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        s.field(OwnDataReadCacheSchema::SLOT).read(record, s, f);
+        f.instruction(&Instruction::Else);
         let second = s.reserve_non_null_gc_local(f).initialize(
             s.field(OwnDataReadCacheSchema::NEXT)
                 .read(record, s, f)
@@ -436,28 +450,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
-        s.field(OwnDataReadCacheSchema::SLOT)
-            .read(&second, s, f)
-            .store(slot, f);
+        s.field(OwnDataReadCacheSchema::SLOT).read(&second, s, f);
         second.clear(f);
-        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        slot.store(f);
         live_shape.clear(f);
 
-        let loaded = self.open_frame(ControlFrameKind::Block, f);
-        let absent_hit = self.open_frame(ControlFrameKind::Block, f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32LtS);
-        self.emit_branch_if_to_target(absent_hit, f);
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::If(BlockType::Empty));
         s.emit_compact_recorded_value_at(&storage, slot, value, f);
-        self.emit_branch_to_target(loaded, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-
+        f.instruction(&Instruction::Else);
         self.emit_inline_closed_tail_or_branch(&object, slot, miss, f);
         value.set_undefined(f);
-        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         object.clear(f);
         storage.clear(f);

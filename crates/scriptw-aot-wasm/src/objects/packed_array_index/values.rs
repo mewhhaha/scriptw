@@ -573,7 +573,7 @@ impl FunctionBuilder<'_> {
         handled
     }
 
-    pub(super) fn emit_packed_capacity_admission(
+    pub(in crate::objects) fn emit_packed_capacity_admission(
         &self,
         index: I64Local,
         capacity: I32Local,

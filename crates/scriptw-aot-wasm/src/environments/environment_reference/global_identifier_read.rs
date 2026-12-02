@@ -1,5 +1,5 @@
 use super::*;
-use crate::gc_types::{GlobalReadSiteRecord, SiteRecordGlobal};
+use crate::gc_types::{GlobalReadSiteRecord, SiteRecordGlobal, StoredValueSchema};
 use crate::runtime_helpers::{
     GlobalIdentifierReadSloppyArguments, GlobalIdentifierReadSloppyParameters,
     GlobalIdentifierReadStrictArguments, GlobalIdentifierReadStrictParameters,
@@ -10,9 +10,9 @@ use crate::runtime_helpers::{
 
 // Strictness and typeof behavior are closed helper declarations. Every body
 // reuses the actual Reference owner; no Reference crosses this call boundary.
-macro_rules! global_identifier_read_helper {
-    ($compile:ident, $id:ident, $parameters:ident, $strictness:ident, $read:ident) => {
-        pub(crate) fn $compile(&mut self) -> Result<Function, EmitError> {
+macro_rules! global_identifier_read_helpers {
+    ($($compile:ident, $id:ident => $parameters:ident, $strictness:ident => $read:ident;)+) => {
+        $(pub(crate) fn $compile(&mut self) -> Result<Function, EmitError> {
             let mut function = self.begin_helper_body(RuntimeHelperId::$id);
             let parameters = self.helper_parameters::<$parameters>(&mut function);
             self.push_scope();
@@ -30,7 +30,7 @@ macro_rules! global_identifier_read_helper {
             self.completion().emit(&mut function);
             function.instruction(&Instruction::End);
             Ok(self.finish_function(function))
-        }
+        })+
     };
 }
 
@@ -141,55 +141,83 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let value = schema.reserve_value_local(function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        // The source Global Environment's declarative record takes priority, including TDZ.
+        let entry = schema
+            .reserve_gc_local(function)
+            .initialize_null(schema, function);
+        self.emit_find_own_named_binding(global, name, &entry, function);
+        entry.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_global_lexical_read(&entry, &value, function)?;
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        entry.clear(function);
+
+        let miss = self.open_frame(ControlFrameKind::Block, function);
+        let realm = schema
+            .field(EnvironmentSchema::DEFINING_REALM)
+            .read(global, schema, function)
+            .reference();
+        let object = schema
+            .field(RealmRecordSchema::GLOBAL_OBJECT)
+            .read_top(realm, function)
+            .reference();
+        // Every completion path writes the result, so borrow its reference slot here.
+        schema
+            .field(StoredValueSchema::REFERENCE)
+            .read_top(object, function)
+            .store_eq(value.reference(), function);
+        let label = self.local_branch_label(miss);
+        let header = value.sealed_reference_or_branch::<OrdinaryObject>(schema, label, function);
+        let header = schema
+            .reserve_gc_local(function)
+            .initialize(header, function);
+        let key = PropertyKeyLocals::from_string(schema, name, function);
+        let found = schema.reserve_i32_local(function);
+        found.set_constant(0, function);
+        self.emit_global_object_identifier_read(
+            &header, name, &key, read, &value, found, function,
+        )?;
+        key.clear(function);
+        header.clear(function);
+        found.load(function);
+        schema.release_i32_local(found, function);
+        self.emit_branch_if_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+
+        // Accessors, inherited properties and unresolvable value reads need a Reference.
+        function.rarely_reached();
         let record = schema
             .reserve_gc_local::<Environment, Nullable>(function)
             .initialize(global.load(schema, function).nullable(), function);
-        let value = schema.reserve_value_local(function);
-        // An own data property of the global object, or an unresolvable
-        // typeof operand, needs no Reference.
-        let direct =
-            self.emit_global_identifier_direct_read_i32(name, &record, read, &value, function)?;
-        direct.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        schema.release_i32_local(direct, function);
-        self.open_frame(ControlFrameKind::If, function);
         let reference = self
             .emit_resolve_environment_identifier_from_record(name, strictness, record, function)?;
         self.emit_environment_identifier_get(&reference, read, &value, function)?;
         self.release_environment_identifier_reference(reference, function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         self.completion().commit_if_normal(&value, function);
         value.clear(function);
         Ok(())
     }
 
-    global_identifier_read_helper!(
+    global_identifier_read_helpers! {
         compile_global_identifier_read_sloppy_helper,
-        GlobalIdentifierReadSloppy,
-        GlobalIdentifierReadSloppyParameters,
-        Sloppy,
-        Value
-    );
-    global_identifier_read_helper!(
+        GlobalIdentifierReadSloppy => GlobalIdentifierReadSloppyParameters,
+        Sloppy => Value;
         compile_global_identifier_read_strict_helper,
-        GlobalIdentifierReadStrict,
-        GlobalIdentifierReadStrictParameters,
-        Strict,
-        Value
-    );
-    global_identifier_read_helper!(
+        GlobalIdentifierReadStrict => GlobalIdentifierReadStrictParameters,
+        Strict => Value;
         compile_global_identifier_typeof_sloppy_helper,
-        GlobalIdentifierTypeofSloppy,
-        GlobalIdentifierTypeofSloppyParameters,
-        Sloppy,
-        Typeof
-    );
-    global_identifier_read_helper!(
+        GlobalIdentifierTypeofSloppy => GlobalIdentifierTypeofSloppyParameters,
+        Sloppy => Typeof;
         compile_global_identifier_typeof_strict_helper,
-        GlobalIdentifierTypeofStrict,
-        GlobalIdentifierTypeofStrictParameters,
-        Strict,
-        Typeof
-    );
+        GlobalIdentifierTypeofStrict => GlobalIdentifierTypeofStrictParameters,
+        Strict => Typeof;
+    }
 }

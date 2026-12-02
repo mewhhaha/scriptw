@@ -5,7 +5,8 @@ use crate::runtime_helpers::{
     ArrayAccumulationStepValueArguments, ArrayAccumulationStepValueParameters,
     ArrayIteratorCloseArguments, ArrayIteratorCloseParameters, ArrayIteratorElisionArguments,
     ArrayIteratorElisionParameters, ArrayIteratorStepValueArguments,
-    ArrayIteratorStepValueParameters, ForOfAbruptCloseParameters, HelperParameters,
+    ArrayIteratorStepValueParameters, ForOfAbruptCloseParameters, ForOfIteratorStepArguments,
+    ForOfIteratorStepParameters, HelperParameters,
 };
 
 impl FunctionBuilder<'_> {
@@ -38,6 +39,25 @@ impl FunctionBuilder<'_> {
                 return self
                     .emit_array_accumulation_step_call(iterator, done, value, result, function);
             }
+        }
+        if let (SyncIteratorConsumer::ForOf, Some(value)) = (iterator.consumer, value) {
+            let schema = self.runtime_schema();
+            let realm = self.emit_execution_realm(function);
+            schema
+                .call_helper(
+                    ForOfIteratorStepArguments::new(
+                        iterator.record(),
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .store(result, function);
+            realm.clear(function);
+            self.finish_array_iterator_step_call(iterator, done, Some(value), result, function);
+            return Ok(());
         }
         self.emit_sync_iterator_step_inline_into(iterator, done, value, result, function)
     }
@@ -186,28 +206,11 @@ impl FunctionBuilder<'_> {
     ) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ArrayIteratorStepValue);
         let parameters = self.helper_parameters::<ArrayIteratorStepValueParameters>(&mut function);
-        let schema = self.runtime_schema();
-        let iterator = self.own_array_iterator_parameter(
+        self.emit_iterator_step_value_helper_result(
             &parameters.iterator,
             SyncIteratorConsumer::ArrayDestructuring,
             &mut function,
-        );
-        let done = schema.reserve_i32_local(&mut function);
-        let value = schema.reserve_value_local(&mut function);
-        value.set_undefined(&mut function);
-        let result = schema.reserve_completion(&mut function);
-        self.emit_sync_iterator_step_inline_into(
-            &iterator,
-            done,
-            Some(&value),
-            &result,
-            &mut function,
         )?;
-        result.emit(&mut function);
-        result.clear(&mut function);
-        value.clear(&mut function);
-        schema.release_i32_local(done, &mut function);
-        iterator.clear(&mut function);
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -267,32 +270,50 @@ impl FunctionBuilder<'_> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ArrayAccumulationStepValue);
         let parameters =
             self.helper_parameters::<ArrayAccumulationStepValueParameters>(&mut function);
-        let schema = self.runtime_schema();
-        let iterator = self.own_array_iterator_parameter(
+        self.emit_iterator_step_value_helper_result(
             &parameters.iterator,
             SyncIteratorConsumer::ArrayAccumulation,
             &mut function,
-        );
-        let done = schema.reserve_i32_local(&mut function);
-        let value = schema.reserve_value_local(&mut function);
-        value.set_undefined(&mut function);
-        let result = schema.reserve_completion(&mut function);
-        self.emit_sync_iterator_step_inline_into(
-            &iterator,
-            done,
-            Some(&value),
-            &result,
-            &mut function,
         )?;
-        result.emit(&mut function);
-        result.clear(&mut function);
-        value.clear(&mut function);
-        schema.release_i32_local(done, &mut function);
-        iterator.clear(&mut function);
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_for_of_iterator_step_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ForOfIteratorStep);
+        let parameters = self.helper_parameters::<ForOfIteratorStepParameters>(&mut function);
+        self.emit_iterator_step_value_helper_result(
+            &parameters.iterator,
+            SyncIteratorConsumer::ForOf,
+            &mut function,
+        )?;
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_iterator_step_value_helper_result(
+        &mut self,
+        record: &GcLocal<IteratorRecord>,
+        consumer: SyncIteratorConsumer,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let iterator = self.own_array_iterator_parameter(record, consumer, function);
+        let done = schema.reserve_i32_local(function);
+        let value = schema.reserve_value_local(function);
+        value.set_undefined(function);
+        let result = schema.reserve_completion(function);
+        self.emit_sync_iterator_step_inline_into(&iterator, done, Some(&value), &result, function)?;
+        result.emit(function);
+        result.clear(function);
+        value.clear(function);
+        schema.release_i32_local(done, function);
+        iterator.clear(function);
+        Ok(())
     }
 
     pub(crate) fn compile_for_of_abrupt_close_helper(&mut self) -> Result<Function, EmitError> {
@@ -389,7 +410,9 @@ impl FunctionBuilder<'_> {
 mod tests {
     use super::CompletionKind;
     use scriptw_front::{parse, ParseOptions};
-    use wasmparser::{KnownCustom, Name, Operator, Parser, Payload, TypeRef};
+    use wasmparser::{
+        KnownCustom, Name, Operator, Parser, Payload, TypeRef, Validator, WasmFeatures,
+    };
 
     #[test]
     fn for_of_close_calls_one_runtime_body_only_inside_the_abrupt_arm() {
@@ -464,5 +487,62 @@ mod tests {
             }
         }
         assert_eq!(calls, 1, "one abrupt-close site for the loop");
+    }
+
+    #[test]
+    fn fallback_for_of_keeps_generic_iteration_and_abrupt_close() {
+        let parsed = parse(
+            "function scan(xs) { var n = Math.imul(2, 3) + 1;
+             for (const x of xs) { if (x) break; } return n; } scan(globalThis.xs);",
+            ParseOptions::script(),
+        )
+        .unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
+        Validator::new_with_features(WasmFeatures::all())
+            .validate_all(&artifact.bytes)
+            .unwrap();
+        let names = crate::tests::function_names_in_bytes(artifact.runtime().unwrap().bytes());
+        let mut imports = Vec::new();
+        let mut sizes = artifact.function_sizes.iter();
+        let mut seen = [false; 2];
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::ImportSection(section) => {
+                    for row in section.into_imports().map(Result::unwrap) {
+                        if matches!(row.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                            let name = if row.module == crate::RUNTIME_IMPORT_NAMESPACE {
+                                let index: u32 =
+                                    row.name.strip_prefix('f').unwrap().parse().unwrap();
+                                names.get(&index).map(String::as_str)
+                            } else {
+                                None
+                            };
+                            imports.push(name);
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let name = &sizes.next().unwrap().name;
+                    if !name.starts_with("js::scan#") {
+                        continue;
+                    }
+                    let cold = name.ends_with("$builtin-fallback");
+                    let ops = crate::tests::emitted_operators(&body);
+                    let calls = |name: &str| {
+                        ops.iter().any(|op| {
+                            matches!(op, Operator::Call { function_index }
+                        if imports.get(*function_index as usize) == Some(&Some(name)))
+                        })
+                    };
+                    // A hole in the dense lane needs a decimal index for Get.
+                    assert_eq!(calls("helper::integer_decimal_string"), !cold);
+                    assert!(calls("helper::for_of_iterator_step"));
+                    assert!(calls("helper::for_of_abrupt_close"));
+                    seen[usize::from(cold)] = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [true, true]);
     }
 }

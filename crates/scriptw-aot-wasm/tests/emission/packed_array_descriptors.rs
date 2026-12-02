@@ -1,5 +1,5 @@
 //! Read-only descriptor queries cannot publish a descriptor backing for an Array.
-use crate::{property_read_plans::Module, scalar_masked_rows::type_group_sizes};
+use crate::{property_read_plans::Module, scalar_masked_rows::assert_linked_core_types};
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower_with_host_surface_policy, HostSurfacePolicy};
 use wasmparser::{
@@ -48,10 +48,7 @@ fn descriptor_observation_preserves_packed_backings_and_reuses_immutable_value_e
         }
         let runtime = Module::read(bytes, true);
         let program = Module::read(&artifact.bytes, true);
-        assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-        let runtime_groups = type_group_sizes(bytes);
-        let program_groups = type_group_sizes(&artifact.bytes);
-        assert_eq!(&program_groups[..runtime_groups.len()], &runtime_groups);
+        assert_linked_core_types(&artifact.bytes, bytes);
         let (publish, publish_body) = runtime.named("helper::array_indexed_publish");
         let signature = runtime.function_type(publish);
         let array = concrete(signature.params()[0]);

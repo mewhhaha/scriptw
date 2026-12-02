@@ -1,5 +1,5 @@
 //! Actual assigned-callable coverage, without a speculative call-site target.
-use crate::{property_read_plans::Module, scalar_masked_rows::type_group_sizes};
+use crate::{property_read_plans::Module, scalar_masked_rows::assert_linked_core_types};
 use scriptw_aot_wasm::{emit, GcHostField};
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower, FunctionIr};
@@ -47,9 +47,7 @@ fn unchanged_assigned_step_uses_its_existing_entry_and_one_immediate_cell_write(
             }
             let p=Module::read(&artifact.bytes,true);
             let r=Module::read(artifact.runtime().unwrap().bytes(),true);
-            assert_eq!(&p.types[..r.types.len()],&r.types,"canonical full type prefix");
-            let pg=type_group_sizes(&artifact.bytes);let rg=type_group_sizes(artifact.runtime().unwrap().bytes());
-            assert_eq!(&pg[..rg.len()],&rg,"canonical recursive groups");
+            assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
             let (get,_)=r.named("helper::environment_identifier_get_strict");
             let cell=concrete(r.function_type(get).params()[4]);
             let (cached,_)=r.named("helper::cached_property_read");

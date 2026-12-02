@@ -9,7 +9,8 @@ use wasmparser::{
 };
 
 #[derive(Default)]
-struct ModuleShape {
+struct ModuleShape<'a> {
+    encoded_groups: Vec<&'a [u8]>,
     groups: Vec<Vec<SubType>>,
     functions: Vec<u32>,
     globals: Vec<GlobalType>,
@@ -20,7 +21,7 @@ struct ModuleShape {
     owner_reference_calls: Vec<(u32, u32, u32)>,
 }
 
-fn shape(bytes: &[u8]) -> ModuleShape {
+fn shape(bytes: &[u8]) -> ModuleShape<'_> {
     Validator::new_with_features(WasmFeatures::all())
         .validate_all(bytes)
         .expect("the actual R/P module validates");
@@ -28,9 +29,17 @@ fn shape(bytes: &[u8]) -> ModuleShape {
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.expect("module decodes") {
             Payload::TypeSection(reader) => {
-                for group in reader {
-                    shape.groups.push(group.unwrap().types().cloned().collect());
+                let end = reader.range().end;
+                let mut offsets = Vec::new();
+                for group in reader.into_iter_with_offsets() {
+                    let (offset, group) = group.unwrap();
+                    offsets.push(offset);
+                    shape.groups.push(group.into_types().collect());
                 }
+                offsets.push(end);
+                shape
+                    .encoded_groups
+                    .extend(offsets.windows(2).map(|w| &bytes[w[0]..w[1]]));
             }
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -290,13 +299,12 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
             else {
                 panic!("the selected ProgramInstance is an actual encoded struct");
             };
-            // The two mutable metadata roots select the shape sites' page
-            // directory and the per-site records' flat table.
+            // Three mutable roots hold shape pages, own-data records and split/join plan pages.
             // Code/data and the six hook fields remain immutable;
             // selecting an owner by requiring every field immutable loses P.
             let immutable_fields = owner_field_count
-                .checked_sub(2)
-                .expect("ProgramInstance retains its two metadata roots");
+                .checked_sub(3)
+                .expect("ProgramInstance retains its three metadata roots");
             assert!(immutable_fields >= 6);
             assert!(
                 owner.fields[..immutable_fields]
@@ -357,13 +365,13 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
             }
             assert_eq!(
                 metadata_layers,
-                [2, 1],
-                "shape sites keep a directory of leaf pages; per-site records one flat table"
+                [2, 1, 3],
+                "paged shapes, flat own-data records and paged literal plans"
             );
             assert_eq!(
                 metadata_types.len(),
-                2,
-                "shape and read-site cache metadata retain distinct typed roots"
+                3,
+                "each cache retains a distinct typed root"
             );
             // Follow all concrete metadata edges too: a record wrapping a
             // funcref, or an opaque StoredValue/receiver edge, is no substitute
@@ -414,11 +422,17 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
 
             for artifact in [&plain, &small_arrays, &arrays] {
                 let program = shape(&artifact.bytes);
-                assert_eq!(
-                    &program.groups[..core.groups.len()],
-                    &core.groups,
-                    "core canonical recursion groups must match before import linking"
-                );
+                let mut retired = 0;
+                for (ordinal, &runtime_group) in core.encoded_groups.iter().enumerate() {
+                    let program_group = program.encoded_groups[ordinal];
+                    if ordinal != recursive_group && program_group == [0x5f, 0] {
+                        retired += 1;
+                    } else {
+                        assert_eq!(program_group, runtime_group, "core group {ordinal}");
+                    }
+                }
+                assert!(retired > 0, "P retires unused standalone core signatures");
+                let program_types = program.groups.iter().flatten().collect::<Vec<_>>();
                 assert!(program.groups.len() > core.groups.len());
                 assert!(
                     program.groups[core.groups.len()..]
@@ -441,6 +455,10 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
                             assert_eq!(kind, ExternalKind::Func);
                             assert_eq!(*ty, core.functions[index as usize], "{name} function ABI");
                             assert!((*ty as usize) < core_type_count);
+                            assert_eq!(
+                                program_types[*ty as usize], core_types[*ty as usize],
+                                "{name} import and export use the same signature"
+                            );
                         }
                         TypeRef::Global(global) => {
                             assert_eq!(kind, ExternalKind::Global);
