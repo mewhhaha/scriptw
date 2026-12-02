@@ -133,30 +133,13 @@ impl NativeSourceCompilerContext {
         name: &str,
     ) -> wasmtime::Result<Extern> {
         self.check_budget()?;
-        if !WasmtimeEngine::same(store.as_context().engine(), self.linker.engine()) {
-            return Err(wasmtime::Error::msg(
-                "native import belongs to a different actual Engine",
-            ));
-        }
-        let export = if module == scriptw_aot_wasm::RUNTIME_IMPORT_NAMESPACE {
-            self.runtime_instance
-                .get_export(&mut *store, name)
-                .ok_or_else(|| {
-                    wasmtime::Error::msg(format!(
-                        "native source lacks actual R export {module}.{name}"
-                    ))
-                })
-        } else {
-            match self.linker.get(&mut *store, module, name) {
-                Err(_)
-                    if module == WASM_HOST_IMPORT_NAMESPACE
-                        && !self.linker.has_definition(module, name) =>
-                {
-                    host_imports::resolve_fixed(&mut *store, name)
-                }
-                export => export,
-            }
-        }?;
+        let export = crate::wasm_native_function_compiler::resolve_import(
+            &self.linker,
+            self.runtime_instance,
+            store,
+            module,
+            name,
+        )?;
         self.check_budget()?;
         Ok(export)
     }

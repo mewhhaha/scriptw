@@ -117,6 +117,8 @@ pub(super) struct StoreEmbeddingState {
     phase: StorePhase,
     error_tag: Option<wasmtime::Tag>,
     async_host: ForeignAsyncState,
+    pub(super) precompiled_functions:
+        Option<Arc<wasm_native_function_compiler::PrecompiledFunctionContext>>,
 }
 
 /// How Cranelift compiles an embedded program: its optimization level and
@@ -200,6 +202,7 @@ pub struct EmbeddedRuntime {
     /// Where a Collect-mode P keeps its execution profile; `None` for any
     /// other P.
     profile_sites: Option<execution_profile::ProfileSites>,
+    native_runtime_key: Option<scriptw_aot_wasm::RuntimeArtifactKey>,
     /// Optional `NativeHost` runtime artifact + policy enabling runtime `eval`/`Function`
     /// native compilation via `wtime-aot` inside embedded Stores.
     #[cfg(feature = "native-source-compiler")]
@@ -305,17 +308,16 @@ impl EmbeddedRuntime {
                 WasmRuntimeMatchedImageCacheOutcome::NotAccessed,
                 loading,
             )?;
-            let runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
+            let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
+            runtime.native_runtime_key = Some(owner.key());
             #[cfg(feature = "native-source-compiler")]
-            let runtime = {
-                let mut runtime = runtime;
+            {
                 runtime.native_source = Some((
                     wasm_runtime_link::ProgramRuntime::Cargo(owner),
                     WasmCompilationPolicy::from_options(&CompileOptions::default()),
                     mode,
                 ));
-                runtime
-            };
+            }
             Ok(runtime)
         })
     }
@@ -426,6 +428,9 @@ impl EmbeddedRuntime {
             )?;
             let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
             runtime.profile_sites = profile_sites;
+            if allow_native_host {
+                runtime.native_runtime_key = artifact.runtime.as_ref().map(LinkedRuntime::key);
+            }
             #[cfg(feature = "native-source-compiler")]
             if allow_native_host {
                 let rt_artifact = artifact
@@ -463,6 +468,7 @@ impl EmbeddedRuntime {
             host_linker: OnceLock::new(),
             prepared_linkage: OnceLock::new(),
             profile_sites: None,
+            native_runtime_key: None,
             #[cfg(feature = "native-source-compiler")]
             native_source: None,
         }
@@ -534,6 +540,7 @@ impl EmbeddedRuntime {
                 phase: StorePhase::Fresh,
                 error_tag: None,
                 async_host: ForeignAsyncState::new(),
+                precompiled_functions: None,
             }),
         })
     }
@@ -695,19 +702,34 @@ impl EmbeddedRuntime {
         let (program, roots) =
             wasm_runtime_link::instantiate_with_linkage(linker, store, &self.modules, prepared)?;
         let base_instance_count = store.instance_count();
-        #[cfg(feature = "native-source-compiler")]
-        if let Some((ref rt_runtime, ref policy, native_mode)) = self.native_source {
-            let execution_control = Arc::new(WasmAgentExecutionControl::new());
-            execution_control.arm(std::time::Instant::now(), None);
-            let context = wasm_native_source_compiler::NativeSourceCompilerContext::new(
-                linker.clone(),
-                roots,
-                rt_runtime.as_ref(),
-                policy.clone(),
-                execution_control,
-                native_mode,
-            )?;
-            store.data_mut().native_source_compiler = Some(Arc::new(context));
+        if let Some(runtime_key) = self.native_runtime_key {
+            let execution = Arc::new(WasmAgentExecutionControl::new());
+            execution.arm(std::time::Instant::now(), None);
+            #[cfg(feature = "native-source-compiler")]
+            if let Some((ref rt_runtime, ref policy, native_mode)) = self.native_source {
+                let context = wasm_native_source_compiler::NativeSourceCompilerContext::new(
+                    linker.clone(),
+                    roots,
+                    rt_runtime.as_ref(),
+                    policy.clone(),
+                    Arc::clone(&execution),
+                    native_mode,
+                )?;
+                store.data_mut().native_source_compiler = Some(Arc::new(context));
+            }
+            store
+                .data_mut()
+                .embedding
+                .as_mut()
+                .unwrap()
+                .precompiled_functions = Some(Arc::new(
+                wasm_native_function_compiler::PrecompiledFunctionContext::new(
+                    linker.clone(),
+                    roots,
+                    runtime_key,
+                    execution,
+                ),
+            ));
         }
         self.bind_instance(store, program, roots, base_instance_count)
     }
@@ -753,7 +775,7 @@ impl EmbeddedRuntime {
 }
 
 impl EmbeddedRuntime {
-    /// Create a fresh Portable Store from an application-selected initialization
+    /// Create a fresh Store from an application-selected initialization
     /// snapshot. The Realm supplies fresh host hooks and clock services; guest
     /// globals, including any values computed during initialization, are restored.
     /// All returned values belong to this new Store.
@@ -776,17 +798,24 @@ impl EmbeddedRuntime {
     > {
         if !self.foreign.is_empty()
             || self.foreign.error_tag().is_some()
-            || !snapshot.dynamic_modules.is_empty()
+            || (self.native_runtime_key.is_none() && !snapshot.dynamic_modules.is_empty())
         {
             return Err(EngineError::new(
-                "direct snapshot restore requires Portable modules with standard host bindings",
+                "direct snapshot restore requires standard host bindings",
             ));
         }
-        #[cfg(feature = "native-source-compiler")]
-        if self.native_source.is_some() {
-            return Err(EngineError::new(
-                "direct snapshot restore requires a Portable runtime",
-            ));
+        if self.native_runtime_key.is_some() {
+            return run_on_execution_stack(|| {
+                let state = self.new_state(realm, user_data)?;
+                let mut store =
+                    WasmtimeStore::try_new(&self.engine, state).map_err(embedded_error)?;
+                store.limiter(|state| state.limits_mut());
+                let mut linker = WasmtimeLinker::new(&self.engine);
+                self.register(&mut store, &mut linker)?;
+                let mut instance = self.instantiate(&mut store, &mut linker)?;
+                let values = instance.restore_snapshot(&mut store, snapshot)?;
+                Ok((store, instance, values))
+            });
         }
         run_on_execution_stack(|| {
             let base = self.cached_host_linker()?;
@@ -1039,6 +1068,42 @@ impl EmbeddedSnapshot {
 }
 
 impl EmbeddedInstance {
+    /// Install one admitted Function template in this instance's Store.
+    ///
+    /// The template must use this instance's NativeHost runtime and actual
+    /// Engine. A lookup key can be installed once. Reinstalling the same
+    /// handle is idempotent. Installations are supplied by the embedder
+    /// after restoring a snapshot.
+    pub fn install_precompiled_dynamic_function(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        function: PrecompiledDynamicFunction,
+    ) -> Result<(), EngineError> {
+        let state = store
+            .data()
+            .embedding
+            .as_ref()
+            .filter(|state| {
+                Arc::ptr_eq(&state.store, &self.store)
+                    && matches!(
+                        state.phase,
+                        StorePhase::Instantiated
+                            | StorePhase::Evaluated
+                            | StorePhase::EvaluatedNormally
+                    )
+            })
+            .ok_or_else(|| {
+                EngineError::new("precompiled dynamic function requires this instance's live Store")
+            })?;
+        state
+            .precompiled_functions
+            .as_ref()
+            .ok_or_else(|| {
+                EngineError::new("precompiled dynamic function requires NativeHost embedding")
+            })?
+            .install(function)
+    }
+
     /// Captures a shareable binary snapshot of this initialized instance's Store
     /// plus `values` (compacting the GC heap via Major GC first).
     pub fn capture_snapshot(
@@ -1117,29 +1182,30 @@ impl EmbeddedInstance {
                 ));
             }
         }
-        if !snapshot.dynamic_modules.is_empty() {
+        for module in &snapshot.dynamic_modules {
             #[cfg(feature = "native-source-compiler")]
-            {
-                let context = store.data().native_source_compiler.clone().ok_or_else(|| {
+            if let Some(context) = store.data().native_source_compiler.clone() {
+                wasm_native_program_template::restore_dynamic_instance(
+                    &mut *store,
+                    &context,
+                    module,
+                )
+                .map_err(embedded_error)?;
+                continue;
+            }
+            let context = store
+                .data()
+                .embedding
+                .as_ref()
+                .and_then(|state| state.precompiled_functions.clone())
+                .ok_or_else(|| {
                     EngineError::new(
                         "restore_snapshot with dynamic modules requires NativeHost embedding",
                     )
                 })?;
-                for module in &snapshot.dynamic_modules {
-                    wasm_native_program_template::restore_dynamic_instance(
-                        &mut *store,
-                        &context,
-                        module,
-                    )
-                    .map_err(embedded_error)?;
-                }
-            }
-            #[cfg(not(feature = "native-source-compiler"))]
-            {
-                return Err(EngineError::new(
-                    "restore_snapshot with dynamic modules requires native-source-compiler feature",
-                ));
-            }
+            context
+                .instantiate(&mut *store, module)
+                .map_err(embedded_error)?;
         }
         let restored_roots = store
             .restore_snapshot_with_externs(

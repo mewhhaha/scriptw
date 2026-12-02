@@ -1,14 +1,22 @@
 use super::*;
-use scriptw_aot_wasm::{GcHostField, GcHostLayout, GcHostValue};
+use scriptw_aot_wasm::GcHostValue;
+#[cfg(feature = "native-source-compiler")]
+use scriptw_aot_wasm::{GcHostField, GcHostLayout};
+#[cfg(feature = "native-source-compiler")]
 use scriptw_front::ParseDiagnosticKind;
+#[cfg(feature = "native-source-compiler")]
 use scriptw_ir::{NativeErrorKind, RuntimeFunctionCompileError};
-use wasmtime::{AnyRef, ArrayRef, ArrayRefPre, AsContextMut, OwnedRooted, StructRef, StructRefPre};
+use wasmtime::{AnyRef, AsContextMut, OwnedRooted};
+#[cfg(feature = "native-source-compiler")]
+use wasmtime::{ArrayRef, ArrayRefPre, StructRef, StructRefPre};
 
+#[cfg(feature = "native-source-compiler")]
 #[derive(Debug)]
 pub(super) enum CompileRejection {
     Syntax(Vec<u16>),
 }
 
+#[cfg(feature = "native-source-compiler")]
 impl CompileRejection {
     pub(super) fn classify(error: RuntimeFunctionCompileError) -> wasmtime::Result<Self> {
         let message = match error {
@@ -59,6 +67,7 @@ pub(super) enum EscapedReply {
         kind: i32,
         target: i32,
     },
+    #[cfg(feature = "native-source-compiler")]
     Syntax(OwnedRooted<AnyRef>),
 }
 
@@ -85,6 +94,7 @@ impl EscapedReply {
         })
     }
 
+    #[cfg(feature = "native-source-compiler")]
     pub(super) fn syntax(
         store: &mut impl AsContextMut<Data = WasmHostState>,
         message: &[u16],
@@ -146,6 +156,7 @@ impl EscapedReply {
                 *target = Val::I32(completion_target);
                 *syntax = Val::AnyRef(None);
             }
+            #[cfg(feature = "native-source-compiler")]
             Self::Syntax(message) => {
                 *tag = Val::I32(WasmRuntimeValueTag::Undefined.tag());
                 *scalar = Val::I64(0);

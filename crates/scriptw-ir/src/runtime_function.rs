@@ -68,6 +68,23 @@ impl RuntimeFunctionProgram {
         self
     }
 
+    /// Set the converted arguments that select this compiled function from its
+    /// factory. Its body, constructor grammar and original source text remain
+    /// those supplied to [`lower_runtime_function`].
+    pub fn with_lookup_arguments(mut self, arguments: &[Vec<u16>]) -> Self {
+        let request = self
+            .program
+            .script
+            .as_mut()
+            .and_then(|script| script.prepared_dynamic_functions.first_mut())
+            .expect("runtime function lowering always supplies the root factory request");
+        request.arguments = arguments
+            .iter()
+            .map(|units| encode_js_string_utf16(units))
+            .collect();
+        self
+    }
+
     pub fn program(&self) -> &ProgramIr {
         &self.program
     }

@@ -20,12 +20,14 @@ pub use scriptw_runtime::rooted_snapshot::{SnapshotCompletion, SnapshotLimits, S
 use scriptw_runtime::AgentHostOperation;
 use sha2::{Digest, Sha256};
 use wasmparser::{Parser as WasmParser, Payload as WasmPayload};
+#[cfg(any(feature = "compiler", test))]
+use wasmtime::Config as WasmtimeConfig;
 use wasmtime::{
-    Caller as WasmtimeCaller, Config as WasmtimeConfig, Engine as WasmtimeEngine,
-    Extern as WasmtimeExtern, ExternType as WasmtimeExternType, Linker as WasmtimeLinker,
-    Memory as WasmtimeMemory, Module as WasmtimeModule, SharedMemory as WasmtimeSharedMemory,
-    Store as WasmtimeStore, StoreLimits as WasmtimeStoreLimits,
-    StoreLimitsBuilder as WasmtimeStoreLimitsBuilder, Trap as WasmtimeTrap, Val as WasmtimeVal,
+    Caller as WasmtimeCaller, Engine as WasmtimeEngine, Extern as WasmtimeExtern,
+    ExternType as WasmtimeExternType, Linker as WasmtimeLinker, Memory as WasmtimeMemory,
+    Module as WasmtimeModule, SharedMemory as WasmtimeSharedMemory, Store as WasmtimeStore,
+    StoreLimits as WasmtimeStoreLimits, StoreLimitsBuilder as WasmtimeStoreLimitsBuilder,
+    Trap as WasmtimeTrap, Val as WasmtimeVal,
 };
 
 #[cfg(feature = "compiler")]
@@ -176,6 +178,7 @@ mod native_function_compiler_tests;
 mod native_global_script_compiler_tests;
 #[cfg(all(test, feature = "native-source-compiler"))]
 mod native_language_feature_policy_tests;
+mod precompiled_dynamic_function;
 #[cfg(all(test, feature = "compiler"))]
 mod source_compilation_profile_tests;
 #[cfg(feature = "compiler")]
@@ -184,8 +187,11 @@ mod wasm_gc_completion;
 mod wasm_gc_host;
 #[cfg(feature = "native-source-compiler")]
 mod wasm_native_direct_eval_compiler;
-#[cfg(feature = "native-source-compiler")]
 mod wasm_native_function_compiler;
+#[cfg(feature = "compiler")]
+pub use precompiled_dynamic_function::compile_precompiled_dynamic_function_wasm;
+pub use precompiled_dynamic_function::PrecompiledDynamicFunction;
+pub use scriptw_ir::DynamicFunctionKind;
 #[cfg(feature = "native-source-compiler")]
 mod wasm_native_global_script_compiler;
 #[cfg(feature = "native-source-compiler")]

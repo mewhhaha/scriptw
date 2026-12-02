@@ -1,16 +1,25 @@
 use super::*;
+#[cfg(feature = "native-source-compiler")]
 use crate::wasm_native_source_compiler::CallbackTrace;
+#[cfg(feature = "native-source-compiler")]
 use scriptw_aot_wasm::NativeProgramTemplate;
+#[cfg(feature = "native-source-compiler")]
 use scriptw_ir::RuntimeFunctionProgram;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "native-source-compiler")]
 use std::collections::VecDeque;
+#[cfg(feature = "native-source-compiler")]
 use std::sync::{Arc, Mutex, OnceLock};
 use wasmtime::{AsContextMut, FuncType, HeapType, StructType, ValType};
 
+#[cfg(feature = "native-source-compiler")]
 const MAX_CACHED_NATIVE_FUNCTIONS: usize = 64;
+#[cfg(feature = "native-source-compiler")]
 const MAX_CACHED_TEMPLATE_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(feature = "native-source-compiler")]
 const MAX_SINGLE_CACHED_TEMPLATE_BYTES: usize = 2 * 1024 * 1024;
 
+#[cfg(feature = "native-source-compiler")]
 pub(super) struct CachedNativeFunction {
     digest: [u8; 32],
     kind: DynamicFunctionKind,
@@ -21,26 +30,22 @@ pub(super) struct CachedNativeFunction {
     pub(super) factory_export: String,
 }
 
+#[cfg(feature = "native-source-compiler")]
 #[derive(Default)]
 struct NativeFunctionTemplateCache {
     entries: VecDeque<Arc<CachedNativeFunction>>,
     total_bytes: usize,
 }
 
+#[cfg(feature = "native-source-compiler")]
 fn template_cache() -> &'static Mutex<NativeFunctionTemplateCache> {
     static CACHE: OnceLock<Mutex<NativeFunctionTemplateCache>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(NativeFunctionTemplateCache::default()))
 }
 
-fn request_digest(kind: DynamicFunctionKind, arguments: &[Vec<u16>]) -> [u8; 32] {
+pub(crate) fn request_digest(kind: DynamicFunctionKind, arguments: &[Vec<u16>]) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    let kind_byte = match kind {
-        DynamicFunctionKind::Ordinary => 0u8,
-        DynamicFunctionKind::Generator => 1u8,
-        DynamicFunctionKind::Async => 2u8,
-        DynamicFunctionKind::AsyncGenerator => 3u8,
-    };
-    hasher.update([kind_byte]);
+    hasher.update([kind.wire()]);
     hasher.update((arguments.len() as u64).to_le_bytes());
     for arg in arguments {
         hasher.update((arg.len() as u64).to_le_bytes());
@@ -51,6 +56,7 @@ fn request_digest(kind: DynamicFunctionKind, arguments: &[Vec<u16>]) -> [u8; 32]
     hasher.finalize().into()
 }
 
+#[cfg(feature = "native-source-compiler")]
 pub(super) fn lookup_cached_template(
     context: &NativeSourceCompilerContext,
     request: &ConvertedRequest,
@@ -73,6 +79,7 @@ pub(super) fn lookup_cached_template(
     Ok(None)
 }
 
+#[cfg(feature = "native-source-compiler")]
 fn retain_cached_template(entry: Arc<CachedNativeFunction>) {
     let bytes = entry.template.bytes().len();
     if bytes > MAX_SINGLE_CACHED_TEMPLATE_BYTES {
@@ -104,6 +111,7 @@ fn retain_cached_template(entry: Arc<CachedNativeFunction>) {
     cache.entries.push_back(entry);
 }
 
+#[cfg(feature = "native-source-compiler")]
 pub(super) fn instantiate_and_create(
     store: &mut impl AsContextMut<Data = WasmHostState>,
     engine: &WasmtimeEngine,
@@ -163,6 +171,7 @@ pub(super) fn instantiate_and_create(
     )
 }
 
+#[cfg(feature = "native-source-compiler")]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn instantiate_and_create_from_template(
     store: &mut impl AsContextMut<Data = WasmHostState>,
@@ -184,25 +193,70 @@ pub(super) fn instantiate_and_create_from_template(
     )?;
     context.check_budget()?;
     let _invoke = trace.map(|trace| trace.phase(Phase::FactoryInvoke));
+    invoke_factory(
+        store,
+        instance,
+        [program_initialize_export, factory_export],
+        request,
+        signature,
+        |store, initialize| {
+            crate::wasm_native_program_template::initializer_arguments(
+                store,
+                template,
+                initialize,
+                &signature.program,
+            )
+        },
+        || context.check_budget(),
+    )
+}
+
+pub(super) fn instantiate_precompiled(
+    store: &mut impl AsContextMut<Data = WasmHostState>,
+    context: &PrecompiledFunctionContext,
+    request: &ConvertedRequest,
+    function: &PrecompiledDynamicFunction,
+    signature: &NativeFunctionSignature,
+) -> wasmtime::Result<[Val; 5]> {
+    let template = &function.0;
+    let instance = context.instantiate(store, &template.module)?;
+    invoke_factory(
+        store,
+        instance,
+        [
+            &template.program_initialize_export,
+            &template.factory_export,
+        ],
+        request,
+        signature,
+        |_, _| Ok(Vec::new()),
+        || context.check_budget(),
+    )
+}
+
+fn invoke_factory<S: AsContextMut<Data = WasmHostState>>(
+    store: &mut S,
+    instance: wasmtime::Instance,
+    [program_initialize_export, factory_export]: [&str; 2],
+    request: &ConvertedRequest,
+    signature: &NativeFunctionSignature,
+    initializer_arguments: impl FnOnce(&mut S, &wasmtime::Func) -> wasmtime::Result<Vec<Val>>,
+    check_budget: impl Fn() -> wasmtime::Result<()>,
+) -> wasmtime::Result<[Val; 5]> {
     let initialize = instance
         .get_func(&mut *store, program_initialize_export)
         .ok_or_else(|| abi_error("P has no declared program initializer export"))?;
     let factory = instance
         .get_func(&mut *store, factory_export)
         .ok_or_else(|| abi_error("P has no declared function factory export"))?;
-    let initialization = crate::wasm_native_program_template::initializer_arguments(
-        &mut *store,
-        template,
-        &initialize,
-        &signature.program,
-    )?;
+    let initialization = initializer_arguments(&mut *store, &initialize)?;
     if initialization.is_empty() {
         validate_initializer_type(&initialize.ty(&*store), signature)?;
     }
     validate_factory_type(&factory.ty(&*store), signature)?;
     let mut owner = [Val::AnyRef(None)];
     initialize.call(&mut *store, &initialization, &mut owner)?;
-    context.check_budget()?;
+    check_budget()?;
     let Val::AnyRef(Some(reference)) = owner[0] else {
         return Err(abi_error("program initializer returned no program owner"));
     };
@@ -227,7 +281,7 @@ pub(super) fn instantiate_and_create_from_template(
     ];
     let mut output = [Val::I32(0); 6];
     factory.call(&mut *store, &arguments, &mut output)?;
-    context.check_budget()?;
+    check_budget()?;
     let [tag, scalar, reference, kind, target, Val::I32(1)] = output else {
         return Err(abi_error(
             "compiled request factory did not match its actual source row",

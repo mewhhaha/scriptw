@@ -91,11 +91,8 @@ impl ConvertedRequest {
 }
 
 pub(super) fn decode_kind(code: i32) -> wasmtime::Result<DynamicFunctionKind> {
-    match code {
-        0 => Ok(DynamicFunctionKind::Ordinary),
-        1 => Ok(DynamicFunctionKind::Generator),
-        2 => Ok(DynamicFunctionKind::Async),
-        3 => Ok(DynamicFunctionKind::AsyncGenerator),
-        _ => Err(abi_error("invalid CreateDynamicFunction kind")),
-    }
+    u8::try_from(code)
+        .ok()
+        .and_then(DynamicFunctionKind::from_wire)
+        .ok_or_else(|| abi_error("invalid CreateDynamicFunction kind"))
 }

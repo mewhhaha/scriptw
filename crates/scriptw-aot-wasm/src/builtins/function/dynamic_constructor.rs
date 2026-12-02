@@ -127,16 +127,6 @@ pub(crate) fn append_empty_dynamic_function_bodies(script: &mut ScriptIr) {
     }
 }
 
-/// The wire word naming a constructor kind to the program hook.
-fn dynamic_function_kind_code(kind: DynamicFunctionKind) -> i32 {
-    match kind {
-        DynamicFunctionKind::Ordinary => 0,
-        DynamicFunctionKind::Generator => 1,
-        DynamicFunctionKind::Async => 2,
-        DynamicFunctionKind::AsyncGenerator => 3,
-    }
-}
-
 impl FunctionBuilder<'_> {
     /// Every argument is converted to a String in order, abrupt completions
     /// propagating, before anything is matched. The program (when it prepared
@@ -235,7 +225,7 @@ impl FunctionBuilder<'_> {
         let matched = schema.reserve_i32_local(function);
         matched.set_constant(0, function);
         let kind_word = schema.reserve_i32_local(function);
-        kind_word.set_constant(dynamic_function_kind_code(kind), function);
+        kind_word.set_constant(i32::from(kind.wire()), function);
         self.emit_program_hook_dispatch::<crate::gc_types::PreparedDynamicFunctionHook>(
             |builder, hook, function| {
                 let context = builder
@@ -334,9 +324,7 @@ impl FunctionBuilder<'_> {
         let done = self.open_frame(ControlFrameKind::Block, &mut function);
         for entry in &entries {
             parameters.kind.load(&mut function);
-            function.instruction(&Instruction::I32Const(dynamic_function_kind_code(
-                entry.kind,
-            )));
+            function.instruction(&Instruction::I32Const(i32::from(entry.kind.wire())));
             function.instruction(&Instruction::I32Eq);
             length.load(&mut function);
             function.instruction(&Instruction::I32Const(entry.arguments.len() as i32));

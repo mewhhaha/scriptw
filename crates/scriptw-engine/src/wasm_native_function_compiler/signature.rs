@@ -12,6 +12,7 @@ pub(super) struct NativeFunctionSignature {
     pub(super) stored: StructType,
     pub(super) program: StructType,
     pub(super) string: StructType,
+    #[cfg(feature = "native-source-compiler")]
     pub(super) units: ArrayType,
 }
 
@@ -57,7 +58,7 @@ impl NativeFunctionSignature {
         checked_field(&string, GcHostField::StringRawKeyHash)?;
         checked_field(&string, GcHostField::StringEntryHint)?;
         let field = checked_field(&string, GcHostField::StringCodeUnits)?;
-        let units = match field.element_type() {
+        let _units = match field.element_type() {
             StorageType::ValType(value) => array_reference(value, false, GcHostLayout::CodeUnits)?,
             _ => return Err(abi_error("syntax message lacks canonical code units")),
         };
@@ -70,7 +71,8 @@ impl NativeFunctionSignature {
             stored,
             program,
             string,
-            units,
+            #[cfg(feature = "native-source-compiler")]
+            units: _units,
         })
     }
 }

@@ -150,6 +150,10 @@ impl CargoExecutionRuntime {
         self.native.images.profile
     }
 
+    pub(crate) fn source_identity(&self) -> &[u8; 32] {
+        &self.receipt.source
+    }
+
     pub(crate) fn key(&self) -> RuntimeArtifactKey {
         RuntimeArtifactKey::from_bytes(self.receipt.key)
     }

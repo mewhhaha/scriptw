@@ -11,8 +11,7 @@ pub(crate) mod runtime_profile;
 #[cfg(test)]
 mod tests;
 
-pub(crate) const PROGRAM_INITIALIZE_EXPORT: &str = "scriptw.program_init";
-pub(crate) const RUNTIME_FUNCTION_FACTORY_EXPORT: &str = "scriptw.runtime_function_factory";
+pub(crate) use crate::{PROGRAM_INITIALIZE_EXPORT, RUNTIME_FUNCTION_FACTORY_EXPORT};
 
 /// P bytes and auxiliary exports admitted together against this exact R Arc.
 /// The native host instantiates only these P bytes in its existing Store.

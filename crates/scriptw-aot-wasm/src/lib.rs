@@ -159,6 +159,11 @@ pub use source_compilation::{
     RuntimeSourceCompilationProfile, RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION,
 };
 
+/// Initializes a native source program's P-owned state in its calling Store.
+pub const PROGRAM_INITIALIZE_EXPORT: &str = "scriptw.program_init";
+/// Selects and allocates the compiled function for the converted request.
+pub const RUNTIME_FUNCTION_FACTORY_EXPORT: &str = "scriptw.runtime_function_factory";
+
 /// Program-local execution phase; this never extends the shared runtime layout.
 pub const GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT: &str = "scriptw.global_prelude_phase";
 

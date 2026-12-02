@@ -27,6 +27,27 @@ impl DynamicFunctionKind {
         Self::AsyncGenerator,
     ];
 
+    /// Constructor discriminator shared by Wasm callbacks and persisted templates.
+    pub const fn wire(self) -> u8 {
+        match self {
+            Self::Ordinary => 0,
+            Self::Generator => 1,
+            Self::Async => 2,
+            Self::AsyncGenerator => 3,
+        }
+    }
+
+    /// Decode one supported constructor discriminator.
+    pub const fn from_wire(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Ordinary),
+            1 => Some(Self::Generator),
+            2 => Some(Self::Async),
+            3 => Some(Self::AsyncGenerator),
+            _ => None,
+        }
+    }
+
     /// The CreateDynamicFunction kind implied by a function object's
     /// execution protocol. Ordinary functions do not expose a derived
     /// constructor through this seam: their prototype chain reaches the

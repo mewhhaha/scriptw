@@ -180,6 +180,7 @@ impl EmbeddedRuntime {
             )?;
             let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
             runtime.profile_sites = profile_sites.finish();
+            runtime.native_runtime_key = Some(metadata.key);
             #[cfg(feature = "native-source-compiler")]
             {
                 let owner = embedded_runtime::CargoExecutionRuntime::native_host()

@@ -12,6 +12,10 @@ use scriptw_engine::{
     NativeCompilationPolicy, RealmBuilder,
 };
 
+#[cfg(any(feature = "native-source-compiler", not(feature = "compiler")))]
+#[path = "embedded_wasm_program/dynamic_function.rs"]
+mod dynamic_function;
+
 fn engine() -> wasmtime::Engine {
     let mut config = wasmtime::Config::new();
     configure_wasm_runtime(
@@ -130,8 +134,10 @@ fn compiler_produces_versioned_wasm_and_executes_it() {
         .message()
         .contains("unsupported embedded Wasm metadata version"));
 
-    if let Some(directory) = std::env::var_os("SCRIPTW_RUNTIME_ONLY_TEST_ASSETS") {
-        let directory = std::path::PathBuf::from(directory);
+    let assets = std::env::var_os("SCRIPTW_RUNTIME_ONLY_TEST_ASSETS").map(std::path::PathBuf::from);
+    #[cfg(feature = "native-source-compiler")]
+    dynamic_function::produce_and_verify(&native, assets.as_deref());
+    if let Some(directory) = assets {
         std::fs::write(directory.join("worker.wasm"), &bytes).unwrap();
         #[cfg(feature = "native-source-compiler")]
         {
@@ -206,4 +212,5 @@ fn runtime_only_executes_wasm_and_precompiled_native_from_external_runtime() {
     }
     .unwrap();
     run_worker(&native, &runtime);
+    dynamic_function::verify_deployment(&native, &directory);
 }

@@ -375,18 +375,14 @@ pub(super) fn link_scanned(
     // larger binding routines for an immutable module that needs none of them.
     // A present name still enters every original validator, regardless of its
     // type or the Store's compiler context (which may be armed after linking).
+    wasm_native_function_compiler::link(linker.linker, scanned.compile_dynamic_function)?;
     #[cfg(feature = "native-source-compiler")]
     if has_native_source_compiler {
-        wasm_native_function_compiler::link(linker.linker, scanned.compile_dynamic_function)?;
         wasm_native_global_script_compiler::link(linker.linker, scanned.compile_global_script)?;
         wasm_native_direct_eval_compiler::link(linker.linker, scanned.compile_direct_eval)?;
     }
     #[cfg(not(feature = "native-source-compiler"))]
     for (row, import) in [
-        (
-            GcHostImport::CompileDynamicFunction,
-            scanned.compile_dynamic_function,
-        ),
         (
             GcHostImport::CompileGlobalScript,
             scanned.compile_global_script,

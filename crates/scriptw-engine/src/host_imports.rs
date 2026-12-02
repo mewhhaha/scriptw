@@ -196,7 +196,6 @@ pub(super) fn register<'module>(
 
 /// Resolve a fixed callback first requested by a newly admitted native program.
 /// Typed callbacks and Store resources still come from the original linker.
-#[cfg(feature = "native-source-compiler")]
 pub(super) fn resolve_fixed(
     mut store: impl wasmtime::AsContextMut<Data = WasmHostState>,
     name: &str,
