@@ -6,7 +6,7 @@ use scriptw_ir::{
     BindingMode, BlockIr, ClassElementExecutionKind, DestructuringPropertyKeyIr,
     DestructuringTargetIr, EnvironmentIdentifierOperationIr, ExprIr, ForInitIr, ForOfAssignmentIr,
     ForOfIteratorHeadIr, IteratorProtocolWitness, ObjectDestructuringPatternIr, ObjectPropertyIr,
-    PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME,
+    PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME, LEXICAL_THIS_NAME,
 };
 
 pub(crate) struct UnobservedStrictArguments<'a>(&'a FunctionIr);
@@ -33,6 +33,7 @@ impl<'a> UnobservedStrictArguments<'a> {
         // Leave those initializer captures to the ordinary arguments protocol.
         let initializer_walk = BodyWalk {
             child_callables: ChildCallables::MayNameArguments,
+            reject_this: false,
         };
         if !protocol_admitted
             || function.class_element_execution_kind != ClassElementExecutionKind::None
@@ -112,6 +113,43 @@ impl<'a> UnobservedSloppyArguments<'a> {
         Some(Self(function))
     }
 
+    /// Local transport can preserve deferred legacy reflection only if the
+    /// source builder can publish its real mapped-arguments recipe.
+    pub(crate) fn admits_counted_transport(&self) -> bool {
+        has_simple_parameter_list(self.0)
+            && MappedArgumentsPlan::for_function(self.0)
+                .ok()
+                .and_then(|plan| {
+                    DeferredLegacyArgumentsPlan::from_mapped(&plan, self.0.params.len())
+                })
+                .is_some()
+    }
+
+    /// Lexical receiver captures have an owned slot even if the body contains
+    /// no direct `this` read. An eval-visible or incompletely walked body must
+    /// keep the ordinary receiver binding.
+    pub(crate) fn binds_this(&self) -> bool {
+        let function = self.0;
+        if function.eval_environment.is_some()
+            || function.uses_super
+            || function.captures_lexical_this
+            || function
+                .owned_env_bindings
+                .iter()
+                .any(|binding| binding.name == LEXICAL_THIS_NAME)
+            || function.captured_bindings.iter().any(|binding| {
+                binding.name == LEXICAL_THIS_NAME || binding.source_name == LEXICAL_THIS_NAME
+            })
+        {
+            return true;
+        }
+        let walk = BodyWalk {
+            reject_this: true,
+            ..BodyWalk::for_function(function)
+        };
+        !walk.block(&function.body)
+    }
+
     pub(super) fn consume(
         self,
         mut arguments: FunctionArgumentsProtocol,
@@ -143,6 +181,7 @@ struct BodyWalk {
     /// capture analysis gives the activation whenever a nested function
     /// names `arguments` or holds a direct eval.
     child_callables: ChildCallables,
+    reject_this: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -174,7 +213,12 @@ impl BodyWalk {
             } else {
                 ChildCallables::CannotNameArguments
             },
+            reject_this: false,
         }
+    }
+
+    fn unobserved_name(self, name: &str) -> bool {
+        unobserved_name(name) && !(self.reject_this && name == LEXICAL_THIS_NAME)
     }
 
     fn block(self, body: &BlockIr) -> bool {
@@ -357,17 +401,17 @@ impl BodyWalk {
             | ExprIr::BigInt(_)
             | ExprIr::String(_)
             | ExprIr::WellKnownSymbol(_)
-            | ExprIr::This
             | ExprIr::NewTarget
             | ExprIr::ExecutionGlobalObject
             | ExprIr::RegExpLiteral { .. } => true,
+            ExprIr::This => !self.reject_this,
             ExprIr::Identifier(name)
             | ExprIr::GlobalPropertyRead { name }
             | ExprIr::GlobalIdentifierRead { name }
             | ExprIr::TypeOfUnresolvedIdentifier { name }
-            | ExprIr::UpdateIdentifier { name, .. } => unobserved_name(name),
+            | ExprIr::UpdateIdentifier { name, .. } => self.unobserved_name(name),
             ExprIr::EnvironmentIdentifier(reference) => {
-                unobserved_name(&reference.name)
+                self.unobserved_name(&reference.name)
                     && !matches!(
                         &reference.operation,
                         EnvironmentIdentifierOperationIr::Call {

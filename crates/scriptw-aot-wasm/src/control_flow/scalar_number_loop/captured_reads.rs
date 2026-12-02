@@ -8,7 +8,11 @@
 //! where the region uses it arithmetically, is an entry miss: the original
 //! loop then performs every read, ReferenceError and coercion itself.
 use super::*;
+use crate::function_layout::SourceBodyOwner;
 use crate::gc_types::{RuntimeSchema, ScalarValue, ValueLocals};
+use scriptw_ir::{
+    EnvironmentIdentifierOperationIr, EnvironmentIdentifierResolutionStart, ProvenBindingCellOrigin,
+};
 
 /// The fixture shape of global-bound-deep reads twenty captured names.
 const MAX_CAPTURED: usize = 32;
@@ -107,6 +111,33 @@ impl CapturedReads {
                 // Identifier carries an already resolved name and
                 // `lookup_binding` wins over every global path.
                 let BindingStorage::EnvSlot { slot, hops } = builder.lookup_binding(name)? else {
+                    return None;
+                };
+                Atom::Captured { slot, hops }
+            }
+            ExprIr::EnvironmentIdentifier(reference)
+                if matches!(reference.operation, EnvironmentIdentifierOperationIr::Read)
+                    && matches!(
+                        builder
+                            .planned_entry()
+                            .and_then(|entry| entry.source_body_owner()),
+                        Some(SourceBodyOwner::Program)
+                    ) =>
+            {
+                let EnvironmentIdentifierResolutionStart::Cell(proof) =
+                    reference.resolution_start()
+                else {
+                    return None;
+                };
+                if !matches!(proof.origin(), ProvenBindingCellOrigin::Captured { .. }) {
+                    return None;
+                }
+                // Use the ordinary read's authenticated storage, including the
+                // active scope's hop adjustment, rather than the proof's
+                // entry-relative distance or a name-based lookup.
+                let BindingStorage::EnvSlot { slot, hops } =
+                    builder.module_cell_storage(&proof, &reference.name).ok()?
+                else {
                     return None;
                 };
                 Atom::Captured { slot, hops }
@@ -265,6 +296,105 @@ impl CapturedSnapshot {
         }
         for number in self.numbers.into_iter().rev().flatten() {
             schema.release_f64_local(number, function);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{Operator, Parser, Payload};
+
+    fn has_closed_number_loop(body: &wasmparser::FunctionBody<'_>) -> bool {
+        let operators = crate::tests::emitted_operators(body);
+        let mut frames = Vec::new();
+        for (index, operator) in operators.iter().enumerate() {
+            match operator {
+                Operator::Loop { .. } => frames.push(Some(index)),
+                Operator::Block { .. } | Operator::If { .. } | Operator::TryTable { .. } => {
+                    frames.push(None);
+                }
+                Operator::End => {
+                    if let Some(Some(start)) = frames.pop() {
+                        let loop_body = &operators[start + 1..index];
+                        if loop_body.iter().any(|op| matches!(op, Operator::F64Add))
+                            && loop_body.iter().all(|op| {
+                                !matches!(
+                                    op,
+                                    Operator::StructGet { .. }
+                                        | Operator::StructGetU { .. }
+                                        | Operator::StructGetS { .. }
+                                        | Operator::StructSet { .. }
+                                        | Operator::Call { .. }
+                                        | Operator::CallRef { .. }
+                                        | Operator::CallIndirect { .. }
+                                        | Operator::ReturnCall { .. }
+                                        | Operator::ReturnCallRef { .. }
+                                )
+                            })
+                        {
+                            return true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn closed_module_loop_hoists_capture_identity_but_not_global_reads_or_cell_writes() {
+        let source = r#"
+            export function make(left, right) {
+                function closed() {
+                    var sum = 0;
+                    for (var i = 0; i < 64; i++) {
+                        if (left === right) sum++;
+                        if (left !== right) sum += 2;
+                    }
+                    return sum;
+                }
+                function globalRead() {
+                    var sum = 0;
+                    for (var i = 0; i < 64; i++)
+                        if (externalValue === right) sum++;
+                    return sum;
+                }
+                function writesCapture() {
+                    var sum = 0;
+                    for (var i = 0; i < 64; i++) {
+                        if (left === right) sum++;
+                        left = sum;
+                    }
+                    return sum;
+                }
+                return [closed, globalRead, writesCapture];
+            }
+        "#;
+        let module = parse(source, ParseOptions::module()).expect("module parses");
+        let artifact = crate::emit(&scriptw_ir::lower(&module)).expect("module emits");
+        let bodies = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|item| match item.expect("emitted module parses") {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            });
+        let bodies: Vec<_> = artifact.function_sizes.iter().zip(bodies).collect();
+        for (name, expected) in [
+            ("closed", true),
+            ("globalRead", false),
+            ("writesCapture", false),
+        ] {
+            let prefix = format!("js::{name}#");
+            let mut matching = bodies
+                .iter()
+                .filter(|(size, _)| size.name.starts_with(&prefix));
+            let (_, body) = matching.next().expect("named source body emitted");
+            assert_eq!(has_closed_number_loop(body), expected, "{name}");
+            for (_, body) in matching {
+                assert_eq!(has_closed_number_loop(body), expected, "{name}");
+            }
         }
     }
 }

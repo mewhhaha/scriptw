@@ -208,7 +208,7 @@ fn function_names(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     function_names_in_bytes(&artifact.bytes)
 }
 
-fn function_names_in_bytes(bytes: &[u8]) -> BTreeMap<u32, String> {
+pub(crate) fn function_names_in_bytes(bytes: &[u8]) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::CustomSection(section) = payload.expect("module should parse") else {
@@ -258,7 +258,7 @@ fn imported_function_count(artifact: &WasmArtifact) -> u32 {
     imported_function_count_in_bytes(&artifact.bytes)
 }
 
-fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
+pub(crate) fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
     let mut count = 0u32;
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::ImportSection(reader) = payload.expect("module should parse") else {
@@ -687,14 +687,34 @@ fn runtime_helper_count_is_derived_not_asserted() {
             function_names_in_bytes(artifact.runtime().expect("heap program links R").bytes());
         for helper in RuntimeHelperId::ALL {
             let name = format!("helper::{}", helper.debug_name());
-            for (program_owned, names) in [(true, &program_names), (false, &runtime_names)] {
+            let in_program = program_names
+                .values()
+                .filter(|actual| *actual == &name)
+                .count();
+            let in_runtime = runtime_names
+                .values()
+                .filter(|actual| *actual == &name)
+                .count();
+            if helper.is_program_owned() {
+                assert_eq!(in_runtime, 0, "P helper {name} must never appear in R");
+                assert!(
+                    in_program <= 1,
+                    "P helper {name} must occur at most once after dead-helper pruning"
+                );
+            } else {
+                assert_eq!(in_program, 0, "R helper {name} must never appear in P");
                 assert_eq!(
-                    names.values().filter(|actual| *actual == &name).count(),
-                    usize::from(helper.is_program_owned() == program_owned),
-                    "helper {name} must occur exactly in its declared R/P owner"
+                    in_runtime, 1,
+                    "R helper {name} must occur exactly once in R"
                 );
             }
         }
+        assert!(
+            program_names
+                .values()
+                .any(|actual| actual == "helper::embedding_checkpoint"),
+            "exported P helper embedding_checkpoint survives pruning"
+        );
     }
 }
 

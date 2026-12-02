@@ -973,18 +973,25 @@ fn module_synthetic_cell_capture_discovery_keeps_real_context_and_adjusts_hops()
         .unwrap();
     assert!(middle.owned_env_bindings.is_empty(), "{middle:?}");
     assert!(middle.eval_environment.is_none(), "{middle:?}");
-    let capture = functions
+    let (arrow, capture) = functions
         .iter()
         .filter(|function| {
             function.protocol.flavor() == FunctionFlavor::Arrow
                 && !function.captures_lexical_arguments
         })
-        .flat_map(|function| &function.captured_bindings)
-        .find(|binding| binding.source_name == "value")
+        .find_map(|function| {
+            function
+                .captured_bindings
+                .iter()
+                .find(|binding| binding.source_name == "value")
+                .map(|binding| (function, binding))
+        })
         .expect("the arrow below middle captures make's parameter");
+    assert!(arrow.owned_env_bindings.is_empty(), "{arrow:?}");
+    assert!(arrow.eval_environment.is_none(), "{arrow:?}");
     assert_eq!(
-        capture.hops, 1,
-        "only the arrow's own retained record precedes make"
+        capture.hops, 0,
+        "neither the arrow nor middle retains an empty record before make"
     );
 }
 

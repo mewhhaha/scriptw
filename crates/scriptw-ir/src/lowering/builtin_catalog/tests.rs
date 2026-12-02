@@ -54,7 +54,7 @@ fn immutable_catalogs_are_reused_with_bounded_complete_entries() {
         function_signature_baseline(),
         function_signature_baseline()
     ));
-    assert_eq!(function_signature_baseline().len(), 997);
+    assert_eq!(function_signature_baseline().len(), 998);
     for builtin in StandardBuiltinId::all_functions() {
         assert!(function_signature_baseline().contains_key(&builtin.function_id()));
     }

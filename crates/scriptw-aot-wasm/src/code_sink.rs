@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use wasm_encoder::{Catch, Instruction, ValType};
 
 mod exact_i32_guard;
+mod local_packing;
 use exact_i32_guard::GuardInstructionHistory;
 
 #[cfg(any(test, debug_assertions))]
@@ -309,7 +310,7 @@ struct FrameFacts {
 ///
 /// The body owns this declaration from construction onward. Typed allocation
 /// appends exact scalar or reference types, and reuse accepts only the same
-/// declared type; publication emits that complete declaration.
+/// declared type. Finalization packs the declarations of referenced locals.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct LocalRun {
     end: u32,
@@ -550,6 +551,8 @@ pub(crate) struct Function {
     bound_parameters: Vec<bool>,
     initial_local_count: u32,
     initial_prefix_len: usize,
+    local_uses: Vec<local_packing::LocalUse>,
+    packed: Option<local_packing::Layout>,
     free_locals: FreeLocals,
     operator_count: u32,
     literal_operands: Vec<crate::program_literal_operands::FunctionSite>,
@@ -608,6 +611,8 @@ impl Clone for Function {
             bound_parameters: self.bound_parameters.clone(),
             initial_local_count: self.initial_local_count,
             initial_prefix_len: self.initial_prefix_len,
+            local_uses: self.local_uses.clone(),
+            packed: self.packed.clone(),
             free_locals: self.free_locals.clone(),
             operator_count: self.operator_count,
             literal_operands: self.literal_operands.clone(),
@@ -652,6 +657,8 @@ impl Function {
             parameters,
             initial_local_count,
             initial_prefix_len,
+            local_uses: Vec::new(),
+            packed: None,
             free_locals: FreeLocals::default(),
             operator_count: 0,
             literal_operands: Vec::new(),
@@ -695,8 +702,11 @@ impl Function {
         assert!(!*bound, "parameter {index} is bound to a holder twice");
         *bound = true;
     }
+    /// Open bodies report allocated slots, closed bodies report encoded slots.
     pub(crate) fn allocated_local_count(&self) -> u32 {
-        self.locals.count()
+        self.packed
+            .as_ref()
+            .map_or_else(|| self.locals.count(), |layout| layout.count())
     }
 
     /// Reports the caller's location to the GC local write check, which
@@ -1144,7 +1154,7 @@ impl Function {
 
     fn flush_pending_set(&mut self) {
         if let Some(local) = self.pending_set.take() {
-            self.body.instruction(&Instruction::LocalSet(local));
+            self.encode_instruction(&Instruction::LocalSet(local));
         }
     }
 
@@ -1262,10 +1272,10 @@ impl Function {
                 // check must not depend on that).
                 #[cfg(any(test, debug_assertions))]
                 self.gc_local_trace.instruction(instruction);
-                self.body.instruction(&Instruction::LocalTee(local));
+                self.encode_instruction(&Instruction::LocalTee(local));
                 return self;
             }
-            self.body.instruction(&Instruction::LocalSet(local));
+            self.encode_instruction(&Instruction::LocalSet(local));
         }
         if self.pending_non_null {
             self.pending_non_null = false;
@@ -1505,7 +1515,7 @@ impl Function {
             // Encoded by the next instruction, or as part of it.
             self.pending_set = Some(local);
         } else {
-            self.body.instruction(instruction);
+            self.encode_instruction(instruction);
         }
         if let Some((space, index)) = IndexOperand::of(instruction) {
             let end = u32::try_from(self.body.byte_len()).expect("Wasm body exceeds u32 bytes");
@@ -1519,6 +1529,9 @@ impl Function {
             .operator_count
             .checked_add(1)
             .expect("operator count overflow");
+        if self.frames.is_empty() {
+            self.close_local_layout();
+        }
         self
     }
 
@@ -1792,6 +1805,9 @@ impl Function {
     #[cfg(test)]
     pub(crate) fn byte_len(&self) -> usize {
         assert!(!self.pending_non_null, "a refinement is still held back");
+        if self.packed.is_some() {
+            return self.clone().into_body().byte_len();
+        }
         // A held-back `local.set` takes as many bytes as its `local.tee`.
         self.body.byte_len()
             + self
@@ -1811,17 +1827,15 @@ impl Function {
         debug_assert!(!self.pending_non_null && self.pending_set.is_none());
         #[cfg(any(test, debug_assertions))]
         self.gc_local_trace.verify(context);
-        let raw = self.body.into_raw_body();
-        let mut body = self.locals.encode_body();
-        // Locals declared after construction lengthen the declaration prefix.
-        let prefix = u32::try_from(body.byte_len()).expect("Wasm body exceeds u32 bytes");
-        let initial = u32::try_from(self.initial_prefix_len).expect("Wasm body exceeds u32 bytes");
-        body.raw(raw[self.initial_prefix_len..].iter().copied());
         let mut index_operands = self.index_operands;
-        for operand in &mut index_operands {
-            operand.offset = operand.offset - initial + prefix;
-        }
-        let branches = self.two_way_branches;
+        let mut branches = self.two_way_branches;
+        let body = self.packed.expect("closed body has a local layout").encode(
+            self.body.into_raw_body(),
+            self.initial_prefix_len,
+            &self.local_uses,
+            &mut index_operands,
+            &mut branches,
+        );
         let branch_hints = self
             .branch_hints
             .iter()
@@ -1831,7 +1845,7 @@ impl Function {
                     .unwrap_or_else(|_| {
                         panic!("a hint in {context} names operator {operator}, which is no two-way branch")
                     });
-                crate::branch_hints::FunctionSite::new(branches[at].1 - initial + prefix, *likely)
+                crate::branch_hints::FunctionSite::new(branches[at].1, *likely)
             })
             .collect();
         FinishedBody {

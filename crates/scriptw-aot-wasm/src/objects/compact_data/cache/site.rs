@@ -10,7 +10,7 @@
 use super::proof_trace::ProofStep;
 use super::*;
 use crate::data::PooledLiteralDomain;
-use crate::emit::{ControlTarget, ProgramSiteKind};
+use crate::emit::{BuiltinGuardRegion, ControlTarget, ProgramSiteKind};
 use crate::gc_types::SiteRecordGlobal;
 use crate::runtime_helpers::{
     CachedProgramPropertyRecordArguments, CachedPropertyRecordArguments,
@@ -25,11 +25,26 @@ enum SiteKey<'a> {
     String(&'a ValueLocals),
 }
 
+/// A hot site's record or a cold site's static key for the shared [[Set]].
+pub(crate) enum StaticWriteSite<'a> {
+    Cached(GcLocal<OwnDataReadCache>),
+    Literal(&'a str),
+    Key(&'a PropertyKeyLocals),
+}
+
+impl StaticWriteSite<'_> {
+    pub(crate) fn clear(self, f: &mut Function) {
+        if let Self::Cached(record) = self {
+            record.clear(f);
+        }
+    }
+}
+
 impl FunctionBuilder<'_> {
     /// Tests and updates of source loops can follow the end of their
     /// `continue` target. The enclosing Wasm loop still marks repeated work.
     pub(crate) fn inline_static_property_probe(&self) -> bool {
-        self.functions.property_access == crate::planning::ProgramPropertyAccess::Inline
+        !self.compact_source_operations()
             || self
                 .control_stack
                 .iter()
@@ -45,11 +60,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<GcLocal<OwnDataReadCache>, EmitError> {
         let s = self.runtime_schema();
-        // A Collect-mode P counts the site's executions here, where every
-        // execution of it loads its record.
-        if let Some(counter) = self.functions.profile_site_counter(global) {
-            counter.emit_increment(f);
-        }
+        self.emit_site_count(global, f);
         f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
             s.reference_type::<OwnDataReadCache>(GcNullability::NonNullable),
         ))));
@@ -205,6 +216,17 @@ impl FunctionBuilder<'_> {
         succeeded: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_cold_emission() {
+            self.emit_site_count(global, f);
+            return self.emit_static_write_call(
+                &StaticWriteSite::Key(key),
+                target,
+                receiver,
+                value,
+                succeeded,
+                f,
+            );
+        }
         let hit = self.inline_static_property_probe().then(|| {
             let done = self.open_frame(ControlFrameKind::Block, f);
             let stored = self.open_frame(ControlFrameKind::Block, f);
@@ -219,6 +241,7 @@ impl FunctionBuilder<'_> {
             hit.map(|(_, stored)| stored),
             f,
         )?;
+        let record = StaticWriteSite::Cached(record);
         self.emit_static_write_call(&record, target, receiver, value, succeeded, f)?;
         if let Some((done, _)) = hit {
             self.emit_branch_to_target(done, f);
@@ -242,15 +265,19 @@ impl FunctionBuilder<'_> {
     /// ToObject of an object and ToPropertyKey of the site's String key
     /// observe nothing. Otherwise falls through with the site's record for
     /// the complete PutValue.
-    pub(crate) fn emit_static_assignment_record(
+    pub(crate) fn emit_static_assignment_record<'key>(
         &mut self,
         global: SiteRecordGlobal,
-        name: &str,
+        name: &'key str,
         base: &ValueLocals,
         value: &ValueLocals,
         done: Option<ControlTarget>,
         f: &mut Function,
-    ) -> Result<GcLocal<OwnDataReadCache>, EmitError> {
+    ) -> Result<StaticWriteSite<'key>, EmitError> {
+        if self.is_cold_emission() {
+            self.emit_site_count(global, f);
+            return Ok(StaticWriteSite::Literal(name));
+        }
         self.emit_static_write_record_hit(
             global,
             SiteKey::Literal(name),
@@ -260,6 +287,21 @@ impl FunctionBuilder<'_> {
             done,
             f,
         )
+        .map(StaticWriteSite::Cached)
+    }
+
+    fn is_cold_emission(&self) -> bool {
+        let miss = self.binding_cell_proof_owner != self.function_id
+            || matches!(self.builtin_entry_guard, Some(BuiltinGuardRegion::Miss));
+        miss && self.compact_source_operations()
+    }
+
+    // Write profiles use just this execution count, including for cold sites
+    // where no record is allocated.
+    fn emit_site_count(&self, global: SiteRecordGlobal, f: &mut Function) {
+        if let Some(counter) = self.functions.profile_site_counter(global) {
+            counter.emit_increment(f);
+        }
     }
 
     /// The site's record, after storing and branching to `done` when the
@@ -287,12 +329,12 @@ impl FunctionBuilder<'_> {
         Ok(record)
     }
 
-    /// The R write entry for a static site's [[Set]], its Boolean into
-    /// `succeeded`; the entry's Throw propagates from its own result. The
-    /// record names the site's key.
+    /// PutValue needs the original [[Set]] Boolean for its strict failure
+    /// check. ObjectWrite consumes that Boolean, so cold sites use its
+    /// OrdinarySet dispatcher directly with the original receiver.
     pub(crate) fn emit_static_write_call(
         &mut self,
-        record: &GcLocal<OwnDataReadCache>,
+        site: &StaticWriteSite<'_>,
         target: &ValueLocals,
         receiver: &ValueLocals,
         value: &ValueLocals,
@@ -301,19 +343,31 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let result = s.reserve_completion(f);
-        s.call_helper(
-            crate::runtime_helpers::CachedPropertyWriteArguments::new(
-                target,
-                receiver,
-                value,
-                record,
-                self.current_environment(),
-                self.current_program(),
-            ),
-            self.runtime_helper_base()?,
-            f,
-        )
-        .store(&result, f);
+        match site {
+            StaticWriteSite::Cached(record) => {
+                s.call_helper(
+                    crate::runtime_helpers::CachedPropertyWriteArguments::new(
+                        target,
+                        receiver,
+                        value,
+                        record,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    f,
+                )
+                .store(&result, f);
+            }
+            StaticWriteSite::Literal(name) => {
+                let key = self.emit_function_string_key(name, f)?;
+                self.emit_ordinary_set_result(target, receiver, &key, value, &result, f)?;
+                key.clear(f);
+            }
+            StaticWriteSite::Key(key) => {
+                self.emit_ordinary_set_result(target, receiver, key, value, &result, f)?;
+            }
+        }
         self.emit_propagate_pending_throw(&result, &[result.value()], f);
         succeeded.copy_from(result.value(), f);
         result.clear(f);

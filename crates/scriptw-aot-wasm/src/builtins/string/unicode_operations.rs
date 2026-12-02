@@ -1337,6 +1337,13 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         self.emit_with_native_string_receiver(f, |b, input, output, exit, f| {
             let s = b.runtime_schema();
+            if matches!(operation, StringCaseOperation::Lower) {
+                let fallback = b.open_frame(ControlFrameKind::Block, f);
+                b.emit_latin1_to_lower_case(input, output, fallback, f)?;
+                b.emit_branch_to_target(exit, f);
+                b.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+            }
             let locale = s.reserve_i64_local(f);
             f.instruction(&Instruction::I64Const(0));
             locale.store(f);
@@ -1442,21 +1449,15 @@ impl FunctionBuilder<'_> {
             let length = s.reserve_i64_local(f);
             b.emit_native_gc_string_length(input, length, f);
             let ascii_done = b.open_frame(ControlFrameKind::Block, f);
-            if !operation.localized() {
-                // Non-localized ASCII case conversion maps only 'A'..'Z' or
-                // 'a'..'z' in place; an already-cased ASCII string returns
-                // `input` with zero allocation, and any non-ASCII code unit
-                // falls through to the full Unicode algorithm.
+            if matches!(operation, StringCaseOperation::Upper) {
+                // ASCII uppercase maps 'a'..'z' and returns an already-uppercase
+                // ASCII string unchanged. Other code units use full Unicode casing.
                 let fallback = b.open_frame(ControlFrameKind::Block, f);
                 let len32 = s.reserve_i32_local(f);
                 let idx = s.reserve_i32_local(f);
                 let unit = s.reserve_i32_local(f);
                 let changed = s.reserve_i32_local(f);
-                let (lo, hi) = if operation.upper() {
-                    (b'a' as i32, b'z' as i32)
-                } else {
-                    (b'A' as i32, b'Z' as i32)
-                };
+                let (lo, hi) = (i32::from(b'a'), i32::from(b'z'));
                 length.load(f);
                 f.instruction(&Instruction::I32WrapI64);
                 len32.store(f);

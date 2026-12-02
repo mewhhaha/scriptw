@@ -104,7 +104,7 @@ fn function_module_state_is_the_exact_private_no_capability_domain() {
         SOURCE_FAMILY
             .matches("FunctionModuleState::PreparedScript")
             .count(),
-        14
+        15
     );
     assert_eq!(
         SOURCE_FAMILY
@@ -361,17 +361,26 @@ fn only_the_main_export_selects_the_host_rejection_policy() {
     let checkpoint = bounded(
         COMPILATION,
         "            let promise_rejection_policy = match self.module_state {",
-        "            self.emit_capture_final_throw_constructor_name(&mut function)?;",
+        "            self.emit_program_checkpoint_diagnostics(promise_rejection_policy, &mut function)?;",
     );
     assert_eq!(
         normalized_code(checkpoint),
         concat!(
             "FunctionModuleState::Main(_,policy)=>policy,",
             "FunctionModuleState::PreparedScript(_,_)|FunctionModuleState::Internal(_)|FunctionModuleState::RuntimeOperation(_)|FunctionModuleState::ProgramInitialize=>{",
-            "unreachable!(\"only the main export reports unhandled rejections\")}};",
-            "self.emit_report_unhandled_rejection(promise_rejection_policy,&mutfunction)?;"
+            "unreachable!(\"only the main export reports unhandled rejections\")}};"
         )
     );
+    let shared = include_str!("../../src/emit/body_compilation/checkpoint.rs");
+    let body = normalized_code(shared);
+    assert!(body.contains("policy.checkpoint_operand(),"));
+    assert!(body.contains(concat!(
+        "params.policy.load(&mutf);self.open_frame(ControlFrameKind::If,&mutf);",
+        "self.emit_report_unhandled_rejection(PromiseRejectionPolicy::FailRun,&mutf)?;",
+        "f.instruction(&Instruction::Else);",
+        "self.emit_report_unhandled_rejection(PromiseRejectionPolicy::Ignore,&mutf)?;"
+    )));
+    assert!(shared.contains("self.emit_capture_final_throw_constructor_name(&mut f)?;"));
 }
 
 #[test]

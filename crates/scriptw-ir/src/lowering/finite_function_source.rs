@@ -1,3 +1,4 @@
+use std::cmp::Ordering as CmpOrdering;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ fn bump_source_candidates_epoch() {
 
 // Optional compilation hints never replace an expression or authorize a call.
 // Prepared constructors and eval still check the live arguments before dispatch.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone)]
 pub(super) enum FiniteSourceValue {
     Text(Arc<str>),
     // Additive hints may use spare capacity but never displace existing sources.
@@ -30,7 +31,83 @@ pub(super) enum FiniteSourceValue {
     Array(Arc<[FiniteSourceValue]>),
 }
 
+// Candidate trees are DAGs: argument propagation and merges keep immutable
+// subtrees shared. A derived lexicographic comparison would walk each shared
+// branch again, even when both branches are the very same value.
+fn compare_shared_slice(
+    left: &Arc<[FiniteSourceValue]>,
+    right: &Arc<[FiniteSourceValue]>,
+) -> CmpOrdering {
+    if Arc::ptr_eq(left, right) {
+        CmpOrdering::Equal
+    } else {
+        left.as_ref().cmp(right.as_ref())
+    }
+}
+
+impl Ord for FiniteSourceValue {
+    fn cmp(&self, other: &Self) -> CmpOrdering {
+        use FiniteSourceValue::{
+            Array, Function, FunctionConstructor, Record, ReturnedCallableSource, SupplementalText,
+            Text,
+        };
+        match (self, other) {
+            (Text(left), Text(right)) | (SupplementalText(left), SupplementalText(right)) => {
+                left.cmp(right)
+            }
+            (Function(left), Function(right)) => left.cmp(right),
+            (ReturnedCallableSource(left), ReturnedCallableSource(right)) => left.cmp(right),
+            (FunctionConstructor(left), FunctionConstructor(right)) => left.cmp(right),
+            (Array(left), Array(right)) => compare_shared_slice(left, right),
+            (Record(left), Record(right)) => {
+                if Arc::ptr_eq(left, right) {
+                    return CmpOrdering::Equal;
+                }
+                for ((left_key, left_values), (right_key, right_values)) in
+                    left.iter().zip(right.iter())
+                {
+                    let order = left_key
+                        .cmp(right_key)
+                        .then_with(|| compare_shared_slice(left_values, right_values));
+                    if !order.is_eq() {
+                        return order;
+                    }
+                }
+                left.len().cmp(&right.len())
+            }
+            (left, right) => left.variant_order().cmp(&right.variant_order()),
+        }
+    }
+}
+
+impl PartialOrd for FiniteSourceValue {
+    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for FiniteSourceValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for FiniteSourceValue {}
+
 impl FiniteSourceValue {
+    // Keep the declaration order used by the original derived ordering.
+    fn variant_order(&self) -> u8 {
+        match self {
+            Self::Text(_) => 0,
+            Self::SupplementalText(_) => 1,
+            Self::Function(_) => 2,
+            Self::ReturnedCallableSource(_) => 3,
+            Self::FunctionConstructor(_) => 4,
+            Self::Record(_) => 5,
+            Self::Array(_) => 6,
+        }
+    }
+
     pub(super) fn text_value(text: impl Into<Arc<str>>) -> Self {
         Self::Text(text.into())
     }
@@ -1277,5 +1354,35 @@ impl ScriptLowerer<'_> {
         }
         let name = self.interner.resolve_expect(identifier.sym()).to_string();
         self.set_finite_source_binding_candidates(&name, candidates);
+    }
+}
+
+#[cfg(test)]
+mod candidate_order_tests {
+    use super::*;
+
+    #[test]
+    fn shared_aggregates_deduplicate_and_preserve_distinct_tail_values() {
+        let mut shared = FiniteSourceValue::text_value("body");
+        for _ in 0..28 {
+            let array = FiniteSourceValue::array(vec![shared.clone(), shared.clone()]);
+            shared = FiniteSourceValue::record(BTreeMap::from([
+                ("a".to_string(), vec![array.clone()]),
+                ("b".to_string(), vec![array]),
+            ]));
+        }
+        let prefix = |tail| {
+            FiniteSourceValue::record(BTreeMap::from([
+                ("a".to_string(), vec![shared.clone()]),
+                ("z".to_string(), vec![FiniteSourceValue::text_value(tail)]),
+            ]))
+        };
+        let first = prefix("first");
+        let last = prefix("last");
+        let input = [last.clone(), first.clone(), prefix("first")];
+        let distinct = bounded_candidates(input);
+        assert_eq!(distinct.len(), 2);
+        assert!(distinct[0] == first);
+        assert!(distinct[1] == last);
     }
 }

@@ -18,6 +18,7 @@ pub(super) struct NativeSourceCompilerContext {
     execution: Arc<WasmAgentExecutionControl>,
     trace: Option<TraceState>,
     pub(super) native_compilation_mode: WasmNativeCompilationMode,
+    pub(super) deployment_artifacts: OnceLock<crate::NativeFunctionArtifacts>,
     pub(super) instance_authority: Arc<()>,
     pub(super) empty_direct_eval_template:
         std::sync::OnceLock<scriptw_aot_wasm::NativeProgramTemplate>,
@@ -76,7 +77,9 @@ impl NativeSourceCompilerContext {
         if runtime.source_compilation_profile()
             != scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost
         {
-            return Err(EngineError::new("native source runtime admission requires the NativeHost source-compilation profile"));
+            return Err(EngineError::new(
+                "native source runtime admission requires the NativeHost source-compilation profile",
+            ));
         }
         execution.remaining()?;
         let runtime = match runtime {
@@ -109,6 +112,7 @@ impl NativeSourceCompilerContext {
             policy,
             execution,
             native_compilation_mode,
+            deployment_artifacts: OnceLock::new(),
             instance_authority: Arc::new(()),
             empty_direct_eval_template: std::sync::OnceLock::new(),
             primitive_direct_eval_template: std::sync::OnceLock::new(),
@@ -142,6 +146,20 @@ impl NativeSourceCompilerContext {
         )?;
         self.check_budget()?;
         Ok(export)
+    }
+
+    pub(super) fn attach_function_artifacts(
+        &self,
+        artifacts: crate::NativeFunctionArtifacts,
+    ) -> Result<(), EngineError> {
+        if !matches!(self.runtime, CompilerRuntime::Cargo { .. }) {
+            return Err(EngineError::new(
+                "deployment function artifacts require a Cargo NativeHost runtime",
+            ));
+        }
+        self.deployment_artifacts
+            .set(artifacts)
+            .map_err(|_| EngineError::new("NativeHost Store already has a function artifact owner"))
     }
 
     pub(super) fn validated_runtime(&self) -> wasmtime::Result<&ValidatedRuntimeArtifact> {

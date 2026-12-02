@@ -61,7 +61,7 @@ enum BodyArguments {
     CountedLocals(CountedLocalArguments),
 }
 
-/// The actual count and original values of a strict projected invocation.
+/// The actual count and original values of an invocation that observes them.
 /// An adapter supplies the original vector; direct local calls omit it.
 pub(crate) struct CountedLocalArguments {
     lanes: Vec<ValueLocals>,
@@ -342,11 +342,11 @@ impl PlannedBodyEntry<'_> {
                 let lanes = (0..entry.slot_count())
                     .map(|index| schema.parameter_value(7 + 3 * index as u32, function))
                     .collect();
-                if entry.projects_arguments() {
+                if entry.needs_argument_snapshot() {
                     let (count, vector) = entry
                         .arity()
                         .projection_parameters()
-                        .expect("projected local entry has count and argv operands");
+                        .expect("counted local entry has count and argv operands");
                     BodyArguments::CountedLocals(CountedLocalArguments {
                         lanes,
                         count: schema.parameter_i32(count, function),

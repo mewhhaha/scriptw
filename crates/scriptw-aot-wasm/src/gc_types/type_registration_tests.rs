@@ -110,7 +110,12 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
         );
         match helper.owner() {
             HelperOwner::Runtime | HelperOwner::Hook(_) | HelperOwner::ContextHook => {
-                assert!(index < core_end && core_indexes.insert(index));
+                assert!(index < core_end);
+                if helper.declares_type() {
+                    assert!(core_indexes.insert(index));
+                } else {
+                    assert_eq!(helper.type_index(), helper.type_declaration().type_index());
+                }
                 assert_eq!(core[index], program[index]);
             }
             HelperOwner::Program => {
@@ -409,8 +414,7 @@ fn ordinary_storage_subtypes_and_cache_metadata_are_encoded_in_the_single_core_g
     let shape = fields(GcLayout::CompactDataShape);
     assert_eq!(shape.len(), 6);
     // Keys, attributes, order and toJSON-absence never change; only the
-    // derived transition table and key index, which reference shapes and
-    // integers, are filled in.
+    // derived transition table and key index are filled in later.
     assert!(shape[..4].iter().all(|field| !field.mutable));
     assert!(shape[4..].iter().all(|field| field.mutable));
     assert_eq!(

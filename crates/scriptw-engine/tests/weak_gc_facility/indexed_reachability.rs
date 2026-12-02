@@ -1,5 +1,4 @@
 use super::*;
-use wasmtime::{GcWeakHeapEpoch, GcWeakKeyFingerprint};
 
 #[test]
 fn long_boxed_ephemeron_chains_survive_both_orders_and_release() {
@@ -72,7 +71,8 @@ fn equal_owner_and_key_activate_each_duplicate_edge_once() {
         let b = object(&mut roots, &pre, 30);
         let first = GcEphemeron::new(&mut roots, &owner, &owner, Some(&a)).unwrap();
         let second = GcEphemeron::new(&mut roots, &owner, &owner, Some(&b)).unwrap();
-        let membership = GcEphemeron::new(&mut roots, &owner, &owner, None).unwrap();
+        let membership =
+            GcEphemeron::new(&mut roots, &owner, &owner, None::<&Rooted<AnyRef>>).unwrap();
         let weak_a = WeakAnyRef::new(&mut roots, &watcher, &a).unwrap();
         let weak_b = WeakAnyRef::new(&mut roots, &watcher, &b).unwrap();
         (
@@ -106,64 +106,67 @@ fn equal_owner_and_key_activate_each_duplicate_edge_once() {
 }
 
 #[test]
-fn nonrooting_key_tokens_invalidate_after_every_collection_and_never_alias_stores() {
+fn nonrooting_raw_identities_advance_across_collections_and_retire_dead_weak_entries() {
     let (mut store, pre) = heap();
-    assert!(GcWeakHeapEpoch::current(&mut store).is_err());
+    assert_eq!(store.gc_count(), 0);
+    assert_eq!(store.gc_weak_retire_count(), 0);
     let owner = object(&mut store, &pre, 1);
     let key = object(&mut store, &pre, 10);
     let distinct = object(&mut store, &pre, 10);
-    let entry = GcEphemeron::new(&mut store, &owner, &key, None).unwrap();
-    let token = GcWeakKeyFingerprint::new(&mut store, &key).unwrap();
-    assert_eq!(token, GcWeakKeyFingerprint::new(&mut store, &key).unwrap());
-    assert_ne!(
-        token,
-        GcWeakKeyFingerprint::new(&mut store, &distinct).unwrap()
-    );
-    let mut previous = token;
+    let entry = GcEphemeron::new(&mut store, &owner, &key, None::<&Rooted<AnyRef>>).unwrap();
+    let owner_raw = owner.to_raw(&mut store).unwrap();
+    let key_raw = key.to_raw(&mut store).unwrap();
+    assert_ne!(key_raw, distinct.to_raw(&mut store).unwrap());
+    assert!(GcEphemeron::with_raw_access(&mut store, |_data, raw| {
+        assert!(raw.is_live(entry)?);
+        assert_eq!(
+            raw.value_if_matches_raw(entry, owner_raw, key_raw)?,
+            Some(0)
+        );
+        Ok(())
+    })
+    .is_ok());
+    let mut previous_epoch = store.gc_count();
+    let mut previous_key_raw = key_raw;
     for _ in 0..6 {
         store.gc(None).unwrap();
-        let current = GcWeakKeyFingerprint::new(&mut store, &key).unwrap();
-        assert_ne!(previous.epoch(), current.epoch());
-        assert_eq!(entry.key_fingerprint(&mut store).unwrap(), Some(current));
-        assert!(entry.matches_key(&mut store, &key).unwrap());
-        previous = current;
+        let current_epoch = store.gc_count();
+        assert_ne!(previous_epoch, current_epoch);
+        let current_owner_raw = owner.to_raw(&mut store).unwrap();
+        let current_key_raw = key.to_raw(&mut store).unwrap();
+        assert_ne!(previous_key_raw, current_key_raw);
+        assert!(entry.matches_key(&store, &key).unwrap());
+        assert!(entry
+            .matches_raw(&store, current_owner_raw, current_key_raw)
+            .unwrap());
+        assert!(!entry
+            .matches_raw(&store, current_owner_raw, previous_key_raw)
+            .unwrap());
+        previous_epoch = current_epoch;
+        previous_key_raw = current_key_raw;
     }
-    let (mut foreign, foreign_pre) = heap();
-    let foreign_key = object(&mut foreign, &foreign_pre, 10);
-    assert_ne!(
-        previous,
-        GcWeakKeyFingerprint::new(&mut foreign, &foreign_key).unwrap()
-    );
-    assert!(GcWeakKeyFingerprint::new(&mut foreign, &key).is_err());
-    assert!(entry.key_fingerprint(&mut foreign).is_err());
+    let (mut foreign, _) = heap();
+    assert!(entry.is_live(&foreign).is_err());
+    assert!(entry.matches_key(&foreign, &key).is_err());
     let immediate = AnyRef::from_i31(&mut store, I31::wrapping_u32(1));
-    assert!(GcWeakKeyFingerprint::new(&mut store, &immediate).is_err());
+    assert!(GcEphemeron::new(&mut store, &owner, &immediate, None::<&Rooted<AnyRef>>).is_err());
 
-    let (dead_entry, stale_token) = {
+    let (dead_entry, dead_weak) = {
         let mut roots = RootScope::new(&mut store);
         let dead_key = object(&mut roots, &pre, 42);
-        let edge = GcEphemeron::new(&mut roots, &owner, &dead_key, None).unwrap();
-        (
-            edge,
-            GcWeakKeyFingerprint::new(&mut roots, &dead_key).unwrap(),
-        )
+        let edge =
+            GcEphemeron::new(&mut roots, &owner, &dead_key, None::<&Rooted<AnyRef>>).unwrap();
+        let weak = WeakAnyRef::new(&mut roots, &owner, &dead_key).unwrap();
+        (edge, weak)
     };
-    for _ in 0..4 {
-        store.gc(None).unwrap();
-        assert!(dead_entry.key_fingerprint(&mut store).unwrap().is_none());
-        let mut roots = RootScope::new(&mut store);
-        let replacement = object(&mut roots, &pre, 42);
-        assert_ne!(
-            stale_token,
-            GcWeakKeyFingerprint::new(&mut roots, &replacement).unwrap()
-        );
-    }
-    entry.remove(&mut store).unwrap();
-    assert!(entry.key_fingerprint(&mut store).unwrap().is_none());
-    let before_empty_cycle = GcWeakHeapEpoch::current(&mut store).unwrap();
+    let retire_before = store.gc_weak_retire_count();
     store.gc(None).unwrap();
-    assert_ne!(
-        before_empty_cycle,
-        GcWeakHeapEpoch::current(&mut store).unwrap()
-    );
+    assert!(!dead_entry.is_live(&store).unwrap());
+    assert!(dead_weak.upgrade(&mut store).unwrap().is_none());
+    assert!(store.gc_weak_retire_count() > retire_before);
+    entry.remove(&mut store).unwrap();
+    assert!(!entry.is_live(&store).unwrap());
+    let before_empty_cycle = store.gc_count();
+    store.gc(None).unwrap();
+    assert_ne!(before_empty_cycle, store.gc_count());
 }

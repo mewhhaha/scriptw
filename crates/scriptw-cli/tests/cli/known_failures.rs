@@ -405,6 +405,8 @@ pub(crate) enum TestTarget {
     FakeSuitePublication,
     /// `tests/perf.rs`.
     Perf,
+    /// `tests/precompiled_size_policy.rs`.
+    PrecompiledSizePolicy,
     /// `tests/product_artifact_execution.rs`.
     ProductArtifactExecution,
     /// `tests/test262_case_deadline.rs`.
@@ -429,6 +431,7 @@ impl TestTarget {
             TestTarget::DifferentialWorker => "differential_worker",
             TestTarget::FakeSuitePublication => "fake_suite_publication",
             TestTarget::Perf => "perf",
+            TestTarget::PrecompiledSizePolicy => "precompiled_size_policy",
             TestTarget::ProductArtifactExecution => "product_artifact_execution",
             TestTarget::Test262CaseDeadline => "test262_case_deadline",
             TestTarget::Test262ExecutionList => "test262_execution_list",
@@ -454,6 +457,7 @@ impl TestTarget {
             "differential_worker" => Some(TestTarget::DifferentialWorker),
             "fake_suite_publication" => Some(TestTarget::FakeSuitePublication),
             "perf" => Some(TestTarget::Perf),
+            "precompiled_size_policy" => Some(TestTarget::PrecompiledSizePolicy),
             "product_artifact_execution" => Some(TestTarget::ProductArtifactExecution),
             "test262_case_deadline" => Some(TestTarget::Test262CaseDeadline),
             "test262_execution_list" => Some(TestTarget::Test262ExecutionList),
@@ -485,6 +489,7 @@ impl FromStr for TestTarget {
             "differential_worker" => Ok(TestTarget::DifferentialWorker),
             "fake_suite_publication" => Ok(TestTarget::FakeSuitePublication),
             "perf" => Ok(TestTarget::Perf),
+            "precompiled_size_policy" => Ok(TestTarget::PrecompiledSizePolicy),
             "product_artifact_execution" => Ok(TestTarget::ProductArtifactExecution),
             "test262_case_deadline" => Ok(TestTarget::Test262CaseDeadline),
             "test262_execution_list" => Ok(TestTarget::Test262ExecutionList),

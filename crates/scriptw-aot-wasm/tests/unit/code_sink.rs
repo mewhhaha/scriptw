@@ -284,12 +284,7 @@ fn typed_local_allocation_keeps_mixed_types_and_live_frame_identity() {
     function.instruction(&Instruction::End);
     function.instruction(&Instruction::End);
 
-    let mut expected = wasm_encoder::Function::new([
-        (1, ValType::I32),
-        (1, ValType::Ref(RefType::ANYREF)),
-        (1, ValType::Ref(RefType::EQREF)),
-        (2, ValType::I64),
-    ]);
+    let mut expected = wasm_encoder::Function::new([]);
     expected.instruction(&Instruction::Block(BlockType::Empty));
     expected.instruction(&Instruction::End);
     expected.instruction(&Instruction::End);

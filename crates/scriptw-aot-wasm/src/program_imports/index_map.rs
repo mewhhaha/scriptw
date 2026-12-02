@@ -22,53 +22,47 @@ index!(FunctionIndex);
 index!(GlobalIndex);
 
 pub(super) struct IndexMap<I> {
-    imports: Vec<Option<I>>,
-    total: u32,
+    slots: Vec<Option<I>>,
     removed: u32,
 }
 impl<I: Index> IndexMap<I> {
-    pub(super) fn new(keep: &[bool], defined: u32) -> Result<Self, String> {
-        let imported = u32::try_from(keep.len()).map_err(|_| "import count exceeds u32")?;
-        let total = imported
-            .checked_add(defined)
-            .ok_or("index space exceeds u32")?;
-        let mut next = 0;
-        let imports = keep
-            .iter()
-            .map(|keep| {
-                if *keep {
-                    let index = I::new(next);
-                    next += 1;
-                    Some(index)
-                } else {
-                    None
-                }
-            })
-            .collect();
+    pub(super) fn new(keep_imports: &[bool], keep_defined: &[bool]) -> Result<Self, String> {
+        let total = keep_imports
+            .len()
+            .checked_add(keep_defined.len())
+            .ok_or("index space exceeds usize")?;
+        let total_u32 = u32::try_from(total).map_err(|_| "index space exceeds u32")?;
+        let mut next = 0u32;
+        let mut slots = Vec::with_capacity(total);
+        for &keep in keep_imports.iter().chain(keep_defined.iter()) {
+            if keep {
+                slots.push(Some(I::new(next)));
+                next += 1;
+            } else {
+                slots.push(None);
+            }
+        }
         Ok(Self {
-            imports,
-            total,
-            removed: imported - next,
+            slots,
+            removed: total_u32 - next,
         })
     }
-    /// None means a known removed import; out-of-range indices remain errors.
+    /// None means a known removed import or dead defined entry; out-of-range
+    /// indices remain errors.
     pub(super) fn get(&self, index: I) -> Result<Option<I>, String> {
-        let raw = index.raw();
-        if raw >= self.total {
-            return Err(format!(
-                "index {raw} exceeds original index space {}",
-                self.total
-            ));
-        }
-        if let Some(value) = self.imports.get(raw as usize) {
-            return Ok(*value);
-        }
-        Ok(Some(I::new(raw - self.removed)))
+        let raw = index.raw() as usize;
+        self.slots.get(raw).copied().ok_or_else(|| {
+            format!(
+                "index {} exceeds original index space {}",
+                index.raw(),
+                self.slots.len()
+            )
+        })
     }
     pub(super) fn require(&self, index: I) -> Result<I, String> {
         self.get(index)?.ok_or_else(|| {
             format!(
-                "removed import {} remains semantically referenced",
+                "removed entry {} remains semantically referenced",
                 index.raw()
             )
         })

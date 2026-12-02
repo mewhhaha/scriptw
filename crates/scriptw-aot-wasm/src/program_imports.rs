@@ -1,15 +1,7 @@
-//! Final producer-P import compaction. R, types, bodies and operators are retained.
-//! Unreferenced R (`scriptw_runtime`) imports and unreferenced host
-//! (`scriptw_host`) function imports are dropped: both are linked by name, and
-//! an instance needs a definition only for an import it declares. Memories,
-//! tables, tags, foreign imports and the host's source-compiler imports (the
-//! P's compilation-profile authority) are always kept.
-//! Structural references outside the code section use the encoder's exhaustive
-//! index adapters; names and plain declarative ref.func lists do not keep
-//! otherwise unused imports alive. Code bodies are not decoded again: the code
-//! sink recorded every function and global index operand as it encoded it
-//! ([`crate::code_sink::IndexOperand`]), so those operands are the bodies'
-//! references and compaction rewrites exactly them.
+//! Final producer-P compaction. Structural references seed a reachability
+//! walk over the code sink's recorded call, ref.func and global operands.
+//! Name maps and declarative lists do not make an otherwise dead body live.
+//! Host source-compiler imports carry the compilation profile and stay rooted.
 use crate::{
     code_sink::{IndexOperand, IndexSpace},
     emitted_function::ModuleFunctionTable,
@@ -21,8 +13,11 @@ use wasm_encoder::{
     Module,
 };
 use wasmparser::{ElementItems, ElementKind, Payload, TypeRef};
+mod body_metadata;
 mod index_map;
 mod names;
+mod reachability;
+mod trailing_types;
 use index_map::{FunctionIndex, GlobalIndex, IndexMap};
 
 fn user(message: impl Into<String>) -> reencode::Error<String> {
@@ -38,9 +33,9 @@ fn parser() -> wasmparser::Parser {
     parser.set_features(crate::runtime_artifact::program_validation_features());
     parser
 }
-/// These producer sections contain no physical function/global indices. Native
-/// context `ready`, payload sites and literal sites are OPERATOR ordinals;
-/// body ordinals/types/fields also remain fixed when no body/operator is removed.
+/// Only the listed producer metadata has audited index semantics. Profile
+/// sites use IR function ids, not physical Wasm indices. Native context and
+/// literal rows for stripped code are removed by body_metadata.
 fn check_custom(section: &wasmparser::CustomSectionReader<'_>) -> Result<(), String> {
     match section.name() {
         "name" => Ok(()),
@@ -64,18 +59,6 @@ fn check_custom(section: &wasmparser::CustomSectionReader<'_>) -> Result<(), Str
 struct References {
     functions: BTreeSet<u32>,
     globals: BTreeSet<u32>,
-}
-impl References {
-    fn of_bodies(table: &ModuleFunctionTable) -> Self {
-        let mut references = Self::default();
-        for operand in table.index_operands().iter().flatten() {
-            match operand.space() {
-                IndexSpace::Function => references.functions.insert(operand.index()),
-                IndexSpace::Global => references.globals.insert(operand.index()),
-            };
-        }
-        references
-    }
 }
 impl Reencode for References {
     type Error = String;
@@ -129,11 +112,26 @@ fn removable_function_import(import: &wasmparser::Import<'_>) -> bool {
 struct Maps {
     functions: IndexMap<FunctionIndex>,
     globals: IndexMap<GlobalIndex>,
+    first_defined: u32,
+    live_bodies: Vec<bool>,
+    body_ordinals: Vec<Option<u32>>,
+    live_globals: Vec<bool>,
+}
+fn is_mutable_null_global(global: &wasmparser::Global<'_>) -> Result<bool, EmitError> {
+    if !global.ty.mutable {
+        return Ok(false);
+    }
+    let mut ops = global.init_expr.get_operators_reader();
+    let first = ops.read().map_err(invalid)?;
+    let second = ops.read().map_err(invalid)?;
+    Ok(matches!(first, wasmparser::Operator::RefNull { .. })
+        && matches!(second, wasmparser::Operator::End))
 }
 impl Maps {
     fn collect(bytes: &[u8], refs: &References) -> Result<Self, EmitError> {
         let (mut funcs, mut globals) = (Vec::new(), Vec::new());
-        let (mut defined_functions, mut defined_globals) = (0, 0);
+        let mut defined_functions = 0u32;
+        let mut defined_mutable_null_globals = Vec::new();
         for payload in parser().parse_all(bytes) {
             match payload.map_err(invalid)? {
                 Payload::ImportSection(reader) => {
@@ -157,13 +155,51 @@ impl Maps {
                     }
                 }
                 Payload::FunctionSection(reader) => defined_functions = reader.count(),
-                Payload::GlobalSection(reader) => defined_globals = reader.count(),
+                Payload::GlobalSection(reader) => {
+                    for global in reader {
+                        let global = global.map_err(invalid)?;
+                        defined_mutable_null_globals.push(is_mutable_null_global(&global)?);
+                    }
+                }
                 _ => {}
             }
         }
+        let first_defined = u32::try_from(funcs.len()).map_err(invalid)?;
+        let keep_bodies = (0..defined_functions)
+            .map(|ordinal| refs.functions.contains(&(first_defined + ordinal)))
+            .collect::<Vec<_>>();
+        let mut next_body = 0u32;
+        let body_ordinals = keep_bodies
+            .iter()
+            .map(|&keep| {
+                if keep {
+                    let ordinal = next_body;
+                    next_body += 1;
+                    Some(ordinal)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>();
+        let first_defined_global = u32::try_from(globals.len()).map_err(invalid)?;
+        let keep_globals = defined_mutable_null_globals
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &mutable_null)| {
+                !mutable_null
+                    || refs
+                        .globals
+                        .contains(&(first_defined_global + ordinal as u32))
+            })
+            .collect::<Vec<_>>();
+
         Ok(Self {
-            functions: IndexMap::new(&funcs, defined_functions).map_err(invalid)?,
-            globals: IndexMap::new(&globals, defined_globals).map_err(invalid)?,
+            first_defined,
+            functions: IndexMap::new(&funcs, &keep_bodies).map_err(invalid)?,
+            globals: IndexMap::new(&globals, &keep_globals).map_err(invalid)?,
+            live_bodies: keep_bodies,
+            body_ordinals,
+            live_globals: keep_globals,
         })
     }
 }
@@ -171,12 +207,14 @@ struct Rewrite<'a> {
     maps: &'a Maps,
     bytes: &'a [u8],
     index_operands: &'a [Vec<IndexOperand>],
-    /// Final size of each body rewritten so far, in code-section order.
+    seen_bodies: usize,
+    /// Final size of each surviving body rewritten so far, in code-section order.
     body_sizes: Vec<usize>,
-    /// Per body rewritten so far: the offset of each operand whose encoding
-    /// became shorter, and by how many bytes.
+    /// Per surviving body rewritten so far: the offset of each operand whose
+    /// encoding became shorter, and by how many bytes.
     removed: Vec<Vec<(u32, u32)>>,
     body: Vec<u8>,
+    hints: Vec<crate::branch_hints::BodySites>,
 }
 impl Rewrite<'_> {
     /// `raw` (one body as emitted) with each index operand renumbered.
@@ -218,20 +256,65 @@ impl Rewrite<'_> {
 }
 impl Reencode for Rewrite<'_> {
     type Error = String;
+    fn parse_function_section(
+        &mut self,
+        functions: &mut wasm_encoder::FunctionSection,
+        reader: wasmparser::FunctionSectionReader<'_>,
+    ) -> Result<(), reencode::Error<String>> {
+        for (ordinal, ty) in reader.into_iter().enumerate() {
+            let ty = ty?;
+            let live = self
+                .maps
+                .live_bodies
+                .get(ordinal)
+                .ok_or_else(|| user("a function declaration has no reachability entry"))?;
+            if *live {
+                functions.function(self.type_index(ty)?);
+            }
+        }
+        Ok(())
+    }
+    fn parse_global_section(
+        &mut self,
+        globals: &mut wasm_encoder::GlobalSection,
+        reader: wasmparser::GlobalSectionReader<'_>,
+    ) -> Result<(), reencode::Error<String>> {
+        for (ordinal, global) in reader.into_iter().enumerate() {
+            let global = global?;
+            let live = self
+                .maps
+                .live_globals
+                .get(ordinal)
+                .ok_or_else(|| user("a global declaration has no reachability entry"))?;
+            if *live {
+                self.parse_global(globals, global)?;
+            }
+        }
+        Ok(())
+    }
     fn parse_function_body(
         &mut self,
         code: &mut wasm_encoder::CodeSection,
         func: wasmparser::FunctionBody<'_>,
     ) -> Result<(), reencode::Error<String>> {
+        let ordinal = self.seen_bodies;
+        self.seen_bodies += 1;
         let index_operands = self.index_operands;
         let operands = index_operands
-            .get(self.body_sizes.len())
+            .get(ordinal)
             .ok_or_else(|| user("a code body has no recorded index operands"))?;
         let bytes = self.bytes;
-        self.rewrite_body(&bytes[func.range()], operands)
-            .map_err(user)?;
-        code.raw(&self.body);
-        self.body_sizes.push(self.body.len());
+        let live = self
+            .maps
+            .live_bodies
+            .get(ordinal)
+            .ok_or_else(|| user("a code body has no function declaration"))?;
+        if *live {
+            self.rewrite_body(&bytes[func.range()], operands)
+                .map_err(user)?;
+            code.raw(&self.body);
+            self.body_sizes.push(self.body.len());
+        }
         Ok(())
     }
     fn function_index(&mut self, index: u32) -> Result<u32, reencode::Error<String>> {
@@ -315,6 +398,15 @@ impl Reencode for Rewrite<'_> {
         module: &mut Module,
         section: wasmparser::CustomSectionReader<'_>,
     ) -> Result<(), reencode::Error<String>> {
+        if section.name() == crate::branch_hints::SECTION_NAME {
+            self.hints = body_metadata::live_hints(self.maps, &section)?;
+            return Ok(());
+        }
+        if self.maps.live_bodies.contains(&false)
+            && body_metadata::rewrite(&self.maps.body_ordinals, module, &section)?
+        {
+            return Ok(());
+        }
         check_custom(&section).map_err(user)?;
         reencode::utils::parse_custom_section(self, module, section)
     }
@@ -333,22 +425,33 @@ pub(crate) fn compact(
     bytes: Vec<u8>,
     table: &mut ModuleFunctionTable,
 ) -> Result<Vec<u8>, EmitError> {
-    let mut references = References::of_bodies(table);
+    let mut references = References::default();
     references
         .parse_core_module(&mut Module::new(), parser(), &bytes)
         .map_err(invalid)?;
+    references.include_reachable_bodies(table)?;
     let maps = Maps::collect(&bytes, &references)?;
-    if maps.functions.removed() == 0 && maps.globals.removed() == 0 {
-        return Ok(bytes);
+    let has_dead_bodies = maps.live_bodies.contains(&false);
+    if !has_dead_bodies && maps.functions.removed() == 0 && maps.globals.removed() == 0 {
+        return table.with_branch_hints(compact_types_and_validate(bytes)?);
     }
+    // Before erasing a body, bind hints to their original offsets. Retired
+    // hints are omitted, and the final inserter checks each live hint again.
+    let bytes = if has_dead_bodies {
+        table.with_branch_hints(bytes)?
+    } else {
+        bytes
+    };
     let mut module = Module::new();
     let mut rewrite = Rewrite {
         maps: &maps,
         bytes: &bytes,
         index_operands: table.index_operands(),
+        seen_bodies: 0,
         body_sizes: Vec::new(),
         removed: Vec::new(),
         body: Vec::new(),
+        hints: Vec::new(),
     };
     rewrite
         .parse_core_module(&mut module, parser(), &bytes)
@@ -356,16 +459,31 @@ pub(crate) fn compact(
     let Rewrite {
         body_sizes,
         removed,
+        mut hints,
         ..
     } = rewrite;
-    let output = module.finish();
-    wasmparser::Validator::new_with_features(crate::runtime_artifact::program_validation_features()).validate_all(&output).map_err(invalid)?;
-    table.rebind_compacted(&body_sizes, &removed, |index| {
+    let output = compact_types_and_validate(module.finish())?;
+    table.rebind_compacted(&maps.live_bodies, &body_sizes, &removed, |index| {
         maps.functions
             .require(FunctionIndex(index))
             .map(|i| i.0)
             .map_err(invalid)
     })?;
+    if has_dead_bodies {
+        for body in &mut hints {
+            body.compact(removed[body.body() as usize].iter().copied());
+        }
+        crate::branch_hints::insert(output, &hints)
+    } else {
+        table.with_branch_hints(output)
+    }
+}
+
+fn compact_types_and_validate(bytes: Vec<u8>) -> Result<Vec<u8>, EmitError> {
+    let output = trailing_types::compact(bytes)?;
+    wasmparser::Validator::new_with_features(crate::runtime_artifact::program_validation_features())
+        .validate_all(&output)
+        .map_err(invalid)?;
     Ok(output)
 }
 

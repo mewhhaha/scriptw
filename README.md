@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.3).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.5).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -48,6 +48,7 @@ Going further:
 - **Embed in Rust.** Use your own Engine, Store and Linker with sync and async host functions ([embedding guide](docs/rust-rewrite/contracts/foreign-modules.md), [precompiled flow](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)).
 - **Deploy a runtime-only worker host.** Compile an ES module with `Engine::compile_embedded_wasm_program`. Use `scriptw-engine` with defaults disabled and features `native-host-only,external-native-image`, then load the Wasm with `EmbeddedRuntime::from_embedded_wasm_program`. Set `SCRIPTW_EXPORT_ASSETS_DIR` at build time to collect the matching `scriptw-runtime.so`, and set `SCRIPTW_RUNTIME_NATIVE_PATH` or call `configure_external_native_path` at runtime. Keep the mapped file immutable and publish replacements by rename.
 - **Seed dynamic Function constructors.** Produce templates with `compile_precompiled_dynamic_function_wasm`, prepare them with `EmbeddedRuntime::precompile_dynamic_function_wasm`, and install them on each instance, including after snapshot restore. The constructor can use an exact compact lookup body while the template executes the compiled source.
+- **Reuse compiled worker functions.** Keep a deployment's compiled functions through fresh NativeHost Stores. [Deployment guide](docs/rust-rewrite/contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores)
 - **Prefetch profiled worker pages on Linux.** Attach measured startup and first-request file ranges to a sealed native image. [Prefetch guide](docs/rust-rewrite/contracts/foreign-modules.md#prefetch-a-sealed-native-image)
 - **Snapshot an initialized app.** Restore it into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
 - **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.
@@ -70,6 +71,8 @@ Scriptw wins when startup is part of the cost. With code already loaded, it was 
 The React SSR rows use a Scriptw snapshot and Node 26 with a persisted code cache; the other rows use Node 24. [Full results and methods](docs/rust-rewrite/benchmarks.md)
 
 On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
+
+In November 30–December 1 worker embeddings with DD, finite-source lowering deduplication and deployment-owned function reuse brought bundled React 19.3.1 Flight clean deployment from **14.38 s to 2.71 s** and fresh-Store first response from **13.99 s to 7.78 ms** ([React Flight results](docs/rust-rewrite/benchmarks.md#dd-react-flight-deployment-and-first-request)). On the warm `/text` worker with packed HTTP entry, typed method dispatch, and the fast `wtime` host path, DD reached **16.32 µs** p50 (**2.04×** paired p50 against Cloudflare `workerd` at **33.23 µs**; [DD warm-text results](docs/rust-rewrite/benchmarks.md#dd-warm-text-worker-2026-11-30)).
 
 ## Conformance
 
@@ -121,7 +124,7 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
 - **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Runtime ABI 104.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Runtime ABI 109.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 - **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
 
 [Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)

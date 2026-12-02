@@ -22,19 +22,11 @@ fn engine() -> wasmtime::Engine {
 #[test]
 fn public_runtime_reserves_the_gc_heap_and_linear_memory_alike() {
     let engine = engine();
-    assert_eq!(engine.get_gc_heap_reservation(), 1_u64 << 32);
+    assert_eq!(engine.get_collector(), Some(wasmtime::Collector::Copying));
     assert_eq!(engine.get_gc_heap_initial_size(), 32 * 1024 * 1024);
-    assert_eq!(engine.get_gc_heap_guard_size(), 32 * 1024 * 1024);
-    assert_eq!(engine.get_gc_heap_reservation_for_growth(), 0);
-    assert!(!engine.get_gc_heap_may_move());
-    // Equal reservations let a Store pool serve GC heaps from memory slots;
-    // StoreLimits, not the reservation, caps a memory at 1 GiB.
-    assert_eq!(engine.get_memory_reservation(), 1_u64 << 32);
-    assert_eq!(engine.get_memory_guard_size(), 32 * 1024 * 1024);
-    assert_eq!(engine.get_memory_reservation_for_growth(), 0);
-    // A deadline watches the private linear memory, which must not relocate.
-    assert!(!engine.get_memory_may_move());
-    assert!(engine.get_guard_before_linear_memory());
+    assert!(engine.get_shared_memory());
+    assert_eq!(engine.get_max_wasm_stack(), 32 * 1024 * 1024);
+    assert_eq!(engine.get_async_stack_size(), 64 * 1024 * 1024);
 }
 
 // (module

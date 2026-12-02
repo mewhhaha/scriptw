@@ -155,45 +155,87 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
             let source_allocations = |body: &[Operator<'_>]| body.iter().filter(|op| matches!(op,
                 Operator::StructNew { struct_type_index } if *struct_type_index == stored)).count();
             let mut kernels = Vec::new();
+            let (local_call1, _) = runtime.named("helper::local_call_1");
             for (name, arity) in [("one", 1), ("two", 2), ("three", 3)] {
                 let (definition, kernel) = runtime.named(&format!("helper::array_packed_push{arity}"));
-                let imported = program.imported_runtime_function(&runtime, definition);
-                kernels.push(imported);
                 let (source, body) = program.named(&format!("js::{name}#"));
-                let direct = body.iter().position(|op| matches!(op,
-                    Operator::Call { function_index } if *function_index == imported))
-                    .expect("the source call reaches its fixed-arity native entry");
-                assert!(body[..direct].iter().filter(|op| matches!(op,
-                    Operator::StructGet { struct_type_index, .. } if *struct_type_index == code)).count() >= 2,
-                    "actual immutable code kind and builtin identity guard the native entry");
-                assert!(body[..direct].iter().any(|op| matches!(op,
-                    Operator::StructGet { struct_type_index, field_index }
-                        if *struct_type_index == context && *field_index == GcSnapshotField::ContextRealm.index())),
-                    "the saved actual callable supplies the execution Realm");
-                assert!(body[..direct].iter().any(|op| matches!(op, Operator::RefEq)),
-                    "the actual execution Realm is compared with the caller Realm");
-                let inline_packed_value_stored = usize::from(arity == 1);
-                assert_eq!(
-                    source_allocations(&body[..direct]),
-                    source_allocations(control) + inline_packed_value_stored,
-                    "successful fixed push allocates at most the single inline PackedValues StoredValue for arity 1 and no per-argument argv snapshots"
-                );
-                incoming_empty_argv_normalization(body, program.function_type(source), argv);
-                let before_push = body[..direct].iter().enumerate()
-                    .filter_map(|(index, op)| argv_allocation(op, argv).then_some(index))
-                    .collect::<Vec<_>>();
-                assert!(before_push.is_empty(),
-                    "incoming null argv takes the shared empty List; successful fixed push creates no argument List");
-                let fallback = body.windows(3).enumerate().find_map(|(start, ops)| {
-                    let [Operator::LocalGet { .. }, Operator::I32Eqz, Operator::If { .. }] = ops else { return None; };
-                    let end = frame_end(body, start + 2);
-                    (start > direct && calls(&body[start + 3..end], dispatch))
-                        .then_some(&body[start + 3..end])
-                }).expect("a failed handled flag owns the ordinary saved-operand fallback");
-                assert_eq!(source_allocations(fallback), arity,
-                    "only fallback snapshots each once-evaluated argument");
-                assert!(fallback.iter().any(|op| argv_allocation(op, argv)),
-                    "the fallback alone materializes the ordinary argument List");
+                if arity == 1 {
+                    let (guarded_def, guarded_body) = runtime.named("helper::array_guarded_push1");
+                    let guarded_import = program.imported_runtime_function(&runtime, guarded_def);
+                    kernels.push(guarded_import);
+                    let direct = body.iter().position(|op| matches!(op,
+                        Operator::Call { function_index } if *function_index == guarded_import))
+                        .expect("the 1-arg source call delegates to shared array_guarded_push1");
+                    assert_eq!(
+                        source_allocations(&body[..direct]),
+                        source_allocations(control),
+                        "1-arg guarded push allocates no StoredValue snapshots in P"
+                    );
+                    incoming_empty_argv_normalization(body, program.function_type(source), argv);
+                    assert!(
+                        !body[..direct].iter().any(|op| argv_allocation(op, argv)),
+                        "1-arg guarded push creates no argument List in P"
+                    );
+                    let packed_call = guarded_body.iter().position(|op| matches!(op,
+                        Operator::Call { function_index } if *function_index == definition))
+                        .expect("array_guarded_push1 calls array_packed_push1 for growth or promotion");
+                    assert!(guarded_body[..packed_call].iter().filter(|op| matches!(op,
+                        Operator::StructGet { struct_type_index, .. } if *struct_type_index == code)).count() >= 2,
+                        "actual immutable code kind and builtin identity guard the native entry in R");
+                    assert!(guarded_body[..packed_call].iter().any(|op| matches!(op,
+                        Operator::StructGet { struct_type_index, field_index }
+                            if *struct_type_index == context && *field_index == GcSnapshotField::ContextRealm.index())),
+                        "the saved actual callable supplies the execution Realm");
+                    assert!(guarded_body[..packed_call].iter().any(|op| matches!(op, Operator::RefEq)),
+                        "the actual execution Realm is compared with the caller Realm");
+                    assert_eq!(guarded_body[..packed_call].iter().filter(|op| matches!(op,
+                        Operator::ArraySet { .. })).count(), 3,
+                        "the guarded entry writes packed values, number bits, and number presence directly");
+                    for field in [GcSnapshotField::ArrayCount, GcSnapshotField::ArrayLength] {
+                        assert!(guarded_body[..packed_call].iter().any(|op| matches!(op,
+                            Operator::StructSet { struct_type_index, field_index }
+                                if *struct_type_index == array && *field_index == field.index())),
+                            "the within-capacity append publishes {field:?} in the guarded entry");
+                    }
+                    assert!(calls(guarded_body, local_call1),
+                        "array_guarded_push1 falls back to local_call_1 on guard or packed-push miss");
+                } else {
+                    let imported = program.imported_runtime_function(&runtime, definition);
+                    kernels.push(imported);
+                    let direct = body.iter().position(|op| matches!(op,
+                        Operator::Call { function_index } if *function_index == imported))
+                        .expect("the source call reaches its fixed-arity native entry");
+                    assert!(body[..direct].iter().filter(|op| matches!(op,
+                        Operator::StructGet { struct_type_index, .. } if *struct_type_index == code)).count() >= 2,
+                        "actual immutable code kind and builtin identity guard the native entry");
+                    assert!(body[..direct].iter().any(|op| matches!(op,
+                        Operator::StructGet { struct_type_index, field_index }
+                            if *struct_type_index == context && *field_index == GcSnapshotField::ContextRealm.index())),
+                        "the saved actual callable supplies the execution Realm");
+                    assert!(body[..direct].iter().any(|op| matches!(op, Operator::RefEq)),
+                        "the actual execution Realm is compared with the caller Realm");
+                    assert_eq!(
+                        source_allocations(&body[..direct]),
+                        source_allocations(control),
+                        "successful fixed push allocates no per-argument argv snapshots"
+                    );
+                    incoming_empty_argv_normalization(body, program.function_type(source), argv);
+                    let before_push = body[..direct].iter().enumerate()
+                        .filter_map(|(index, op)| argv_allocation(op, argv).then_some(index))
+                        .collect::<Vec<_>>();
+                    assert!(before_push.is_empty(),
+                        "incoming null argv takes the shared empty List; successful fixed push creates no argument List");
+                    let fallback = body.windows(3).enumerate().find_map(|(start, ops)| {
+                        let [Operator::LocalGet { .. }, Operator::I32Eqz, Operator::If { .. }] = ops else { return None; };
+                        let end = frame_end(body, start + 2);
+                        (start > direct && calls(&body[start + 3..end], dispatch))
+                            .then_some(&body[start + 3..end])
+                    }).expect("a failed handled flag owns the ordinary saved-operand fallback");
+                    assert_eq!(source_allocations(fallback), arity,
+                        "only fallback snapshots each once-evaluated argument");
+                    assert!(fallback.iter().any(|op| argv_allocation(op, argv)),
+                        "the fallback alone materializes the ordinary argument List");
+                }
                 let first_publication = kernel.iter().position(|op| matches!(op,
                     Operator::Call { function_index } if *function_index == publish)).unwrap();
                 assert_eq!(kernel.iter().filter(|op| matches!(op,

@@ -3601,8 +3601,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=2c02abad4712a5047abc83582bb98e32dc46f53e#2c02abad4712a5047abc83582bb98e32dc46f53e"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=59962aaa51adf534cb4d5d20a1e12780e80c780e#59962aaa51adf534cb4d5d20a1e12780e80c780e"
 dependencies = [
  "sha2",
  "wtime-types",
@@ -3611,8 +3611,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot-host"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=2c02abad4712a5047abc83582bb98e32dc46f53e#2c02abad4712a5047abc83582bb98e32dc46f53e"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=59962aaa51adf534cb4d5d20a1e12780e80c780e#59962aaa51adf534cb4d5d20a1e12780e80c780e"
 dependencies = [
  "libc",
  "sha2",
@@ -3623,21 +3623,21 @@ dependencies = [
 
 [[package]]
 name = "wtime-decode"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=2c02abad4712a5047abc83582bb98e32dc46f53e#2c02abad4712a5047abc83582bb98e32dc46f53e"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=59962aaa51adf534cb4d5d20a1e12780e80c780e#59962aaa51adf534cb4d5d20a1e12780e80c780e"
 dependencies = [
  "wtime-types",
 ]
 
 [[package]]
 name = "wtime-types"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=2c02abad4712a5047abc83582bb98e32dc46f53e#2c02abad4712a5047abc83582bb98e32dc46f53e"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=59962aaa51adf534cb4d5d20a1e12780e80c780e#59962aaa51adf534cb4d5d20a1e12780e80c780e"
 
 [[package]]
 name = "wtime-validate"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=2c02abad4712a5047abc83582bb98e32dc46f53e#2c02abad4712a5047abc83582bb98e32dc46f53e"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=59962aaa51adf534cb4d5d20a1e12780e80c780e#59962aaa51adf534cb4d5d20a1e12780e80c780e"
 dependencies = [
  "wtime-decode",
  "wtime-types",

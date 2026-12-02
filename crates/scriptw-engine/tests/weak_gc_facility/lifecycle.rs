@@ -77,7 +77,7 @@ fn membership_and_nullable_values_have_distinct_lifetimes() {
     let (mut store, pre) = heap();
     let owner = object(&mut store, &pre, 1);
     let key = object(&mut store, &pre, 10);
-    let entry = GcEphemeron::new(&mut store, &owner, &key, None).unwrap();
+    let entry = GcEphemeron::new(&mut store, &owner, &key, None::<&Rooted<AnyRef>>).unwrap();
     store.gc(None).unwrap();
     assert!(entry.matches_key(&mut store, &key).unwrap());
     assert!(entry.value(&mut store).unwrap().is_none());
@@ -93,7 +93,9 @@ fn membership_and_nullable_values_have_distinct_lifetimes() {
         let value = weak.upgrade(&mut roots).unwrap().unwrap();
         assert_eq!(marker(&mut roots, value), 20);
     }
-    entry.set_value(&mut store, None).unwrap();
+    entry
+        .set_value(&mut store, None::<&Rooted<AnyRef>>)
+        .unwrap();
     store.gc(None).unwrap();
     assert!(entry.matches_key(&mut store, &key).unwrap());
     assert!(weak.upgrade(&mut store).unwrap().is_none());
@@ -110,9 +112,6 @@ fn raw_operands_name_the_same_entries_as_rooted_ones_until_the_next_collection()
             .unwrap()
     };
     let other = object(&mut store, &pre, 11);
-    fn raw(store: &mut Store<()>, reference: &AnyRef) -> u32 {
-        reference.to_raw(store).unwrap()
-    }
     let (entry, watched) = {
         let mut roots = RootScope::new(&mut store);
         let value = object(&mut roots, &pre, 20);
@@ -134,9 +133,9 @@ fn raw_operands_name_the_same_entries_as_rooted_ones_until_the_next_collection()
     };
     // Owner and key are both part of an entry's identity.
     let (owner_raw, key_raw, other_raw) = (
-        raw(&mut store, &owner),
-        raw(&mut store, &key),
-        raw(&mut store, &other),
+        owner.to_raw(&mut store).unwrap(),
+        key.to_raw(&mut store).unwrap(),
+        other.to_raw(&mut store).unwrap(),
     );
     assert!(!entry.matches_raw(&store, key_raw, owner_raw).unwrap());
     assert!(!entry.matches_raw(&store, owner_raw, other_raw).unwrap());
@@ -145,7 +144,10 @@ fn raw_operands_name_the_same_entries_as_rooted_ones_until_the_next_collection()
     // A collection moves every object. The entry follows its owner, key and
     // value; raw values taken before it name nothing any more.
     store.gc(None).unwrap();
-    let (moved_owner, moved_key) = (raw(&mut store, &owner), raw(&mut store, &key));
+    let (moved_owner, moved_key) = (
+        owner.to_raw(&mut store).unwrap(),
+        key.to_raw(&mut store).unwrap(),
+    );
     assert_ne!((moved_owner, moved_key), (owner_raw, key_raw));
     assert!(entry.matches_raw(&store, moved_owner, moved_key).unwrap());
     assert!(!entry.matches_raw(&store, owner_raw, key_raw).unwrap());
@@ -175,7 +177,10 @@ fn raw_operands_name_the_same_entries_as_rooted_ones_until_the_next_collection()
     assert!(entry.value(&mut store).unwrap().is_none());
     assert!(entry.is_live(&store).unwrap());
     // Null and i31 owners and keys are rejected; a null or i31 value is not.
-    let (owner_raw, key_raw) = (raw(&mut store, &owner), raw(&mut store, &key));
+    let (owner_raw, key_raw) = (
+        owner.to_raw(&mut store).unwrap(),
+        key.to_raw(&mut store).unwrap(),
+    );
     let immediate = AnyRef::from_i31(&mut store, I31::wrapping_u32(7))
         .to_raw(&mut store)
         .unwrap();
@@ -199,7 +204,7 @@ fn raw_operands_name_the_same_entries_as_rooted_ones_until_the_next_collection()
     drop(key);
     store.gc(None).unwrap();
     assert!(!entry.is_live(&store).unwrap());
-    let owner_raw = raw(&mut store, &owner);
+    let owner_raw = owner.to_raw(&mut store).unwrap();
     assert!(!entry.matches_raw(&store, owner_raw, key_raw).unwrap());
     assert_eq!(entry.value_raw(&mut store).unwrap(), 0);
     // SAFETY: zero is no reference.

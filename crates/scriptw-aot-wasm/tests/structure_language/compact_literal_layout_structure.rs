@@ -48,7 +48,7 @@ fn literal_layout_identity_is_ordered_keys_and_complete_attributes_only() {
         "pub(in crate::objects) fn emit_compact_literal_shape(",
         "pub(crate) fn compile_compact_literal_allocate_helper(",
     );
-    assert_eq!(birth.matches("StoredPropertyAttributes::Data").count(), 1);
+    assert!(birth.contains("super::transition::default_data_attributes()"));
     assert!(normalized(birth).contains("ProgramSiteKind::CompactShape{names,attributes}"));
     assert!(birth.contains("GcOperand::descriptor_word(attributes)"));
 }
@@ -57,7 +57,8 @@ fn literal_layout_identity_is_ordered_keys_and_complete_attributes_only() {
 fn shared_layouts_keep_physical_instance_roots_and_live_object_reads() {
     // A fresh compilation registry cannot alias an unrelated P's numeric IDs.
     assert!(PLANNING.contains("compact_shape_sites: std::cell::RefCell::new(BTreeMap::new())"));
-    assert!(SHAPE.contains("self.current_program().compact_shapes(id, schema, f)"));
+    assert!(SHAPE.contains("ProgramInstanceSchema::COMPACT_SHAPES"));
+    assert!(SHAPE.contains("CompactDataShapeResolveArguments::new("));
     assert!(LITERAL.contains("builder.has_source_execution_environment()"));
     assert!(LITERAL.contains("builder.emit_source_literal_prototype_to_value("));
     assert!(LITERAL.contains("CompactLiteralAllocateArguments::new(&prototype, &shape)"));

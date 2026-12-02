@@ -97,7 +97,7 @@ fn mixed_join_keeps_packed_publication_and_removes_general_remainder_kernels() {
         |artifact, operators| {
             assert_eq!(masked_remainders(operators), 3);
             assert_eq!(generic_remainders(operators), 0);
-            let append = runtime_helper_import(artifact, "helper::array_packed_push1");
+            let append = runtime_helper_import(artifact, "helper::array_guarded_push1");
             assert!(operators.iter().any(
                 |op| matches!(op, Operator::Call { function_index } if *function_index == append)
             ));

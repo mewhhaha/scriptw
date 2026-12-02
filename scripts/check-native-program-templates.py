@@ -8,6 +8,7 @@ E = 'crates/scriptw-engine/src/'
 T = A + 'native_program_template'
 N = E + 'wasm_native_program_template'
 M = E + 'memory_module_cache/native_templates'
+D = E + 'wasm_native_function_compiler/factory/deployment.rs'
 CAPS = {
     A + 'module/compiled_module_package.rs': 430,
     A + 'objects/regexp_literal.rs': 120,
@@ -43,7 +44,7 @@ CAPS = {
     T + '.rs': 160, T + '/plan.rs': 260, T + '/plan/sites.rs': 120,
     T + '/references.rs': 110, T + '/reencode.rs': 240,
     T + '/reencode/names.rs': 80, T + '/tests.rs': 300,
-    N + '/instance.rs': 140, N + '/initializer.rs': 80,
+    N + '/instance.rs': 140, N + '/initializer.rs': 80, D: 150,
     N + '/bindings/allocation/payload.rs': 100, N + '/bindings/types.rs': 90,
     N + '/bindings/allocation/bulk.rs': 90,
     N + '/bindings/allocation/tests/bulk_reads.rs': 150,
@@ -141,13 +142,19 @@ def check(sources):
          'existing_aggregate_cache_and_actual_engine')
     for kind in KINDS:
         factory = c[E + 'wasm_native_' + kind + '_compiler/factory.rs']
-        template_arg = 'template' if kind == 'function' else '&template'
-        need('NativeProgramTemplate::for_' + kind + '(&artifact)' in factory and
-             'crate::wasm_native_program_template::instantiate(&mut*store,engine,context,' + template_arg + ',trace,)?' in factory and
-             (kind != 'function' or (
-                 'instantiate_and_create_from_template(' in factory and
-                 'Arc::ptr_eq(entry.template.runtime(),runtime.runtime())' in factory
-             )) and
+        if kind == 'function':
+            same_store_route = (
+                'crate::wasm_native_program_template::instantiate_with(&mut*store,engine,context,template,' in factory and
+                'instantiate_and_create_from_template(' in factory and
+                'Arc::ptr_eq(entry.template.runtime(),runtime.runtime())' in factory and
+                'WasmtimeEngine::same(e.module.engine(),context.linker.engine())' in c[D] and
+                'cache::module(engine,context.native_compilation_mode,template.bytes())' in binder
+            )
+        else:
+            same_store_route = (
+                'crate::wasm_native_program_template::instantiate(&mut*store,engine,context,&template,trace,)?' in factory
+            )
+        need('NativeProgramTemplate::for_' + kind + '(&artifact)' in factory and same_store_route and
              'letruntime=context.validated_runtime()?;' in factory and
              '!Arc::ptr_eq(artifact.runtime(),runtime.runtime())' in factory and
              'context.validated_runtime()' in factory and 'EngineError::new(e.to_string())' in factory and

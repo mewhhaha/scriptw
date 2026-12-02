@@ -245,12 +245,12 @@ fn repeated_strong_and_ephemeron_cycles_are_reclaimed_under_a_fixed_heap_cap() {
         let a = live.upgrade(&mut roots).unwrap().unwrap();
         let structure = a.as_struct(&roots).unwrap().unwrap();
         assert_eq!(structure.field(&mut roots, 1).unwrap().unwrap_i32(), 10);
-        let b = *structure
+        let b = structure
             .field(&mut roots, 0)
             .unwrap()
             .unwrap_anyref()
             .unwrap();
-        let back = *b
+        let back = b
             .as_struct(&roots)
             .unwrap()
             .unwrap()

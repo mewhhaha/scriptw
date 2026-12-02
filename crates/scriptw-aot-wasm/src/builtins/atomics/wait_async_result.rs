@@ -100,6 +100,13 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<I32Local, EmitError> {
+        self.emit_checkpoint_waiter_drain(f)
+    }
+
+    pub(crate) fn emit_blocking_waiter_drain_inner(
+        &mut self,
+        f: &mut Function,
+    ) -> Result<I32Local, EmitError> {
         self.emit_atomics_wait_async_timeout_checkpoint(
             AtomicsWaitAsyncTimeoutCheckpointMode::Drain,
             f,

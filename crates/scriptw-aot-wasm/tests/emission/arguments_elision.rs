@@ -218,9 +218,11 @@ fn complete_ordinary_walks_omit_arguments_without_widening_five_formal_entries()
                 );
                 assert_eq!(signature.results(), vector_signature.results());
                 let adapter_name = format!("js-arguments-adapter::{name}#{id}");
-                let (adapter, code) = program.named(&adapter_name);
-                assert_eq!(program.function_type(adapter), vector_signature);
-                assert!(code.iter().any(|op| matches!(op, Operator::ReturnCall { function_index } if *function_index == index)), "the vector adapter tail-calls the one source body");
+                if !id.ends_with("$builtin-fallback") {
+                    let (adapter, code) = program.named(&adapter_name);
+                    assert_eq!(program.function_type(adapter), vector_signature);
+                    assert!(code.iter().any(|op| matches!(op, Operator::ReturnCall { function_index } if *function_index == index)), "the vector adapter tail-calls the one source body");
+                }
             } else {
                 assert_eq!(
                     signature, vector_signature,

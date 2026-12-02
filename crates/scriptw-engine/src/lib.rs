@@ -197,6 +197,9 @@ pub use precompiled_dynamic_function::compile_precompiled_dynamic_function_wasm;
 pub use precompiled_dynamic_function::PrecompiledDynamicFunction;
 pub use scriptw_ir::DynamicFunctionKind;
 #[cfg(feature = "native-source-compiler")]
+#[cfg(feature = "native-source-compiler")]
+pub use wasm_native_function_compiler::NativeFunctionArtifacts;
+#[cfg(feature = "native-source-compiler")]
 mod wasm_native_global_script_compiler;
 #[cfg(feature = "native-source-compiler")]
 mod wasm_native_program_template;
@@ -1302,7 +1305,11 @@ impl CompilationJobs {
             Err(EngineError::new(format!(
                 "Wasmtime Engine parallel compilation is {} but the process compiles with {} job(s); \
                  configure the Engine with configure_wasm_runtime(config, policy, CompilationJobs::current())",
-                if engine.get_parallel_compilation() { "on" } else { "off" },
+                if engine.get_parallel_compilation() {
+                    "on"
+                } else {
+                    "off"
+                },
                 jobs.get()
             )))
         }

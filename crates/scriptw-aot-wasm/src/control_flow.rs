@@ -8726,6 +8726,15 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
+    pub(crate) fn in_builtin_fallback_region(&self) -> bool {
+        (self.binding_cell_proof_owner != self.function_id
+            || matches!(
+                self.builtin_entry_guard,
+                Some(crate::emit::BuiltinGuardRegion::Miss)
+            ))
+            && self.compact_source_operations()
+    }
+
     pub(crate) fn compile_for_of_iterator(
         &mut self,
         head: SyncForOfIteratorHead<'_>,
@@ -8796,7 +8805,9 @@ impl<'a> FunctionBuilder<'a> {
         let iterator_record = schema
             .reserve_gc_local::<IteratorRecord, Nullable>(function)
             .initialize_null(schema, function);
-        if matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_)) {
+        let emit_dense_lane = !self.in_builtin_fallback_region();
+        if emit_dense_lane && matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_))
+        {
             let generic = self.open_frame(ControlFrameKind::Block, function);
             let candidate = schema.reserve_gc_local(function).initialize(
                 source.sealed_reference_or_branch::<ArrayObject>(
@@ -8812,14 +8823,18 @@ impl<'a> FunctionBuilder<'a> {
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
         }
-        fast_array.load(schema, function).is_null(function);
-        self.open_frame(ControlFrameKind::If, function);
+        if emit_dense_lane {
+            fast_array.load(schema, function).is_null(function);
+            self.open_frame(ControlFrameKind::If, function);
+        }
         let iterator =
             self.emit_get_sync_iterator(&source, SyncIteratorConsumer::ForOf, function)?;
         iterator_record.replace(iterator.record.load(schema, function).nullable(), function);
         iterator.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if emit_dense_lane {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         source.clear(function);
         let value = schema.reserve_value_local(function);
         let loop_value = schema.reserve_value_local(function);
@@ -8833,61 +8848,65 @@ impl<'a> FunctionBuilder<'a> {
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
         let loop_frame = self.open_frame(ControlFrameKind::Loop, function);
-        fast_array.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let arr = schema.reserve_gc_local(function).initialize(
-            fast_array.load(schema, function).require_non_null(function),
-            function,
-        );
-        fast_index.load(function);
-        schema
-            .field(ArrayObjectSchema::LENGTH)
-            .read(&arr, schema, function);
-        function.instruction(&Instruction::I64GeU);
-        self.open_frame(ControlFrameKind::If, function);
-        done.set_constant(1, function);
-        function.instruction(&Instruction::Else);
-        done.set_constant(0, function);
-        let found = schema.reserve_i32_local(function);
-        found.set_constant(0, function);
-        self.emit_array_own_indexed_value(&arr, fast_index, &value, found, function);
-        let read_index = schema.reserve_i64_local(function);
-        fast_index.load(function);
-        read_index.store(function);
-        self.emit_increment_local(fast_index, 1, function);
-        found.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let negative = schema.reserve_i32_local(function);
-        negative.set_constant(0, function);
-        let text = schema
-            .call_helper(
-                crate::runtime_helpers::IntegerDecimalStringArguments::new(read_index, negative),
-                self.runtime_helper_base()?,
+        if emit_dense_lane {
+            fast_array.load(schema, function).is_null(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            let arr = schema.reserve_gc_local(function).initialize(
+                fast_array.load(schema, function).require_non_null(function),
                 function,
-            )
-            .bind(schema, schema.reserve_gc_local(function), function);
-        schema.release_i32_local(negative, function);
-        let key = crate::operations::PropertyKeyLocals::from_string(schema, &text, function);
-        text.clear(function);
-        let arr_val = schema.reserve_value_local(function);
-        arr_val.set_reference(&arr, schema, function);
-        let step_pending = schema.reserve_completion(function);
-        self.emit_object_read(&arr_val, &arr_val, &key, &step_pending, function)?;
-        key.clear(function);
-        arr_val.clear(function);
-        self.emit_propagate_pending_throw(&step_pending, &[step_pending.value()], function);
-        value.copy_from(step_pending.value(), function);
-        step_pending.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i64_local(read_index, function);
-        schema.release_i32_local(found, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        arr.clear(function);
-        function.instruction(&Instruction::Else);
+            );
+            fast_index.load(function);
+            schema
+                .field(ArrayObjectSchema::LENGTH)
+                .read(&arr, schema, function);
+            function.instruction(&Instruction::I64GeU);
+            self.open_frame(ControlFrameKind::If, function);
+            done.set_constant(1, function);
+            function.instruction(&Instruction::Else);
+            done.set_constant(0, function);
+            let found = schema.reserve_i32_local(function);
+            found.set_constant(0, function);
+            self.emit_array_own_indexed_value(&arr, fast_index, &value, found, function);
+            let read_index = schema.reserve_i64_local(function);
+            fast_index.load(function);
+            read_index.store(function);
+            self.emit_increment_local(fast_index, 1, function);
+            found.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            let negative = schema.reserve_i32_local(function);
+            negative.set_constant(0, function);
+            let text = schema
+                .call_helper(
+                    crate::runtime_helpers::IntegerDecimalStringArguments::new(
+                        read_index, negative,
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .bind(schema, schema.reserve_gc_local(function), function);
+            schema.release_i32_local(negative, function);
+            let key = crate::operations::PropertyKeyLocals::from_string(schema, &text, function);
+            text.clear(function);
+            let arr_val = schema.reserve_value_local(function);
+            arr_val.set_reference(&arr, schema, function);
+            let step_pending = schema.reserve_completion(function);
+            self.emit_object_read(&arr_val, &arr_val, &key, &step_pending, function)?;
+            key.clear(function);
+            arr_val.clear(function);
+            self.emit_propagate_pending_throw(&step_pending, &[step_pending.value()], function);
+            value.copy_from(step_pending.value(), function);
+            step_pending.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i64_local(read_index, function);
+            schema.release_i32_local(found, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            arr.clear(function);
+            function.instruction(&Instruction::Else);
+        }
         let step_iter = OwnedSyncIterator {
             record: schema.reserve_gc_local(function).initialize(
                 iterator_record
@@ -8899,8 +8918,10 @@ impl<'a> FunctionBuilder<'a> {
         };
         self.emit_sync_iterator_step_value(&step_iter, done, &value, function)?;
         step_iter.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if emit_dense_lane {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         done.load(function);
         self.open_frame(ControlFrameKind::If, function);
         self.completion().set_normal(&loop_value, function);
@@ -8984,62 +9005,23 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
         function.instruction(&Instruction::I32Ne);
         self.open_frame(ControlFrameKind::If, function);
-        fast_array.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        closed.copy_from(&pending, function);
-        let close_done = self.open_frame(ControlFrameKind::Block, function);
-        let needs_close = self.open_frame(ControlFrameKind::Block, function);
-        self.emit_array_iterator_prototype_chain_unchanged_or_branch(needs_close, function)?;
-        self.emit_branch_to_target(close_done, function);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
-        // Rare path: the loop body mutated %ArrayIteratorPrototype%,
-        // %IteratorPrototype%, or %Object.prototype% before an abrupt exit.
-        // Materialize the live ArrayIteratorObject and run full IteratorClose.
-        let arr_val = schema.reserve_value_local(function);
-        let arr_nn = schema.reserve_gc_local(function).initialize(
-            fast_array.load(schema, function).require_non_null(function),
-            function,
-        );
-        arr_val.set_reference(&arr_nn, schema, function);
-        arr_nn.clear(function);
-        let raw_iter = schema.reserve_gc_local(function).initialize(
-            self.emit_array_iterator_create_from_locals(
-                &arr_val,
-                crate::gc_types::ArrayIterationKind::Value,
+        let realm = self.emit_execution_realm(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::ForOfAbruptCloseArguments::new(
+                    &fast_array,
+                    fast_index,
+                    &iterator_record,
+                    &pending,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
                 function,
-            )?,
-            function,
-        );
-        arr_val.clear(function);
-        schema.field(ArrayIteratorObjectSchema::NEXT_INDEX).write(
-            &raw_iter,
-            GcOperand::i64_local(fast_index),
-            schema,
-            function,
-        );
-        let iter_val = schema.reserve_value_local(function);
-        iter_val.set_reference(&raw_iter, schema, function);
-        raw_iter.clear(function);
-        self.emit_iterator_close_with_completion(&iter_val, &pending, &closed, function)?;
-        iter_val.clear(function);
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        let close_iter = OwnedSyncIterator {
-            record: schema.reserve_gc_local(function).initialize(
-                iterator_record
-                    .load(schema, function)
-                    .require_non_null(function),
-                function,
-            ),
-            consumer: SyncIteratorConsumer::ForOf,
-        };
-        self.emit_sync_iterator_close(&close_iter, &pending, &closed, function)?;
-        close_iter.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+            )
+            .store(&closed, function);
+        realm.clear(function);
         self.completion().copy_from(&closed, function);
         self.emit_dispatch_current_completion(function)?;
         function.instruction(&Instruction::Else);
@@ -10154,4 +10136,60 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_propagate_current_throw_if_needed(function);
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fallback_for_of_keeps_generic_iteration_and_abrupt_close() {
+    use crate::runtime_helpers::RuntimeHelperId;
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{Operator, Parser, Payload, TypeRef, Validator, WasmFeatures};
+
+    let parsed = parse(
+        "function scan(xs) { var n = Math.imul(2, 3) + 1;
+             for (const x of xs) { if (x) break; } return n; } scan(globalThis.xs);",
+        ParseOptions::script(),
+    )
+    .unwrap();
+    let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
+    Validator::new_with_features(WasmFeatures::all())
+        .validate_all(&artifact.bytes)
+        .unwrap();
+    let mut imports = Vec::new();
+    let mut sizes = artifact.function_sizes.iter();
+    let mut seen = [false; 2];
+    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        match payload.unwrap() {
+            Payload::ImportSection(section) => {
+                imports.extend(
+                    section
+                        .into_imports()
+                        .filter_map(|row| match row.unwrap().ty {
+                            TypeRef::Func(ty) | TypeRef::FuncExact(ty) => Some(ty),
+                            _ => None,
+                        }),
+                );
+            }
+            Payload::CodeSectionEntry(body) => {
+                let name = &sizes.next().unwrap().name;
+                if !name.starts_with("js::scan#") {
+                    continue;
+                }
+                let cold = name.ends_with("$builtin-fallback");
+                let ops = crate::tests::emitted_operators(&body);
+                let calls = |helper: RuntimeHelperId| {
+                    ops.iter().any(|op| {
+                        matches!(op, Operator::Call { function_index }
+                        if imports.get(*function_index as usize) == Some(&helper.type_index()))
+                    })
+                };
+                // A hole in the dense lane needs a decimal index for Get.
+                assert_eq!(calls(RuntimeHelperId::IntegerDecimalString), !cold);
+                assert!(calls(RuntimeHelperId::ForOfAbruptClose));
+                seen[usize::from(cold)] = true;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(seen, [true, true]);
 }

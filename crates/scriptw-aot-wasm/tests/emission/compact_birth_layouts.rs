@@ -4,33 +4,29 @@ use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
 use wasmparser::{HeapType, Operator, UnpackedIndex, ValType, Validator, WasmFeatures};
 
-fn shape_slot(body: &[Operator<'_>]) -> i32 {
+fn shape_slot(body: &[Operator<'_>], resolve_index: u32) -> i32 {
     let mut sites = Vec::new();
-    // Trace the real paged-table id operand back to its emitted constant.
-    for (index, ops) in body.windows(3).enumerate() {
-        let [operand, Operator::I32Const { value: 6 }, Operator::I32ShrU] = ops else {
+    for (index, op) in body.iter().enumerate() {
+        let Operator::Call { function_index } = op else {
             continue;
         };
-        let site = match operand {
-            Operator::I32Const { value } => *value,
-            Operator::LocalGet { local_index } => body[..index]
-                .windows(2)
-                .rev()
-                .find_map(|ops| match ops {
-                    [definition, Operator::LocalSet {
-                        local_index: target,
-                    }] if target == local_index => Some(match definition {
-                        Operator::I32Const { value } => *value,
-                        _ => panic!("the real table id's reaching write is constant"),
-                    }),
-                    _ => None,
-                })
-                .expect("the real table id has a constant definition"),
-            _ => continue,
-        };
+        if *function_index != resolve_index {
+            continue;
+        }
+        // CompactDataShapeResolve(program, site, ordinals, ordered, lacks_to_json)
+        // emits `I32Const(site)` followed by `LocalGet(ordinals)`, two flag `I32Const`s, and `Call`.
+        let site = body[..index]
+            .iter()
+            .rev()
+            .filter_map(|op| match op {
+                Operator::I32Const { value } => Some(*value),
+                _ => None,
+            })
+            .nth(2)
+            .expect("the real shape-resolve call receives a constant site id");
         sites.push(site);
     }
-    assert_eq!(sites.len(), 1, "one actual birth-layout table lookup");
+    assert_eq!(sites.len(), 1, "one actual birth-layout resolve call");
     sites[0]
 }
 
@@ -66,6 +62,8 @@ globalThis.layouts=[one,two,reversed,changed,wide];
         program.types[shape as usize], runtime.types[shape as usize],
         "P and R share the canonical CompactDataShape type index"
     );
+    let (resolve_runtime_index, _) = runtime.named("helper::compact_data_shape_resolve");
+    let resolve_import = program.imported_runtime_function(&runtime, resolve_runtime_index);
     let bodies = module_bodies(&artifact.bytes);
     let slots = |name: &str| {
         let entries = bodies
@@ -80,8 +78,8 @@ globalThis.layouts=[one,two,reversed,changed,wide];
                     Operator::StructNew { struct_type_index } if *struct_type_index == shape)
                     })
                     .count();
-                assert_eq!(births, 1, "the real allocator's shape is constructed");
-                shape_slot(code)
+                assert_eq!(births, 0, "P delegates shape miss construction to shared R");
+                shape_slot(code, resolve_import)
             })
             .collect::<Vec<_>>();
         assert!(

@@ -1,9 +1,10 @@
 use super::*;
-pub(crate) fn instantiate(
+pub(crate) fn instantiate_with(
     store: &mut impl AsContextMut<Data = WasmHostState>,
     engine: &WasmtimeEngine,
     context: &NativeSourceCompilerContext,
     template: &NativeProgramTemplate,
+    compiled_module: impl FnOnce() -> Result<(WasmtimeModule, Option<bool>), EngineError>,
     trace: Option<&CallbackTrace<'_>>,
 ) -> wasmtime::Result<Instance> {
     context.check_budget()?;
@@ -36,8 +37,7 @@ pub(crate) fn instantiate(
     let function_cache = trace.and_then(|_| cranelift_function_cache());
     let function_before = function_cache.as_ref().map(|cache| cache.counters());
     let lookup = trace.map(|trace| trace.phase(Phase::CompiledModuleLookup));
-    let (module, hit) = cache::module(engine, context.native_compilation_mode, template.bytes())
-        .map_err(wasmtime::Error::new)?;
+    let (module, hit) = compiled_module().map_err(wasmtime::Error::new)?;
     context.check_budget()?;
     drop(lookup);
     if let Some(trace) = trace {
@@ -51,7 +51,11 @@ pub(crate) fn instantiate(
                     after.1.saturating_sub(before.1),
                 )
             });
-        trace.compiled_module_cache(hit, delta);
+        if let Some(hit) = hit {
+            trace.compiled_module_cache(hit, delta);
+        } else {
+            eprintln!("scriptw native source cache: deployment_compiled_module=hit");
+        }
     }
     let bind = trace.map(|trace| trace.phase(Phase::BindImports));
     let mut imports = Vec::new();
@@ -93,7 +97,11 @@ pub(crate) fn instantiate(
     if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
         eprintln!(
             "scriptw native template: cache={} code_bytes={} imports={} images={} factories={}",
-            if hit { "hit" } else { "miss" },
+            match hit {
+                Some(true) => "hit",
+                Some(false) => "miss",
+                None => "deployment",
+            },
             template.bytes().len(),
             imports.len(),
             template.data_images().len(),

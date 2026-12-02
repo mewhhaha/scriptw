@@ -54,6 +54,10 @@ impl BodySites {
         self.body
     }
 
+    pub(crate) fn remap_body(&mut self, body: u32) {
+        self.body = body;
+    }
+
     /// Follow import compaction of this body: `removed` gives, in body
     /// order, the offset of each rewritten operand and how many bytes its
     /// rewriting removed. Every byte removed before a branch moves it.

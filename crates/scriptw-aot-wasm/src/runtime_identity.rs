@@ -181,7 +181,16 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 105 adds a separate extended unboxed argument entry for source functions.
 // ABI 106 adds two inline Symbol data slots to ordinary property storage.
 // ABI 107 appends the packed HTTP embedding call and admission helpers.
-pub(crate) const LAYOUT_VERSION: u32 = 107;
+// ABI 108 refreshes shared R with hoisted Array callback dispatch, guarded
+// packed Array.prototype.slice copying, single-pass short URI decoding, shared
+// R ProgramWaiterPoll and ProgramCheckpointDiagnostics helpers, and inline
+// 0..=2 argument lanes on DeferredLegacyArguments.
+// ABI 109 adds packed Array callback loops, in-Wasm Latin-1 toLowerCase,
+// shared guarded R helpers for Array.push/String methods/URI plus-to-space
+// decoding, local index/declaration packing, and shared R cold interiors for
+// timer/waiter drains, literal shape resolution, and synchronous for-of abrupt
+// close.
+pub(crate) const LAYOUT_VERSION: u32 = 109;
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

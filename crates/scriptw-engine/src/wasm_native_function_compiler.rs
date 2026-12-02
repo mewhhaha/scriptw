@@ -9,6 +9,8 @@ use scriptw_ir::lower_runtime_function;
 use wasmtime::{RootScope, Val};
 
 mod factory;
+#[cfg(feature = "native-source-compiler")]
+pub use factory::NativeFunctionArtifacts;
 #[cfg(all(test, feature = "native-source-compiler"))]
 mod observer;
 mod outcome;
@@ -207,9 +209,7 @@ fn compile_live(
             engine,
             context,
             request,
-            &cached.template,
-            &cached.program_initialize_export,
-            &cached.factory_export,
+            &cached,
             signature,
             trace,
         )?

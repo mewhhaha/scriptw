@@ -721,7 +721,10 @@ impl RuntimeModuleTypes {
         // without making every helper part of its recursive identity. Separate
         // declarations let the native engine intern equal signatures once.
         for helper in RuntimeHelperId::ALL {
-            if helper.type_region() == HelperTypeRegion::Core && !helper.requires_runtime_group() {
+            if helper.declares_type()
+                && helper.type_region() == HelperTypeRegion::Core
+                && !helper.requires_runtime_group()
+            {
                 let definition = helper.definition(&layouts);
                 section.ty().function(
                     definition.parameters().iter().copied(),
@@ -732,7 +735,7 @@ impl RuntimeModuleTypes {
         }
         if program_globals {
             for helper in RuntimeHelperId::ALL {
-                if helper.type_region() == HelperTypeRegion::Program {
+                if helper.declares_type() && helper.type_region() == HelperTypeRegion::Program {
                     let definition = helper.definition(&layouts);
                     section.ty().function(
                         definition.parameters().iter().copied(),

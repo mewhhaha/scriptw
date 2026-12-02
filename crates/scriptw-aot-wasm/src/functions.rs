@@ -50,6 +50,7 @@ pub(crate) use numeric_leaf_call::NumericLeafPlan;
 mod array_is_array_call;
 mod binary_numeric_callback;
 mod forwarded_call;
+mod guarded_string_call;
 mod native_call_guard;
 mod packed_join_call;
 mod packed_push_call;
@@ -938,36 +939,38 @@ impl FunctionBuilder<'_> {
         output: &crate::gc_types::ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
-        let receiver = schema.reserve_value_local(function);
-        match this_value {
-            Some(value) => receiver.copy_from(value, function),
-            None => receiver.set_undefined(function),
-        }
-        if self.try_emit_local_argument_call(
+        let undefined_receiver = this_value.is_none().then(|| {
+            let value = self.runtime_schema().reserve_value_local(function);
+            value.set_undefined(function);
+            value
+        });
+        let receiver = this_value
+            .or(undefined_receiver.as_ref())
+            .expect("an implicit receiver has an undefined value");
+        if !self.try_emit_local_argument_call(
             callee,
-            &receiver,
+            receiver,
             arguments,
             known_target,
             continuation,
             output,
             function,
         )? {
-            receiver.clear(function);
-            return Ok(());
+            let list = self.emit_call_args_vector(arguments, function)?;
+            self.emit_argv_call_to_value(
+                callee,
+                receiver,
+                &list,
+                plain_call::ArgvDispatch::Site(known_target),
+                continuation,
+                output,
+                function,
+            )?;
+            list.clear(function);
         }
-        let list = self.emit_call_args_vector(arguments, function)?;
-        self.emit_argv_call_to_value(
-            callee,
-            &receiver,
-            &list,
-            plain_call::ArgvDispatch::Site(known_target),
-            continuation,
-            output,
-            function,
-        )?;
-        list.clear(function);
-        receiver.clear(function);
+        if let Some(value) = undefined_receiver {
+            value.clear(function);
+        }
         Ok(())
     }
 

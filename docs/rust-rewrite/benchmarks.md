@@ -119,6 +119,23 @@ The Scriptw modes ran in two Rust embedding hosts linked against the same releas
 
 Each engine processed 125 warmups and 151 timed requests in each of 16 processes per handler on CPU 6. The median and p99 are the medians of the corresponding within-process statistics. Both engines produced the expected complete sync and async Flight streams. V8’s helper threads shared the same core, and the tail latencies reflect the load on this machine.
 
+### DD React Flight deployment and first request
+
+The bundled React 19.3.1 worker deployed in **2.71 s** with an empty native cache and served its first complete Flight response from a fresh Store in **7.78 ms** with deployment-owned code reuse. Both optimized clean deployments finished within DD’s default five-second deadline.
+
+| Measure | Baseline | Faster lowering | Faster lowering and deployment reuse |
+| --- | ---: | ---: | ---: |
+| Deployment, empty Scriptw native disk cache | 14.38 s | 2.84 s | 2.71 s |
+| Fresh Store through the first complete HTTP response | 13.99 s | 1.44 s | 7.78 ms |
+| Warm `/sync` over loopback HTTP | 0.960 ms | 0.935 ms | 0.924 ms |
+| Warm `/async` over loopback HTTP | 1.013 ms | 0.992 ms | 0.951 ms |
+
+The direct replay of DD’s `AsyncFunction` body took 11.80 s before the lowering fix and 0.782 s after it across three paired runs. The final function pass fell from 11.45 s to 0.478 s, and the lowered IR was byte-identical. Candidate ordering now skips recursive comparisons of nodes that share the same allocation and still compares distinct nodes structurally.
+
+During validation, the worker’s template was 4,821,338 bytes against a 2,097,152-byte admission limit. A fresh Store therefore lowered it again before reaching the native module cache. With the [deployment-owned artifact API](contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores), a separate test forced three fresh Stores after evicting their modules from the process cache and removing the native disk cache. All three hit the deployment-owned module and performed zero source lowering. Each response matched the supplied Flight stream byte for byte, including the 2,508-byte sync and 2,604-byte async bodies.
+
+The empty-cache deployment row uses two processes per configuration. The other rows use three fresh processes per configuration with a populated native disk cache. Warm rows report the median of each process’s median after 10 warmups and 25 timed requests per route. All runs used CPU 6 on an AMD Ryzen 7 7800X3D. The baseline used a 90-second deployment deadline to let the measurement finish. The optimized processes used the default deadline. [Raw timings, fixture digests, traces and exact source revisions](assets/local-20261130/dd-react-flight-startup.json.xz)
+
 ### Native loading and package size
 
 For `numeric-loop-50000`, attaching the runtime and program to a new Engine took **1.65 ms** using an immutable file or **2.23 ms** using a caller-owned byte buffer. Both are medians from seven processes. The Linux release CLI was 216,998,824 bytes (56,789,112 bytes after gzip -6). Its linked runtime archive was 118,033,126 bytes.
@@ -466,6 +483,1058 @@ structural UTF-16 in blocks and feed validated spans to object and string
 construction. That could reduce repeated input walks and parser dispatch.
 It requires preserving reviver source ranges, exact conversion and
 observable property order throughout materialization.
+
+### DD warm text worker (2026-11-30)
+
+The acceptance test deployed the unchanged worker from DD `93c61c4`
+and requested `/text` over a retained HTTP connection. Every timed
+request checked status 200 and body `hello`. The control used Scriptw
+`876d8c5`, and the candidate used its downstream integration of
+`3b6119198` at `4f87c37`. Both used Wtime `576f13a`.
+
+| Warm request · µs | DD control | DD candidate | Paired reduction (95% interval) |
+| --- | ---: | ---: | ---: |
+| HTTP p50 | 210.95 | 204.67 | 6.80 (6.50–7.57) |
+| HTTP p95 | 235.14 | 226.78 | 8.17 (7.69–9.62) |
+| Isolate CPU | 85.04 | 77.95 | 6.93 (6.59–7.14) |
+| All server CPU | 143.08 | 134.50 | 8.73 (4.94–10.07) |
+
+Each of 24 pairs launched two fresh servers on one Ryzen 7 7800X3D core.
+After 350 warm requests per server, 500-request blocks alternated in
+counterbalanced order, with 2,000 measured requests per arm. CPU time uses
+server thread scheduler counters. Quantiles are medians of process
+quantiles and intervals use the paired process deltas. A 16-pair
+same-binary control put the median HTTP p50 difference at −0.07 µs, with
+an interval of −0.35 to +0.89 µs. A separate 12-pair comparison
+measured workerd at 101.53 µs HTTP p50 against the stock DD server.
+
+Calling the full worker through DD's RuntimeService, including streaming
+the response, reduced p50 from 82.44 to 73.63 µs over 16 process pairs.
+The paired reduction was 8.97 µs (8.29–10.02 µs interval).
+
+| Checked JavaScript probe · µs | DD control | DD candidate | Warm Node 24.12 |
+| --- | ---: | ---: | ---: |
+| Flatten one header pair | 1.690 | 1.394 | 0.236 |
+| Ten captured DataView reads | 1.003 | 0.798 | 0.099 |
+| Create and track a request record | 0.693 | 0.296 | 0.057 |
+| Track an existing record | 0.172 | 0.175 | 0.051 |
+
+Across 16 paired probe runs, the median elapsed time fell by 17.5%,
+20.5%, and 57.3% on the first three rows. The existing-record control
+interval included parity. The Node reference used the same JavaScript,
+with 32 warmup batches and one probe per process.
+
+Cycle samples of the unmodified probes attributed 44% of the DataView
+probe to call dispatch and 18% of the header probe to property preparation
+and append. The captured-call path folds transparent bound calls through
+the real intrinsic and builds one argument suffix after forwarding.
+Packed numeric Array descriptors bypass the intermediate descriptor
+record. Nonpacked arrays, proxies, and coercing keys use the usual lookup.
+The returned JavaScript descriptor retains its Realm and prototype.
+
+In a fixed-input header ablation, reusing public descriptors lowered the
+probe from 1.69 to 1.19 µs. Direct field reads took 0.98 µs. These bound
+the opportunity for skipping descriptor construction in this probe.
+A fresh compact shape for each public descriptor recovered only 3%,
+compared with 9% for the retained packed lookup.
+
+The DD constructors publish complete compact property storage once on a
+fresh receiver with a safe prototype. If an operand could run JavaScript
+or the receiver could observe inherited writes, the original assignments
+execute in source order. The separate receiver and storage arrays still
+allocate as GC objects. In the isolated replay, the two constructor
+bodies took 1.85 → 0.98 µs per pair. The 18-field null-prototype defaults
+literal took 0.91 → 0.42 µs. The packaged DD bootstrap grew from
+53,531,398 to 53,691,142 bytes.
+
+A compiler escape proof for public descriptors would need to account for
+inherited getters that can retain the descriptor as their receiver.
+The fixed-input ablation puts the upper bound at about 0.7 µs for
+this header probe, including the field checks it removed. Keeping the
+public object preserves those observations in the measured build.
+[Inputs, identities and raw measurements](assets/local-20261130/dd-warm-text.json.xz)
+
+#### Warm text parity experiments
+
+DD `e91624d` ran the unchanged worker with the HTTP connection on the
+owning isolate’s reactor and dispatched admitted requests from its HTTP
+poll. Its `dist` build used Scriptw `5d263d1c` and the separately measured
+Wtime host-buffer trial `53c1907b`. The workerd reference was
+`2026-11-23`. Each client ran 24 pairs on CPU 5, with 350 warmups and
+four blocks of 500 timed requests per server and pair.
+
+| HTTP client | DD p50 / p95 | workerd p50 / p95 | DD / workerd server CPU |
+| --- | ---: | ---: | ---: |
+| Checked native keepalive | 30.66 / 35.85 µs | 31.56 / 38.39 µs | 23.18 / 26.20 µs |
+| Python keepalive | 105.83 / 117.75 µs | 101.71 / 116.47 µs | 43.81 / 44.70 µs |
+
+DD was 0.93 µs ahead at paired p50 with the native client and 4.21 µs
+behind with Python. Status `200`, body `hello`, `Content-Type`, and
+`Content-Length` matched. DD inserted an HTTP `Date` header in these
+default-configuration runs. The DD isolate lane, which also services HTTP
+in this configuration, took 23.12 µs of CPU per native request and 43.63 µs
+per Python request.
+
+A second 24-pair run per client configured workerd to emit the same
+`Date` as DD. Every timed response matched status, body, and all three
+field values under case-insensitive header names. All eight timed blocks
+in a pair fit within the same wall-clock second. The Python run used 256
+requests per block for that clock window.
+
+| HTTP client with all fields matched | DD p50 / p95 | workerd p50 / p95 |
+| --- | ---: | ---: |
+| Checked native keepalive | 31.40 / 37.67 µs | 32.84 / 40.74 µs |
+| Python keepalive | 111.78 / 129.38 µs | 111.62 / 134.01 µs |
+
+The paired native p50 lead was 1.51 µs, with a distribution-free 95%
+interval of 1.16–1.85 µs. The paired Python p50 gap was 0.04 µs, with an
+interval spanning zero. A 20-pair control using the same workerd binary
+in both arms found that adding its `Date` field increased Python p50 by
+2.65 µs. The linked `e91624d` RuntimeService took 12.90 µs at p50 and
+14.02 µs at p95. The probes use the same distribution build.
+
+| Same-source probe | Scriptw p50 | Node/V8 p50 |
+| --- | ---: | ---: |
+| Captured header flattening | 1.379 µs | 0.232 µs |
+| Ten bound DataView reads | 0.797 µs | 0.119 µs |
+| Request record construction and tracking | 0.306 µs | 0.127 µs |
+
+On the same source and byte-identical native guest images, switching
+from `release` to `dist` saved 4.63 µs at native p50 and 6.62 µs at
+p95 across 20 pairs. The Python p50 saving was 6.94 µs across 16
+pairs. The server executable shrank from 245.16 MB to 192.55 MB.
+
+Direct access to the native async-context slot and one owned reply on
+the admitted HTTP path together saved 2.37 µs native HTTP p50 and
+2.63 µs p95. The paired Python p50 saving was 2.77 µs.
+
+Skipping request spans in default local logging saved 3.47 µs native
+HTTP p50 and 4.20 µs p95 in a separate DD-only comparison. Explicit
+local filters and active trace export retained request spans. At fixed
+Wtime `576f13a`, an independent Scriptw typed `worker.fetch` entry
+removed 33 guest allocations per request and saved 0.60 µs at
+RuntimeService p50 and 0.82 µs at Python HTTP p50. The native HTTP
+interval included zero.
+
+An instrumented check on the earlier release build put 7.75 µs between
+DD and workerd from server receive completion to response write. A
+blocking C loopback control with a fixed response took 10.16 µs p50.
+That control measures transport overhead and executes no worker.
+DD’s colocated mailbox handoff took about 1.5 µs. Building the HTTP
+response after guest return took about 2.9 µs, including its task handoff.
+Same-lane dispatch in `0214c66` saved 2.13 µs at native HTTP p50,
+5.96 µs at native p95, and 2.88 µs at Python p50 against DD `1c3e644`
+in separate paired runs. With a four-millisecond probe window in
+`e91624d`, 3 of 24 connections returned to the independent executor
+during injected 2.3 ms scheduling pauses, down from 13 of 24. Native
+HTTP p50 improved by 0.40 µs in the isolated comparison and the
+Python difference was inconclusive. The independent executor
+reclaimed a genuinely stalled guest’s socket within 5.06 ms, and the
+30-second watchdog retired the isolate. All 636 requests pipelined
+behind 48 inline promise rejections saw fresh isolate state.
+
+On the same `e91624d` binary, preloading the system tcmalloc reduced
+native HTTP p50 by 0.60 µs in 20 DD-only pairs and added 3.64 MiB of
+process proportional memory. Jemalloc saved 0.61 µs and added 13.48 MiB.
+Both trials used opt-in library preloading. With tcmalloc and all three
+response fields matched, native DD measured 31.36 / 38.95 µs at
+p50 / p95 against workerd's 33.96 / 43.67 µs across 24 pairs.
+
+A later DD `47d1cf2` build integrated guarded Symbol storage and
+first-prototype getter lookup from Scriptw `c6ba536`. The DD-only
+comparison held Wtime `53c1907b` fixed. It saved 0.83 µs at native p50
+across 32 pairs and 1.92 µs at Python p50 across 24 pairs. The getter
+also saved 0.80 µs native and 1.18 µs Python in a separate compiler
+experiment with Wtime `576f13a`. In 24 full-field workerd pairs per
+client on CPU 4, the composed DD and workerd reached 31.36 / 34.73 µs
+native p50 and 111.60 / 112.89 µs Python p50. Native p95 was
+41.48 / 47.92 µs and Python p95 was 131.72 / 133.49 µs. A repeat on
+CPU 5 confirmed paired p50 leads of 2.75 µs native and 1.77 µs Python.
+The linked `47d1cf2` RuntimeService took 12.32 µs at p50 and 13.73 µs at p95.
+On the composed build, tcmalloc saved a further 0.59 µs at paired
+native p50 and added 3.79 MiB. A separate exact-field run on CPU 6 with
+that allocator measured 29.91 / 35.50 µs at native p50 / p95 against
+workerd's 33.27 / 41.31 µs.
+
+Rust profile-guided optimization on DD `e91624d` trained the
+`dd_server`, `runtime`, and `dd_v8` crates on 45,000 text requests,
+1,800 JSON requests, and 11 response holdouts. The emitted guest
+images were byte-identical. In 24 DD-only pairs per client, the
+profiled build saved 6.41 µs at native p50, 7.85 µs at native p95, and
+15.38 µs at Python p50. The following full-field workerd rerun used
+24 pairs per client on CPU 5 and the default process allocator.
+
+| HTTP client with all fields matched | DD PGO p50 / p95 | workerd p50 / p95 |
+| --- | ---: | ---: |
+| Checked native keepalive | 24.89 / 30.18 µs | 32.94 / 41.61 µs |
+| Python keepalive | 98.18 / 120.23 µs | 113.84 / 137.25 µs |
+
+The linked PGO RuntimeService took 11.89 µs at p50 and 12.77 µs at p95
+across 24 process pairs. In that run, the paired p50 saving was 1.31 µs.
+
+Retraining PGO on DD `47d1cf2` with the verified Scriptw Symbol and
+getter optimization saved 0.81 µs at paired native p50
+[0.45, 1.10] and 0.55 µs at paired p95 across 32 DD-only pairs.
+Server and isolate CPU fell by 0.79 and 0.80 µs per request. In a separate
+24-pair exact-response run, native p50 / p95 was **24.46 / 29.20 µs**
+against workerd's **33.43 / 42.41 µs**. Native server CPU was
+17.37 µs for DD and 28.18 µs for workerd. With the Python client,
+DD took 95.74 / 116.41 µs against workerd's 114.42 / 140.13 µs.
+The linked RuntimeService took 11.47 / 12.37 µs across 24 process pairs.
+The exact linked bridge measured 1.391 / 0.233 µs for captured header
+flattening, 0.807 / 0.115 µs for ten bound DataView reads, and
+0.298 / 0.121 µs for request-record creation against Node/V8.
+
+On profiled `e91624d`, preloading tcmalloc saved 0.41 µs at paired
+native p50 and added 3.75 MiB. A separate 24-pair run on CPU 6 measured
+24.73 / 29.66 µs at p50 / p95 against workerd's 33.32 / 41.78 µs.
+On profiled `47d1cf2`, the paired native p50 saving from the same
+allocator was 0.13 µs [−0.19, 0.54].
+
+Extending PGO to 11 additional Rust dependencies in DD `e91624d`
+saved another 2.34 µs at native p50 [2.01, 2.57] and 2.95 µs at p95
+across 24 pairs. Both builds used the same training profile. The narrow
+build applied it to three DD crates, and both loaded byte-identical
+bootstrap, runtime, and compiled worker images. Against the previous
+best profiled `47d1cf2` build, the wider build saved 1.54 µs at native
+p50 [1.34, 1.79] and 2.44 µs at p95 across 24 DD-only pairs.
+With the same unified profile, profiling only the Scriptw embedding
+and Wtime host dependencies saved 0.99 µs at paired native p50
+[0.59, 1.67] over the three DD crates. Including the HTTP and reactor
+dependencies saved a further 1.04 µs [0.82, 1.36]. Each comparison
+used 24 pairs.
+
+| HTTP client with all fields matched | DD wider PGO p50 / p95 | workerd p50 / p95 |
+| --- | ---: | ---: |
+| Checked native keepalive | 22.83 / 27.46 µs | 33.43 / 41.88 µs |
+| Python keepalive | 90.63 / 113.91 µs | 115.35 / 139.74 µs |
+
+These are 24 pairs per client on CPU 5. Native server CPU was
+15.99 µs for DD and 28.33 µs for workerd. DD isolate CPU was 15.92 µs.
+The linked RuntimeService took 11.05 / 11.84 µs across 24 process pairs.
+Against Node/V8, the exact linked bridge took 1.389 / 0.229 µs for
+captured header flattening, 0.812 / 0.152 µs for ten bound DataView reads,
+and 0.311 / 0.082 µs for request-record creation.
+Separate 12,000-request samples on the same core recorded 5,728 DD
+host executable samples with narrow PGO and 4,043 with wider PGO.
+The compiled bootstrap, runtime and worker together accounted for
+5,876 and 6,133 samples.
+
+The wider-profile Symbol and getter build on DD `47d1cf2` saved
+0.86 µs at paired native p50 [0.71, 1.23] and 1.27 µs at p95
+over wider-profile `e91624d` across 24 DD-only pairs.
+
+| HTTP client with all fields matched | DD wider PGO with Symbol and getter changes p50 / p95 | workerd p50 / p95 |
+| --- | ---: | ---: |
+| Checked native keepalive | 21.80 / 25.93 µs | 33.69 / 42.52 µs |
+| Python keepalive | 88.27 / 108.96 µs | 113.69 / 136.97 µs |
+
+These are 24 pairs per client on CPU 7. DD used 14.96 µs of server
+CPU and 14.92 µs of isolate CPU per native request, against
+28.41 µs of server CPU for workerd.
+The exact linked RuntimeService took 10.81 / 11.57 µs at p50 and p95
+across 24 process pairs on CPU 5. The paired savings over wider-profile
+`e91624d` were 0.36 and 0.42 µs, respectively. The same linked bridge
+took 1.409 / 0.233 µs against Node/V8 for captured header flattening,
+0.811 / 0.130 µs for ten bound DataView reads, and 0.304 / 0.132 µs for
+request-record creation across 12 paired rounds.
+
+A separate 24,000-request cycle sample on the same DD executable
+resolved 7,812 of 21,142 sampled isolate PCs to DD host code, 5,431
+to the bootstrap, 4,105 to the Scriptw runtime, and 371 to the worker.
+The other 3,423 PCs were outside those executable text ranges.
+
+Capturing Fetch branding's frozen built-ins in DD `87ae725` saved
+0.25 µs at paired native p50 [0.12, 0.47] and 0.45 µs at p95
+in a 48-pair repeat on CPU 2. The initial 24 native pairs
+were inconclusive, and 24 Python pairs saved 1.15 µs at p50 [0.85, 1.47].
+Both DD builds used the same wide LLVM profile and native runtime image.
+
+| HTTP client with all fields matched | DD captured Fetch built-ins p50 / p95 | workerd p50 / p95 |
+| --- | ---: | ---: |
+| Checked native keepalive | 21.73 / 25.49 µs | 33.42 / 40.69 µs |
+| Python keepalive | 85.87 / 101.26 µs | 112.89 / 131.48 µs |
+
+These are 24 pairs per client on CPU 7. DD used 14.73 µs of server CPU
+and 14.69 µs of isolate CPU per native request, against 28.01 µs of
+server CPU for workerd. The holdouts cover live Symbol access, Proxy
+prototype traversal, request cancellation, and streaming responses.
+The linked RuntimeService took 10.74 / 11.42 µs at p50 and p95.
+The paired p50 change against the previous wide build was under 0.01 µs.
+The paired primitive replay used the same executable SHA-256 as the
+previous wide build. Its Scriptw/Node medians were 1.398 / 0.233 µs for
+header flattening, 0.809 / 0.133 µs for ten bound DataView reads, and
+0.304 / 0.127 µs for request-record creation.
+
+Rebuilding wider-profile `e91624d` with Zen 4-specific code generation
+and the same LLVM profile increased native HTTP p50 by a paired 4.33 µs
+[3.99, 4.92] and p95 by 6.06 µs [5.33, 6.84] across 24 pairs on CPU 3.
+The comparison held both guest images byte-identical. The matched
+Scriptw and workerd results above use generic host code generation.
+
+A guarded indexed-read change saved 1.14 µs at paired native p50
+[0.65, 1.43] in a fixed-Wtime `576f13a` compiler replay. In a separate
+production composition with Wtime `53c1907` and fresh wide host profiles,
+it saved 1.37 µs [0.15, 1.98] at Python p50. Native p50 changed by
++0.08 µs [−0.05, 0.24] across 40 pairs, so the existing build remains the
+native reference. Both production arms ran the same worker image and
+the indexed path replaced the targeted calls on all 400 checked requests.
+Using direct lexical binding cells in generated class bodies removed
+five generic lookups per `/text` request with Wtime `576f13a` fixed.
+The 64-pair native confirmation saved 0.72 µs at p50 [0.42, 0.95].
+Pooling the initial and confirmation cohorts gave 0.56 µs [0.39, 0.81]
+across 104 pairs. The linked RuntimeService saved 0.37 µs [0.19, 0.61]
+and the native bootstrap shrank by 216 KiB. These are compiler-replay
+results with the same native runtime image. The wide-PGO workerd
+comparison above used the earlier compiler. The first production build
+with the class change reused the old host profile. Its native p50
+increased by 4.74 µs [4.57, 4.85] over 40 pairs, and host executable text
+grew by 3.19 MB. Both production arms had identical runtime and worker
+images. This build remains a control for the fresh-profile comparison.
+Skipping an empty guest checkpoint saved 0.74 µs at paired native p50
+[0.32, 1.03] within one executable. The enabled build was still 5.33 µs
+slower at p50 than the earlier profiled `e91624d` control, so it remains
+a diagnostic result.
+
+A separate same-binary control kept DD admission, response completion,
+and keepalive transport, then supplied the text response directly from
+Rust. Across 24 pairs using the regular request form, p50 fell from
+32.10 to 16.76 µs and server CPU from 24.69 to 9.96 µs. The absolute-form
+request control reached 16.72 µs at p50. Both controls keep the host
+completion and event loop and bypass the guest call and argument transfer.
+Retraining the same diagnostic with PGO brought the same-binary control
+from 24.39 to 15.08 µs p50 and server CPU from 17.24 to 8.26 µs across
+24 pairs. With wider PGO, the same control brought p50 from 22.39 to
+14.75 µs and server CPU from 15.42 to 7.94 µs across 24 pairs. That
+leaves about 2 µs between this diagnostic and half the matched workerd
+p50. The 2× gate applies to the complete worker.
+On the profiled `e91624d` build, the byte-identical linker map resolved
+5,646 host samples out of 13,855 isolate-lane user-mode cycle samples.
+The bootstrap and Scriptw runtime accounted for 5,855 samples.
+An independent 4,000-request allocation trace on that build counted
+49.66 host allocator calls per request, including four in worker-name
+handling during direct dispatch and idle admission.
+Reusing those names removed exactly four allocations and 20 requested
+bytes per request in an instrumented build. The profiled latency
+comparison showed a 0.04 µs paired native p50 saving [−0.20, 0.45].
+Deferring the admitted-command box until mailbox delivery removed one
+512-byte allocation per direct request. The regular distribution build
+saved 0.56 µs at paired native p50 [0.34, 0.89] across 32 pairs.
+Fresh PGO on that version showed a 0.20 µs paired native p50 saving
+[−0.13, 0.32]. The Python client and native p95 results were inconclusive.
+Reusing header buffers on the parked isolate removed five allocator
+calls and 140 requested bytes per request against the regular `47d1cf2`
+distribution build. It saved 1.12 µs at paired native p50 [0.39, 1.38]
+and 1.36 µs at p95 [0.06, 3.00] across 32 pairs. The Python client
+results were inconclusive. Reusing the earlier wide profile for this
+change discarded profile counts for both changed hot functions and
+regressed Python p50 by 1.32 µs [0.78, 2.17]. The wide-PGO builds above
+retain the original request header path.
+Fresh wide training recovered the lost profile counts. Native p50
+saved 0.175 µs [−0.015, 0.265] across 32 pairs and p95 saved
+0.27 µs [0.05, 0.69]. A separate 64-pair native confirmation saved
+0.20 µs at p50 [0.14, 0.32] and 0.15 µs of server CPU [0.07, 0.29].
+The confirmation's p95 and the initial Python comparisons were
+inconclusive. Both native cohorts compared with the earlier wide
+Symbol and getter build and held the guest images byte-identical.
+Combining the change with the Fetch build saved 0.22 µs at native p50
+[0.05, 0.36] and 0.25 µs at p95 [0.06, 0.61] across 48 pairs.
+Carrying a known response Content-Type to HTTP assembly as a static
+value removed five allocator calls and 120 requested bytes per request
+in the regular build. Within the same executable, the 32-pair native
+p50 saving was 0.557 µs [0.002, 0.872] and the 24-pair Python p50 saving
+was 0.795 µs [0.059, 1.130]. Tests covered arbitrary headers, malformed
+arguments, the decoded-value byte budget, and backpressure fallback.
+Storing the buffered response and request guard inline removed two
+allocator calls and 64 requested bytes per request in the regular build.
+Across 32 native pairs and 24 Python pairs, both p50 intervals crossed
+zero. The focused response-body lifecycle test passed after restoring
+opaque debug formatting. The measured reference retains the existing
+response body.
+In a separate Wtime host experiment on profiled `47d1cf2`, batching
+rooted host arguments saved 0.38 µs at same-binary native p50
+[0.15, 0.64] across 32 pairs. Native server CPU fell by 0.37 µs and
+the linked RuntimeService p50 fell by 0.36 µs in separate paired runs.
+With wider PGO, the same-binary RuntimeService p50 saving was 0.13 µs
+[0.07, 0.20] and the native server CPU saving was 0.09 µs [0.01, 0.25].
+Native and Python HTTP p50 intervals crossed zero in that same-binary
+comparison. Batching remains opt-in.
+On the profiled `47d1cf2` build, a separate long-run diagnostic split
+server CPU into 12.2 µs in userspace and 5.4 µs in the kernel.
+An independent socket call count observed one receive, one vectored
+response write, and about one readiness poll per checked request.
+A Linux trial joined two response slices of at most 256 bytes before
+the socket write. It replaced `writev` with one `send` on all 4,000
+checked requests and emitted the same bytes. In the 64-pair native
+same-binary confirmation, p50 fell by 0.25 µs [0.09, 0.42] and p95 by
+0.45 µs [0.08, 0.98]. Compared with the frozen Fetch build, the enabled
+binary saved 0.19 µs at native p50 [0.09, 0.29] over 40 pairs. That
+comparison's p95 interval crossed zero.
+With the small-write path enabled, DD `d7192dc` measured
+21.22 / 25.02 µs at native p50 and p95 against workerd's
+32.73 / 40.75 µs. The paired Python cohort measured
+83.73 / 97.91 µs against 109.61 / 126.94 µs. Both cohorts used
+24 pairs on CPU 7 and matched status, body and all response fields.
+Native server CPU was 14.52 µs for DD and 27.36 µs for workerd.
+DD isolate CPU was 14.48 µs. Large responses, streaming, pipelining,
+deadline retirement and hibernation passed the holdouts.
+The linked small-write build measured 10.78 / 11.54 µs at RuntimeService
+p50 and p95. The bound header-pair, ten DataView-read and request-record
+probes took 1.411 / 0.805 / 0.297 µs on Scriptw and
+0.231 / 0.115 / 0.077 µs on Node. Twelve alternating probe rounds checked
+the same input and result checksums. The linked RuntimeService executable
+was byte-identical to the preceding Fetch build because the write change
+is in the HTTP transport.
+
+Reusing request-header storage alone was tied with scalar writes in the
+40-pair native comparison. It added 0.20 µs [0.005, 0.635] at paired
+Python p50. Combining the changes saved 0.14 µs [0.01, 0.37] at paired
+native p50 versus scalar writes over 40 pairs. An independent 64-pair
+repeat saved 0.13 µs [0.03, 0.23] versus header reuse alone. Both kept the
+same generated worker and runtime images. The combined build measured
+21.57 / 26.19 µs at native p50 and p95 against workerd's 33.70 / 41.88 µs
+with the same wire checks. The linked RuntimeService p50 was 10.68 µs.
+Changing the allocator in this executable left the p50 comparison
+inconclusive for both tcmalloc and jemalloc. Jemalloc added 0.45 µs
+[0.21, 0.89] at paired p95.
+
+The fresh-profile static response header build removed five allocations
+per checked request. It saved 0.09 µs [0.06, 0.17] at paired native p50
+against scalar writes alone. Its 40-pair comparison against the combined
+header-reuse and scalar-write build was inconclusive. In matched native
+HTTP, this build measured 21.20 / 25.20 µs at p50 and p95 against
+workerd's 33.02 / 40.93 µs. Native server CPU was 14.56 versus 27.91 µs.
+The paired Python cohort measured 84.09 / 101.32 µs against
+109.63 / 130.02 µs. Both cohorts matched status, body and all response
+field values on every timed request.
+
+The exact scalar-write binary's lane profile attributed 7,932 of 21,312
+user-mode samples to the DD host, 5,983 to the bootstrap, 3,945 to the
+Scriptw runtime and 350 to the worker. Across 4,000 checked requests it
+made 49.65 allocation calls and requested 10,790 bytes per request. A
+single allocation in the connection-serving future accounted for 8,192
+of those bytes. The sample and allocation data use the same byte-verified
+executable and linker map.
+Reusing Hyper's writable read tail while a response is in progress removed
+two allocation calls and 8,232 requested bytes per request. Partial and
+pipelined requests, streaming and cancellation passed in both transport
+modes. The same executable saved 0.66 µs [0.26, 1.04] at paired Python p50
+with the switch enabled. The native toggle was inconclusive. The enabled
+build added 0.31 µs [0.19, 0.37] at paired native p50 versus the qualified
+scalar-write binary. With the switch disabled, the new build added
+0.52 µs [0.38, 0.60], so the scalar-write binary remains the faster
+transport reference.
+
+A guarded read of the live default text Response record replaced the
+repeated header, status and body lookups in the fixed-Wtime `576f13a`
+replay. Across 24 native pairs it saved 1.39 µs [0.89, 1.57] at p50 and
+1.96 µs [1.09, 2.33] at p95. The same-runtime linked comparison saved
+0.61 µs [0.43, 0.85] at p50. Both arms used the same host executable and
+runtime image. The replay checked the running program image and exercised
+Proxy, accessor, reentrancy, custom-header and body-consumption fallbacks.
+
+With a fresh host profile, the guarded Response build saved 0.25 µs
+[0.14, 0.36] at paired native p50 versus the scalar-write build and
+2.04 µs [1.33, 2.63] at paired Python p50. It also saved 0.23 µs against
+the combined header and write build and 0.20 µs against the static header
+build in separate 40-pair native comparisons. In 24 full-wire pairs on
+CPU 0, DD measured **20.88 / 24.60 µs** at native p50 and p95 against
+workerd's **32.85 / 40.83 µs**. Native server CPU was 14.07 versus 27.43 µs,
+and DD isolate CPU was 14.04 µs. The paired Python cohort measured
+83.17 / 101.09 µs against 112.60 / 133.45 µs. The production comparison
+used the same Wtime host revision as the prior scalar-write build. The
+linked RuntimeService measured 10.19 / 10.95 µs at p50 and p95.
+Across twelve exact-linked probe pairs, Scriptw and Node took
+1.407 / 0.232 µs for header pairs, 0.818 / 0.118 µs for ten bound
+DataView reads, and 0.303 / 0.106 µs for request records.
+
+A separate replay moved four repeated numeric checks out of the known
+text response wrapper. It saved another 0.73 µs [0.38, 1.05] at native
+p50 and 0.19 µs in the linked RuntimeService p50 on the benchmark inputs.
+The replay used the fixture's valid handles. The production candidate
+checks the full signed-number domain and transfer-size limits in the host
+decoder. The exact linked test also checks negative zero, fractional and
+out-of-range values, nonfinite numbers, coercion and budget fallback. The
+fresh production build saved 0.42 µs [0.27, 0.59] at paired native p50
+against scalar writes alone. The guarded Response build was 0.19 µs
+faster than this standalone decoder build in a direct 40-pair comparison.
+An independent replay omitted per-request `ExecutionContext` construction
+and passed `undefined` in its place. The unchanged worker ignores that
+argument. The fixture-only timing saved 0.99 µs [0.28, 1.62] at paired
+native p50 and 0.52 µs at RuntimeService p50. This isolates a construction
+cost that a general optimization would have to remove while preserving
+prototype effects and the behavior of workers that use the context.
+
+The guarded `Request.url` getter reads the live Request state when the
+receiver, own Symbol properties and record shape match. It skipped the
+generic state lookup on all 400 counted requests. Eleven proxy, accessor,
+subclass, live-update and reentrancy cases matched the original behavior.
+Eight more cases kept the actual Request's Symbol storage inline and
+checked nested accessors, inherited Proxy reads and reentrant writes.
+Hibernation restored the same Request and Headers values in both arms.
+Across five requests after wake, the old getter called the generic state
+lookup 15 times and the guarded getter called it zero times.
+In the 48-pair fixed-Wtime confirmation, it saved 0.92 µs [0.64, 1.14] at
+native p50 on top of the Response guard. Its standalone RuntimeService
+comparison was flat. The two guards together saved 2.26 µs [1.88, 2.58]
+at native p50 and 0.59 µs at RuntimeService p50 in the same-host replay.
+
+In the production comparison, the Request URL guard on its own saved
+0.13 µs at paired native p50 against the qualified Response build. The
+interval crossed zero. The build combining both guards, checked numeric
+response decoding and header reuse saved 0.39 µs [0.27, 0.55] at paired
+native p50 and 0.60 µs [0.43, 0.77] at p95 across 40 pairs. The exact
+runtime test exercised negative zero, conversion failure and the
+inline response size budget. The unmodified worker and the existing
+request- and response-observation cases matched.
+
+The qualified idle-checkpoint build measured **18.28 / 21.82 µs** at
+native p50 and p95 against workerd's **32.96 / 41.80 µs**. Each of the
+24 CPU 7 pairs checked the unchanged worker's full response, including
+`Date`. Native server CPU was 11.55 versus 27.35 µs per request, and
+the DD isolate used 11.51 µs. The paired Python cohort measured
+**74.08 / 90.38 µs** against **112.38 / 132.85 µs**. The workerd native
+p50 was 1.80× DD's, with a 1.80 µs gap to half workerd's median. The
+median of the paired gaps was 1.65 µs [1.32, 1.91].
+
+A second 24-pair CPU 7 cohort used the same server and workerd
+executables with a rebuilt native client. It checked the full response
+in the same Date window and measured **17.95 / 20.18 µs** at DD p50 and
+p95 against **31.66 / 38.73 µs** for workerd. Server CPU was 11.18 versus
+26.38 µs per request, and the DD isolate used 11.15 µs. The p50 ratio was
+1.76× with a 2.12 µs gap to half the workerd median.
+
+A follow-up on the same executable measured 0.47 µs from the host
+argument wrapper to the Wasm embedding entry. The inline response
+callback took 0.69 µs, including about 0.57 µs in DD's terminal
+callback. The idle guard itself took about 0.05 µs. These are calibrated
+interval timings. They include required work and cannot be added to
+predict an HTTP saving.
+
+Separate guest intervals measured about 0.25 µs for the worker's
+Response construction, 0.085 µs for synchronous thenable classification,
+and 0.13 µs for guarded default-text extraction. A compiled fresh
+Response path could address those intervals together, subject to the
+cost of preserving constructor and prototype behavior.
+
+A fixed-Wtime native fixture derived from the worker saved about
+0.20 µs in two ten-pair runs when it skipped fresh Response construction
+and carried the text to a modeled terminal operation. A separate
+differential exercised DD's actual settlement code with modeled host
+operations. All 17 cases matched in Node and in a harness linked against
+the packed pilot's release libraries. The cases covered inline denial,
+buffered and streaming responses, HEAD, aborts, and clock and cleanup
+order. Header materialization also preserved an inherited Array setter.
+The unchanged worker still needs a private compiled result path and a
+paired HTTP run.
+
+A separate fixed-Wtime ABI fixture measured a **63 ns** saving from a
+typed outgoing callback, with identical numeric and UTF-16 checks and
+delivery before both clock reads. The exact packed pilot measured
+about 260 ns gross in Wtime argument and result staging across the
+outgoing HTTP call. DD's terminal was a separate 1.22 µs interval,
+including delivery and cleanup. The ABI fixture has no measured
+whole-request benefit.
+
+A fixed-Wtime compiler replay removed the eight argument boxes and
+their array at the internal worker dispatch. Across 40 pairs, native
+HTTP p50 changed by −0.028 µs [−0.106, +0.048], and the bootstrap
+native image shrank by 28,672 bytes. A separate diagnostic that guarded
+the private fetch admission by Store and object identity removed one
+WeakSet host crossing. It saved 0.085 µs [0.060, 0.110] at paired p50
+over 192,000 checked requests. The diagnostic ran in scratch processes.
+A Wtime-only relink eliminated one allocation and free in that callback.
+With the same host profile and byte-identical guest images, the relink
+was 0.115 µs [0.049, 0.244] slower at paired p50.
+
+The packed request entry passes rooted strings and the original handles,
+limits and clocks to the same worker dispatcher without building the
+ordinary host argument array. With Wtime `576f13a` fixed, the same
+release executable measured 26.83 → 25.78 µs at native p50 across 40
+CPU 3 pairs. The paired saving was **1.07 µs [0.78, 1.30]** at p50 and
+**1.48 µs [1.07, 1.91]** at p95. Isolate CPU fell by 1.06 µs
+[0.91, 1.35] per request. Every timed response matched status, body and
+all headers, including the live `Date`. A separate 40-pair CPU 4 run
+saved 1.12 µs [0.86, 1.44] at p50. Both compared the unchanged worker
+with the entry toggled in one executable.
+
+Hardware counters measured 400 ordinary and zero packed entries before the
+switch, then zero ordinary and 400 packed. Both options kept the ordinary
+path for streamed POST and custom methods. Separate HTTP tests matched
+15 responses and 23 ordered worker side effects, covering synchronous
+throws, rejected promises, timers, thenables, HEAD cancellation,
+backpressure and the 64 MiB response limit. The fixed-Wtime experiment
+used a standard release host. Its matching RuntimeService link saved
+0.725 µs at paired p50 across 24 pairs. The program and runtime images
+matched the HTTP executable byte for byte. The original probes measured
+1.373 / 0.237 µs for header pairs, 0.801 / 0.118 µs for ten bound
+DataView reads, and 0.303 / 0.103 µs for request records in Scriptw and
+Node respectively.
+
+The qualified profile-guided build with the packed entry saved
+**0.38 µs [0.28, 0.46] at paired p50** and
+**1.49 µs [0.05, 2.98] at p95** over the previous qualified build
+across 40 CPU 4 pairs. Both production builds used Wtime `53c1907b`.
+The fixed-Wtime576 compiler pilot remains a separate comparison.
+Across 24 CPU 7 pairs against workerd, the packed build measured
+**18.03 / 21.45 µs** at p50 and p95 versus **33.12 / 42.75 µs**.
+Server CPU was **11.29 / 27.79 µs** per request, and the DD isolate used
+**11.25 µs**. The p50 ratio was **1.84×** with **1.47 µs** to reach
+half the workerd median. All timed replies matched status, body and all
+headers, including `Date`. The same-wire Python cohort measured
+74.63 / 87.35 µs against 111.46 / 128.46 µs.
+
+The packed build's exact linked RuntimeService measured 9.03 / 10.54 µs
+at p50 and p95 against 9.33 / 11.50 µs in the paired run with the
+previous link. Its original Scriptw / Node probes measured 1.408 / 0.234 µs
+for header pairs, 0.803 / 0.148 µs for ten bound DataView reads, and
+0.311 / 0.127 µs for request records. Route, pipeline, fatal-error
+ordering, cancellation, redeploy, reclaim and hibernation checks passed.
+A separate 3,072-response fallback audit found one spontaneous POST
+socket close in the opposite arm from the first check. Controlled
+partial uploads closed in both modes, and complete uploads kept the
+connection reusable. All fallback calls had zero packed entries.
+
+On the packed release pilot, the full Hyper HTTP/1 parse call took
+443 ns gross, including 170 ns in the request parser. A pinned-Hyper
+fixture saved 118 ns by matching an identical head and cloning the
+parsed result. It also checked mismatches and preservation of pipelined
+bytes. A per-connection cache still needs an end-to-end measurement.
+
+A separate fixed-Wtime576 replay changed only the native worker image
+on the packed release, with a checked remap of literal indices to the
+original payload. Publishing a typed entry for the unchanged strict
+`fetch` method saved **0.47 µs [0.15, 0.65] at paired p50** and
+**0.38 µs [0.20, 0.62] of isolate CPU** across 40 pairs. The compiler
+preserved the member receiver and removed the unused ArgumentsObject
+prologue along with the bootstrap's generic argument vector. All 400
+counted calls used the typed path, and the same worker's JSON branch
+matched byte for byte. The full profile-guided composition is separate.
+
+The narrower guarded outcome fixture retained Response construction and
+combined its thenability proof with the usual default-text state read.
+Two fixed-Wtime576 runs saved 111 and 113 ns per fixture iteration. Tests
+covered ordinary Promise and Proxy outcomes, inherited getters, and six
+verified guard misses. On the fixed-Wtime576 DD release executable, the
+guarded outcome then saved **0.16 µs [0.01, 0.44] at paired HTTP p50**
+across 40 CPU 3 pairs with full Date and response checks. The p95 and
+isolate CPU intervals crossed zero. The 40-pair CPU 6 repeat saved
+**0.30 µs [0.11, 0.72] at p50** and **0.30 µs [0.03, 0.53] of isolate
+CPU**, with an inconclusive p95 change. The guard succeeded on all 400 counted
+unchanged requests and declined on all 400 requests whose Response had
+an own `then` getter. Thirteen live response cases matched between modes.
+
+On the packed PGO control executable, calibrated instruction brackets
+measured **2.94 µs** through `executeWorker`, including **0.77 µs** before
+the worker call, **0.59 µs** in that call and **1.43 µs** in settlement.
+The Response constructor took **0.165 µs** inside the worker call.
+The response crossed Wtime and DD in **0.72 µs** within settlement.
+DD spent **0.30 µs** delivering the response and **0.16 µs** cleaning up
+after delivery. The four Memory table sweeps accounted for **90 ns** of
+that cleanup and found empty tables on all 400 counted warm requests.
+The weak-job registry poll took **30 ns** and found no pending sweep on
+all 400 counted requests. These scopes overlap and include work that a
+replacement must still perform. They bound the opportunity for grouping
+empty cleanup checks and for a private compiler continuation that carries
+the original worker's text into settlement. The archived receipts include
+the exact executing code identities and counted instruction sites.
+
+The selected typed-method PGO build saved **0.35 µs [0.23, 0.38] at
+paired p50** and **0.53 µs [0.28, 0.78] at p95** over that packed control
+in 40 CPU 2 pairs. Isolate CPU fell by **0.39 µs [0.30, 0.45]** per request.
+The exact running worker took the typed entry on all 400 counted
+requests. The ordinary adapter and argument-vector allocation both had
+zero hits. Both production builds used Wtime `53c1907b`.
+
+In 24 matched CPU 7 pairs against workerd, the typed build measured
+**17.67 / 19.77 µs** at p50 and p95 versus **32.37 / 38.99 µs**.
+Server CPU was **10.86 / 26.58 µs** and DD isolate CPU was **10.83 µs**.
+The p50 ratio was **1.83×**, leaving **1.48 µs** to half the matched
+workerd median. Its reference ran faster in this cohort. The paired DD
+comparison above measures the improvement over the previous build.
+The Python client measured **70.80 / 82.32 µs** versus **110.69 / 127.31 µs**.
+Both comparisons checked the complete response, including the live `Date`.
+
+The exact linked RuntimeService measured **8.89 / 9.50 µs** against the
+packed control's **9.01 / 9.64 µs** across 24 pairs. The Scriptw / Node
+probes measured **1.383 / 0.237 µs** for header pairs, **0.804 / 0.114 µs**
+for ten bound DataView reads and **0.303 / 0.122 µs** for request records.
+The production binaries also matched every response across 144 paired
+text, JSON and HEAD checks on the original worker. Route, pipeline,
+fatal-error ordering, cancellation, redeploy, reclaim and real
+hibernation checks passed.
+
+The combined typed-call and guarded-outcome build was **0.61 µs
+[0.52, 0.68] slower at paired p50** than the selected typed build across
+40 CPU 4 pairs. Turning on the guard within the combined executable
+saved **0.14 µs [0.06, 0.25]**. Live counters still verified the typed
+entry, guarded outcome and observable `.then` fallback. Both comparisons
+checked every response field, including `Date`.
+
+Matched CPU 3 isolate profiles found the largest increase in the bootstrap
+settlement function. Its native extent grew from 157,440 to 235,872
+bytes, and both guard modes showed extra sampled work in its parameter
+setup. The optional `= undefined` parameter caused additional environment
+and slot allocations. Removing it and an internal `= false` default
+reduced the settlement extent to 163,520 bytes using the exact combined
+emitter. That smaller artifact has a separate live comparison pending.
+
+The selected typed build's Wtime root maps and hardware counters identified
+three warm direct-call sites with simple native leaf callees. Their maps
+list 14 live root slots per request. A value can still need its stack slot
+at another collecting call. Frame offsets used in any root map of the same
+function accounted for 653 user PCs across 38,400 requests, about 0.25 µs
+of sampled CPU per request at 4.5 GHz. This attribution includes ordinary
+frame accesses and offers an estimate for further register-allocation work.
+
+Three independently qualified host and runtime passes then pushed the
+unchanged warm `/text` worker past the **2× workerd** stretch target while
+holding the native bootstrap (`P.wtmn`) and runtime (`R.wtmn`) images
+byte-identical across all three stages (Scriptw `77910bf2`, simple-formals
+bootstrap):
+
+1. **DD host allocation, syscall and poll churn (`host-zero-churn-pgo`):**
+   DD `f2168618` on fixed Wtime `53c1907b` eliminated synchronous `Request<Incoming>`
+   retention across Hyper's keep-alive `ReadBuf` reserve, replaced `BoxBody`
+   with an unboxed `ResponseBody`, added a thread-local RFC 8439 ChaCha20
+   UUIDv4 generator, replaced `oneshot::channel` with a reusable per-isolate
+   `LocalReplySlot` that skips redundant waker wakes during synchronous
+   `run_pending()`, inlined `CompactToken`, `HandleTable` single-slot,
+   `InlineResponseHeaders::KnownContentType`, `TypeIdHasher` for `OpState`,
+   `MemoryHandlesTouched` empty-sweep guards, and recycled request buffers.
+   Across 40 Date-exact CPU 3 pairs versus the prior typed baseline, paired
+   native p50 fell by **1.42 µs [1.26, 1.58]** (`17.73 → 16.44 µs`), p95 fell
+   by **1.95 µs [1.52, 2.55]**, and server CPU fell by **1.37 µs** (`11.06 → 9.84 µs`).
+   Per-request glibc allocations fell from **43.01 to 5.01 `malloc`s**
+   (`10,714 → 837 B`, zero `realloc`s).
+
+2. **Wtime host-call fast path (`wtime-host-fast-pgo`):**
+   Wtime `646c5a38` on fixed DD `f2168618` removed `Arc::clone`/`drop` fences
+   in `store_host_call_cb` and `invoke_store_func_raw`, deferred caller
+   instance resolution to `Caller::get_export`, cached `stamp_stack_floors`,
+   left `ActiveWasmFrame::jmp_buf` uninitialized before `sigsetjmp`, used
+   compact stack buffers in `Func::call` and `TypedFunc::call`, and skipped
+   GC root scopes on scalar non-`Caller` host callbacks (42/42 `wtime-aot-host`
+   tests passed). Across 40 Date-exact CPU 3 pairs over `host-zero-churn-pgo`,
+   paired p50 saved **0.106 µs [0.021, 0.198]**, server CPU saved **0.058 µs
+   [0.005, 0.164]**, isolate CPU saved **0.053 µs [0.012, 0.151]**, and
+   `malloc`/req dropped from **5.01 to 4.01** (`837 → 773 B`).
+
+3. **Flat public service future and recycled `HeaderMap` (`sync-service-fast-pgo`):**
+   DD `20551e48` on fixed Wtime `646c5a38` replaced the nested `service_fn`
+   async state machine with a flat `PublicServiceFuture` and synchronous
+   `try_start_direct_public_stream` / `PendingDirectStream` (preserving
+   cancellation-on-drop and streaming cancel guards), borrowed `&AppState` on
+   the hot path, recycled the cleared request `HeaderMap` backing storage into
+   the outgoing response while still releasing request `Bytes` synchronously,
+   skipped redundant single-`Host` header probes, and inlined fixed-array
+   `CompactToken` equality. Across 40 Date-exact CPU 3 pairs over
+   `wtime-host-fast-pgo`, paired p50 saved a further **0.255 µs [0.175, 0.325]**
+   (`16.38 → 16.12 µs`, min `15.50 µs`), server CPU saved **0.315 µs
+   [0.195, 0.381]**, and per-request glibc traffic fell to **2.01 `malloc`s
+   (117 B/req**: Hyper's 112 B timer box plus the 5 B `"hello"` body, **−95.3%
+   allocations and −98.9% bytes** versus the prior typed build). Against the
+   prior qualified typed build (`packed-method-dist`), `sync-service-fast-pgo`
+   won **40/40 CPU 3 pairs** by **1.62 µs [1.52, 1.67]** at p50 (`17.69 → 16.05 µs`),
+   **1.98 µs [1.50, 2.47]** at p95, **1.43 µs [1.35, 1.56]** server CPU (−13.0%),
+   and **+5,429 RPS** (`53,968 → 59,644 RPS`).
+
+In 24 Date-exact CPU 7 pairs against Cloudflare `workerd` `2026-11-23`, the
+selected `sync-service-fast-pgo` build measured **16.32 / 19.45 µs** at p50
+and p95 versus **33.23 / 43.39 µs** on `workerd`, achieving a **2.04× paired
+p50 speedup [2.02×, 2.06×]** (**2.035×** ratio of medians, **−0.331 µs**
+paired stretch gap, **22/24 pairs ≥ 2.00×**), **2.24×** faster p95
+**[2.18×, 2.37×]**, **2.92×** less server CPU (**9.69 vs 27.98 µs**, DD
+isolate **9.66 µs**), and **2.12×** higher throughput (**58,735 vs 27,733 RPS**,
+peak **61,241 RPS**). The matched 24-pair Python client measured **65.44 / 88.67 µs**
+versus **112.02 / 144.55 µs** (**1.71×** p50, **2.57×** less server CPU).
+The exact linked `RuntimeService` measured **8.29 / 10.50 µs** against the
+prior typed link's **8.85 / 10.57 µs** (paired p50 saving **0.58 µs**), and
+the Scriptw / Node probes measured **1.388 / 0.227 µs** for header pairs,
+**0.816 / 0.163 µs** for ten bound DataView reads, and **0.304 / 0.123 µs**
+for request records. Every timed wire response checked status, body and all
+headers including live `Date`, and all route, pipeline, fatal-error ordering,
+OTLP logging, cancellation, redeploy, watchdog/reclaim and real hibernation
+gates passed.
+
+The preceding Request projection build measured 18.73 / 22.40 µs
+against workerd's 33.02 / 41.99 µs on CPU 7, and 18.83 / 23.55 µs
+against 33.25 / 44.67 µs in an independent CPU 3 cohort. Both runs
+checked every response field.
+
+In a separate 24-pair run, the exact linked RuntimeService measured
+9.11 / 11.22 µs at p50 and p95. Across twelve exact-linked probe pairs,
+Scriptw and Node took 1.447 / 0.248 µs for header pairs,
+0.841 / 0.139 µs for ten bound DataView reads, and 0.292 / 0.126 µs
+for request records.
+
+On the same qualified Response source, LLVM basic-block placement and
+cold splitting saved 0.26 µs [0.11, 0.38] at paired native p50. Python
+p50 was inconclusive. The build retained byte-identical guest images,
+and measured frontend-stalled cycles per request fell from 18,572 to
+15,985. Applying the same flags atop the combined guard build gave
+no repeatable native p50 gain across 40 pairs. The Python p50 saved
+1.10 µs [0.02, 1.87] across 24 pairs.
+
+A fixed-Wtime replay of guarded two-argument base-class construction
+saved 0.81 µs [0.29, 1.20] at paired native p50 and 0.35 µs at
+RuntimeService p50. Hardware counters measured two fewer generic
+construction calls per request, with the same two live constructor
+bodies and number of private-field initializations. The native
+bootstrap grew by 0.57 MB in this replay. A separate diagnostic for
+bodyless ingress preserved fresh Request objects and their abort-signal
+closures and saved 0.65 µs [0.15, 0.99] at native p50 before the cost
+of checking eligibility. With the new Rust admission logic in both
+arms, the fixed-Wtime replay of the guarded bootstrap saved 0.45 µs
+[0.09, 0.82] of paired isolate CPU. The native HTTP p50 interval
+crossed zero and linked RuntimeService p50 was unchanged within
+measurement resolution.
+
+The qualified Response build's isolate profile captured 19,961 user
+instruction samples over 24,000 checked requests, including 7,794 in
+the DD executable's host code, 5,407 in the bootstrap and 3,683 in
+Scriptw's guest runtime. The host moved an 8,248-byte Hyper service
+future once per request on a reused connection. Separate instruction
+counts confirmed this on all 400 checked requests.
+
+On the later combined build, 964 of 1,027 samples in strict binding
+lookup matched direct call sites in the Request URL getter and Response
+constructor. Reusing the compiler's finalized lexical cells removed nine
+named binding reads per request while preserving live values and
+initialization checks. With Wtime held at `576f13a`, the change saved **0.65 µs
+[0.21, 1.08]** at paired native HTTP p50 and **0.34 µs** at linked
+RuntimeService p50. The bootstrap shrank by 212 KiB. Both bodies
+executed on all 400 checked requests in each arm. The compiler replay
+also checked TDZ, shadowing, live mutation and direct eval.
+
+The class-binding change also held in a separately trained production
+build on wtime `53c1907`. Across 40 native HTTP pairs, it saved
+**0.66 µs [0.54, 0.79]** at p50, **0.95 µs [0.71, 1.09]** at p95,
+and **0.64 µs [0.43, 0.69]** of server CPU per request. A separate
+24-pair Python client run saved **1.60 µs [0.89, 2.01]** at p50.
+The executing worker and native runtime matched byte-for-byte, and
+the bootstrap matched the compiler replay. Forty focused payload,
+header and property-observation checks passed.
+
+The separately profiled two-argument constructor port was 0.34 µs
+[0.13, 0.44] slower at paired native p50 than the combined build. It
+adds 548 KiB to the native bootstrap. Sharing one mailbox wait shrank
+the Hyper service future from 8,248 to 7,240 bytes and removed one stack
+page probe in a separate ordinary build. Its 24-pair native p50 interval
+crossed zero. The unchanged script and mapped Wasm program and runtime
+images were checked in both mailbox builds, alongside public and private
+HTTP/1.1 and HTTP/2, routing, cancellation and redeployment.
+
+The combined build's public invocation handler accounted for an
+estimated 0.58 µs of sampled isolate CPU. URL formatting and setup
+accounted for about 0.07 µs, internal request ID formatting for 0.06 µs,
+and asset and cache checks together for 0.04 µs. A separate fixed-Wtime
+replay of synchronous invocation with steady worker selection and live
+request context produced no repeatable HTTP p50 gain.
+
+The 16 live reads of private `RequestContext` fields already take compact
+slot paths. Their guards and loads accounted for about 0.20 µs of sampled
+isolate CPU per request in the exact scalar-write binary. A fixed-Wtime
+replay of a fresh record literal with the same prototype was 2.16 µs
+[1.71, 2.58] slower at paired native p50.
+
+A fixed-Wtime diagnostic passed the complete worker a plain record with
+the incoming URL. It saved **3.11 µs [2.32, 3.30]** at paired native HTTP
+p50 and **1.16 µs** at linked RuntimeService p50. Omitting the public
+execution context too increased the native p50 saving to **4.11 µs
+[3.61, 4.80]**. These measurements price allocations and work that a
+compiler may be able to remove. The diagnostic changes Request identity
+and can skip observable property operations. A separate parser prototype
+confirmed that the unchanged worker reads the parameter's `url` before
+any other observable operation and has no other use of the parameter.
+
+Checking live prototypes, accessors and the current `fetch` via guest
+reflection made the diagnostic **1.82 µs [1.35, 2.31] slower** than the
+ordinary path. The guarded fallback matched live URL and `fetch` getters,
+inherited Symbol and `requestId` setters, and Proxy observations. A
+scalar entry would need an exact compiler proof and allocation-free
+runtime guards to capture the measured savings while preserving those
+fallbacks. The reported projection timings use the same host and wtime
+`576f13a` in both arms.
+
+The live native Request guard and parser proof saved **0.77 µs
+[0.53, 1.01]** at paired native HTTP p50, **1.20 µs [0.81, 1.62]** at
+p95, and **0.74 µs [0.50, 0.90]** of isolate CPU with wtime `576f13a`.
+The 40-pair comparison toggled proof enrollment in the same binary.
+All 400 counted requests used projection when enrolled. Full live
+bootstrap, runtime, and worker text matched across arms, and six
+observable fallback cases and 11 HTTP payload and header checks passed.
+Linked RuntimeService p50 saved 0.35 µs.
+
+After Request projection, omitting the unused public `ExecutionContext`
+saved another **1.27 µs [1.08, 1.55]** at paired native p50. Hardware
+counters confirmed that all 400 counted requests skipped its constructor.
+The fallback worker that captures `arguments` still received a real
+context on all 400 requests in both arms. Staged fallback checks observed
+the original setters, read-only properties, Proxy effects and receiver.
+
+A fresh 40-pair comparison toggled both optimizations together in the
+same binary and bootstrap. It saved **2.32 µs [1.98, 2.56]** at native
+p50, **3.13 µs [2.87, 3.64]** at p95, and **2.17 µs [1.93, 2.46]** of
+server CPU. Linked RuntimeService p50 saved 0.61 µs. Reusing the small
+projected object for repeated URLs had a near-zero point estimate with
+an interval spanning a 0.38 µs gain to a 0.43 µs regression.
+
+The freshly profiled production build with Request projection and
+context elision saved **0.92 µs [0.74, 1.00]** at paired native p50
+and **1.30 µs [0.93, 1.61]** at p95 against the class-binding build.
+Production uses wtime `53c1907` in both arms. The same worker source
+produced distinct native images against the two runtime builds. A
+24,000-request profile verified the live bootstrap, runtime and worker
+images. Samples in both skipped construction paths fell to zero.
+
+Restoring the original async context value let Scriptw clear an absent
+context without allocating a boxed null. Two 40-pair replays with
+wtime `576f13a` saved **0.31 µs [0.06, 0.49]** at paired native p50
+using a bootstrap interval stratified by CPU. The p95 interval crossed
+zero and linked RuntimeService p50 saved 0.06 µs. The same 400 checked
+requests boxed the context 800 times before and 400 times after.
+Nested async-local stores, thenables, exceptions, and background
+callbacks produced the same results. Replacing only the embedded
+bootstrap in a local copy of the exact production ELF confirmed the
+allocation reduction but saved less than 0.01 µs at paired p50 across
+40 pairs. That control used identical host instructions, runtime and
+worker code. The qualified build retains the original restoration path.
+
+Using the known string and headers after the default text Response
+guard saved 0.63 µs [0.43, 0.83] in a 40-pair standalone replay. The
+40-pair replay with async-context restoration already enabled instead
+increased paired p50 by 0.22 µs, with an interval spanning a 0.10 µs
+gain to a 0.50 µs regression. Both changes together saved 0.07 µs
+against the original projection build, with an interval crossing zero.
+The typed Response arm alone also matched the context restoration arm
+within measurement uncertainty.
+
+On the unchanged worker, calibrated native brackets put URL projection
+and reading the URL at about 0.06 µs of guest work per request. Generic
+dispatch plus the unused arguments object accounted for about 0.30 µs.
+These are gross costs measured at instruction boundaries. A compiler
+change proved that the worker's synchronous `for…of` loop cannot
+observe `arguments`. Rebuilding only that worker with wtime
+`576f13a` saved **0.59 µs [0.49, 0.98]** at paired native p50 across 64
+pairs. The separate worker-only replay on the profiled production host
+saved **0.18 µs [0.15, 0.33]** at paired p50 and 0.42 µs at p95 across
+40 pairs. Both replay arms used identical host, bootstrap and runtime
+code. Each unchanged request dropped one object allocation and three
+property appends. Compiled fallback cases kept the original observed
+arguments, receiver, Proxy calls and iterator closing. Re-emitting the
+bootstrap and runtime at the benchmark's compiler fingerprint confirmed
+that neither image changed.
+
+The full strict-iteration build used the same host profile data as the
+qualified Request projection build. It verified the exact worker text
+from the replay and byte-identical bootstrap and runtime code. The exact
+response, URL, and request-observation cases passed. Across 40 native
+HTTP pairs, the rebuilt server was **3.46 µs [3.27, 3.60] slower** at
+paired p50 and **4.29 µs [3.91, 4.57] slower** at p95. The 24-pair
+Python comparison regressed by 17.75 µs [17.27, 18.66] at p50.
+Host executable text grew by **3.19 MB**. Four counterbalanced
+hardware-counter runs put isolate user cycles at **41.6k versus 56.6k**
+and retired instructions at **68.7k versus 78.6k** per request.
+Front-end stalled cycles rose from **13.6k to 28.0k**. In separate
+24,000-request captures, the host accounted for 72% of the additional
+cycle samples and the worker's share fell. Retraining with the same request mix
+produced only **40.9% edge-profile overlap** with the inherited profile.
+
+The freshly profiled strict-iteration build removed that regression.
+Comparing two builds of the same strict-iteration source, retraining
+reduced isolate user cycles from **57.1k to 38.5k** per request.
+Against the qualified projection build, native HTTP p50 changed by
++0.035 µs [−0.107, +0.108] across 40 pairs on CPU 4 and −0.003 µs
+[−0.098, +0.090] across 64 pairs on CPU 7. Python HTTP p50 saved
+0.70 µs [0.50, 1.25] on CPU 4. The response and fallback checks
+passed. The native comparisons gave no repeatable p50 gain, so the
+qualified workerd reference still uses the projection build.
+
+Passing one argument after the existing Request projection proof
+removed two **40-byte indexed descriptors per request**. The unchanged
+worker passed the `/text` and `/json` response checks and 25 fallback
+cases. With wtime fixed at `576f13a`, paired native p50 changed by
+−0.335 µs [−0.498, +0.033] across 64 pairs on CPU 2 and +0.330 µs
+[−0.148, +0.485] across 48 pairs on CPU 6. The latency gain did not
+replicate.
+
+After retraining the host profile, skipping a proven idle checkpoint
+saved **0.32 µs [0.20, 0.40]** at paired native HTTP p50 and
+**0.75 µs [0.31, 1.08]** at p95 across 40 pairs with one executable.
+The rebuilt executable beat the qualified DD build by **0.75 µs
+[0.63, 0.84]** at paired p50 and **0.79 µs [0.30, 1.16]** at p95 in
+a separate 40-pair comparison. Both used the same worker source and native
+worker image. Pending timers and foreign operations kept the normal
+checkpoint, and the fatal-response ordering tests passed in both modes.
+An independent 40-pair repeat on CPU 3 saved 0.83 µs [0.72, 0.92] at
+p50 and 0.97 µs [0.64, 1.33] at p95.
+
+A separate wtime experiment removed barriers from scalar stores of
+proven null references. The serialized bootstrap shrank by **876,544
+bytes (1.84%)**. With the earlier DD host fixed, paired native HTTP p50
+saved 0.258 µs [0.158, 0.300] across 40 pairs. With the idle-checkpoint
+host fixed, the p50 change was **+0.095 µs [−0.040, +0.185]** across
+another 40 pairs. Both kept the same executing runtime and worker images.
+
+The preceding Request projection build's native 2× gap was **2.26 µs [2.01, 2.40]**
+at the median of the paired differences. None of the 24 pairs
+reached 2×. Its host profile attributed about **1.02 µs of user CPU**
+to local admission, launch, completion, resource cleanup and idle
+publication, including work that a shared request record would still
+have to do. A calibrated diagnostic timed the four intervals most
+directly affected by that record across 28,800 checked responses. Their
+median gross costs summed to **125 ns per request**, before any new
+work. The diagnostic did not measure an HTTP latency gain.
+In a separate isolated OpState probe, using a faster hash
+for trusted TypeId keys saved **64 ns [57, 86] per ten lookups**.
+The OpState probe does not measure HTTP latency.
+
+With wtime held at `576f13a`, moving thirteen frequently sampled
+bootstrap functions together reduced their native address span from
+39.39 MB to **418 KB**. Paired HTTP p50 changed by +0.064 µs
+[−0.273, +0.288] across 40 pairs. Packing only the sampled and
+branch-observed blocks reduced the entry span further to **49.9 KB**
+and increased paired p50 by **3.88 µs [3.60, 4.16]** and p95 by
+**4.74 µs [4.06, 5.50]**. The host, Wasm, native runtime and worker
+were identical in each comparison. Both layouts passed 11 HTTP
+response checks. Hardware counters for the block split recorded 21%
+more front-end stalled cycles with nearly unchanged retired instructions.
+
+A fixed-wtime replay also moved generic response settlement into a
+separate function. Native code in the hot settlement function shrank
+from **187 KB to 42 KB**, and the fallback ran when a four-byte budget
+rejected inline completion. Compared with the inline typed replay,
+paired p50 changed by −0.10 µs [−0.24, +0.43] over 40 pairs on CPU 2
+and −0.13 µs [−0.51, +0.27] over 48 pairs on CPU 1. Both intervals
+crossed zero. Response state, waitUntil, cancellation, backpressure
+and redeploy checks matched.
+
+The selected combined production build performs one readiness wait, one
+receive and one send per warmed request. Scheduler code sampled at about
+0.40 µs of user CPU includes required work. Four quiet weak-reference
+crossings together took about 0.17–0.19 µs in calibrated diagnostic
+brackets. Those paths leave less room than the request materialization
+experiment.
+
+Direct writing of host argument fields, independently tested on the
+combined build, increased paired native p50 and isolate CPU by 0.10 µs
+each. The separate Python p50 interval crossed zero.
+
+Retraining the host profile for the generated class binding cells
+removed the regression seen with the earlier profile. The fresh build
+saved 0.30 µs [0.18, 0.47] at paired native p50 against the Fetch build.
+The Python p50 interval crossed zero, as did both native p50 trials
+against the combined header and write build. The class compiler and
+loaded worker image match the original class experiment.
+
+Replaying the exact linker inputs for wider-profile `e91624d`
+packed 88 sampled host functions into an address span below 580 KB.
+The first frequency-order comparison saved 0.21 µs at paired native
+p50 [−0.05, 0.29]. A 40-pair repeat and a branch-neighbor ordering
+also gave inconclusive results. The raw data records the linker input
+hash, measured layout and response checks.
+[Paired runs, hashes and diagnostic data](assets/local-20261130/dd-warm-text-parity.json.xz)
 
 ### Packed literals and GC safepoint metadata (2026-11-30)
 
