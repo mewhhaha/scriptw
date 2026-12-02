@@ -37,7 +37,7 @@ fn unchanged_captured_call_programs_have_scalar_loops_and_real_call_fallbacks() 
 }
 
 #[test]
-fn observed_arguments_and_large_forwarding_switches_keep_source_calls() {
+fn observed_arguments_and_uncovered_forwarding_switches_keep_source_calls() {
     std::thread::Builder::new()
         .name("captured-call-controls".into())
         .stack_size(64 * 1024 * 1024)
@@ -50,7 +50,7 @@ fn observed_arguments_and_large_forwarding_switches_keep_source_calls() {
                 "var original = arguments[index & 1];",
             );
             let frame = include_str!("fixtures/numeric_body_frame_compact.mjs");
-            let mut branches = String::from("switch(index & 255) {");
+            let mut branches = String::from("switch(index & 511) {");
             for index in 0..256 {
                 branches.push_str(&format!("case {index}: return steps[{}](row);", index & 1));
             }
@@ -69,8 +69,54 @@ fn observed_arguments_and_large_forwarding_switches_keep_source_calls() {
                         && body
                             .iter()
                             .any(|op| matches!(op, Operator::ArrayGet { .. }))),
-                    "unsupported observers and source budgets cannot enter the fused region"
+                    "argument observers and possible implicit returns keep the original call"
                 );
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn dense_forwarding_switches_share_two_captured_call_bodies() {
+    std::thread::Builder::new()
+        .name("captured-call-switches".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let frame = include_str!("fixtures/numeric_body_frame_compact.mjs");
+            for count in [32, 128, 512] {
+                let mut branches = format!("switch(index & {}) {{", count - 1);
+                for index in 0..count {
+                    use std::fmt::Write as _;
+                    write!(branches, "case {index}: return steps[{}](row);", index & 1).unwrap();
+                }
+                branches.push('}');
+                let source = frame.replace("return steps[index & 1](row);", &branches);
+                let ir = lower(&parse(&source, ParseOptions::module()).unwrap());
+                let artifact = emit(&ir).unwrap();
+                Validator::new_with_features(WasmFeatures::all())
+                    .validate_all(&artifact.bytes)
+                    .unwrap();
+                let program = Module::read(&artifact.bytes, true);
+                let (_, body) = program.named("js::run#");
+                let targets = loops(body)
+                    .into_iter()
+                    .filter(|region| read_only(region))
+                    .flat_map(|region| region.iter())
+                    .find_map(|op| match op {
+                        Operator::BrTable { targets } if targets.len() as usize == count => {
+                            Some(targets.targets().collect::<Result<Vec<_>, _>>().unwrap())
+                        }
+                        _ => None,
+                    })
+                    .expect("the caller's scalar loop contains the coalesced switch");
+                assert_ne!(targets[0], targets[1]);
+                assert!(targets
+                    .iter()
+                    .enumerate()
+                    .all(|(index, target)| *target == targets[index & 1]));
+                assert!(body.iter().any(|op| matches!(op, Operator::CallRef { .. })));
             }
         })
         .unwrap()

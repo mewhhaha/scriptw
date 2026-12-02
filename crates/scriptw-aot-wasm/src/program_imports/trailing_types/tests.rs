@@ -14,6 +14,39 @@ fn reference(index: u32) -> ValType {
 }
 
 #[test]
+fn empty_standalone_scripts_retire_unused_signatures() {
+    for source in ["", "1;"] {
+        let parsed = scriptw_front::parse(source, scriptw_front::ParseOptions::script()).unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
+        assert!(artifact.runtime().is_none());
+        let types = parser()
+            .parse_all(&artifact.bytes)
+            .find_map(|payload| match payload.unwrap() {
+                Payload::TypeSection(types) => Some(types),
+                _ => None,
+            })
+            .unwrap();
+        let (mut retired, mut signatures) = (0, 0);
+        for group in types {
+            let group = group.unwrap();
+            if !group.is_explicit_rec_group() {
+                for ty in group.into_types() {
+                    match ty.composite_type.inner {
+                        CompositeInnerType::Struct(s) if s.fields.is_empty() => retired += 1,
+                        CompositeInnerType::Func(_) => signatures += 1,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        assert!(
+            retired > signatures,
+            "{source:?} should retire the bulk of its standalone function signatures: {retired} retired, {signatures} retained"
+        );
+    }
+}
+
+#[test]
 fn retire_unused_core_signatures_and_keep_live_type_dependencies() {
     let mut types = TypeSection::new();
     types.ty().function([], []); // 0, referenced only by dead slot 5.

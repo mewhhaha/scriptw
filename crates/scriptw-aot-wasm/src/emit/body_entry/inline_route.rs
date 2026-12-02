@@ -226,6 +226,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::StringConcatStringNumber
             | RuntimeHelperId::StringConcatChecked
             | RuntimeHelperId::StringAppendValue
+            | RuntimeHelperId::ProgramLiteralsInitialize
             | RuntimeHelperId::PooledStringsInitialize
             | RuntimeHelperId::GlobalLexicalDeclarationCheck
             | RuntimeHelperId::GlobalVarDeclarationCheck

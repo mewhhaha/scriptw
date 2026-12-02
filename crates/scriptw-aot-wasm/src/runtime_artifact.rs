@@ -242,7 +242,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 110 canonicalizes standalone core helper signatures and retires unused
 // standalone function types in P while preserving all remaining type indices.
 // ABI 111 extends the shared runtime helper table.
-const LAYOUT_VERSION: u32 = 111;
+// ABI 112 initializes eager P literal slots before source execution.
+const LAYOUT_VERSION: u32 = 112;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

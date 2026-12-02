@@ -14,6 +14,8 @@ mod source;
 pub(crate) use source::CapturedCallSource;
 mod roots;
 pub(super) use roots::CapturedCallRoots;
+mod switch;
+use switch::{IndexedMethod, SourceResult};
 
 const MAX_CALLS: usize = 5;
 const MAX_CANDIDATES: usize = 4;
@@ -31,7 +33,7 @@ enum Target {
 struct Case {
     source_id: i64,
     body: Vec<NumberStatement>,
-    result: NumberExpression,
+    result: SourceResult,
     captures: Vec<usize>,
 }
 
@@ -316,13 +318,23 @@ fn compile_site(
             compiler.bindings.insert(parameter.name.clone(), binding);
         }
         let (last, statements) = source.function.body.statements.split_last()?;
-        let StatementIr::Return(result) = last else {
-            return None;
-        };
         for statement in statements {
             compiler.statement(statement, &mut body, true)?;
         }
-        let result = compiler.expression(result)?;
+        let result = match (last, &source.switch) {
+            (StatementIr::Return(result), None) => {
+                SourceResult::Expression(compiler.expression(result)?)
+            }
+            (
+                StatementIr::Switch {
+                    discriminant,
+                    cases,
+                    ..
+                },
+                Some(switch),
+            ) => SourceResult::Switch(compiler.compile_switch(switch, discriminant, cases)?),
+            _ => return None,
+        };
         let captures = compiler.captures;
         proof.calls.calls[call].cases.push(Case {
             source_id,
@@ -643,7 +655,7 @@ impl SourceCompiler<'_, '_, '_> {
                 ..
             } if self.source.forwarding => {
                 if let Some(receiver) = this_arg {
-                    if receiver.expr != PropertyReadView::of(callee)?.target.expr {
+                    if receiver.expr != forwarding_read(callee)?.target.expr {
                         return None;
                     }
                 }
@@ -653,32 +665,25 @@ impl SourceCompiler<'_, '_, '_> {
         })
     }
     fn forward(&mut self, callee: &TypedExpr, args: &[TypedExpr]) -> Option<NumberExpression> {
-        let read = PropertyReadView::of(callee)?;
+        let read = forwarding_read(callee)?;
         let ExprIr::Identifier(name) = &read.target.expr else {
             return None;
         };
         let Binding::Array(binding) = self.bindings.get(name)?.clone() else {
             return None;
         };
-        let ReadKey::Computed(index) = read.key else {
-            return None;
+        let (index, slots) = if let Some((_, method)) = IndexedMethod::of(callee, args) {
+            (None, method.index..=method.index)
+        } else {
+            let ReadKey::Computed(index) = read.key else {
+                return None;
+            };
+            let mask = switch::index_mask(index)?;
+            if mask > 3 || !(mask + 1).is_power_of_two() {
+                return None;
+            }
+            (Some(self.expression(index)?), 0..=mask)
         };
-        let ExprIr::BitwiseNumeric {
-            op: BitwiseBinaryOp::And,
-            rhs,
-            ..
-        } = &index.expr
-        else {
-            return None;
-        };
-        let ExprIr::Number(bits) = rhs.expr else {
-            return None;
-        };
-        let mask = super::chunked::bounded_counter_literal(bits)?;
-        if mask > 3 || !(mask + 1).is_power_of_two() {
-            return None;
-        }
-        let index = self.expression(index)?;
         let mut arguments = Vec::new();
         for argument in args {
             if matches!(&argument.expr, ExprIr::Identifier(name) if matches!(self.bindings.get(name), Some(Binding::Row)))
@@ -697,7 +702,7 @@ impl SourceCompiler<'_, '_, '_> {
             callee.function_targets.known_targets(),
         )?;
         let mut sites = Vec::new();
-        for index in 0..=mask {
+        for index in slots {
             sites.push(compile_site(
                 self.proof,
                 Target::CapturedArray {
@@ -716,8 +721,31 @@ impl SourceCompiler<'_, '_, '_> {
             .iter()
             .map(|site| self.proof.calls.result_domain(*site))
             .reduce(NumberDomain::join)?;
-        Some(NumberExpression::SelectCall(Box::new(index), sites, domain))
+        Some(match index {
+            Some(index) => NumberExpression::SelectCall(Box::new(index), sites, domain),
+            None => NumberExpression::Call(sites[0], domain),
+        })
     }
+}
+
+fn forwarding_read(value: &TypedExpr) -> Option<PropertyReadView<'_>> {
+    if let Some(read) = PropertyReadView::of(value) {
+        return Some(read);
+    }
+    let ExprIr::SpecOperation {
+        operation: SpecOperationIr::GetV,
+        operands,
+    } = &value.expr
+    else {
+        return None;
+    };
+    let [target, key] = operands.as_slice() else {
+        return None;
+    };
+    Some(PropertyReadView {
+        target,
+        key: ReadKey::Computed(key),
+    })
 }
 
 impl CapturedCalls {

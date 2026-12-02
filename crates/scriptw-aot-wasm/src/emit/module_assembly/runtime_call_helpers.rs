@@ -25,6 +25,7 @@ pub(super) fn compile(
     }
 
     register!(
+        ProgramLiteralsInitialize, compile_program_literals_initialize_helper;
         ForOfIteratorAcquire, compile_for_of_iterator_acquire_helper;
         ForOfIteratorStep, compile_for_of_iterator_step_helper;
         ArrayIndexedPublishDefaultData, compile_array_indexed_publish_default_data_helper;

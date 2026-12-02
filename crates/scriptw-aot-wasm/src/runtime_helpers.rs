@@ -393,12 +393,45 @@ impl HelperOwner {
 pub(crate) struct RuntimeHelperFunctionBase {
     runtime_first: u32,
     program_first: u32,
+    eager_program_literals: ProgramLiteralCount,
 }
 impl RuntimeHelperFunctionBase {
     pub(crate) const fn at(runtime_first: u32, program_first: u32) -> Self {
         Self {
             runtime_first,
             program_first,
+            eager_program_literals: ProgramLiteralCount::ZERO,
+        }
+    }
+
+    /// The same P call plan controls eager initialization and omission of the
+    /// resolver at constant read sites, including speculative loop reads.
+    pub(crate) fn for_program_literals(mut self, pool: &crate::data::StringPool) -> Self {
+        self.eager_program_literals = ProgramLiteralCount::eager_prefix(pool);
+        self
+    }
+
+    pub(crate) fn literal_is_eager(self, index: ProgramLiteralIndex) -> bool {
+        index.ordinal() < self.eager_program_literals.value()
+    }
+
+    pub(crate) fn initialize_program_literals(
+        self,
+        owner: &ProgramInstanceLocals,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let count = self.eager_program_literals;
+        if count.value() != 0 {
+            let length = schema.reserve_i32_local(function);
+            function.program_literal_count(count);
+            length.store(function);
+            schema.call_helper(
+                ProgramLiteralsInitializeArguments::new(owner, length),
+                self,
+                function,
+            );
+            schema.release_i32_local(length, function);
         }
     }
 }
@@ -1494,6 +1527,7 @@ runtime_helper_domain! {
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ProgramLiteralsInitialize / ProgramLiteralsInitializeArguments / ProgramLiteralsInitializeParameters / "program_literals_initialize" { caller_program:Program,count:I32 } => Void;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1695,7 +1729,7 @@ impl RuntimeHelperId {
             Self::RuntimeErrorObject => HelperOwner::Runtime,
             Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => HelperOwner::Runtime,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => HelperOwner::Runtime,
-            Self::PooledStringsInitialize => HelperOwner::Runtime,
+            Self::PooledStringsInitialize | Self::ProgramLiteralsInitialize => HelperOwner::Runtime,
             Self::ObjectSetPrototypeOf => HelperOwner::Runtime,
             Self::ObjectDelete => HelperOwner::Runtime,
             Self::AsyncGeneratorStartBody => HelperOwner::Runtime,
@@ -1940,7 +1974,7 @@ impl RuntimeHelperId {
             Self::RuntimeErrorObject => true,
             Self::RuntimeErrorForThrow | Self::RuntimeErrorInRealm => true,
             Self::PooledStringResolve | Self::WellKnownSymbolResolve => true,
-            Self::PooledStringsInitialize => true,
+            Self::PooledStringsInitialize | Self::ProgramLiteralsInitialize => true,
             Self::ObjectSetPrototypeOf => true,
             Self::ObjectDelete => true,
             Self::AsyncGeneratorStartBody => true,

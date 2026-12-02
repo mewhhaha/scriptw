@@ -1,5 +1,8 @@
 use super::*;
+mod eager;
 use crate::gc_types::ProgramLiteralIndex;
+pub(super) use eager::ProgramArrayRecipes;
+pub(crate) use eager::ProgramLiteralCount;
 
 #[derive(Clone, Copy)]
 pub(crate) enum ProgramStringDescriptorWord {
@@ -158,6 +161,7 @@ impl ProgramStringDescriptorImage {
 impl StringPool {
     pub(crate) fn with_packed_program_literals(mut self, enabled: bool) -> Self {
         if enabled {
+            self.eager_program_literals = 0;
             self.packed_program_literals = PackedProgramLiterals::new(&self);
         }
         self

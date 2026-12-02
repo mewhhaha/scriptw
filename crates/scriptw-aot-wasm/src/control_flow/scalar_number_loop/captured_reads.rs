@@ -1,13 +1,13 @@
-//! Captured bindings the closed region reads but never writes.
+//! Bindings the closed region reads but never writes.
 //!
 //! Only source code can assign a binding, and the sealed plan admits no
 //! operation that runs source code (no call, property access, coercion or
 //! environment operation besides these reads). A statically resolved
-//! declarative cell therefore holds one value for the whole region, so each
-//! is read once at loop entry. An uninitialized cell, or a non-Number value
-//! where the region uses it arithmetically, is an entry miss: the original
-//! loop then performs every read, ReferenceError and coercion itself.
+//! declarative cell or guarded global data property therefore holds one
+//! value for the whole region. A failed snapshot gives the original loop
+//! ownership of every read, ReferenceError and coercion.
 use super::*;
+use crate::environments::environment_reference::EnvironmentIdentifierRead;
 use crate::function_layout::SourceBodyOwner;
 use crate::gc_types::{RuntimeSchema, ScalarValue, ValueLocals};
 use scriptw_ir::{
@@ -18,10 +18,14 @@ use scriptw_ir::{
 const MAX_CAPTURED: usize = 32;
 const MAX_INVARIANT_TESTS: usize = 16;
 
-/// One statically resolved environment slot.
+#[derive(PartialEq, Eq)]
+enum ReadSource {
+    Cell { slot: u32, hops: u32 },
+    Global(String),
+}
+
 struct CapturedRead {
-    slot: u32,
-    hops: u32,
+    source: ReadSource,
     /// Some arithmetic or relational use requires a Number snapshot.
     number: bool,
 }
@@ -74,17 +78,54 @@ struct InvariantTest {
     right: InvariantOperand,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum NumberSnapshot {
+    Read(usize),
+    Arithmetic(usize),
+}
+
+enum ArithmeticOperand {
+    Number(u64),
+    Snapshot(NumberSnapshot),
+}
+
+impl ArithmeticOperand {
+    fn new(expression: &NumberExpression) -> Option<Self> {
+        match expression {
+            NumberExpression::Constant(bits) => Some(Self::Number(*bits)),
+            NumberExpression::Captured(snapshot) => Some(Self::Snapshot(*snapshot)),
+            _ => None,
+        }
+    }
+
+    fn emit(&self, snapshots: &CapturedSnapshot, function: &mut Function) {
+        match self {
+            Self::Number(bits) => {
+                function.instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(*bits))));
+            }
+            Self::Snapshot(snapshot) => snapshots.load_number(*snapshot, function),
+        }
+    }
+}
+
+struct InvariantArithmetic {
+    op: NumberArithmetic,
+    left: ArithmeticOperand,
+    right: ArithmeticOperand,
+}
+
 /// Sealed by the loop proof; empty for a region without captured reads.
 #[derive(Default)]
 pub(super) struct CapturedReads {
     reads: Vec<CapturedRead>,
     tests: Vec<InvariantTest>,
+    arithmetic: Vec<InvariantArithmetic>,
 }
 
 /// Classification of an identifier the region reads: a private Number
 /// local stays with the binding proof, everything else needs a slot.
 enum Atom {
-    Captured { slot: u32, hops: u32 },
+    Read(ReadSource),
     Literal(InvariantOperand),
 }
 
@@ -97,6 +138,12 @@ impl CapturedReads {
 
     pub(super) fn is_empty(&self) -> bool {
         self.reads.is_empty()
+    }
+
+    pub(super) fn reads_globals(&self) -> bool {
+        self.reads
+            .iter()
+            .any(|read| matches!(read.source, ReadSource::Global(_)))
     }
 
     fn atom(builder: &FunctionBuilder<'_>, value: &TypedExpr) -> Option<Atom> {
@@ -113,35 +160,39 @@ impl CapturedReads {
                 let BindingStorage::EnvSlot { slot, hops } = builder.lookup_binding(name)? else {
                     return None;
                 };
-                Atom::Captured { slot, hops }
+                Atom::Read(ReadSource::Cell { slot, hops })
             }
             ExprIr::EnvironmentIdentifier(reference)
-                if matches!(reference.operation, EnvironmentIdentifierOperationIr::Read)
-                    && matches!(
-                        builder
-                            .planned_entry()
-                            .and_then(|entry| entry.source_body_owner()),
-                        Some(SourceBodyOwner::Program)
-                    ) =>
+                if matches!(reference.operation, EnvironmentIdentifierOperationIr::Read) =>
             {
-                let EnvironmentIdentifierResolutionStart::Cell(proof) =
-                    reference.resolution_start()
-                else {
-                    return None;
-                };
-                if !matches!(proof.origin(), ProvenBindingCellOrigin::Captured { .. }) {
-                    return None;
+                match reference.resolution_start() {
+                    EnvironmentIdentifierResolutionStart::GlobalEnvironment => {
+                        Atom::Read(ReadSource::Global(reference.name.clone()))
+                    }
+                    EnvironmentIdentifierResolutionStart::Cell(proof)
+                        if matches!(
+                            builder
+                                .planned_entry()
+                                .and_then(|entry| entry.source_body_owner()),
+                            Some(SourceBodyOwner::Program)
+                        ) && matches!(
+                            proof.origin(),
+                            ProvenBindingCellOrigin::Captured { .. }
+                        ) =>
+                    {
+                        // Use the ordinary read's authenticated storage, with
+                        // its active scope's hop adjustment.
+                        let BindingStorage::EnvSlot { slot, hops } =
+                            builder.module_cell_storage(&proof, &reference.name).ok()?
+                        else {
+                            return None;
+                        };
+                        Atom::Read(ReadSource::Cell { slot, hops })
+                    }
+                    _ => return None,
                 }
-                // Use the ordinary read's authenticated storage, including the
-                // active scope's hop adjustment, rather than the proof's
-                // entry-relative distance or a name-based lookup.
-                let BindingStorage::EnvSlot { slot, hops } =
-                    builder.module_cell_storage(&proof, &reference.name).ok()?
-                else {
-                    return None;
-                };
-                Atom::Captured { slot, hops }
             }
+            ExprIr::GlobalIdentifierRead { name } => Atom::Read(ReadSource::Global(name.clone())),
             ExprIr::Undefined => Atom::Literal(InvariantOperand::Undefined),
             ExprIr::Null => Atom::Literal(InvariantOperand::Null),
             ExprIr::Boolean(value) => Atom::Literal(InvariantOperand::Boolean(*value)),
@@ -150,19 +201,15 @@ impl CapturedReads {
         })
     }
 
-    fn intern(&mut self, slot: u32, hops: u32, number: bool) -> Option<usize> {
-        if let Some(index) = self
-            .reads
-            .iter()
-            .position(|read| read.slot == slot && read.hops == hops)
-        {
+    fn intern(&mut self, source: ReadSource, number: bool) -> Option<usize> {
+        if let Some(index) = self.reads.iter().position(|read| read.source == source) {
             self.reads[index].number |= number;
             return Some(index);
         }
         if self.reads.len() == MAX_CAPTURED {
             return None;
         }
-        self.reads.push(CapturedRead { slot, hops, number });
+        self.reads.push(CapturedRead { source, number });
         Some(self.reads.len() - 1)
     }
 
@@ -171,11 +218,32 @@ impl CapturedReads {
         &mut self,
         builder: &FunctionBuilder<'_>,
         value: &TypedExpr,
-    ) -> Option<usize> {
-        let Atom::Captured { slot, hops } = Self::atom(builder, value)? else {
+    ) -> Option<NumberSnapshot> {
+        let Atom::Read(source) = Self::atom(builder, value)? else {
             return None;
         };
-        self.intern(slot, hops, true)
+        self.intern(source, true).map(NumberSnapshot::Read)
+    }
+
+    /// Evaluate only already invariant subtrees and keep the original binary64
+    /// operation and grouping, including each intermediate rounding.
+    pub(super) fn arithmetic(
+        &mut self,
+        op: NumberArithmetic,
+        left: &NumberExpression,
+        right: &NumberExpression,
+    ) -> Option<NumberSnapshot> {
+        let left = ArithmeticOperand::new(left)?;
+        let right = ArithmeticOperand::new(right)?;
+        if matches!(left, ArithmeticOperand::Number(_))
+            && matches!(right, ArithmeticOperand::Number(_))
+        {
+            return None;
+        }
+        let index = self.arithmetic.len();
+        self.arithmetic
+            .push(InvariantArithmetic { op, left, right });
+        Some(NumberSnapshot::Arithmetic(index))
     }
 
     /// `left === right` where both operands are invariant and at least one
@@ -192,9 +260,7 @@ impl CapturedReads {
             return None;
         }
         let mut operand = |atom: Atom| match atom {
-            Atom::Captured { slot, hops } => self
-                .intern(slot, hops, false)
-                .map(InvariantOperand::Captured),
+            Atom::Read(source) => self.intern(source, false).map(InvariantOperand::Captured),
             Atom::Literal(literal) => Some(literal),
         };
         let test = InvariantTest {
@@ -211,9 +277,8 @@ impl CapturedReads {
         Some(self.tests.len() - 1)
     }
 
-    /// Reads every cell once and folds initialization and Number admission
-    /// into `accepted`. The snapshot is evaluated whatever `accepted` holds:
-    /// each read is a plain cell load, and a rejected entry never uses it.
+    /// Reads each source once. Global sites are reached only with a proven
+    /// first trip, and only while all preceding entry checks succeeded.
     pub(super) fn guard(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -221,18 +286,50 @@ impl CapturedReads {
         function: &mut Function,
     ) -> Result<CapturedSnapshot, EmitError> {
         let schema = builder.runtime_schema();
-        let mut values = Vec::with_capacity(self.reads.len());
+        let values: Vec<_> = self
+            .reads
+            .iter()
+            .map(|_| schema.reserve_value_local(function))
+            .collect();
         let mut numbers = Vec::with_capacity(self.reads.len());
-        for read in &self.reads {
-            let value = schema.reserve_value_local(function);
-            if let Some(initialized) =
-                builder.read_env_slot_snapshot(read.slot, read.hops, &value, function)
-            {
+        let miss = self.reads_globals().then(|| {
+            let miss = builder.open_frame(ControlFrameKind::Block, function);
+            accepted.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(miss, function);
+            miss
+        });
+        let global = miss.map(|_| {
+            let global = builder.emit_source_global_environment_to_local(function);
+            let record = schema
+                .reserve_gc_local(function)
+                .initialize(global.load(schema, function).nullable(), function);
+            global.clear(function);
+            record
+        });
+        for (read, value) in self.reads.iter().zip(&values) {
+            let found = match &read.source {
+                ReadSource::Cell { slot, hops } => {
+                    builder.read_env_slot_snapshot(*slot, *hops, value, function)
+                }
+                ReadSource::Global(name) => Some(
+                    builder.emit_global_read_site_i32(
+                        global
+                            .as_ref()
+                            .expect("a global read needs its environment"),
+                        name,
+                        EnvironmentIdentifierRead::Value,
+                        value,
+                        function,
+                    )?,
+                ),
+            };
+            if let Some(found) = found {
                 accepted.load(function);
-                initialized.load(function);
+                found.load(function);
                 function.instruction(&Instruction::I32And);
                 accepted.store(function);
-                schema.release_i32_local(initialized, function);
+                schema.release_i32_local(found, function);
             }
             numbers.push(read.number.then(|| {
                 accepted.load(function);
@@ -247,9 +344,25 @@ impl CapturedReads {
                 number.store(function);
                 number
             }));
-            values.push(value);
+            if let Some(miss) = miss {
+                accepted.load(function);
+                function.instruction(&Instruction::I32Eqz);
+                builder.emit_branch_if_to_target(miss, function);
+            }
         }
-        let mut tests = Vec::with_capacity(self.tests.len());
+        let mut snapshots = CapturedSnapshot {
+            numbers,
+            tests: Vec::with_capacity(self.tests.len()),
+            arithmetic: Vec::with_capacity(self.arithmetic.len()),
+        };
+        for arithmetic in &self.arithmetic {
+            arithmetic.left.emit(&snapshots, function);
+            arithmetic.right.emit(&snapshots, function);
+            arithmetic.op.emit(function);
+            let result = schema.reserve_f64_local(function);
+            result.store(function);
+            snapshots.arithmetic.push(result);
+        }
         for test in &self.tests {
             let left = test.left.literal(function, schema);
             let right = test.right.literal(function, schema);
@@ -260,15 +373,22 @@ impl CapturedReads {
             )?;
             let result = schema.reserve_i32_local(function);
             result.store(function);
-            tests.push(result);
+            snapshots.tests.push(result);
             for literal in [right, left].into_iter().flatten() {
                 literal.clear(function);
             }
         }
+        if miss.is_some() {
+            builder.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        }
+        if let Some(global) = global {
+            global.clear(function);
+        }
         for value in values.into_iter().rev() {
             value.clear(function);
         }
-        Ok(CapturedSnapshot { numbers, tests })
+        Ok(snapshots)
     }
 }
 
@@ -276,13 +396,18 @@ impl CapturedReads {
 pub(super) struct CapturedSnapshot {
     numbers: Vec<Option<F64Local>>,
     tests: Vec<I32Local>,
+    arithmetic: Vec<F64Local>,
 }
 
 impl CapturedSnapshot {
-    pub(super) fn load_number(&self, index: usize, function: &mut Function) {
-        self.numbers[index]
-            .expect("a Number use admitted its snapshot")
-            .load(function);
+    pub(super) fn load_number(&self, snapshot: NumberSnapshot, function: &mut Function) {
+        let number = match snapshot {
+            NumberSnapshot::Read(index) => {
+                self.numbers[index].expect("a Number use admitted its snapshot")
+            }
+            NumberSnapshot::Arithmetic(index) => self.arithmetic[index],
+        };
+        number.load(function);
     }
 
     pub(super) fn load_test(&self, index: usize, function: &mut Function) {
@@ -294,6 +419,9 @@ impl CapturedSnapshot {
         for test in self.tests.into_iter().rev() {
             schema.release_i32_local(test, function);
         }
+        for result in self.arithmetic.into_iter().rev() {
+            schema.release_f64_local(result, function);
+        }
         for number in self.numbers.into_iter().rev().flatten() {
             schema.release_f64_local(number, function);
         }
@@ -303,9 +431,9 @@ impl CapturedSnapshot {
 #[cfg(test)]
 mod tests {
     use scriptw_front::{parse, ParseOptions};
-    use wasmparser::{Operator, Parser, Payload};
+    use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
-    fn has_closed_number_loop(body: &wasmparser::FunctionBody<'_>) -> bool {
+    fn closed_loop_additions(body: &wasmparser::FunctionBody<'_>) -> Option<usize> {
         let operators = crate::tests::emitted_operators(body);
         let mut frames = Vec::new();
         for (index, operator) in operators.iter().enumerate() {
@@ -317,7 +445,11 @@ mod tests {
                 Operator::End => {
                     if let Some(Some(start)) = frames.pop() {
                         let loop_body = &operators[start + 1..index];
-                        if loop_body.iter().any(|op| matches!(op, Operator::F64Add))
+                        let additions = loop_body
+                            .iter()
+                            .filter(|op| matches!(op, Operator::F64Add))
+                            .count();
+                        if additions > 0
                             && loop_body.iter().all(|op| {
                                 !matches!(
                                     op,
@@ -333,20 +465,20 @@ mod tests {
                                 )
                             })
                         {
-                            return true;
+                            return Some(additions);
                         }
                     }
                 }
                 _ => {}
             }
         }
-        false
+        None
     }
 
     #[test]
-    fn closed_module_loop_hoists_capture_identity_but_not_global_reads_or_cell_writes() {
+    fn closed_module_loop_hoists_guarded_global_and_capture_identity() {
         let source = r#"
-            export function make(left, right) {
+            export function make(left, right, a, b, c) {
                 function closed() {
                     var sum = 0;
                     for (var i = 0; i < 64; i++) {
@@ -355,10 +487,13 @@ mod tests {
                     }
                     return sum;
                 }
-                function globalRead() {
+                function globalRead(n) {
                     var sum = 0;
-                    for (var i = 0; i < 64; i++)
+                    for (var i = 0; i < n; i++) {
+                        sum += a + b + c;
                         if (externalValue === right) sum++;
+                        if (externalValue !== left) sum += 2;
+                    }
                     return sum;
                 }
                 function writesCapture() {
@@ -374,6 +509,9 @@ mod tests {
         "#;
         let module = parse(source, ParseOptions::module()).expect("module parses");
         let artifact = crate::emit(&scriptw_ir::lower(&module)).expect("module emits");
+        Validator::new_with_features(WasmFeatures::all())
+            .validate_all(&artifact.bytes)
+            .expect("snapshot and fallback paths validate");
         let bodies = Parser::new(0)
             .parse_all(&artifact.bytes)
             .filter_map(|item| match item.expect("emitted module parses") {
@@ -382,18 +520,18 @@ mod tests {
             });
         let bodies: Vec<_> = artifact.function_sizes.iter().zip(bodies).collect();
         for (name, expected) in [
-            ("closed", true),
-            ("globalRead", false),
-            ("writesCapture", false),
+            ("closed", Some(3)),
+            ("globalRead", Some(4)),
+            ("writesCapture", None),
         ] {
             let prefix = format!("js::{name}#");
             let mut matching = bodies
                 .iter()
                 .filter(|(size, _)| size.name.starts_with(&prefix));
             let (_, body) = matching.next().expect("named source body emitted");
-            assert_eq!(has_closed_number_loop(body), expected, "{name}");
+            assert_eq!(closed_loop_additions(body), expected, "{name}");
             for (_, body) in matching {
-                assert_eq!(has_closed_number_loop(body), expected, "{name}");
+                assert_eq!(closed_loop_additions(body), expected, "{name}");
             }
         }
     }

@@ -2,6 +2,7 @@
 
 use super::*;
 mod native_payload;
+pub(crate) use crate::data::ProgramLiteralCount;
 use crate::data::{PooledStringIndex, StringPool};
 use crate::program_hooks::ProvidedHooks;
 use crate::runtime_artifact::ModuleKind;
@@ -18,7 +19,7 @@ pub(crate) use metadata::ProgramMetadataView;
 pub(crate) struct ProgramInstanceImage<'pool> {
     strings: &'pool StringPool,
     literal_base: u32,
-    literal_count: u32,
+    literal_count: ProgramLiteralCount,
     metadata_bytes: u32,
     language_features: scriptw_ir::LanguageFeaturePolicy,
 }
@@ -37,10 +38,7 @@ impl<'pool> ProgramInstanceImage<'pool> {
         runtime.layout().require_pool(strings)?;
         let boundary = strings.compiler_owned_boundary();
         let literal_base = boundary.strings();
-        let literal_count = strings
-            .pooled_string_count()
-            .checked_sub(literal_base)
-            .ok_or_else(|| EmitError::unsupported("P literals do not retain the runtime prefix"))?;
+        let literal_count = ProgramLiteralCount::full_program(strings)?;
         let metadata_bytes = strings
             .bytes
             .len()
@@ -57,26 +55,11 @@ impl<'pool> ProgramInstanceImage<'pool> {
     }
 
     pub(crate) fn literal_count(&self) -> u32 {
-        self.literal_count
+        self.literal_count.value()
     }
 
     pub(crate) fn literal_count_operand(&self) -> ProgramLiteralCount {
-        ProgramLiteralCount(self.literal_count)
-    }
-}
-
-/// A table length minted only by the checked P image.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ProgramLiteralCount(u32);
-impl ProgramLiteralCount {
-    pub(crate) const fn value(self) -> u32 {
-        self.0
-    }
-
-    /// A count for code-sink tests, never an emission operand.
-    #[cfg(test)]
-    pub(crate) const fn for_test(value: u32) -> Self {
-        Self(value)
+        self.literal_count
     }
 }
 
@@ -84,9 +67,8 @@ impl ProgramLiteralCount {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ProgramLiteralIndex(u32);
 
-/// The producer hands over its sole table and descriptor roots. Every slot
-/// of the fresh table is null: a literal is published only by this P's
-/// resolver at its first use, and no capability writes the table otherwise.
+/// The resolver fills the initially null slots, at publication for the eager
+/// prefix and on first use for the lazy suffix.
 pub(crate) struct ProgramLiteralRoots<'image, 'pool> {
     image: &'image ProgramInstanceImage<'pool>,
     table: GcLocal<PooledStringTable>,
@@ -170,6 +152,7 @@ pub(crate) struct ProgramInstanceHooks<'image, 'pool> {
     module_body_reaction: FunctionLocal<ModuleBodyReactionHook, Nullable>,
     regexp_candidate: FunctionLocal<RegExpProgramCandidateHook, Nullable>,
     literal_resolve: FunctionLocal<ProgramLiteralResolveHook, Nullable>,
+    base: RuntimeHelperFunctionBase,
 }
 
 impl<'image, 'pool> ProgramInstanceHooks<'image, 'pool> {
@@ -183,6 +166,7 @@ impl<'image, 'pool> ProgramInstanceHooks<'image, 'pool> {
         let provided = ProvidedHooks::of(functions, image.strings);
         Self {
             image,
+            base,
             dynamic_function: bind_hook(schema, provided, base, function),
             script: bind_hook(schema, provided, base, function),
             realm_module_import: bind_hook(schema, provided, base, function),
@@ -409,7 +393,11 @@ impl ProgramInstanceLocals {
         if let Some(bytes) = metadata.bytes {
             bytes.clear(function);
         }
-        Ok(Self { owner })
+        let program = Self { owner };
+        hooks
+            .base
+            .initialize_program_literals(&program, schema, function);
+        Ok(program)
     }
 
     program_site_table!(
@@ -609,8 +597,18 @@ impl ProgramInstanceLocals {
         )
     }
 
-    /// A checked literal of this P. A published slot is read in place; only
-    /// its first use calls this P's own resolver, which publishes it.
+    fn literal_table(
+        &self,
+        schema: &RuntimeSchema,
+        f: &mut Function,
+    ) -> GcStackReference<PooledStringTable> {
+        schema
+            .field(ProgramInstanceSchema::LITERAL_STRINGS)
+            .read(&self.owner, schema, f)
+            .reference()
+    }
+
+    /// An eager slot was populated before this P entered source code.
     pub(crate) fn literal(
         &self,
         schema: &RuntimeSchema,
@@ -618,6 +616,15 @@ impl ProgramInstanceLocals {
         base: RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
+        if base.literal_is_eager(index) {
+            let _ = self.literal_table(schema, function);
+            function.program_literal_index(index);
+            function.instruction(&Instruction::ArrayGet(
+                schema.array_type::<PooledStringTable>().type_index().raw(),
+            ));
+            function.instruction(&Instruction::RefAsNonNull);
+            return GcStackReference::new();
+        }
         self.read_literal(schema, GcIndex::Literal(index), base, function)
     }
 
@@ -633,10 +640,7 @@ impl ProgramInstanceLocals {
         let ordinal = schema.reserve_i32_local(function);
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
         // `array.get` traps on a null table itself; LITERAL_STRINGS is never null.
-        let _ = schema
-            .struct_type::<ProgramInstance>()
-            .field(ProgramInstanceSchema::LITERAL_STRINGS)
-            .read(&self.owner, schema, function);
+        let _ = self.literal_table(schema, function);
         index.emit(function);
         function.instruction(&Instruction::LocalTee(ordinal.index));
         function.instruction(&Instruction::ArrayGet(
@@ -675,14 +679,9 @@ impl ProgramInstanceLocals {
         ordinal: I32Local,
         function: &mut Function,
     ) -> GcLocal<StringValue, Nullable> {
-        let table = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<ProgramInstance>()
-                .field(ProgramInstanceSchema::LITERAL_STRINGS)
-                .read(&self.owner, schema, function)
-                .reference(),
-            function,
-        );
+        let table = schema
+            .reserve_gc_local(function)
+            .initialize(self.literal_table(schema, function), function);
         ordinal.load(function);
         schema
             .array_type::<PooledStringTable>()
@@ -712,7 +711,6 @@ impl ProgramInstanceLocals {
     ) -> GcLocal<StringValue> {
         let descriptors = schema.reserve_gc_local(function).initialize(
             schema
-                .struct_type::<ProgramInstance>()
                 .field(ProgramInstanceSchema::LITERAL_DESCRIPTORS)
                 .read(&self.owner, schema, function)
                 .reference(),
@@ -731,14 +729,9 @@ impl ProgramInstanceLocals {
         let string = schema
             .reserve_gc_local::<StringValue, NonNullable>(function)
             .initialize(construction.publish(schema, function), function);
-        let table = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<ProgramInstance>()
-                .field(ProgramInstanceSchema::LITERAL_STRINGS)
-                .read(&self.owner, schema, function)
-                .reference(),
-            function,
-        );
+        let table = schema
+            .reserve_gc_local(function)
+            .initialize(self.literal_table(schema, function), function);
         schema.array_type::<PooledStringTable>().write(
             &table,
             ordinal,

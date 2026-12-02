@@ -2,22 +2,19 @@
 use super::*;
 use dense_array::{private_local, ReadKey, RegionInputSource};
 
-pub(super) struct StrictPairInputs {
-    counter: LocalBindingId,
-    index: LocalBindingId,
-    phase: RegionInputSource,
-    limit: u32,
-    mask: u32,
-    arrays: Option<[ArrayReadLoop; 2]>,
+/// Positive bounded literal induction shared by the projected mixed-value loops.
+pub(super) struct MaskedTrip {
+    pub(super) counter: LocalBindingId,
+    pub(super) limit: u32,
+    pub(super) trips: u32,
 }
 
-impl StrictPairInputs {
-    pub(super) fn new(
+impl MaskedTrip {
+    pub(super) fn of(
         builder: &FunctionBuilder<'_>,
         init: Option<&ForInitIr>,
         test: &TypedExpr,
         update: Option<&TypedExpr>,
-        body: &StatementIr,
     ) -> Option<Self> {
         let (lhs, rhs) = match &test.expr {
             ExprIr::CompareNumber {
@@ -53,7 +50,8 @@ impl StrictPairInputs {
             return None;
         };
         let first = chunked::bounded_counter_literal(first)?;
-        if first >= limit {
+        let trips = limit.checked_sub(first)?;
+        if trips == 0 {
             return None;
         }
         let ExprIr::UpdateIdentifier {
@@ -70,6 +68,172 @@ impl StrictPairInputs {
         {
             return None;
         }
+        Some(Self {
+            counter,
+            limit,
+            trips,
+        })
+    }
+
+    pub(super) fn index(
+        builder: &FunctionBuilder<'_>,
+        key: &TypedExpr,
+        counter: LocalBindingId,
+    ) -> Option<(u32, RegionInputSource)> {
+        let ExprIr::BitwiseNumeric {
+            op: BitwiseBinaryOp::And,
+            lhs,
+            rhs,
+        } = &key.expr
+        else {
+            return None;
+        };
+        let ExprIr::Number(bits) = rhs.expr else {
+            return None;
+        };
+        let mask = chunked::bounded_counter_literal(bits)?;
+        let (lhs, rhs) = match &lhs.expr {
+            ExprIr::CoerciveAdd { lhs, rhs }
+            | ExprIr::BinaryNumber {
+                op: ArithmeticBinaryOp::Add,
+                lhs,
+                rhs,
+            }
+            | ExprIr::CoerciveBinaryNumber {
+                op: ArithmeticBinaryOp::Add,
+                lhs,
+                rhs,
+            } => (lhs, rhs),
+            _ => return None,
+        };
+        if private_local(builder, lhs) != Some(counter) {
+            return None;
+        }
+        let phase = RegionInputSource::of(builder, rhs)?;
+        Some((mask, phase))
+    }
+
+    pub(super) fn guard_phase(
+        counter: LocalBindingId,
+        limit: u32,
+        source_binding: &RegionInputSource,
+        builder: &mut FunctionBuilder<'_>,
+        accepted: I32Local,
+        function: &mut Function,
+    ) -> I32Local {
+        let schema = builder.runtime_schema();
+        let phase = schema.reserve_i32_local(function);
+        phase.set_constant(0, function);
+        accepted.load(function);
+        builder.open_frame(ControlFrameKind::If, function);
+        accepted.set_constant(0, function);
+        let source = schema.reserve_value_local(function);
+        source.set_undefined(function);
+        let decline = builder.open_frame(ControlFrameKind::Block, function);
+        // No input/TDZ probe before the original positive-trip test.
+        builder
+            .local_binding(counter)
+            .value()
+            .scalar()
+            .load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Const(Ieee64::from(f64::from(limit))));
+        function.instruction(&Instruction::F64Lt);
+        function.instruction(&Instruction::I32Eqz);
+        builder.emit_branch_if_to_target(decline, function);
+        source_binding.load(&source, builder, decline, function);
+        source.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        function.instruction(&Instruction::I32Ne);
+        builder.emit_branch_if_to_target(decline, function);
+        for (bound, comparison) in [
+            (i32::MIN as f64, Instruction::F64Ge),
+            (i32::MAX as f64, Instruction::F64Le),
+        ] {
+            source.scalar().load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            function.instruction(&Instruction::F64Const(Ieee64::from(bound)));
+            function.instruction(&comparison);
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(decline, function);
+        }
+        source.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        source.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Trunc);
+        function.instruction(&Instruction::F64Ne);
+        builder.emit_branch_if_to_target(decline, function);
+        source.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::I32TruncSatF64S);
+        phase.store(function);
+        accepted.set_constant(1, function);
+        builder.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        source.clear(function);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        phase
+    }
+
+    pub(super) fn counter(binding: LocalBindingId, locals: &LoopLocals<'_>) -> I32Local {
+        let index = locals
+            .bindings
+            .iter()
+            .position(|b| b.id == binding)
+            .expect("sealed induction binding");
+        let LoopLocal::Signed32(counter) = locals.values[index] else {
+            unreachable!("the complete induction proof seals Signed32")
+        };
+        counter
+    }
+
+    pub(super) fn emit_test(
+        binding: LocalBindingId,
+        limit: u32,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
+        Self::counter(binding, locals).load(function);
+        function.instruction(&Instruction::I32Const(limit as i32));
+        function.instruction(&Instruction::I32LtU);
+    }
+
+    pub(super) fn advance(
+        binding: LocalBindingId,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
+        Self::counter(binding, locals).load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        Self::counter(binding, locals).store(function);
+    }
+}
+
+pub(super) struct StrictPairInputs {
+    counter: LocalBindingId,
+    index: LocalBindingId,
+    phase: RegionInputSource,
+    limit: u32,
+    mask: u32,
+    arrays: Option<[ArrayReadLoop; 2]>,
+}
+
+impl StrictPairInputs {
+    pub(super) fn new(
+        builder: &FunctionBuilder<'_>,
+        init: Option<&ForInitIr>,
+        test: &TypedExpr,
+        update: Option<&TypedExpr>,
+        body: &StatementIr,
+    ) -> Option<Self> {
+        let MaskedTrip {
+            counter,
+            limit,
+            trips,
+        } = MaskedTrip::of(builder, init, test, update)?;
         let StatementIr::Block(block) = body else {
             return None;
         };
@@ -91,28 +255,10 @@ impl StrictPairInputs {
         {
             return None;
         }
-        let ExprIr::BitwiseNumeric {
-            op: BitwiseBinaryOp::And,
-            lhs,
-            rhs,
-        } = &declaration.init.as_ref()?.expr
-        else {
-            return None;
-        };
-        let ExprIr::Number(bits) = rhs.expr else {
-            return None;
-        };
-        let mask = chunked::bounded_counter_literal(bits)?;
-        if mask >= 1 << 20 || !(mask + 1).is_power_of_two() || limit - first <= mask + 1 {
+        let (mask, phase) = MaskedTrip::index(builder, declaration.init.as_ref()?, counter)?;
+        if mask >= 1 << 20 || !(mask + 1).is_power_of_two() || trips <= mask + 1 {
             return None;
         }
-        let ExprIr::CoerciveAdd { lhs, rhs } = &lhs.expr else {
-            return None;
-        };
-        if private_local(builder, lhs) != Some(counter) {
-            return None;
-        }
-        let phase = RegionInputSource::of(builder, rhs)?;
         if phase.is_local(counter) || phase.is_local(index) {
             return None;
         }
@@ -218,58 +364,14 @@ impl StrictPairInputs {
         function: &mut Function,
     ) -> Result<StrictPairProjection, EmitError> {
         let schema = builder.runtime_schema();
-        let phase = schema.reserve_i32_local(function);
-        phase.set_constant(0, function);
-        accepted.load(function);
-        builder.open_frame(ControlFrameKind::If, function);
-        accepted.set_constant(0, function);
-        let source = schema.reserve_value_local(function);
-        source.set_undefined(function);
-        let decline = builder.open_frame(ControlFrameKind::Block, function);
-        // No input/TDZ probe before the original positive-trip test.
-        builder
-            .local_binding(self.counter)
-            .value()
-            .scalar()
-            .load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Const(Ieee64::from(f64::from(self.limit))));
-        function.instruction(&Instruction::F64Lt);
-        function.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(decline, function);
-        self.phase.load(&source, builder, decline, function);
-        source.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-        function.instruction(&Instruction::I32Ne);
-        builder.emit_branch_if_to_target(decline, function);
-        for (bound, comparison) in [
-            (i32::MIN as f64, Instruction::F64Ge),
-            (i32::MAX as f64, Instruction::F64Le),
-        ] {
-            source.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&Instruction::F64Const(Ieee64::from(bound)));
-            function.instruction(&comparison);
-            function.instruction(&Instruction::I32Eqz);
-            builder.emit_branch_if_to_target(decline, function);
-        }
-        source.scalar().load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        source.scalar().load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Trunc);
-        function.instruction(&Instruction::F64Ne);
-        builder.emit_branch_if_to_target(decline, function);
-        source.scalar().load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::I32TruncSatF64S);
-        phase.store(function);
-        accepted.set_constant(1, function);
-        builder.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
-        source.clear(function);
-        builder.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        let phase = MaskedTrip::guard_phase(
+            self.counter,
+            self.limit,
+            &self.phase,
+            builder,
+            accepted,
+            function,
+        );
         let arrays = self
             .arrays
             .as_ref()
@@ -391,21 +493,11 @@ pub(super) struct StrictPairProjection {
 
 impl StrictPairProjection {
     fn counter(&self, locals: &LoopLocals<'_>) -> I32Local {
-        let index = locals
-            .bindings
-            .iter()
-            .position(|b| b.id == self.counter)
-            .expect("sealed induction binding");
-        let LoopLocal::Signed32(counter) = locals.values[index] else {
-            unreachable!("the complete induction proof seals Signed32")
-        };
-        counter
+        MaskedTrip::counter(self.counter, locals)
     }
 
     pub(super) fn emit_test(&self, locals: &LoopLocals<'_>, function: &mut Function) {
-        self.counter(locals).load(function);
-        function.instruction(&Instruction::I32Const(self.limit as i32));
-        function.instruction(&Instruction::I32LtU);
+        MaskedTrip::emit_test(self.counter, self.limit, locals, function);
     }
 
     pub(super) fn emit_index(&self, locals: &LoopLocals<'_>, function: &mut Function) {
@@ -454,10 +546,7 @@ impl StrictPairProjection {
     }
 
     pub(super) fn advance(&self, locals: &LoopLocals<'_>, function: &mut Function) {
-        self.counter(locals).load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        self.counter(locals).store(function);
+        MaskedTrip::advance(self.counter, locals, function);
     }
 
     pub(super) fn release(self, builder: &FunctionBuilder<'_>, function: &mut Function) {

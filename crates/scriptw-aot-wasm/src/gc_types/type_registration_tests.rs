@@ -62,6 +62,16 @@ fn direct_program_signatures_follow_the_exact_core_graph_and_hooks_keep_core_typ
     let core_end = StaticSignature::ALL.len()
         + RuntimeHelperId::type_count(HelperTypeRegion::Core)
         + GcLayout::ALL.len();
+    let initialize = RuntimeHelperId::ProgramLiteralsInitialize;
+    assert_eq!(initialize.owner(), HelperOwner::Runtime);
+    assert_eq!(
+        initialize.parameter_types(),
+        [
+            AbiType::Gc(GcLayout::ProgramInstance, GcNullability::NonNullable),
+            AbiType::I32,
+        ]
+    );
+    assert!(initialize.result_types().is_empty());
     let program_count = RuntimeHelperId::type_count(HelperTypeRegion::Program);
     assert_eq!(core.len(), core_end, "R has no direct program signatures");
     assert_eq!(program.len(), core_end + program_count);

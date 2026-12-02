@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **111**. Portable bundles and native images built under an
+The runtime ABI is **112**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,15 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 112 adds an R helper that fills a Speed program’s eager literal slots before
+source execution. P reads these slots directly from its ProgramInstance. The
+prefix admits strings of up to 256 UTF-16 code units, with at most 2,048 slots
+and 32,768 units in total. Function source texts, strings used only by compact
+array recipes, and over-budget strings resolve on demand. Size programs keep
+their shared literal accessors. Native source factories keep template literals
+lazy across relocated payloads. Both initialize zero eager slots. Standalone
+modules now retire unused function signatures while preserving type indices.
 
 ABI 111 moves synchronous `for..of` iterator acquisition into R. The helper
 returns the completion and a separate nullable iterator record. P checks for

@@ -299,3 +299,156 @@ export function invalidMask(left,right,phase) {var sum=0;for(var i=0;i<259;i++){
 "#, &[("one",Some(1)),("sixtyFour",Some(64)),("oneTwentyEight",Some(128)),("invalidMask",None)]);
     }).unwrap().join().unwrap();
 }
+
+#[test]
+fn packed_dispatch_projects_singletons_and_typeof_before_the_scalar_backedge() {
+    std::thread::Builder::new()
+        .name("packed-dispatch".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let source = r#"
+var values, seed;
+export function prepare(input) {
+  seed = input;
+  var revoked = Proxy.revocable(function () {}, {});
+  revoked.revoke();
+  values = [void 0, null, false, 17, 23n, 'value', Symbol('kind'), revoked.proxy];
+}
+export function singletons() {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = values[(i + seed) & 7];
+    if (value === null) sum += 1; else sum += 2;
+    if (void 0 !== value) sum += 4; else sum += 8;
+    if (undefined == value) sum += 16; else sum -= 32;
+    if (value != null) sum += 64; else sum += 128;
+  }
+  return [sum, i, value];
+}
+export function types() {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = values[(i + seed) & 7];
+    if (typeof value === 'undefined') sum += 1;
+    else if (typeof value == 'object') sum += 2;
+    else if ('boolean' === typeof value) sum += 3;
+    else if (typeof value == 'number') sum += 4;
+    else if (typeof value === 'bigint') sum += 5;
+    else if (typeof value == 'string') sum += 6;
+    else if (typeof value == 'symbol') sum += 7;
+    else if ('function' == typeof value) sum += 8;
+    else sum -= 1000;
+  }
+  return sum;
+}
+export function wide(array, seed) {
+  var sum = seed;
+  for (var i = 2; i < 131; i++) {
+    var value = array[(i + seed) & 63];
+    if (value === void 0) sum += 1; else sum -= 2;
+  }
+  return [sum, value];
+}
+export function zero(array, seed) {
+  var sum = seed, value = 42;
+  for (var i = 0; i < 0; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === null) sum += 1; else sum -= 2;
+  }
+  return [sum, value];
+}
+export function effects(array, seed, effect) {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === void effect()) sum += 1; else sum -= 2;
+  }
+  return sum;
+}
+export function moving(array, seed) {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === null) sum += 1; else sum -= 2;
+    i++;
+  }
+  return sum;
+}
+"#;
+            let ir = lower(&parse(source, ParseOptions::module()).unwrap());
+            assert!(ir.is_wasm_supported(), "{:?}", ir.diagnostics);
+            let artifact = emit_with_rooted_snapshot(
+                &ir,
+                PromiseRejectionPolicy::Ignore,
+                &scriptw_intl::IntlCompilationProfile::Minimal,
+            )
+            .unwrap();
+            let runtime = artifact.runtime().unwrap().bytes();
+            for bytes in [artifact.bytes.as_slice(), runtime] {
+                Validator::new_with_features(WasmFeatures::all())
+                    .validate_all(bytes)
+                    .unwrap();
+            }
+            assert_linked_core_types(&artifact.bytes, runtime);
+            let program = Module::read(&artifact.bytes, true);
+            let bodies = module_bodies(&artifact.bytes);
+            for (name, predicates) in [
+                ("singletons", 4),
+                ("types", 8),
+                ("wide", 1),
+                ("zero", 0),
+                ("effects", 0),
+                ("moving", 0),
+            ] {
+                let mut found = false;
+                for variant in bodies
+                    .iter()
+                    .filter(|body| body.name.starts_with(&format!("js::{name}#")))
+                {
+                    found = true;
+                    let (_, body) = program.named(&variant.name);
+                    let regions = loops(body);
+                    let hot = regions
+                        .iter()
+                        .filter(|region| {
+                            read_only(region)
+                                && region.iter().any(|op| matches!(op, Operator::F64Add))
+                                && region.iter().any(|op| matches!(op, Operator::I64ShrU))
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(hot.len(), usize::from(predicates > 0), "{}", variant.name);
+                    if let Some(hot) = hot.first() {
+                        assert_eq!(
+                            hot.iter()
+                                .filter(|op| matches!(op, Operator::I64ShrU))
+                                .count(),
+                            predicates,
+                            "{}",
+                            variant.name,
+                        );
+                        assert!(hot.iter().all(|op| !matches!(
+                            op,
+                            Operator::ArrayGet { .. }
+                                | Operator::ArrayLen
+                                | Operator::StructGet { .. }
+                                | Operator::RefIsNull
+                                | Operator::RefTestNonNull { .. }
+                                | Operator::RefCastNonNull { .. }
+                        )));
+                        assert!(regions.iter().any(|region| {
+                            read_only(region)
+                                && region
+                                    .iter()
+                                    .any(|op| matches!(op, Operator::ArrayGet { .. }))
+                                && region.iter().any(|op| matches!(op, Operator::I64Shl))
+                        }));
+                        assert!(regions.iter().any(|region| !read_only(region)));
+                    }
+                }
+                assert!(found, "actual source body {name}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

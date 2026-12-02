@@ -23,7 +23,8 @@ pub(crate) use pooled_literal_domain::PooledLiteralDomain;
 mod program_string_descriptors;
 mod program_utf16;
 pub(crate) use program_string_descriptors::{
-    ProgramStringDescriptorImage, ProgramStringDescriptorWord, LATIN1_LITERAL_OFFSET_FLAG,
+    ProgramLiteralCount, ProgramStringDescriptorImage, ProgramStringDescriptorWord,
+    LATIN1_LITERAL_OFFSET_FLAG,
 };
 use scriptw_ir::{ArrayAccumulationElementIr, ValidatedRegExpProgram};
 use scriptw_ir::{
@@ -140,8 +141,7 @@ impl PooledStringIndex {
 
 #[derive(Debug)]
 struct StringRef {
-    // Interning assigns this once. Source literals cannot renumber an already
-    // collected builtin literal merely by sorting before it.
+    // The R prefix is immutable. P collection finalizes its own slots before emission.
     index: PooledStringIndex,
     // The compiler's exact UTF-16 span. A compact P may put these units in
     // its private narrow image when every unit fits in one byte.
@@ -490,7 +490,9 @@ pub(crate) struct StringPool {
     intl_default_locale: Option<scriptw_intl::CanonicalLocaleId>,
     pub(crate) bytes: PoolBytes,
     module_bytes: BTreeMap<scriptw_ir::ModuleUnitId, PooledModuleBytes>,
-    compact_array_recipes: compact_array_recipes::CompactArrayRecipes,
+    compact_array_recipes: program_string_descriptors::ProgramArrayRecipes,
+    eager_program_literals: u32,
+    recipe_only_literals: BTreeSet<u32>,
     numeric_call_tables: crate::call_rows::NumericCallTables,
     global_var_declarations: BTreeMap<scriptw_ir::StaticScriptId, GlobalVarDeclarationTables>,
     pooled_code_unit_bytes: PoolBytes,
@@ -2380,14 +2382,13 @@ impl CompilerOwnedPool {
                 &prepared.outcome,
             ));
         }
-        for meta in function_metas
+        let source_functions = function_metas
             .iter()
             .filter(|(id, meta)| !is_runtime_owned_function(id, meta))
-            .map(|(_, meta)| meta)
-        {
+            .map(|(_, meta)| meta);
+        for meta in source_functions.clone() {
             pool.intern_string(&meta.name);
             pool.intern_string(meta.runtime_name());
-            pool.intern_string(&meta.to_string_value);
         }
         for function in &script.functions {
             if let Some(plan) = &function.class_instance_element_plan {
@@ -2439,6 +2440,10 @@ impl CompilerOwnedPool {
             for name in unit.global_bindings.lexical_names() {
                 pool.intern_string(name);
             }
+        }
+        // Finalize code-read slots before encoding declaration and RegExp operands.
+        pool.partition_program_literals(source_functions.map(|meta| meta.to_string_value.as_str()));
+        for unit in script.prepared_script_units() {
             pool.collect_global_var_declarations(unit)?;
         }
         if pool.needs_runtime_regexp_programs {
@@ -3370,7 +3375,11 @@ impl StringPool {
                             self.script_string_literals.insert((*text).to_owned());
                             self.runtime_regexp_candidate_literals
                                 .insert((*text).to_owned());
-                            self.intern_string(text);
+                            if !self.refs.contains_key(text) {
+                                let slot = self.pooled_string_count();
+                                self.intern_string(text);
+                                self.recipe_only_literals.insert(slot);
+                            }
                         }
                     }
                     let refs = &self.refs;
@@ -4261,7 +4270,8 @@ impl StringPool {
     }
 
     fn intern_string(&mut self, value: &str) {
-        if self.refs.contains_key(value) {
+        if let Some(entry) = self.refs.get(value) {
+            self.recipe_only_literals.remove(&entry.index.ordinal());
             return;
         }
         // Validate the resulting table length before mutating the UTF-16 image.
