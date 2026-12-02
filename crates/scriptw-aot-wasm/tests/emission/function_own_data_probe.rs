@@ -1,4 +1,5 @@
 //! Function header admission shares the live own-data decoder, not snapshots.
+use crate::scalar_masked_rows::assert_linked_core_types;
 use crate::{
     linked_bodies::module_bodies,
     property_read_plans::{calls, Module},
@@ -8,19 +9,7 @@ use scriptw_aot_wasm::{
 };
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
-use wasmparser::{HeapType, Operator, Parser, Payload, UnpackedIndex, Validator, WasmFeatures};
-
-fn groups(bytes: &[u8]) -> Vec<usize> {
-    for payload in Parser::new(0).parse_all(bytes) {
-        if let Payload::TypeSection(groups) = payload.unwrap() {
-            return groups
-                .into_iter()
-                .map(|group| group.unwrap().types().len())
-                .collect();
-        }
-    }
-    panic!("module declares types");
-}
+use wasmparser::{HeapType, Operator, UnpackedIndex, Validator, WasmFeatures};
 
 fn is_test(op: &Operator<'_>, ty: u32) -> bool {
     matches!(op, Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) } if *index == ty)
@@ -149,12 +138,7 @@ export function computed(fn, key, extra) { return fn[key]; }
             let program = Module::read(&artifact.bytes, true);
             // Only R exports opt-in witnesses. Prove exact shared type indices and
             // whole recursive-group boundaries before using them on P's operators.
-            assert!(program.types.len() >= runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-            let r_groups = groups(runtime_bytes);
-            let p_groups = groups(&artifact.bytes);
-            assert!(p_groups.len() >= r_groups.len());
-            assert_eq!(&p_groups[..r_groups.len()], &r_groups);
+            assert_linked_core_types(&artifact.bytes, runtime_bytes);
             let function = runtime.witness_type(GcSnapshotLayout::Function);
             let object = runtime.witness_type(GcSnapshotLayout::Object);
             let (cache, cache_body) = runtime.named("helper::cached_property_read");

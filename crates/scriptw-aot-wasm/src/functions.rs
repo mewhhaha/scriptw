@@ -50,6 +50,7 @@ pub(crate) use numeric_leaf_call::NumericLeafPlan;
 mod array_is_array_call;
 mod binary_numeric_callback;
 mod forwarded_call;
+mod guarded_builtin_call;
 mod guarded_string_call;
 mod native_call_guard;
 mod packed_join_call;

@@ -1,7 +1,7 @@
 //! A repeated complete row domain becomes a private numeric projection.
 use crate::{
     property_read_plans::Module,
-    scalar_masked_rows::{loops, read_only, type_group_sizes},
+    scalar_masked_rows::{assert_linked_core_types, loops, read_only},
 };
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
@@ -48,11 +48,7 @@ export function escapedAlias(array,seed,extra) {
             }
             let program = Module::read(&artifact.bytes, true);
             let runtime = Module::read(r, true);
-            assert!(program.types.len() >= runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-            let pg = type_group_sizes(&artifact.bytes);
-            let rg = type_group_sizes(r);
-            assert_eq!(&pg[..rg.len()], &rg, "authenticate R's concrete GC witnesses in P");
+            assert_linked_core_types(&artifact.bytes, r);
             let numbers = runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
             let originals = runtime.witness_type(GcSnapshotLayout::ArrayValues);
             let (_, body) = program.named("js::run#");

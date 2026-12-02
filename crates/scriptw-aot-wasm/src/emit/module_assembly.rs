@@ -494,7 +494,16 @@ fn emit_script_module_with_factory(
     );
     let module_sections = module_types.finalize_globals(globals, uses_heap, module_guard_count);
 
-    let runtime_helper_base = uses_heap.then(|| layout.helper_base());
+    let runtime_helper_base = uses_heap.then(|| {
+        let base = layout.helper_base();
+        // Native source factories share template code across distinct payloads.
+        // Keep their literal loads and their single-call bootstrap uniformly lazy.
+        if matches!(kind, ModuleKind::Program(_)) && factory.is_none() {
+            base.for_program_literals(string_pool)
+        } else {
+            base
+        }
+    });
 
     let first_defined_function = if compile_runtime {
         layout.defined_functions().start
@@ -1572,6 +1581,7 @@ fn emit_script_module_with_factory(
             CompactDataShapeResolve, compile_compact_data_shape_resolve_helper;
             ForOfAbruptClose, compile_for_of_abrupt_close_helper;
             ProgramWaiterPoll, compile_program_waiter_poll;
+            ProgramCheckpointRun, compile_program_checkpoint_run;
             ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
             EmbeddingCall, compile_embedding_call;
             EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;
@@ -2277,12 +2287,13 @@ fn emit_script_module_with_factory(
     let bytes = module.finish();
     let bytes = match kind {
         ModuleKind::Program(_) => crate::program_imports::compact(bytes, &mut function_table)?,
+        ModuleKind::Standalone(_) => crate::program_imports::compact_types_and_validate(bytes)?,
         // R imports its shared memory and so, as emitted, its private one too;
         // defining the private memory gives it a copy-on-write data image.
         ModuleKind::Runtime(_) if uses_shared_memory => {
             crate::runtime_private_memory::define(bytes, &mut function_table)?
         }
-        ModuleKind::Standalone(_) | ModuleKind::Runtime(_) => bytes,
+        ModuleKind::Runtime(_) => bytes,
     };
     // The hints follow compaction, so they name offsets of the final bodies.
     let bytes = match kind {

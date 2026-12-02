@@ -173,10 +173,10 @@ fn literal_length_grows_passive_data_without_expanding_bootstrap_code() {
                 let images = passive_program_images(&artifact.bytes);
                 let initializer = named_function_body(&artifact.bytes, "scriptw::program_init");
                 assert_eq!(array_data_initializers(&initializer), [0, 1, 1, 0],
-                    "P bootstrap copies metadata and descriptor GC arrays but builds no String");
+                    "P bootstrap copies metadata and descriptors before calling the shared eager initializer");
                 let resolver = named_function_body(&artifact.bytes, "helper::program_literal_resolve");
                 assert_eq!(array_data_initializers(&resolver), [1, 0, 0, 0],
-                    "only a P literal's first use constructs its UTF-16 storage");
+                    "the P resolver constructs UTF-16 storage from the program segment");
                 let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&resolver, 0));
                 let operators = body.get_operators_reader().unwrap().into_iter()
                     .map(Result::unwrap).collect::<Vec<_>>();
@@ -205,6 +205,61 @@ fn literal_length_grows_passive_data_without_expanding_bootstrap_code() {
         .expect("compiler worker starts")
         .join()
         .expect("compiler worker completes");
+}
+
+#[test]
+fn speed_literal_reads_follow_their_descriptor_slots() {
+    let hot = "short-P-only-literal";
+    let cold = "oversized-P-literal".repeat(100);
+    let source = format!("function pick(flag) {{ return flag ? '{cold}' : '{hot}'; }} pick(true);");
+    let parsed = parse(&source, ParseOptions::script()).unwrap();
+    let artifact = scriptw_aot_wasm::emit(&lower(&parsed)).unwrap();
+    let images = passive_program_images(&artifact.bytes);
+    let ordinal = |text: &str| {
+        let expected = text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>();
+        images[2]
+            .chunks_exact(8)
+            .position(|row| {
+                let at = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
+                let len = u32::from_le_bytes(row[4..].try_into().unwrap()) as usize;
+                images[0][at..at + 2 * len] == expected
+            })
+            .expect("fixture literal has an exact P descriptor") as i32
+    };
+    let hot = ordinal(hot);
+    let cold = ordinal(&cold);
+    assert!(hot < cold);
+    let name = &artifact
+        .function_sizes
+        .iter()
+        .find(|f| f.name.starts_with("js::pick#"))
+        .unwrap()
+        .name;
+    let bytes = named_function_body(&artifact.bytes, name);
+    let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&bytes, 0));
+    let ops = body
+        .get_operators_reader()
+        .unwrap()
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert!(
+        ops.windows(4).any(|w| matches!(w, [
+        Operator::StructGet { .. }, Operator::I32Const { value },
+        Operator::ArrayGet { .. }, Operator::RefAsNonNull,
+    ] if *value == hot)),
+        "eager read has no call or branch"
+    );
+    assert!(
+        ops.windows(5).any(|w| matches!(w, [
+        Operator::StructGet { .. }, Operator::I32Const { value }, Operator::LocalTee { .. },
+        Operator::ArrayGet { .. }, Operator::BrOnNonNull { .. },
+    ] if *value == cold)),
+        "oversized read retains the lazy miss path"
+    );
 }
 
 #[test]
@@ -361,7 +416,7 @@ fn literal_count_grows_descriptor_data_without_expanding_main_initialization() {
                 assert_eq!(array_data_initializers(&body), [0; 4],
                     "main does not initialize the P passive images");
                 assert_eq!(array_data_initializers(&initializer), [0, 1, 1, 0],
-                    "immutable metadata/descriptor arrays and no String, independent of count");
+                    "immutable metadata and descriptor arrays, independent of count");
                 let segments = passive_program_images(&artifact.bytes);
                 assert!(segments[3].is_empty());
                 assert_eq!(segments[2].len() % 8, 0);

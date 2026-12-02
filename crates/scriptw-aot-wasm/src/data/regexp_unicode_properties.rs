@@ -89,10 +89,11 @@ impl StringPool {
             return;
         }
         let start = self.property_image_pointer();
-        let mut ranges: BTreeMap<Vec<(u32, u32)>, (u32, u32)> = BTreeMap::new();
-        let mut string_keys: BTreeMap<Vec<u32>, (u32, u32)> = BTreeMap::new();
-        let mut rows = Vec::new();
-        for entry in regexp_unicode_property_catalog() {
+        let mut ranges: BTreeMap<&[(u32, u32)], (u32, u32)> = BTreeMap::new();
+        let mut string_keys: BTreeMap<&[u32], (u32, u32)> = BTreeMap::new();
+        let catalog = regexp_unicode_property_catalog();
+        let mut rows = Vec::with_capacity(catalog.len());
+        for entry in catalog {
             let name = entry.name().as_bytes();
             assert!(
                 name.is_ascii() && !name.is_empty(),
@@ -103,13 +104,11 @@ impl StringPool {
             let name_length = u32::try_from(name.len()).expect("property image name length");
             let (kind, pointer, count) = match entry.value() {
                 RegExpUnicodePropertyCatalogValue::CodePoints(values) => {
-                    assert!(values
-                        .iter()
-                        .all(|(start, end)| start <= end && *end <= 0x10ffff));
-                    assert!(values.windows(2).all(|pair| pair[0].1 < pair[1].0));
-                    let (pointer, count) = if let Some(pair) = ranges.get(values) {
-                        *pair
-                    } else {
+                    let (pointer, count) = *ranges.entry(values).or_insert_with(|| {
+                        assert!(values
+                            .iter()
+                            .all(|(start, end)| start <= end && *end <= 0x10ffff));
+                        assert!(values.windows(2).all(|pair| pair[0].1 < pair[1].0));
                         self.align_bytes(8);
                         let pointer = self.property_image_pointer();
                         let count =
@@ -118,27 +117,24 @@ impl StringPool {
                             self.bytes.extend_from_slice(&start.to_le_bytes());
                             self.bytes.extend_from_slice(&end.to_le_bytes());
                         }
-                        ranges.insert(values.to_vec(), (pointer, count));
                         (pointer, count)
-                    };
+                    });
                     (RegExpUnicodePropertyImageKind::CodePoints, pointer, count)
                 }
                 RegExpUnicodePropertyCatalogValue::Strings(sequences) => {
                     let mut descriptors = Vec::with_capacity(sequences.len());
                     for sequence in sequences {
-                        let (pointer, count) = if let Some(pair) = string_keys.get(sequence) {
-                            *pair
-                        } else {
-                            self.align_bytes(4);
-                            let pointer = self.property_image_pointer();
-                            let count = u32::try_from(sequence.len())
-                                .expect("property image string code-point count");
-                            for code_point in sequence {
-                                self.bytes.extend_from_slice(&code_point.to_le_bytes());
-                            }
-                            string_keys.insert(sequence.clone(), (pointer, count));
-                            (pointer, count)
-                        };
+                        let (pointer, count) =
+                            *string_keys.entry(sequence.as_slice()).or_insert_with(|| {
+                                self.align_bytes(4);
+                                let pointer = self.property_image_pointer();
+                                let count = u32::try_from(sequence.len())
+                                    .expect("property image string code-point count");
+                                for code_point in sequence {
+                                    self.bytes.extend_from_slice(&code_point.to_le_bytes());
+                                }
+                                (pointer, count)
+                            });
                         descriptors.push([u64::from(pointer), u64::from(count)]);
                     }
                     self.align_bytes(8);

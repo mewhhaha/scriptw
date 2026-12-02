@@ -1,6 +1,6 @@
 //! Real vector bodies build no arguments object at entry and guard every
 //! projected read on whether a read has needed the object yet.
-use crate::{property_read_plans::Module, scalar_masked_rows::type_group_sizes};
+use crate::{property_read_plans::Module, scalar_masked_rows::assert_linked_core_types};
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
@@ -159,12 +159,7 @@ fn actual_observed_workload_and_five_formals_keep_vector_abi_with_count_guarded_
             }
             let runtime = Module::read(runtime_bytes, false);
             let program = Module::read(&artifact.bytes, true);
-            assert!(program.types.len()>=runtime.types.len());
-            assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-            let r_groups=type_group_sizes(runtime_bytes);
-            let p_groups=type_group_sizes(&artifact.bytes);
-            assert!(p_groups.len()>=r_groups.len());
-            assert_eq!(&p_groups[..r_groups.len()],&r_groups);
+            assert_linked_core_types(&artifact.bytes, runtime_bytes);
             let arguments=runtime.witness_type(GcSnapshotLayout::Arguments);
             let stored=runtime.witness_type(GcSnapshotLayout::Stored);
             let (index,body)=program.named(&format!("js::{}#{}",source_function.name,source_function.id));

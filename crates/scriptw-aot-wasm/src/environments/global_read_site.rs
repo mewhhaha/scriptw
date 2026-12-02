@@ -3,26 +3,20 @@
 //! A read that starts at the Global Environment Record keeps a record in a
 //! global of the module that compiles it, made by R for the record's global
 //! object: the entry that holds the name's property. Three facts
-//! make that entry enough to answer the read without a call.
+//! let P read the descriptor without repeating property lookup.
 //!
 //! - A Global Environment Record keeps its Realm, and a Realm its global
 //!   object, for life, so the same Environment means the same object.
 //! - A property keeps its one entry record while it lives. Dictionary
 //!   compaction moves the record; a live builtin row realizes the record
 //!   on demand. Redefinition updates the descriptor in the record.
-//! - Deletion replaces the record's descriptor with an accessor descriptor
-//!   that no property owns.
+//! - Deletion retires the entry with an accessor descriptor whose getter
+//!   is the immutable stored undefined (a null reference).
 //!
-//! So an entry record whose descriptor is a data descriptor is the live own
-//! data property of that global object, and its current value is the
-//! binding's value whenever the Global Environment Record has no declarative
-//! names at all: HasBinding and GetBindingValue then observe nothing but
-//! that property. At each use the site checks that it runs for the record's
-//! Environment, that the Environment has no declarative names, and that the
-//! entry's descriptor is a data descriptor holding a value. Every other
-//! case, an accessor, a deleted or absent property, a value still held as a
-//! recipe, another Realm, reports a miss and leaves the read to the shared
-//! runtime, having observed nothing: every step only reads.
+//! A matching record can answer when no global declarative name shadows
+//! the property. A speculative snapshot requires a data descriptor. At
+//! the source GetValue, P can also call a live ordinary JavaScript getter
+//! with the binding object as receiver. Every miss precedes any callback.
 //!
 //! A `typeof` site also answers a name that is nowhere: its record then
 //! holds a witness that the global object and its sole ordinary prototype
@@ -37,14 +31,16 @@
 use super::environment_reference::EnvironmentIdentifierRead;
 use super::*;
 use crate::emit::ControlTarget;
+use crate::function_entry::{EntryArguments, OrdinaryBodyInputs, RuntimeFunctionEntryDispatch};
 use crate::gc_types::{
-    GcOperand, GlobalAbsenceWitness, GlobalAbsenceWitnessSchema, GlobalBuiltinBacking,
-    GlobalBuiltinBackingSchema, GlobalReadSiteRecord, GlobalReadSiteRecordSchema,
-    IntrinsicPropertyStorage, JavaScriptObject, ObjectPropertyStorage, OrdinaryObject,
-    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
-    PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
-    PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema, SiteRecordGlobal,
-    StoredValueSchema,
+    ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObjectSchema,
+    FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
+    GlobalAbsenceWitnessSchema, GlobalBuiltinBacking, GlobalBuiltinBackingSchema,
+    GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject,
+    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
+    OrdinaryPropertyStorageSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
+    PropertyEntrySchema, PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema,
+    SiteRecordGlobal, StoredValueSchema,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -63,6 +59,11 @@ pub(crate) enum GlobalDeclarativeNames {
     Unknown,
     /// The caller proved that none of them is the name read.
     ProvedOther,
+}
+
+enum GlobalReadUse {
+    DataSnapshot(GlobalDeclarativeNames),
+    Identifier,
 }
 
 enum AbsenceDictionarySide {
@@ -107,6 +108,48 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
+        self.emit_global_read_site(
+            site,
+            global,
+            name,
+            read,
+            GlobalReadUse::DataSnapshot(names),
+            value,
+            function,
+        )
+    }
+
+    /// The actual GetValue at a source identifier. A getter may run here.
+    pub(crate) fn emit_global_identifier_site_i32(
+        &mut self,
+        site: SiteRecordGlobal<GlobalReadSiteRecord>,
+        global: &GcLocal<Environment, Nullable>,
+        name: &str,
+        read: EnvironmentIdentifierRead,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<I32Local, EmitError> {
+        self.emit_global_read_site(
+            site,
+            global,
+            name,
+            read,
+            GlobalReadUse::Identifier,
+            value,
+            function,
+        )
+    }
+
+    fn emit_global_read_site(
+        &mut self,
+        site: SiteRecordGlobal<GlobalReadSiteRecord>,
+        global: &GcLocal<Environment, Nullable>,
+        name: &str,
+        read: EnvironmentIdentifierRead,
+        usage: GlobalReadUse,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<I32Local, EmitError> {
         let schema = self.runtime_schema();
         let found = schema.reserve_i32_local(function);
         found.set_constant(0, function);
@@ -118,8 +161,26 @@ impl FunctionBuilder<'_> {
         let label = self.local_branch_label(miss);
         record.load(schema, function).is_null(function);
         self.emit_branch_if_to_target(miss, function);
-        let data =
-            self.emit_global_read_record_data_or_branch(&record, global, names, miss, function);
+        let names = match usage {
+            GlobalReadUse::DataSnapshot(names) => names,
+            GlobalReadUse::Identifier => GlobalDeclarativeNames::Unknown,
+        };
+        let descriptor =
+            self.emit_global_read_descriptor_or_branch(&record, global, names, miss, function);
+        self.emit_global_entry_accessor_flag(&descriptor, function);
+        match usage {
+            GlobalReadUse::DataSnapshot(_) => self.emit_branch_if_to_target(miss, function),
+            GlobalReadUse::Identifier => {
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_global_getter_or_miss(&descriptor, global, value, miss, function)?;
+                found.set_constant(1, function);
+                self.emit_branch_to_target(done, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
+        }
+        let data = self.emit_global_entry_data(&descriptor, function);
+        descriptor.clear(function);
         let stored = schema
             .reserve_gc_local::<StoredValue, Nullable>(function)
             .initialize(
@@ -196,6 +257,23 @@ impl FunctionBuilder<'_> {
         miss: ControlTarget,
         function: &mut Function,
     ) -> GcLocal<PropertyValue, Nullable> {
+        let descriptor =
+            self.emit_global_read_descriptor_or_branch(record, global, names, miss, function);
+        self.emit_global_entry_accessor_flag(&descriptor, function);
+        self.emit_branch_if_to_target(miss, function);
+        let data = self.emit_global_entry_data(&descriptor, function);
+        descriptor.clear(function);
+        data
+    }
+
+    fn emit_global_read_descriptor_or_branch(
+        &mut self,
+        record: &GcLocal<GlobalReadSiteRecord, Nullable>,
+        global: &GcLocal<Environment, Nullable>,
+        names: GlobalDeclarativeNames,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> GcLocal<PropertyDescriptor> {
         let schema = self.runtime_schema();
         // A declined record names no Environment; a null one never matches.
         let _ = schema
@@ -221,43 +299,162 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(miss, function);
         // A record that names an Environment holds an entry.
         let entry = schema
-            .reserve_gc_local::<PropertyEntry, Nullable>(function)
-            .initialize(
+            .field(GlobalReadSiteRecordSchema::ENTRY)
+            .read(record, schema, function)
+            .reference();
+        schema.reserve_gc_local(function).initialize(
+            schema
+                .field(PropertyEntrySchema::DESCRIPTOR)
+                .read_top(entry, function)
+                .reference(),
+            function,
+        )
+    }
+
+    fn emit_global_entry_accessor_flag(
+        &self,
+        descriptor: &GcLocal<PropertyDescriptor>,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        schema
+            .field(PropertyDescriptorSchema::FLAGS)
+            .read(descriptor, schema, function);
+        function.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+        function.instruction(&Instruction::I32And);
+    }
+
+    fn emit_global_entry_data(
+        &self,
+        descriptor: &GcLocal<PropertyDescriptor>,
+        function: &mut Function,
+    ) -> GcLocal<PropertyValue, Nullable> {
+        let schema = self.runtime_schema();
+        schema.reserve_gc_local(function).initialize(
+            schema
+                .field(PropertyDescriptorSchema::VALUE)
+                .read(descriptor, schema, function)
+                .reference()
+                .nullable(),
+            function,
+        )
+    }
+
+    /// Every bailout precedes the call. After entry, even a Throw consumes
+    /// the read: redoing GetValue could invoke an accessor a second time.
+    fn emit_global_getter_or_miss(
+        &mut self,
+        descriptor: &GcLocal<PropertyDescriptor>,
+        global: &GcLocal<Environment, Nullable>,
+        value: &ValueLocals,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let getter = schema
+            .field(PropertyDescriptorSchema::GETTER)
+            .read(descriptor, schema, function)
+            .reference();
+        let reference = schema.reserve_value_local(function);
+        schema
+            .field(StoredValueSchema::REFERENCE)
+            .read_top(getter, function)
+            .store_eq(reference.reference(), function);
+        // The retired descriptor and a live getterless descriptor both hold
+        // stored undefined. Its null reference fails the sealed layout test.
+        let callable = self.emit_local_argument_callable_or_branch(&reference, miss, function);
+        reference.clear(function);
+        let code = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(ExecutableCodeSchema::KIND)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(
+            ExecutableCodeKind::JavaScript.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        schema
+            .field(ExecutableCodeSchema::PROTOCOL)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::ClassConstructor.encoding(),
+        ));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::I32Or);
+        self.emit_branch_if_to_target(miss, function);
+        code.clear(function);
+
+        let dispatch = RuntimeFunctionEntryDispatch::from_function(&callable, schema, function);
+        callable.clear(function);
+        let called = self.open_frame(ControlFrameKind::Block, function);
+        dispatch.ordinary(self, function, |entry, builder, function| {
+            let realm = schema
+                .field(EnvironmentSchema::DEFINING_REALM)
+                .read(global, schema, function)
+                .reference();
+            let object = schema.reserve_gc_local(function).initialize(
                 schema
-                    .field(GlobalReadSiteRecordSchema::ENTRY)
-                    .read(record, schema, function)
+                    .field(RealmRecordSchema::GLOBAL_OBJECT)
+                    .read_top(realm, function)
                     .reference(),
                 function,
             );
-        let descriptor = schema
-            .reserve_gc_local::<PropertyDescriptor, Nullable>(function)
-            .initialize(
+            let receiver = schema.reserve_value_local(function);
+            schema
+                .struct_type::<StoredValue>()
+                .read_into(&object, &receiver, schema, function);
+            object.clear(function);
+
+            let context = schema
+                .field(FunctionObjectSchema::CONTEXT)
+                .read(entry.function_object(), schema, function)
+                .reference();
+            let callee_realm = schema.reserve_gc_local(function).initialize(
                 schema
-                    .field(PropertyEntrySchema::DESCRIPTOR)
-                    .read(&entry, schema, function)
-                    .reference()
-                    .nullable(),
+                    .field(FunctionContextSchema::REALM)
+                    .read_top(context, function)
+                    .reference(),
                 function,
             );
-        entry.clear(function);
-        schema
-            .field(PropertyDescriptorSchema::FLAGS)
-            .read(&descriptor, schema, function);
-        function.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
-        function.instruction(&Instruction::I32And);
-        self.emit_branch_if_to_target(miss, function);
-        let data = schema
-            .reserve_gc_local::<PropertyValue, Nullable>(function)
-            .initialize(
-                schema
-                    .field(PropertyDescriptorSchema::VALUE)
-                    .read(&descriptor, schema, function)
-                    .reference()
-                    .nullable(),
+            let caller_realm = builder.load_current_realm(function);
+            builder.replace_current_realm(&callee_realm, function);
+            callee_realm.clear(function);
+            let arguments = builder.emit_pre_evaluated_arg_vector(&[], function);
+            let result = schema.reserve_completion(function);
+            result.store_call(
+                entry.emit_call(
+                    OrdinaryBodyInputs::call(
+                        &receiver,
+                        EntryArguments::new(&arguments),
+                        &caller_realm,
+                        builder.current_program(),
+                    ),
+                    schema,
+                    function,
+                ),
                 function,
             );
-        descriptor.clear(function);
-        data
+            builder.replace_current_realm(&caller_realm, function);
+            caller_realm.clear(function);
+            arguments.clear(function);
+            receiver.clear(function);
+            builder.emit_propagate_pending_throw(&result, &[], function);
+            value.copy_from(result.value(), function);
+            result.clear(function);
+            builder.emit_branch_to_target(called, function);
+            Ok(())
+        })?;
+        // No ordinary entry (for example a generator).
+        self.emit_branch_to_target(miss, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        dispatch.release(function);
+        Ok(())
     }
 
     /// Answers undefined into `value`, sets `found` and branches to `done`

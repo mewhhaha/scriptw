@@ -24,7 +24,7 @@ sha2 = "0.10.9"
 scriptw-aot-wasm = { path = "../scriptw-aot-wasm", default-features = false, features = ["compiler"] }
 scriptw-intl = { path = "../scriptw-intl" }
 scriptw-ir = { path = "../scriptw-ir", default-features = false, features = ["compiler"] }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "59962aaa51adf534cb4d5d20a1e12780e80c780e" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "8029f2709ddd5147192408ba9284604725ed889d" }
 
 # Contains audited unsafe code, so it cannot inherit the workspace
 # `unsafe_code = "forbid"`; it keeps the workspace `unused_must_use` denial.

@@ -384,6 +384,7 @@ macro_rules! with_gc_layout_schema {
             NATIVE_SOURCE_PAYLOAD: GcRef<NativeSourcePayloadArray>, Immutable, Nullable;
             COMPACT_SHAPES: GcRef<CompactShapePageTable>, Mutable, Nullable;
             OWN_DATA_READ_CACHES: GcRef<OwnDataReadCacheTable>, Mutable, Nullable;
+            SPLIT_JOIN_PLANS: GcRef<SplitJoinPlanPageTable>, Mutable, Nullable;
         }
         // Completed captures are immutable. The actual function/context cycle
         // is closed only after function allocation, so its back edge is mutable.
@@ -648,6 +649,8 @@ macro_rules! with_gc_layout_schema {
             NEGATIVE: bool, Immutable, NonNullable;
             LIMBS: GcRef<BigIntLimbArray>, Immutable, NonNullable;
         }
+        array SplitJoinPlanTable => SplitJoinPlanTableSchema { ELEMENT: GcRef<PooledStringTable>, Mutable, Nullable; }
+        array SplitJoinPlanPageTable => SplitJoinPlanPageTableSchema { ELEMENT: GcRef<SplitJoinPlanTable>, Mutable, Nullable; }
         array PooledStringTable => PooledStringTableSchema { ELEMENT: GcRef<StringValue>, Mutable, Nullable; }
         array WellKnownSymbolTable => WellKnownSymbolTableSchema { ELEMENT: GcRef<SymbolValue>, Mutable, Nullable; }
         array RegisteredSymbolTable => RegisteredSymbolTableSchema { ELEMENT: GcRef<SymbolValue>, Mutable, NonNullable; }

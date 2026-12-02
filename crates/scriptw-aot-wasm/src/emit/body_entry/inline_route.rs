@@ -17,10 +17,13 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::EmbeddingRead
             | RuntimeHelperId::EmbeddingCheckpoint
             | RuntimeHelperId::ProgramWaiterPoll
+            | RuntimeHelperId::ProgramCheckpointRun
             | RuntimeHelperId::ProgramCheckpointDiagnostics
             | RuntimeHelperId::ProgramTimerDrain
             | RuntimeHelperId::ProgramWaiterDrain
             | RuntimeHelperId::CompactDataShapeResolve
+            | RuntimeHelperId::ForOfIteratorAcquire
+            | RuntimeHelperId::ForOfIteratorStep
             | RuntimeHelperId::ForOfAbruptClose
             | RuntimeHelperId::SourceDepthOverflow
             | RuntimeHelperId::EmbeddingString
@@ -109,6 +112,9 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::LocalCall0
             | RuntimeHelperId::LocalCall1
             | RuntimeHelperId::LocalCall2
+            | RuntimeHelperId::JsonStringifyGuarded1
+            | RuntimeHelperId::JsonParseGuarded1
+            | RuntimeHelperId::StringCoerceGuarded1
             | RuntimeHelperId::ArrayGuardedPush1
             | RuntimeHelperId::StringGuardedIndexOf1
             | RuntimeHelperId::StringGuardedSlice1
@@ -220,6 +226,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::StringConcatStringNumber
             | RuntimeHelperId::StringConcatChecked
             | RuntimeHelperId::StringAppendValue
+            | RuntimeHelperId::ProgramLiteralsInitialize
             | RuntimeHelperId::PooledStringsInitialize
             | RuntimeHelperId::GlobalLexicalDeclarationCheck
             | RuntimeHelperId::GlobalVarDeclarationCheck

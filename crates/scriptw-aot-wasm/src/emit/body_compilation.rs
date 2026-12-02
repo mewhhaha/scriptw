@@ -388,12 +388,7 @@ impl<'a> FunctionBuilder<'a> {
             arguments.clear(&mut function);
             self.emit_propagate_current_throw_if_needed(&mut function);
         }
-        let module_entry_kind = if self.is_main() {
-            scriptw_ir::ModuleEntryEvaluationIr::in_root_block(self.body).map(|entry| entry.kind())
-        } else {
-            None
-        };
-        if module_entry_kind.is_some() {
+        if self.is_main() && self.has_entry_promise() {
             self.initialize_module_entry_completion(&mut function);
         }
         let main_job_checkpoint = if self.is_main() && self.uses_heap {
@@ -439,30 +434,6 @@ impl<'a> FunctionBuilder<'a> {
         self.normalize_base_class_constructor_result(&mut function);
         self.emit_derived_constructor_body_result(&mut function)?;
         if self.is_main() && self.uses_heap {
-            self.emit_finish_weak_job(&mut function)?;
-            if self
-                .functions
-                .monotonic_clock_nanos_import_function_index()
-                .is_some()
-            {
-                function.instruction(&Instruction::Block(BlockType::Empty));
-                function.instruction(&Instruction::Loop(BlockType::Empty));
-                self.emit_drain_promise_jobs(&mut function)?;
-                self.emit_timer_checkpoint(true, &mut function)?;
-                let progressed = self.emit_drain_atomics_wait_async_timeouts(&mut function)?;
-                progressed.load(&mut function);
-                self.schema.release_i32_local(progressed, &mut function);
-                function.instruction(&Instruction::BrIf(0));
-                function.instruction(&Instruction::End);
-                function.instruction(&Instruction::End);
-            } else {
-                self.emit_drain_promise_jobs(&mut function)?;
-            }
-            if let Some(kind) = module_entry_kind {
-                self.emit_module_entry_checkpoint(kind, &mut function)?;
-            }
-            // Every job that could still attach a handler has now run, so a
-            // promise still marked unhandled really is an unhandled rejection.
             let promise_rejection_policy = match self.module_state {
                 FunctionModuleState::Main(_, policy) => policy,
                 FunctionModuleState::PreparedScript(_, _)
@@ -485,6 +456,20 @@ impl<'a> FunctionBuilder<'a> {
         }
         exit.end(&mut function);
         Ok(self.finish_function(function))
+    }
+
+    /// The main entry waits for due timers and repeats while a waiter made progress.
+    /// This loop is emitted into R's ProgramCheckpointRun blocking arm.
+    fn emit_blocking_checkpoint_jobs(&mut self, f: &mut Function) -> Result<(), EmitError> {
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        self.emit_drain_promise_jobs(f)?;
+        self.emit_timer_checkpoint(true, f)?;
+        let progressed = self.emit_drain_atomics_wait_async_timeouts(f)?;
+        progressed.load(f);
+        self.schema.release_i32_local(progressed, f);
+        f.instruction(&Instruction::BrIf(0));
+        f.instruction(&Instruction::End);
+        Ok(())
     }
 
     fn init_current_realm(&mut self, function: &mut Function) -> Result<(), EmitError> {

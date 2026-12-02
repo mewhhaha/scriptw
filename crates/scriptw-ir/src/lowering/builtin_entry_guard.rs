@@ -22,6 +22,51 @@
 use super::*;
 
 impl<'a> ScriptLowerer<'a> {
+    /// One-argument ordinary calls that can dispatch on the saved callee.
+    /// Widen at the read, before any primitive conversion, property lookup
+    /// or call-result inference can consume a fresh-realm fact. A separate
+    /// builtin proof earlier in the body still participates in the full IR
+    /// equality check below.
+    pub(super) fn dormant_call_reads_self_guarded_builtin(
+        &self,
+        callee: &Expression,
+        args: &[Expression],
+    ) -> bool {
+        if !self.is_function_body || args.len() != 1 || matches!(args[0], Expression::Spread(_)) {
+            return false;
+        }
+        let name = match callee {
+            Expression::Identifier(id) => {
+                let name = self.interner.resolve_expect(id.sym()).to_string();
+                if !matches!(name.as_str(), STRING_NAME | DECODE_URI_COMPONENT_NAME) {
+                    return false;
+                }
+                name
+            }
+            Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
+                let Expression::Identifier(base) = Self::unwrap_parenthesized_expr(access.target())
+                else {
+                    return false;
+                };
+                let PropertyAccessField::Const(key) = access.field() else {
+                    return false;
+                };
+                let name = self.interner.resolve_expect(base.sym()).to_string();
+                if name != JSON_NAME
+                    || !matches!(
+                        self.interner.resolve_expect(key.sym()).to_string().as_str(),
+                        "parse" | "stringify"
+                    )
+                {
+                    return false;
+                }
+                name
+            }
+            _ => return false,
+        };
+        self.with_environment_chain.is_empty() && self.lookup_binding(&name).is_none()
+    }
+
     /// Lowers `function` for emission and appends its body, or its guarded
     /// body and that body's fallback, to `functions`.
     pub(super) fn lower_function_bodies(
@@ -312,5 +357,71 @@ impl<'a> ScriptLowerer<'a> {
             });
         }
         Some(facts.into_iter().collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scriptw_front::{parse, ParseOptions};
+
+    #[test]
+    fn self_guarded_application_calls_have_one_body_per_source_function() {
+        let fixtures: &[(&str, &[&str])] = &[
+            (
+                include_str!(
+                    "../../../scriptw-cli/tests/fixtures/edge_rendering/edge-middleware.js"
+                ),
+                &["run", "handle"],
+            ),
+            (
+                include_str!("../../../scriptw-cli/tests/fixtures/edge_rendering/edge-query.js"),
+                &["respond", "decode"],
+            ),
+            (
+                include_str!("../../../scriptw-cli/tests/fixtures/edge_rendering/edge-html.js"),
+                &["escapeHtml", "handle"],
+            ),
+            (
+                include_str!(
+                    "../../../scriptw-cli/tests/fixtures/edge_rendering/edge-nested-result.js"
+                ),
+                &["respond", "handle"],
+            ),
+        ];
+        std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                for &(source, names) in fixtures {
+                    let program = lower(&parse(source, ParseOptions::script()).unwrap());
+                    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+                    let functions = &program.script.as_ref().unwrap().functions;
+                    for &name in names {
+                        let mut bodies = functions.iter().filter(|body| body.name == name);
+                        assert!(bodies.next().expect(name).builtin_entry.is_none(), "{name}");
+                        assert!(bodies.all(|body| body.builtin_entry.is_none()), "{name}");
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_self_guarded_call_keeps_entry_proofs_used_by_earlier_operations() {
+        let source = "function f(x) { const i = Math.imul(x, 2); return JSON.stringify(i); }";
+        let program = lower(&parse(source, ParseOptions::script()).unwrap());
+        assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+        let guarded = program
+            .script
+            .as_ref()
+            .unwrap()
+            .functions
+            .iter()
+            .find(|f| f.name == "f")
+            .unwrap();
+        let (facts, _) = guarded.builtin_entry_guard().expect("proof for Math.imul");
+        assert!(facts.contains(&BuiltinEntryFactIr::Namespace(BuiltinNamespaceIr::Math)));
     }
 }

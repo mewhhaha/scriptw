@@ -3295,12 +3295,24 @@ impl<'a> FunctionBuilder<'a> {
                 .reference(),
             function,
         );
+        let length = schema.reserve_i32_local(function);
         schema
             .array_type::<CodeUnitArray>()
             .length(&units, schema, function);
+        length.store(function);
+        let converted = self.open_frame(ControlFrameKind::Block, function);
+        self.emit_short_decimal_integer_or_fall_through(
+            &units,
+            length,
+            significand_local,
+            output_local,
+            converted,
+            function,
+        );
+        length.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         end_local.store(function);
-        units.clear(function);
+        schema.release_i32_local(length, function);
         function.instruction(&Instruction::I64Const(0));
         start_local.store(function);
         function.instruction(&Instruction::Block(BlockType::Empty));
@@ -3736,6 +3748,9 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
 
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        units.clear(function);
         schema.release_i64_local(read_index, function);
         schema.release_i64_local(discarded_nonzero_local, function);
         schema.release_i64_local(radix_scale_local, function);
@@ -3754,6 +3769,94 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i64_local(end_local, function);
         schema.release_i64_local(start_local, function);
         Ok(())
+    }
+
+    fn emit_short_decimal_integer_or_fall_through(
+        &mut self,
+        units: &GcLocal<CodeUnitArray>,
+        length: I32Local,
+        magnitude: I64Local,
+        output: I64Local,
+        converted: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        length.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        output.set_constant(0, f);
+        self.emit_branch_to_target(converted, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        let full_parser = self.open_frame(ControlFrameKind::Block, f);
+        length.load(f);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(full_parser, f);
+        let cursor = s.reserve_i32_local(f);
+        let negative = s.reserve_i32_local(f);
+        let digit = s.reserve_i32_local(f);
+        cursor.set_constant(0, f);
+        s.array_type::<CodeUnitArray>().read(units, cursor, s, f);
+        f.instruction(&Instruction::I32Const(b'-' as i32));
+        f.instruction(&Instruction::I32Eq);
+        negative.store(f);
+        negative.load(f);
+        cursor.store(f);
+        // The unsigned check admits exactly 1–15 digits after the sign.
+        length.load(f);
+        negative.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(14));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(full_parser, f);
+        magnitude.set_constant(0, f);
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        let next = f.label_depth();
+        s.array_type::<CodeUnitArray>().read(units, cursor, s, f);
+        f.instruction(&Instruction::I32Const(b'0' as i32));
+        f.instruction(&Instruction::I32Sub);
+        digit.store(f);
+        digit.load(f);
+        f.instruction(&Instruction::I32Const(9));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(full_parser, f);
+        magnitude.load(f);
+        f.instruction(&Instruction::I64Const(10));
+        f.instruction(&Instruction::I64Mul);
+        digit.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Add);
+        magnitude.store(f);
+        cursor.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        cursor.store(f);
+        cursor.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32LtU);
+        f.branch_if_to_label(next);
+        f.instruction(&Instruction::End);
+        // The magnitude fits in a signed i64 and converts exactly. Inserting
+        // the sign bit after conversion also preserves "-0" and "-00".
+        magnitude.load(f);
+        f.instruction(&Instruction::F64ConvertI64S);
+        f.instruction(&Instruction::I64ReinterpretF64);
+        negative.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Const(63));
+        f.instruction(&Instruction::I64Shl);
+        f.instruction(&Instruction::I64Or);
+        output.store(f);
+        self.emit_branch_to_target(converted, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        for local in [digit, negative, cursor] {
+            s.release_i32_local(local, f);
+        }
     }
 
     pub(crate) fn emit_gc_string_code_unit_i32(

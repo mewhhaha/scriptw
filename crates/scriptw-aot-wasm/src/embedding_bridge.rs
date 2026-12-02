@@ -9,9 +9,7 @@ use crate::gc_types::*;
 #[cfg(feature = "compiler")]
 use crate::runtime_helpers::*;
 #[cfg(feature = "compiler")]
-use crate::EmitError;
-#[cfg(feature = "compiler")]
-use crate::{PromiseRejectionPolicy, *};
+use crate::*;
 
 pub const EMBEDDING_EXPORT: &str = "scriptw.embed.export";
 pub const EMBEDDING_CALL: &str = "scriptw.embed.call";
@@ -73,35 +71,6 @@ impl FunctionBuilder<'_> {
         promise.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-    }
-
-    fn emit_embedding_drain(&mut self, function: &mut Function) -> Result<(), EmitError> {
-        // Weak-job finalization uses the builder's completion as scratch. Keep
-        // the operation's exact Normal/Throw value rooted across that boundary.
-        let pending = self.runtime_schema().reserve_completion(function);
-        pending.copy_from(self.completion(), function);
-        self.emit_finish_weak_job(function)?;
-        self.completion().copy_from(&pending, function);
-        pending.clear(function);
-        if self
-            .functions
-            .monotonic_clock_nanos_import_function_index()
-            .is_some()
-        {
-            // Notifications and elapsed waitAsync deadlines do not enqueue a
-            // Promise job themselves. Poll even when the job queue is empty;
-            // the blocking drain would wait indefinitely on an infinite wait.
-            self.emit_checkpoint_waiter_poll(function)?;
-        }
-        self.emit_drain_promise_jobs(function)?;
-        if self
-            .functions
-            .monotonic_clock_nanos_import_function_index()
-            .is_some()
-        {
-            self.emit_timer_checkpoint(false, function)?;
-        }
-        Ok(())
     }
 
     pub(crate) fn compile_embedding_call(&mut self) -> Result<Function, EmitError> {
@@ -200,34 +169,6 @@ impl FunctionBuilder<'_> {
         record.clear(&mut function);
         self.emit_embedding_read_property(&namespace, &parameters.key, &mut function)?;
         namespace.clear(&mut function);
-        self.completion().emit(&mut function);
-        self.clear_helper_execution_realm(&mut function);
-        parameters.release(&mut function);
-        function.instruction(&Instruction::End);
-        Ok(self.finish_function(function))
-    }
-
-    pub(crate) fn compile_embedding_checkpoint(
-        &mut self,
-        policy: PromiseRejectionPolicy,
-    ) -> Result<Function, EmitError> {
-        let mut function = self.begin_helper_body(RuntimeHelperId::EmbeddingCheckpoint);
-        let parameters = self.helper_parameters::<EmbeddingCheckpointParameters>(&mut function);
-        self.replace_current_realm(&parameters.caller_execution_realm, &mut function);
-        self.completion().initialize(&mut function);
-        self.emit_embedding_drain(&mut function)?;
-        if self
-            .functions
-            .module_graph()
-            .and_then(|graph| graph.module_entry())
-            .is_some()
-        {
-            self.emit_module_entry_checkpoint(
-                scriptw_ir::ModuleEntryEvaluationKindIr::Promise,
-                &mut function,
-            )?;
-        }
-        self.emit_program_checkpoint_diagnostics(policy, &mut function)?;
         self.completion().emit(&mut function);
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);

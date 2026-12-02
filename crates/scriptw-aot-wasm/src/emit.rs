@@ -321,7 +321,8 @@ pub(crate) enum ProgramSiteKind<'a> {
         names: &'a [&'a str],
         attributes: crate::heap::DescriptorWord,
     },
-    /// A site whose own-data record is kept in the ProgramInstance table.
+    /// Fresh per-P site ordinal. Own-data records and split/join plans share
+    /// the allocator and store their values in separate typed tables.
     OwnDataRecord,
 }
 
@@ -2406,6 +2407,10 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<ProgramSiteId, EmitError> {
         self.require_genuine_source_site()?;
         Ok(ProgramSiteId(self.functions.next_program_site_index(kind)?))
+    }
+
+    pub(crate) fn next_split_join_plan_site(&mut self) -> Result<ProgramSiteId, EmitError> {
+        self.next_program_site(ProgramSiteKind::OwnDataRecord)
     }
 
     /// The global that holds a new site's record in this module, declared

@@ -9249,6 +9249,18 @@ impl<'a> FunctionBuilder<'a> {
         consumer: SyncIteratorConsumer,
         function: &mut Function,
     ) -> Result<OwnedSyncIterator, EmitError> {
+        if matches!(consumer, SyncIteratorConsumer::ForOf) {
+            return self.emit_for_of_iterator_acquire_call(source, function);
+        }
+        self.emit_get_sync_iterator_inline(source, consumer, function)
+    }
+
+    fn emit_get_sync_iterator_inline(
+        &mut self,
+        source: &ValueLocals,
+        consumer: SyncIteratorConsumer,
+        function: &mut Function,
+    ) -> Result<OwnedSyncIterator, EmitError> {
         let schema = self.runtime_schema();
         let boxed = schema.reserve_completion(function);
         self.emit_value_to_object_locals(source, &boxed, function)?;
@@ -10136,60 +10148,4 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_propagate_current_throw_if_needed(function);
         Ok(())
     }
-}
-
-#[cfg(test)]
-#[test]
-fn fallback_for_of_keeps_generic_iteration_and_abrupt_close() {
-    use crate::runtime_helpers::RuntimeHelperId;
-    use scriptw_front::{parse, ParseOptions};
-    use wasmparser::{Operator, Parser, Payload, TypeRef, Validator, WasmFeatures};
-
-    let parsed = parse(
-        "function scan(xs) { var n = Math.imul(2, 3) + 1;
-             for (const x of xs) { if (x) break; } return n; } scan(globalThis.xs);",
-        ParseOptions::script(),
-    )
-    .unwrap();
-    let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
-    Validator::new_with_features(WasmFeatures::all())
-        .validate_all(&artifact.bytes)
-        .unwrap();
-    let mut imports = Vec::new();
-    let mut sizes = artifact.function_sizes.iter();
-    let mut seen = [false; 2];
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
-        match payload.unwrap() {
-            Payload::ImportSection(section) => {
-                imports.extend(
-                    section
-                        .into_imports()
-                        .filter_map(|row| match row.unwrap().ty {
-                            TypeRef::Func(ty) | TypeRef::FuncExact(ty) => Some(ty),
-                            _ => None,
-                        }),
-                );
-            }
-            Payload::CodeSectionEntry(body) => {
-                let name = &sizes.next().unwrap().name;
-                if !name.starts_with("js::scan#") {
-                    continue;
-                }
-                let cold = name.ends_with("$builtin-fallback");
-                let ops = crate::tests::emitted_operators(&body);
-                let calls = |helper: RuntimeHelperId| {
-                    ops.iter().any(|op| {
-                        matches!(op, Operator::Call { function_index }
-                        if imports.get(*function_index as usize) == Some(&helper.type_index()))
-                    })
-                };
-                // A hole in the dense lane needs a decimal index for Get.
-                assert_eq!(calls(RuntimeHelperId::IntegerDecimalString), !cold);
-                assert!(calls(RuntimeHelperId::ForOfAbruptClose));
-                seen[usize::from(cold)] = true;
-            }
-            _ => {}
-        }
-    }
-    assert_eq!(seen, [true, true]);
 }

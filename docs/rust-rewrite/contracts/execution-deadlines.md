@@ -125,7 +125,13 @@ memory; and a builtin that calls source code on every step. They also run a scri
 before and after a timeout. `wasm_backend_wasm_aot_deadline_bounds_infinite_loop`
 and `scalar_chunks_keep_deadlines_between_bounded_groups` remain.
 
-The loop counts above come from the Binaryen text of the runtime and program
-modules: a loop counts as touching the GC heap when its body has a `struct.*`
-or `array.*` instruction, and as reaching linear memory when it has a load, a
-store, `memory.copy` or `memory.fill`.
+The loop counts above describe the historical ABI 57 sample.
+`structure_async::deadline_runtime_loops` scans the linked runtime's named
+Wasm bodies and classifies every loop through its matching `end`. The current
+classification includes GC reference operations as well as struct and array
+accesses, and covers linear memory operations and direct, indirect, reference
+and tail calls. The guard checks pure scalar loops against audited functions
+and families and checks for a conditional exit and a local update in each
+loop. A failure reports the full census and the offending function indices and Wasm offsets. The same test
+emits a scalar source loop and checks that every P loop either polls at its
+header or contains an actual struct or array access.

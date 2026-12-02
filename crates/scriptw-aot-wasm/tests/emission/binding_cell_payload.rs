@@ -1,4 +1,5 @@
 use crate::property_read_plans::Module;
+use crate::scalar_masked_rows::assert_linked_core_types;
 use scriptw_aot_wasm::{emit, GcHostField};
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
@@ -18,7 +19,7 @@ fn captured_writes_publish_value_words_without_allocating_a_snapshot() {
         }
         let p = Module::read(&artifact.bytes, true);
         let r = Module::read(runtime.bytes(), true);
-        assert_eq!(&p.types[..r.types.len()], &r.types);
+        assert_linked_core_types(&artifact.bytes, runtime.bytes());
         let (get, _) = r.named("helper::environment_identifier_get_strict");
         let ValType::Ref(cell) = r.function_type(get).params()[4] else { panic!("actual cell reference"); };
         let HeapType::Concrete(UnpackedIndex::Module(cell)) = cell.heap_type() else { panic!("canonical cell type"); };
@@ -49,10 +50,10 @@ fn captured_writes_publish_value_words_without_allocating_a_snapshot() {
 
 /// Declaration instantiation initializes `var`, top-level function and
 /// expression-free parameter cells before any closure exists or any body
-/// statement runs, so their reads have no TDZ branch. A `let` and a
-/// parameter of a list with expressions keep it.
+/// statement runs. A closure created in a parameter initializer can still
+/// observe a later parameter in its TDZ.
 #[test]
-fn instantiated_cells_omit_tdz_while_lexical_and_expression_parameter_cells_keep_it() {
+fn captured_reads_keep_tdz_when_initialization_can_be_observed() {
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn(|| {
         let ir = lower(&parse(r#"
             export function make(simple) {
@@ -74,6 +75,9 @@ fn instantiated_cells_omit_tdz_while_lexical_and_expression_parameter_cells_keep
             export function withDefault(first = 0, later) {
                 return function readLater() { return later; };
             }
+            export function duringDefault(first = (function readDuringDefault() { return later; })(), later) {
+                return first;
+            }
         "#, ParseOptions::module()).unwrap());
         assert!(ir.is_wasm_supported(), "{:?}", ir.diagnostics);
         let artifact = emit(&ir).unwrap();
@@ -94,7 +98,9 @@ fn instantiated_cells_omit_tdz_while_lexical_and_expression_parameter_cells_keep
             assert_eq!(calls(name), 0, "{name}: an instantiated cell has no TDZ branch");
         }
         assert_eq!(calls("js::readLet#"), 1, "a captured let keeps its TDZ branch");
-        assert_eq!(calls("js::readLater#"), 1,
-            "a parameter of a list with expressions keeps its TDZ branch");
+        assert_eq!(calls("js::readLater#"), 0,
+            "the literal default permits sharing the body record and creates no closure");
+        assert_eq!(calls("js::readDuringDefault#"), 1,
+            "a closure invoked during initialization observes the later parameter TDZ");
     }).unwrap().join().unwrap();
 }

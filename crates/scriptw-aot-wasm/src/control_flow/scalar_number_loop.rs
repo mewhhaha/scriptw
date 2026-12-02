@@ -10,7 +10,9 @@ use crate::emit::LocalBindingId;
 mod statements;
 use statements::NumberStatement;
 mod number_inputs;
-use number_inputs::{StrictPairInputs, StrictPairProjection};
+use number_inputs::{MaskedTrip, StrictPairInputs, StrictPairProjection};
+mod packed_dispatch;
+use packed_dispatch::{DispatchProjection, PackedDispatch};
 mod dense_array;
 use dense_array::{ArrayRead, ArrayReadBorrow, ArrayReadLoop, PropertyReadView};
 mod compact_path;
@@ -31,7 +33,13 @@ mod captured_calls;
 pub(crate) use captured_calls::CapturedCallSource;
 use captured_calls::{CapturedCallRoots, CapturedCalls};
 mod captured_reads;
-use captured_reads::{CapturedReads, CapturedSnapshot};
+use captured_reads::{CapturedReads, CapturedSnapshot, NumberSnapshot};
+mod invariant_step;
+use invariant_step::InvariantStep;
+mod projected_loop;
+use projected_loop::{NestedSourceFallback, ProjectedLoop};
+mod integer_slots;
+use integer_slots::{IntegerCallSlot, IntegerRange};
 
 const MAX_NODES: usize = 256;
 const MAX_DEPTH: usize = 64;
@@ -71,8 +79,8 @@ impl NumberArithmetic {
 enum NumberExpression {
     Constant(u64),
     Binding(usize),
-    /// The entry Number snapshot of an unwritten captured cell.
-    Captured(usize),
+    /// The entry Number snapshot of an unwritten binding.
+    Captured(NumberSnapshot),
     ArrayLength,
     ArrayElement,
     MaskedInputIndex,
@@ -123,8 +131,72 @@ enum NumberPredicate {
     Compare(RelationalBinaryOp, NumberExpression, NumberExpression),
     Equal(bool, NumberExpression, NumberExpression),
     ProjectedStrict(bool),
+    Dispatch(usize, bool),
     /// An entry IsStrictlyEqual of invariant operands; `false` negates it.
     Invariant(usize, bool),
+}
+
+/// A relational test whose entry operands have already passed the Number and
+/// initialization checks. Repeating it on an entry miss is unobservable.
+struct EntryComparison<'a> {
+    op: RelationalBinaryOp,
+    left: &'a NumberExpression,
+    right: &'a NumberExpression,
+}
+
+impl<'a> EntryComparison<'a> {
+    fn new(test: &'a NumberPredicate) -> Option<Self> {
+        let NumberPredicate::Compare(
+            op,
+            left @ (NumberExpression::Binding(_) | NumberExpression::Constant(_)),
+            right @ (NumberExpression::Binding(_) | NumberExpression::Constant(_)),
+        ) = test
+        else {
+            return None;
+        };
+        Some(Self {
+            op: *op,
+            left,
+            right,
+        })
+    }
+
+    fn require_first_trip(
+        self,
+        bindings: &[NumberBinding],
+        builder: &mut FunctionBuilder<'_>,
+        accepted: I32Local,
+        function: &mut Function,
+    ) {
+        accepted.load(function);
+        builder.open_frame(ControlFrameKind::If, function);
+        for operand in [self.left, self.right] {
+            match operand {
+                NumberExpression::Binding(index) => {
+                    builder
+                        .local_binding(bindings[*index].id)
+                        .value()
+                        .scalar()
+                        .load(function);
+                    function.instruction(&Instruction::F64ReinterpretI64);
+                }
+                NumberExpression::Constant(bits) => {
+                    function
+                        .instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(*bits))));
+                }
+                _ => unreachable!("an entry comparison only admits primitive operands"),
+            }
+        }
+        function.instruction(&match self.op {
+            RelationalBinaryOp::LessThan => Instruction::F64Lt,
+            RelationalBinaryOp::LessThanOrEqual => Instruction::F64Le,
+            RelationalBinaryOp::GreaterThan => Instruction::F64Gt,
+            RelationalBinaryOp::GreaterThanOrEqual => Instruction::F64Ge,
+        });
+        accepted.store(function);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+    }
 }
 
 struct NumberBinding {
@@ -164,12 +236,15 @@ impl LoopLocal {
     }
 }
 
+#[derive(Clone)]
 struct LoopLocals<'a> {
     bindings: &'a [NumberBinding],
     values: Vec<LoopLocal>,
     invariant: Option<&'a RegionFact<'a>>,
     calls: Option<(&'a CapturedCalls, &'a CapturedCallRoots)>,
     captured: Option<&'a CapturedSnapshot>,
+    integer_rows: bool,
+    integer_call_slots: &'a [Option<IntegerCallSlot>],
     /// Whether the body value local holds this iteration's statement value;
     /// present only when the last body statement may complete with
     /// undefined (an `if` without `else` whose test was false).
@@ -177,11 +252,22 @@ struct LoopLocals<'a> {
 }
 
 impl LoopLocals<'_> {
+    fn integer_call_slot(&self, index: usize) -> Option<&IntegerCallSlot> {
+        self.integer_call_slots.get(index).and_then(Option::as_ref)
+    }
+
     fn strict_pair(&self) -> &StrictPairProjection {
         let Some(RegionFact::StrictPairInputs(inputs)) = self.invariant else {
             unreachable!("strict predicates require their sealed projection");
         };
         inputs
+    }
+
+    fn dispatch(&self) -> &DispatchProjection<'_> {
+        let Some(RegionFact::PackedDispatch(dispatch)) = self.invariant else {
+            unreachable!("dispatch predicates require their sealed projection");
+        };
+        dispatch
     }
 
     fn array(&self) -> &ArrayReadBorrow<'_> {
@@ -208,6 +294,7 @@ impl LoopLocals<'_> {
 enum RegionInvariant {
     ArrayReads(ArrayReadLoop),
     StrictPairInputs(StrictPairInputs),
+    PackedDispatch(PackedDispatch),
     JoinedStringLength(JoinedStringArrayLength),
 }
 
@@ -216,6 +303,7 @@ impl RegionInvariant {
         match self {
             Self::ArrayReads(array) => array.is_array(id),
             Self::StrictPairInputs(inputs) => inputs.is_receiver(id),
+            Self::PackedDispatch(dispatch) => dispatch.is_receiver(id),
             Self::JoinedStringLength(joined) => joined.receiver() == id,
         }
     }
@@ -224,6 +312,7 @@ impl RegionInvariant {
 enum RegionFact<'a> {
     ArrayReads(ArrayReadBorrow<'a>),
     StrictPairInputs(StrictPairProjection),
+    PackedDispatch(DispatchProjection<'a>),
     JoinedStringLength(JoinedLengthFact),
 }
 
@@ -232,6 +321,7 @@ impl RegionFact<'_> {
         match self {
             Self::ArrayReads(array) => array.release(builder, function),
             Self::StrictPairInputs(inputs) => inputs.release(builder, function),
+            Self::PackedDispatch(dispatch) => dispatch.release(builder, function),
             Self::JoinedStringLength(length) => length.release(builder, function),
         }
     }
@@ -247,6 +337,8 @@ pub(super) struct ScalarNumberLoop {
     invariant: Option<RegionInvariant>,
     dense_four_step: bool,
     whole_trip: Option<WholeTrip>,
+    invariant_step: Option<InvariantStep>,
+    projected: Option<ProjectedLoop>,
     calls: CapturedCalls,
     captured: CapturedReads,
 }
@@ -256,6 +348,8 @@ pub(super) struct ScalarNumberLoopEntry<'a> {
     fact: Option<RegionFact<'a>>,
     calls: Option<CapturedCallRoots>,
     captured: Option<CapturedSnapshot>,
+    projected: bool,
+    _source_fallback: Option<NestedSourceFallback>,
 }
 
 impl<'a> ScalarNumberLoopEntry<'a> {
@@ -267,7 +361,7 @@ impl<'a> ScalarNumberLoopEntry<'a> {
         let Some(RegionFact::ArrayReads(array)) = &self.fact else {
             return None;
         };
-        if !array.is_compact() {
+        if self.projected || !array.is_compact() {
             return None;
         }
         let needed = builder.runtime_schema().reserve_i32_local(function);
@@ -343,10 +437,15 @@ impl ScalarNumberLoop {
         iterated: I32Local,
         function: &mut Function,
     ) {
+        if let Some(RegionFact::PackedDispatch(dispatch)) = locals.invariant {
+            dispatch.prepare_iteration(locals, function);
+        }
         self.emit_body(builder, locals, value, function);
         iterated.set_constant(1, function);
         if let Some(RegionFact::StrictPairInputs(inputs)) = locals.invariant {
             inputs.advance(locals, function);
+        } else if let Some(RegionFact::PackedDispatch(dispatch)) = locals.invariant {
+            dispatch.advance(locals, function);
         } else {
             if let Some(update) = &self.update {
                 update.emit_discard(builder, locals, function);
@@ -362,6 +461,20 @@ impl ScalarNumberLoop {
         init: Option<&ForInitIr>,
         test: Option<&TypedExpr>,
         update: Option<&TypedExpr>,
+        body: &StatementIr,
+    ) -> Option<Self> {
+        if NestedSourceFallback::contains(body) {
+            return None;
+        }
+        ProjectedLoop::nested(builder, init, test, update, body)
+            .or_else(|| Self::new_single(builder, init, test, update, body))
+    }
+
+    fn new_single(
+        builder: &FunctionBuilder<'_>,
+        init: Option<&ForInitIr>,
+        test: Option<&TypedExpr>,
+        source_update: Option<&TypedExpr>,
         body: &StatementIr,
     ) -> Option<Self> {
         // Source globals, resumable activations and runtime bodies have their
@@ -380,11 +493,15 @@ impl ScalarNumberLoop {
             bindings: Vec::new(),
             remaining: MAX_NODES,
             imul: Vec::new(),
-            invariant: ArrayReadLoop::new(builder, init, source_test, update, body)
+            invariant: ArrayReadLoop::new(builder, init, source_test, source_update, body)
                 .map(RegionInvariant::ArrayReads)
                 .or_else(|| {
-                    StrictPairInputs::new(builder, init, source_test, update, body)
+                    StrictPairInputs::new(builder, init, source_test, source_update, body)
                         .map(RegionInvariant::StrictPairInputs)
+                })
+                .or_else(|| {
+                    PackedDispatch::new(builder, init, source_test, source_update, body)
+                        .map(RegionInvariant::PackedDispatch)
                 }),
             row_alias_initialized: false,
             number_index_initialized: false,
@@ -395,7 +512,7 @@ impl ScalarNumberLoop {
         let test = proof.predicate(source_test, MAX_DEPTH)?;
         let mut expressions = Vec::new();
         proof.statement(body, &mut expressions, MAX_DEPTH)?;
-        let update = match update {
+        let update = match source_update {
             Some(expression) => Some(proof.expression(expression, MAX_DEPTH)?),
             None => None,
         };
@@ -405,9 +522,22 @@ impl ScalarNumberLoop {
         if !captured.is_empty() && !proof.calls.is_empty() {
             return None;
         }
-        // Conditional statements are emitted only by the plain iteration
-        // path; every region fact keeps its own straight-line body shape.
-        if proof.conditional && proof.invariant.is_some() {
+        // A global site can be populated only once the source would enter
+        // the body. The region also excludes properties and builtin calls.
+        if captured.reads_globals()
+            && (EntryComparison::new(&test).is_none()
+                || proof.invariant.is_some()
+                || !proof.imul.is_empty())
+        {
+            return None;
+        }
+        // The streaming array and string plans require a straight-line body.
+        if proof.conditional
+            && matches!(
+                proof.invariant,
+                Some(RegionInvariant::ArrayReads(_) | RegionInvariant::JoinedStringLength(_))
+            )
+        {
             return None;
         }
         // Captured writes are deferred only while every row is preflighted.
@@ -466,6 +596,12 @@ impl ScalarNumberLoop {
                 return None;
             }
         }
+        if let Some(RegionInvariant::PackedDispatch(dispatch)) = &mut proof.invariant {
+            if !proof.imul.is_empty() || !captured.is_empty() {
+                return None;
+            }
+            dispatch.complete(&mut proof.bindings, &expressions)?;
+        }
         // This conservative budget includes test and update proof nodes too;
         // four body expansions therefore never exceed MAX_NODES source nodes.
         let dense_four_step = matches!(
@@ -481,12 +617,22 @@ impl ScalarNumberLoop {
             invariant: proof.invariant,
             dense_four_step,
             whole_trip: None,
+            invariant_step: None,
+            projected: None,
             calls: proof.calls,
             captured,
         };
         // Declining this narrower proof keeps the existing scalar plan intact.
         if plan.calls.is_empty() {
             plan.whole_trip = WholeTrip::new(builder, init, source_test, &plan);
+            if plan.whole_trip.is_none() {
+                plan.invariant_step =
+                    InvariantStep::new(builder, init, source_test, source_update, &plan);
+            }
+        } else if !builder.observes_statement_completion_value() {
+            if let Some(trip) = MaskedTrip::of(builder, init, source_test, source_update) {
+                plan.set_projected(trip, None);
+            }
         }
         Some(plan)
     }
@@ -497,8 +643,9 @@ impl ScalarNumberLoop {
         function: &mut Function,
     ) -> Result<ScalarNumberLoopEntry<'_>, EmitError> {
         function.instruction(&Instruction::I32Const(1));
+        let reset = self.projected.as_ref().and_then(ProjectedLoop::inner_reset);
         for binding in &self.bindings {
-            if binding.initialized_in_body {
+            if binding.initialized_in_body || reset.is_some_and(|trip| trip.counter == binding.id) {
                 continue;
             }
             let source = builder.local_binding(binding.id);
@@ -550,6 +697,11 @@ impl ScalarNumberLoop {
             let schema = builder.runtime_schema();
             let accepted = schema.reserve_i32_local(function);
             accepted.store(function);
+            if !self.captured.is_empty() && reset.is_none() {
+                if let Some(compare) = EntryComparison::new(&self.test) {
+                    compare.require_first_trip(&self.bindings, builder, accepted, function);
+                }
+            }
             if !self.captured.is_empty() {
                 captured = Some(self.captured.guard(builder, accepted, function)?);
             }
@@ -562,58 +714,30 @@ impl ScalarNumberLoop {
             }
             if let Some(invariant) = &self.invariant {
                 fact = Some(match invariant {
-                    RegionInvariant::ArrayReads(plan) => RegionFact::ArrayReads(
-                        ArrayReadBorrow::new(plan, builder, accepted, function),
-                    ),
+                    RegionInvariant::ArrayReads(plan) => {
+                        RegionFact::ArrayReads(ArrayReadBorrow::new_at(
+                            plan,
+                            reset.map(|trip| trip.first),
+                            self.projected
+                                .as_ref()
+                                .is_some_and(ProjectedLoop::has_integer_rows),
+                            builder,
+                            accepted,
+                            function,
+                        ))
+                    }
                     RegionInvariant::StrictPairInputs(plan) => {
                         RegionFact::StrictPairInputs(plan.guard(builder, accepted, function)?)
+                    }
+                    RegionInvariant::PackedDispatch(plan) => {
+                        RegionFact::PackedDispatch(plan.guard(builder, accepted, function)?)
                     }
                     RegionInvariant::JoinedStringLength(plan) => {
                         // Speculate only after Number/initialization admission.
                         // This view proves a repeated false entry test has no
                         // source write, coercion, property read or call.
-                        let compare = match &self.test {
-                            NumberPredicate::Compare(
-                                op,
-                                left @ (NumberExpression::Binding(_)
-                                | NumberExpression::Constant(_)),
-                                right @ (NumberExpression::Binding(_)
-                                | NumberExpression::Constant(_)),
-                            ) => Some((*op, left, right)),
-                            _ => None,
-                        };
-                        if let Some((op, left, right)) = compare {
-                            accepted.load(function);
-                            builder.open_frame(ControlFrameKind::If, function);
-                            for operand in [left, right] {
-                                match operand {
-                                    NumberExpression::Binding(index) => {
-                                        builder
-                                            .local_binding(self.bindings[*index].id)
-                                            .value()
-                                            .scalar()
-                                            .load(function);
-                                        function.instruction(&Instruction::F64ReinterpretI64);
-                                    }
-                                    NumberExpression::Constant(bits) => {
-                                        function.instruction(&Instruction::F64Const(Ieee64::from(
-                                            f64::from_bits(*bits),
-                                        )));
-                                    }
-                                    _ => unreachable!(
-                                        "the entry comparison view admits only primitive operands"
-                                    ),
-                                }
-                            }
-                            function.instruction(&match op {
-                                RelationalBinaryOp::LessThan => Instruction::F64Lt,
-                                RelationalBinaryOp::LessThanOrEqual => Instruction::F64Le,
-                                RelationalBinaryOp::GreaterThan => Instruction::F64Gt,
-                                RelationalBinaryOp::GreaterThanOrEqual => Instruction::F64Ge,
-                            });
-                            accepted.store(function);
-                            builder.pop_control(ControlFrameKind::If);
-                            function.instruction(&Instruction::End);
+                        if let Some(compare) = EntryComparison::new(&self.test) {
+                            compare.require_first_trip(&self.bindings, builder, accepted, function);
                         }
                         RegionFact::JoinedStringLength(
                             plan.emit_guard(builder, accepted, function)?,
@@ -624,6 +748,30 @@ impl ScalarNumberLoop {
             if !self.calls.is_empty() {
                 calls = Some(self.calls.guard(builder, accepted, function)?);
             }
+            if self.projected.is_some() {
+                let Some(RegionFact::ArrayReads(array)) = &fact else {
+                    unreachable!("a projected loop owns its array borrow");
+                };
+                accepted.load(function);
+                builder.open_frame(ControlFrameKind::If, function);
+                accepted.set_constant(0, function);
+                let decline = builder.open_frame(ControlFrameKind::Block, function);
+                array.prepare_projection(decline, builder, function)?;
+                accepted.set_constant(1, function);
+                builder.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+                builder.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                accepted.load(function);
+                function.instruction(&Instruction::I32Eqz);
+                builder.open_frame(ControlFrameKind::If, function);
+                array.clear_roots(builder, function);
+                if let Some(calls) = &calls {
+                    calls.clear_roots(builder, function);
+                }
+                builder.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
             accepted.load(function);
             schema.release_i32_local(accepted, function);
         }
@@ -631,6 +779,11 @@ impl ScalarNumberLoop {
             fact,
             calls,
             captured,
+            projected: self.projected.is_some(),
+            _source_fallback: self
+                .projected
+                .as_ref()
+                .and_then(ProjectedLoop::source_fallback),
         })
     }
 }
@@ -718,7 +871,7 @@ impl LoopProof<'_, '_> {
             ExprIr::Identifier(name) if self.builder.private_local_binding(name).is_none() => {
                 NumberExpression::Captured(self.captured.as_mut()?.number(self.builder, value)?)
             }
-            ExprIr::EnvironmentIdentifier(_) => {
+            ExprIr::EnvironmentIdentifier(_) | ExprIr::GlobalIdentifierRead { .. } => {
                 NumberExpression::Captured(self.captured.as_mut()?.number(self.builder, value)?)
             }
             ExprIr::Identifier(name) => NumberExpression::Binding(self.binding(name, false)?),
@@ -727,16 +880,12 @@ impl LoopProof<'_, '_> {
                 NumberExpression::Negate(Box::new(self.expression(expr, depth)?))
             }
             ExprIr::BinaryNumber { op, lhs, rhs }
-            | ExprIr::CoerciveBinaryNumber { op, lhs, rhs } => NumberExpression::Arithmetic(
-                NumberArithmetic::new(*op)?,
-                Box::new(self.expression(lhs, depth)?),
-                Box::new(self.expression(rhs, depth)?),
-            ),
-            ExprIr::CoerciveAdd { lhs, rhs } => NumberExpression::Arithmetic(
-                NumberArithmetic::Add,
-                Box::new(self.expression(lhs, depth)?),
-                Box::new(self.expression(rhs, depth)?),
-            ),
+            | ExprIr::CoerciveBinaryNumber { op, lhs, rhs } => {
+                self.arithmetic(NumberArithmetic::new(*op)?, lhs, rhs, depth)?
+            }
+            ExprIr::CoerciveAdd { lhs, rhs } => {
+                self.arithmetic(NumberArithmetic::Add, lhs, rhs, depth)?
+            }
             ExprIr::BitwiseNumeric { op, lhs, rhs } => NumberExpression::Bitwise(
                 *op,
                 Box::new(self.expression(lhs, depth)?),
@@ -786,8 +935,38 @@ impl LoopProof<'_, '_> {
         })
     }
 
+    fn arithmetic(
+        &mut self,
+        op: NumberArithmetic,
+        lhs: &TypedExpr,
+        rhs: &TypedExpr,
+        depth: usize,
+    ) -> Option<NumberExpression> {
+        let lhs = self.expression(lhs, depth)?;
+        let rhs = self.expression(rhs, depth)?;
+        if let Some(snapshot) = self
+            .captured
+            .as_mut()
+            .and_then(|captured| captured.arithmetic(op, &lhs, &rhs))
+        {
+            return Some(NumberExpression::Captured(snapshot));
+        }
+        Some(NumberExpression::Arithmetic(
+            op,
+            Box::new(lhs),
+            Box::new(rhs),
+        ))
+    }
+
     fn predicate(&mut self, value: &TypedExpr, depth: usize) -> Option<NumberPredicate> {
         let depth = self.visit(depth)?;
+        if let Some(RegionInvariant::PackedDispatch(dispatch)) = &mut self.invariant {
+            if self.row_alias_initialized {
+                if let Some(predicate) = dispatch.predicate(self.builder, value) {
+                    return Some(predicate);
+                }
+            }
+        }
         // Only direct strict pairs enter the mixed-value preflight. Numeric
         // equality, including loose equality, keeps its separate Number proof.
         let strict = match &value.expr {
@@ -952,6 +1131,22 @@ impl LoopProof<'_, '_> {
                 )));
             }
             StatementIr::Var(declarations)
+                if expressions.is_empty()
+                    && !self.row_alias_initialized
+                    && matches!(self.invariant, Some(RegionInvariant::PackedDispatch(_))) =>
+            {
+                let Some(RegionInvariant::PackedDispatch(dispatch)) = &self.invariant else {
+                    unreachable!()
+                };
+                let [declaration] = declarations.as_slice() else {
+                    return None;
+                };
+                if self.builder.private_local_binding(&declaration.name) != Some(dispatch.alias()) {
+                    return None;
+                }
+                self.row_alias_initialized = true;
+            }
+            StatementIr::Var(declarations)
                 if expressions.is_empty() && !self.row_alias_initialized =>
             {
                 let Some(RegionInvariant::ArrayReads(array)) = &self.invariant else {
@@ -1023,7 +1218,29 @@ impl NumberExpression {
     }
 
     fn domain(&self, locals: &LoopLocals<'_>) -> NumberDomain {
-        self.binding_domain(locals.bindings)
+        match self {
+            Self::CompactPath(_) if locals.integer_rows => NumberDomain::Signed32,
+            Self::CallSlot(index, _) if locals.integer_call_slot(*index).is_some() => {
+                NumberDomain::SafeInteger
+            }
+            Self::Arithmetic(..)
+                if locals.integer_rows
+                    && self
+                        .projected_range(locals.bindings, &|index| {
+                            locals.integer_call_slot(index).map(|slot| slot.range)
+                        })
+                        .is_some() =>
+            {
+                NumberDomain::SafeInteger
+            }
+            Self::Arithmetic(op, lhs, rhs) => {
+                Self::arithmetic_domain(*op, lhs, lhs.domain(locals), rhs, rhs.domain(locals))
+            }
+            Self::Assign(_, value) | Self::AssignCallSlot(_, value) | Self::Comma(_, value) => {
+                value.domain(locals)
+            }
+            _ => self.binding_domain(locals.bindings),
+        }
     }
 
     fn binding_domain(&self, bindings: &[NumberBinding]) -> NumberDomain {
@@ -1158,6 +1375,9 @@ impl NumberExpression {
                 }
             },
             Self::MaskedInputIndex => locals.strict_pair().emit_index(locals, function),
+            Self::CompactPath(path) if locals.integer_rows => {
+                locals.array().emit_compact_int32(*path, function);
+            }
             Self::Bitwise(op, lhs, rhs) => {
                 lhs.emit_uint32(builder, locals, function);
                 rhs.emit_uint32(builder, locals, function);
@@ -1212,6 +1432,30 @@ impl NumberExpression {
             Self::CallSlot(index, _) if Self::int32_slot(locals, *index) => {
                 let (_, roots) = locals.calls.expect("sealed call slot");
                 roots.load_bits(*index, function);
+            }
+            Self::CallSlot(index, _) if locals.integer_call_slot(*index).is_some() => {
+                locals
+                    .integer_call_slot(*index)
+                    .unwrap()
+                    .value
+                    .load(function);
+                function.instruction(&Instruction::I32WrapI64);
+            }
+            Self::Call(index, NumberDomain::Signed32 | NumberDomain::Unsigned32) => {
+                let (plan, roots) = locals.calls.expect("sealed captured call owner");
+                plan.emit_call_bits(*index, roots, builder, locals, function);
+            }
+            Self::SelectCall(index, sites, NumberDomain::Signed32 | NumberDomain::Unsigned32) => {
+                index.emit_uint32(builder, locals, function);
+                let (plan, roots) = locals.calls.expect("sealed call selection");
+                plan.emit_selection_bits(sites, roots, builder, locals, function);
+            }
+            Self::AssignCallSlot(index, value) if locals.integer_call_slot(*index).is_some() => {
+                let slot = locals.integer_call_slot(*index).unwrap().value;
+                value.emit_projected_i64(builder, locals, function);
+                slot.store(function);
+                slot.load(function);
+                function.instruction(&Instruction::I32WrapI64);
             }
             Self::AssignCallSlot(index, value) if Self::int32_slot(locals, *index) => {
                 let (plan, roots) = locals.calls.expect("sealed call slot");
@@ -1348,6 +1592,13 @@ impl NumberExpression {
         locals: &LoopLocals<'_>,
         function: &mut Function,
     ) {
+        if let Self::AssignCallSlot(index, value) = self {
+            if let Some(slot) = locals.integer_call_slot(*index) {
+                value.emit_projected_i64(builder, locals, function);
+                slot.value.store(function);
+                return;
+            }
+        }
         match self.domain(locals) {
             NumberDomain::Signed32 | NumberDomain::Unsigned32 => {
                 self.emit_uint32(builder, locals, function);
@@ -1377,12 +1628,26 @@ impl NumberExpression {
                 let (plan, roots) = locals.calls.expect("sealed captured call owner");
                 plan.emit_call(*index, roots, builder, locals, function);
             }
-            Self::CallSlot(index, _) => locals
-                .calls
-                .expect("sealed call slot")
-                .1
-                .load(*index, function),
+            Self::CallSlot(index, _) => {
+                if let Some(slot) = locals.integer_call_slot(*index) {
+                    slot.value.load(function);
+                    function.instruction(&Instruction::F64ConvertI64S);
+                } else {
+                    locals
+                        .calls
+                        .expect("sealed call slot")
+                        .1
+                        .load(*index, function);
+                }
+            }
             Self::AssignCallSlot(index, value) => {
+                if let Some(slot) = locals.integer_call_slot(*index) {
+                    value.emit_projected_i64(builder, locals, function);
+                    slot.value.store(function);
+                    slot.value.load(function);
+                    function.instruction(&Instruction::F64ConvertI64S);
+                    return;
+                }
                 let (plan, roots) = locals.calls.expect("sealed call slot");
                 // An int32 slot stores the write's bits; every write to it
                 // is int32-domain, so they are exact.
@@ -1405,7 +1670,14 @@ impl NumberExpression {
                 locals.strict_pair().emit_index(locals, function);
                 function.instruction(&Instruction::F64ConvertI32S);
             }
-            Self::CompactPath(path) => locals.array().emit_compact_path(*path, function),
+            Self::CompactPath(path) => {
+                if locals.integer_rows {
+                    locals.array().emit_compact_int32(*path, function);
+                    function.instruction(&Instruction::F64ConvertI32S);
+                } else {
+                    locals.array().emit_compact_path(*path, function);
+                }
+            }
             Self::JoinedLength => locals.joined().emit(function),
             Self::Negate(value) => {
                 value.emit(builder, locals, function);
@@ -1502,7 +1774,10 @@ impl NumberPredicate {
 
     fn visit_mut(&mut self, visit: &mut dyn FnMut(&mut NumberExpression)) {
         match self {
-            Self::Boolean(_) | Self::ProjectedStrict(_) | Self::Invariant(_, _) => {}
+            Self::Boolean(_)
+            | Self::ProjectedStrict(_)
+            | Self::Dispatch(_, _)
+            | Self::Invariant(_, _) => {}
             Self::Truthy(value) => value.visit_mut(visit),
             Self::Not(value) => value.visit_mut(visit),
             Self::Compare(_, lhs, rhs) | Self::Equal(_, lhs, rhs) => {
@@ -1514,7 +1789,10 @@ impl NumberPredicate {
 
     fn collect_writes(&self, writes: &mut [Option<NumberDomain>]) {
         match self {
-            Self::Boolean(_) | Self::ProjectedStrict(_) | Self::Invariant(_, _) => {}
+            Self::Boolean(_)
+            | Self::ProjectedStrict(_)
+            | Self::Dispatch(_, _)
+            | Self::Invariant(_, _) => {}
             Self::Truthy(value) => value.collect_writes(writes),
             Self::Not(value) => value.collect_writes(writes),
             Self::Compare(_, lhs, rhs) | Self::Equal(_, lhs, rhs) => {
@@ -1541,6 +1819,9 @@ impl NumberPredicate {
                 if !equal {
                     function.instruction(&Instruction::I32Eqz);
                 }
+            }
+            Self::Dispatch(index, equal) => {
+                locals.dispatch().emit_predicate(*index, *equal, function);
             }
             Self::Invariant(index, equal) => {
                 locals.captured().load_test(*index, function);
@@ -1623,11 +1904,15 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let reset = plan.projected.as_ref().and_then(ProjectedLoop::inner_reset);
         let values = plan
             .bindings
             .iter()
             .map(|binding| {
-                if binding.initialized_in_body {
+                if let Some(trip) = reset.filter(|trip| trip.counter == binding.id) {
+                    function
+                        .instruction(&Instruction::F64Const(Ieee64::from(f64::from(trip.first))));
+                } else if binding.initialized_in_body {
                     function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
                 } else {
                     self.local_binding(binding.id)
@@ -1668,6 +1953,8 @@ impl FunctionBuilder<'_> {
             invariant: entry.fact.as_ref(),
             calls: entry.calls.as_ref().map(|roots| (&plan.calls, roots)),
             captured: entry.captured.as_ref(),
+            integer_rows: false,
+            integer_call_slots: &[],
             defined,
         };
         // The body's last value is independent of later update/final-test
@@ -1687,90 +1974,47 @@ impl FunctionBuilder<'_> {
             });
         let iterated = schema.reserve_i32_local(function);
         iterated.set_constant(0, function);
-        let iterations_done = plan.whole_trip.as_ref().map(|whole_trip| {
-            let done = self.open_frame(ControlFrameKind::Block, function);
-            whole_trip.emit_guarded(
-                self,
-                &locals,
-                value.expect("whole-trip assignment has a body value"),
-                iterated,
-                done,
-                function,
-            );
-            done
-        });
-        if let Some(chunked) = ChunkedLoop::new(plan) {
-            chunked.emit(self, plan, &locals, value, iterated, function);
-        }
-        if plan.dense_four_step {
-            let array = locals.array();
-            let done = self.open_frame(ControlFrameKind::Block, function);
-            let next = self.open_frame(ControlFrameKind::Loop, function);
-            array.emit_four_step_test(function);
-            function.instruction(&Instruction::I32Eqz);
-            self.emit_branch_if_to_target(done, function);
-            for _ in 0..4 {
-                plan.emit_iteration(self, &locals, value, iterated, function);
-            }
-            self.emit_branch_to_target(next, function);
-            self.pop_control(ControlFrameKind::Loop);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
-        }
-        let done = self.open_frame(ControlFrameKind::Block, function);
-        let compact = match locals.invariant {
-            Some(RegionFact::ArrayReads(array)) => {
-                array.prepare_compact_loop(done, self, function)?
+        let dispatch = match locals.invariant {
+            Some(RegionFact::PackedDispatch(dispatch)) if dispatch.has_integer_delta() => {
+                Some(dispatch)
             }
             _ => None,
         };
-        if let Some(compact) = compact.as_ref().filter(|rows| rows.is_projected()) {
-            self.emit_scalar_number_loop_iterations(
-                plan,
-                &locals,
-                value,
-                iterated,
-                Some((compact, RowLoopKind::Projected)),
-                done,
-                function,
-            );
-        } else if let Some(compact) = &compact {
-            // First-row preparation fixes the storage mode. Emit each backedge
-            // with its own guards/scratch, sharing arithmetic and prefix exit.
-            compact.emit_dictionary_mode(function);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_scalar_number_loop_iterations(
-                plan,
-                &locals,
-                value,
-                iterated,
-                Some((compact, RowLoopKind::Guarded(RowStorageKind::Dictionary))),
-                done,
-                function,
-            );
-            function.instruction(&Instruction::Else);
-            self.emit_scalar_number_loop_iterations(
-                plan,
-                &locals,
-                value,
-                iterated,
-                Some((compact, RowLoopKind::Guarded(RowStorageKind::Inline))),
-                done,
-                function,
-            );
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        } else {
-            self.emit_scalar_number_loop_iterations(
-                plan, &locals, value, iterated, None, done, function,
-            );
+        let folded = dispatch.is_some() || plan.invariant_step.is_some();
+        let iterations_done = (folded || plan.whole_trip.is_some())
+            .then(|| self.open_frame(ControlFrameKind::Block, function));
+        if let Some(done) = iterations_done {
+            if let Some(whole_trip) = &plan.whole_trip {
+                whole_trip.emit_guarded(
+                    self,
+                    &locals,
+                    value.expect("whole-trip assignment has a body value"),
+                    iterated,
+                    done,
+                    function,
+                );
+            }
+            if let Some(step) = &plan.invariant_step {
+                step.emit_guarded(self, &locals, done, function);
+            }
+            if let Some(dispatch) = dispatch {
+                dispatch.emit_integer_delta(self, &locals, done, function);
+            }
         }
-        self.pop_control(ControlFrameKind::Block);
-        function.instruction(&Instruction::End);
+        if let Some(projected) = &plan.projected {
+            projected.emit(self, plan, &locals, function);
+            iterated.set_constant(1, function);
+        } else {
+            self.emit_scalar_number_loop_body(plan, &locals, value, iterated, function)?;
+        }
         if iterations_done.is_some() {
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
+        }
+        if folded {
+            // Both the optimized route and its ordered Number fallback have
+            // the same statically positive trip count.
+            iterated.set_constant(1, function);
         }
         for (binding, local) in plan.bindings.iter().zip(&locals.values) {
             if binding.written {
@@ -1780,13 +2024,14 @@ impl FunctionBuilder<'_> {
                 }
                 local.load_number(function);
                 function.instruction(&Instruction::I64ReinterpretF64);
-                self.local_binding(binding.id)
-                    .value()
-                    .scalar()
-                    .store(function);
-                if binding.initialized_in_body {
-                    let value = self.local_binding(binding.id).value();
+                let value = self.local_binding(binding.id).value();
+                value.scalar().store(function);
+                if binding.initialized_in_body
+                    || reset.is_some_and(|trip| trip.counter == binding.id)
+                {
                     value.set_number(value.scalar(), function);
+                }
+                if binding.initialized_in_body {
                     self.pop_control(ControlFrameKind::If);
                     function.instruction(&Instruction::End);
                 }
@@ -1795,10 +2040,13 @@ impl FunctionBuilder<'_> {
         if let Some(RegionFact::ArrayReads(array)) = locals.invariant {
             array.publish_row_alias(iterated, self, function);
         }
+        if let Some(RegionFact::PackedDispatch(dispatch)) = locals.invariant {
+            dispatch.publish(iterated, self, function);
+        }
         if let Some((plan, roots)) = locals.calls {
             roots.publish(plan, self, function);
         }
-        if let Some(value) = value {
+        if let Some(value) = value.filter(|_| !folded && plan.projected.is_none()) {
             iterated.load(function);
             self.open_frame(ControlFrameKind::If, function);
             if let Some(defined) = locals.defined {
@@ -1837,6 +2085,86 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    fn emit_scalar_number_loop_body(
+        &mut self,
+        plan: &ScalarNumberLoop,
+        locals: &LoopLocals<'_>,
+        value: Option<LoopLocal>,
+        iterated: I32Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        if let Some(chunked) = ChunkedLoop::new(plan) {
+            chunked.emit(self, plan, locals, value, iterated, function);
+        }
+        if plan.dense_four_step {
+            let array = locals.array();
+            let done = self.open_frame(ControlFrameKind::Block, function);
+            let next = self.open_frame(ControlFrameKind::Loop, function);
+            array.emit_four_step_test(function);
+            function.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(done, function);
+            for _ in 0..4 {
+                plan.emit_iteration(self, locals, value, iterated, function);
+            }
+            self.emit_branch_to_target(next, function);
+            self.pop_control(ControlFrameKind::Loop);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        }
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let compact = match locals.invariant {
+            Some(RegionFact::ArrayReads(array)) => {
+                array.prepare_compact_loop(done, self, function)?
+            }
+            _ => None,
+        };
+        if let Some(compact) = compact.as_ref().filter(|rows| rows.is_projected()) {
+            self.emit_scalar_number_loop_iterations(
+                plan,
+                locals,
+                value,
+                iterated,
+                Some((compact, RowLoopKind::Projected)),
+                done,
+                function,
+            );
+        } else if let Some(compact) = &compact {
+            // First-row preparation fixes the storage mode. Emit each backedge
+            // with its own guards/scratch, sharing arithmetic and prefix exit.
+            compact.emit_dictionary_mode(function);
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_scalar_number_loop_iterations(
+                plan,
+                locals,
+                value,
+                iterated,
+                Some((compact, RowLoopKind::Guarded(RowStorageKind::Dictionary))),
+                done,
+                function,
+            );
+            function.instruction(&Instruction::Else);
+            self.emit_scalar_number_loop_iterations(
+                plan,
+                locals,
+                value,
+                iterated,
+                Some((compact, RowLoopKind::Guarded(RowStorageKind::Inline))),
+                done,
+                function,
+            );
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_scalar_number_loop_iterations(
+                plan, locals, value, iterated, None, done, function,
+            );
+        }
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        Ok(())
+    }
+
     fn emit_scalar_number_loop_iterations(
         &mut self,
         plan: &ScalarNumberLoop,
@@ -1852,6 +2180,7 @@ impl FunctionBuilder<'_> {
             match locals.invariant {
                 Some(RegionFact::ArrayReads(array)) => array.emit_test(function),
                 Some(RegionFact::StrictPairInputs(inputs)) => inputs.emit_test(locals, function),
+                Some(RegionFact::PackedDispatch(dispatch)) => dispatch.emit_test(locals, function),
                 _ => plan.test.emit(self, locals, function),
             }
             function.instruction(&Instruction::I32Eqz);

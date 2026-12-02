@@ -3699,6 +3699,13 @@ impl FunctionBuilder<'_> {
             ArraySortOutput::Copy => self.emit_array_native_create(length, &target, f)?,
         }
         let completed = self.open_frame(ControlFrameKind::Block, f);
+        if matches!(output, ArraySortOutput::Receiver) {
+            let handled =
+                self.emit_try_small_packed_array_sort(&receiver, length, &comparator, f)?;
+            handled.load(f);
+            s.release_i32_local(handled, f);
+            self.emit_branch_if_to_target(completed, f);
+        }
         let numbers_sorted = self.emit_try_array_private_number_sort(
             &receiver,
             &target,

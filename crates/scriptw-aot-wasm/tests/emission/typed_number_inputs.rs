@@ -2,7 +2,7 @@
 use crate::{
     linked_bodies::module_bodies,
     property_read_plans::Module,
-    scalar_masked_rows::{loops, read_only, type_group_sizes},
+    scalar_masked_rows::{assert_linked_core_types, loops, read_only},
 };
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
@@ -43,14 +43,7 @@ fn check(source: &str, names: &[(&str, Option<u32>)]) {
     }
     let program = Module::read(&artifact.bytes, true);
     let runtime = Module::read(r, false);
-    assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-    let pg = type_group_sizes(&artifact.bytes);
-    let rg = type_group_sizes(r);
-    assert_eq!(
-        &pg[..rg.len()],
-        &rg,
-        "authenticate the actual shared recursive types"
-    );
+    assert_linked_core_types(&artifact.bytes, r);
     let numbers = runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
     let values = runtime.witness_type(GcSnapshotLayout::ArrayValues);
     let (bigint_definition, _) = runtime.named("helper::bigint_equality");
@@ -305,4 +298,258 @@ export function oneTwentyEight(left,right,phase) {var sum=0;for(var i=0;i<259;i+
 export function invalidMask(left,right,phase) {var sum=0;for(var i=0;i<259;i++){var slot=(i+phase)&64;if(left[slot]===right[slot])sum+=(slot&3)+1;else sum-=(slot&1)+1;}return sum+i+slot;}
 "#, &[("one",Some(1)),("sixtyFour",Some(64)),("oneTwentyEight",Some(128)),("invalidMask",None)]);
     }).unwrap().join().unwrap();
+}
+
+#[test]
+fn packed_dispatch_projects_singletons_and_typeof_before_the_scalar_backedge() {
+    std::thread::Builder::new()
+        .name("packed-dispatch".into())
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            let source = r#"
+var values, seed;
+export function prepare(input) {
+  seed = input;
+  var revoked = Proxy.revocable(function () {}, {});
+  revoked.revoke();
+  values = [void 0, null, false, 17, 23n, 'value', Symbol('kind'), revoked.proxy];
+}
+export function singletons() {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = values[(i + seed) & 7];
+    if (value === null) sum += 1; else sum += 2;
+    if (void 0 !== value) sum += 4; else sum += 8;
+    if (undefined == value) sum += 16; else sum -= 32;
+    if (value != null) sum += 64; else sum += 128;
+  }
+  return [sum, i, value];
+}
+export function types() {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = values[(i + seed) & 7];
+    if (typeof value === 'undefined') sum += 1;
+    else if (typeof value == 'object') sum += 2;
+    else if ('boolean' === typeof value) sum += 3;
+    else if (typeof value == 'number') sum += 4;
+    else if (typeof value === 'bigint') sum += 5;
+    else if (typeof value == 'string') sum += 6;
+    else if (typeof value == 'symbol') sum += 7;
+    else if ('function' == typeof value) sum += 8;
+    else sum -= 1000;
+  }
+  return sum;
+}
+export function wide(array, seed) {
+  var sum = seed;
+  for (var i = 2; i < 131; i++) {
+    var value = array[(i + seed) & 63];
+    if (value === void 0) sum += 1; else sum -= 2;
+  }
+  return [sum, value];
+}
+export function rounded(array, phase, sum) {
+  for (var i = 1; i < 34; i++) {
+    var value = array[(i + phase) & 3];
+    if (value === null) {
+      sum += 1;
+      sum -= 1;
+    }
+  }
+  return [sum, i, value];
+}
+export function wideDelta(array, phase, sum) {
+  for (var i = 0; i < 32; i++) {
+    var value = array[(i + phase) & 3];
+    if (value === null) {
+      sum += 2147483647;
+      sum += 1;
+    }
+  }
+  return sum;
+}
+export function zero(array, seed) {
+  var sum = seed, value = 42;
+  for (var i = 0; i < 0; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === null) sum += 1; else sum -= 2;
+  }
+  return [sum, value];
+}
+export function effects(array, seed, effect) {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === void effect()) sum += 1; else sum -= 2;
+  }
+  return sum;
+}
+export function moving(array, seed) {
+  var sum = seed;
+  for (var i = 0; i < 4096; i++) {
+    var value = array[(i + seed) & 7];
+    if (value === null) sum += 1; else sum -= 2;
+    i++;
+  }
+  return sum;
+}
+"#;
+            let ir = lower(&parse(source, ParseOptions::module()).unwrap());
+            assert!(ir.is_wasm_supported(), "{:?}", ir.diagnostics);
+            let artifact = emit_with_rooted_snapshot(
+                &ir,
+                PromiseRejectionPolicy::Ignore,
+                &scriptw_intl::IntlCompilationProfile::Minimal,
+            )
+            .unwrap();
+            let runtime = artifact.runtime().unwrap().bytes();
+            for bytes in [artifact.bytes.as_slice(), runtime] {
+                Validator::new_with_features(WasmFeatures::all())
+                    .validate_all(bytes)
+                    .unwrap();
+            }
+            assert_linked_core_types(&artifact.bytes, runtime);
+            let program = Module::read(&artifact.bytes, true);
+            let bodies = module_bodies(&artifact.bytes);
+            for (name, predicates, whole_periods, has_tail) in [
+                ("singletons", 4, Some(512), false),
+                ("types", 8, Some(512), false),
+                ("wide", 1, Some(2), true),
+                ("rounded", 1, Some(8), true),
+                ("wideDelta", 1, None, false),
+                ("zero", 0, None, false),
+                ("effects", 0, None, false),
+                ("moving", 0, None, false),
+            ] {
+                let mut found = false;
+                let integer_delta = whole_periods.is_some() || has_tail;
+                for variant in bodies
+                    .iter()
+                    .filter(|body| body.name.starts_with(&format!("js::{name}#")))
+                {
+                    found = true;
+                    let (_, body) = program.named(&variant.name);
+                    let regions = loops(body);
+                    if let Some(periods) = whole_periods {
+                        assert!(
+                            body.windows(3).any(|ops| matches!(ops, [
+                            Operator::I64Const { value },
+                            Operator::I64Mul,
+                            Operator::I64Add,
+                        ] if *value == periods)),
+                            "{} folds the complete classified periods",
+                            variant.name
+                        );
+                    }
+                    let integer = regions
+                        .iter()
+                        .filter(|region| {
+                            read_only(region)
+                                && region.iter().any(|op| matches!(op, Operator::I64Add))
+                                && region
+                                    .iter()
+                                    .any(|op| matches!(op, Operator::ArrayGet { .. }))
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(integer.len(), usize::from(has_tail), "{}", variant.name);
+                    if let Some(integer) = integer.first() {
+                        assert_eq!(
+                            integer
+                                .iter()
+                                .filter(|op| matches!(op, Operator::ArrayGet { .. }))
+                                .count(),
+                            1
+                        );
+                        assert_eq!(
+                            integer
+                                .iter()
+                                .filter(|op| matches!(op, Operator::I64Add))
+                                .count(),
+                            1
+                        );
+                        assert!(integer.iter().all(|op| !matches!(
+                            op,
+                            Operator::F64Add | Operator::F64Sub | Operator::If { .. }
+                        )));
+                    }
+                    let hot = regions
+                        .iter()
+                        .filter(|region| {
+                            read_only(region)
+                                && region.iter().any(|op| matches!(op, Operator::F64Add))
+                                && region.iter().any(|op| matches!(op, Operator::I64ShrU))
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(hot.len(), usize::from(predicates > 0), "{}", variant.name);
+                    if let Some(hot) = hot.first() {
+                        assert_eq!(
+                            hot.iter()
+                                .filter(|op| matches!(op, Operator::I64ShrU))
+                                .count(),
+                            predicates,
+                            "{}",
+                            variant.name,
+                        );
+                        assert!(hot.iter().all(|op| !matches!(
+                            op,
+                            Operator::ArrayGet { .. }
+                                | Operator::ArrayLen
+                                | Operator::StructGet { .. }
+                                | Operator::RefIsNull
+                                | Operator::RefTestNonNull { .. }
+                                | Operator::RefCastNonNull { .. }
+                        )));
+                        assert!(regions.iter().any(|region| {
+                            region
+                                .iter()
+                                .any(|op| matches!(op, Operator::ArrayGet { .. }))
+                                && region.iter().any(|op| matches!(op, Operator::I64Shl))
+                                && region
+                                    .iter()
+                                    .any(|op| matches!(op, Operator::ArraySet { .. }))
+                                    == integer_delta
+                        }));
+                        assert!(regions.iter().any(|region| !read_only(region)));
+                    }
+                    if name == "rounded" {
+                        // Although the net delta is zero, every individual
+                        // addition must fit. Larger initial values can round
+                        // on the first add and cannot use the collapsed step.
+                        let max_initial = ((1_i64 << 52) - 33 * 2) as f64;
+                        assert!(body.windows(3).any(|ops| matches!(ops, [
+                            Operator::F64Abs,
+                            Operator::F64Const { value },
+                            Operator::F64Le,
+                        ] if value.bits() == max_initial.to_bits())));
+                        // A saturated conversion alone would accept NaN and
+                        // fractions. The returned local remains a Number for
+                        // both those cases and the distinct -0 bit pattern.
+                        assert!(body
+                            .iter()
+                            .any(|op| matches!(op, Operator::I64TruncSatF64S)));
+                        assert!(body.windows(3).any(|ops| matches!(
+                            ops,
+                            [
+                                Operator::F64ConvertI64S,
+                                Operator::LocalGet { .. },
+                                Operator::F64Eq,
+                            ]
+                        )));
+                        assert!(body.windows(3).any(|ops| matches!(
+                            ops,
+                            [
+                                Operator::I64ReinterpretF64,
+                                Operator::I64Const { value: i64::MIN },
+                                Operator::I64Ne,
+                            ]
+                        )));
+                    }
+                }
+                assert!(found, "actual source body {name}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

@@ -1,4 +1,5 @@
 //! Bounded source candidates never assert a live callable's identity.
+use super::switch::DenseReturnSwitch;
 use super::*;
 use crate::arguments_protocol::StrictArgumentsProjection;
 
@@ -6,6 +7,7 @@ use crate::arguments_protocol::StrictArgumentsProjection;
 pub(crate) struct CapturedCallSource {
     pub(super) function: FunctionIr,
     pub(super) forwarding: bool,
+    pub(super) switch: Option<DenseReturnSwitch>,
     /// A strict source whose own arguments object only admitted reads observe.
     /// An inlined site has exactly one actual argument per formal, so `length`
     /// is that count and a literal index below it is the passed value: an
@@ -40,20 +42,30 @@ impl CapturedCallSource {
             return None;
         }
         let (last, body) = function.body.statements.split_last()?;
-        let StatementIr::Return(result) = last else {
-            return None;
-        };
         let mut budget = 96;
         for statement in body {
             statement_budget(statement, &mut budget)?;
         }
-        expression_budget(result, &mut budget)?;
-        let forwarding = match &result.expr {
-            ExprIr::CallIndirect { .. } => true,
-            ExprIr::MaterializeBinding { body, .. } => {
-                matches!(body.expr, ExprIr::CallIndirect { .. })
+        let (switch, forwarding) = match last {
+            StatementIr::Return(result) => {
+                expression_budget(result, &mut budget)?;
+                (None, forwards(result))
             }
-            _ => false,
+            StatementIr::Switch {
+                discriminant,
+                cases,
+                ..
+            } => {
+                let switch = DenseReturnSwitch::analyze(last)?;
+                expression_budget(discriminant, &mut budget)?;
+                let mut forwarding = false;
+                for result in switch.representatives(cases) {
+                    expression_budget(result, &mut budget)?;
+                    forwarding |= forwards(result);
+                }
+                (Some(switch), forwarding)
+            }
+            _ => return None,
         };
         if forwarding
             && body.iter().any(|statement| {
@@ -75,8 +87,19 @@ impl CapturedCallSource {
         Some(Self {
             function: function.clone(),
             forwarding,
+            switch,
             arguments,
         })
+    }
+}
+
+fn forwards(result: &TypedExpr) -> bool {
+    match &result.expr {
+        ExprIr::CallIndirect { .. } => true,
+        ExprIr::MaterializeBinding { body, .. } => {
+            matches!(body.expr, ExprIr::CallIndirect { .. })
+        }
+        _ => false,
     }
 }
 

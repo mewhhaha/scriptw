@@ -479,7 +479,9 @@ pub(crate) fn compact(
     }
 }
 
-fn compact_types_and_validate(bytes: Vec<u8>) -> Result<Vec<u8>, EmitError> {
+/// Retire unused signatures in place. Bodies, function indices, and all
+/// body-relative metadata keep their original coordinates.
+pub(crate) fn compact_types_and_validate(bytes: Vec<u8>) -> Result<Vec<u8>, EmitError> {
     let output = trailing_types::compact(bytes)?;
     wasmparser::Validator::new_with_features(crate::runtime_artifact::program_validation_features())
         .validate_all(&output)

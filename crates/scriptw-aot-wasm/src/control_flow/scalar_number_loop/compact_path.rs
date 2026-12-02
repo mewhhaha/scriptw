@@ -160,6 +160,7 @@ pub(super) struct CompactPathBorrow<'a> {
     slots: Vec<I32Local>,
     columns: Vec<Option<I32Local>>,
     numbers: Vec<F64Local>,
+    int32s: Vec<I32Local>,
     row_alias: Option<LocalBindingId>,
     projection: Option<RowProjection>,
 }
@@ -169,6 +170,7 @@ impl<'a> CompactPathBorrow<'a> {
         paths: &'a [CompactReadPath],
         row_alias: Option<LocalBindingId>,
         projection_period: Option<u32>,
+        integer_rows: bool,
         builder: &FunctionBuilder<'_>,
         function: &mut Function,
     ) -> Self {
@@ -178,7 +180,13 @@ impl<'a> CompactPathBorrow<'a> {
         Self {
             paths,
             row_alias,
-            projection: RowProjection::new(projection_period, paths, builder, function),
+            projection: RowProjection::new(
+                projection_period,
+                paths,
+                integer_rows,
+                builder,
+                function,
+            ),
             values: s.reserve_gc_local(function).initialize_null(s, function),
             shape: s.reserve_gc_local(function).initialize_null(s, function),
             storage_kind,
@@ -197,6 +205,11 @@ impl<'a> CompactPathBorrow<'a> {
             numbers: paths
                 .iter()
                 .map(|_| s.reserve_f64_local(function))
+                .collect(),
+            int32s: paths
+                .iter()
+                .filter(|_| integer_rows)
+                .map(|_| s.reserve_i32_local(function))
                 .collect(),
         }
     }
@@ -285,14 +298,51 @@ impl<'a> CompactPathBorrow<'a> {
             done,
         };
         prepared.guard_bound(builder, function);
-        if let Some(projection) = &self.projection {
-            projection.guard_reuse(slot, length, done, builder, function);
-            projection.prepare(self, slot, done, builder, function)?;
-            projection.read_row(self, slot, builder, function);
+        if self.projection.is_some() {
+            self.prepare_projection(slot, length, done, builder, function)?;
+            self.read_projected_row(slot, false, builder, function);
         } else {
             prepared.guard_row(RowSetup::First, builder, function);
         }
         Ok(prepared)
+    }
+
+    pub(super) fn prepare_projection(
+        &self,
+        slot: I32Local,
+        length: I64Local,
+        decline: ControlTarget,
+        builder: &mut FunctionBuilder<'_>,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let projection = self.projection.as_ref().expect("complete row projection");
+        projection.guard_reuse(slot, length, decline, builder, function);
+        projection.prepare(self, slot, decline, builder, function)
+    }
+
+    pub(super) fn read_projected_row(
+        &self,
+        slot: I32Local,
+        integer: bool,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        self.projection
+            .as_ref()
+            .expect("complete row projection")
+            .read_row(self, slot, integer, builder, function);
+    }
+
+    pub(super) fn require_integer_rows(
+        &self,
+        decline: ControlTarget,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        self.projection
+            .as_ref()
+            .expect("complete row projection")
+            .require_integers(decline, builder, function);
     }
 
     /// Every row guard captures the complete footprint before a source body and
@@ -551,6 +601,10 @@ impl<'a> CompactPathBorrow<'a> {
         self.numbers[path.0].load(function);
     }
 
+    pub(super) fn emit_int32(&self, path: CompactPathId, function: &mut Function) {
+        self.int32s[path.0].load(function);
+    }
+
     pub(super) fn clear_roots(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
         let s = builder.runtime_schema();
         if let Some(projection) = &self.projection {
@@ -566,7 +620,10 @@ impl<'a> CompactPathBorrow<'a> {
     pub(super) fn release(self, builder: &FunctionBuilder<'_>, function: &mut Function) {
         let s = builder.runtime_schema();
         if let Some(projection) = self.projection {
-            projection.release(function);
+            projection.release(s, function);
+        }
+        for value in self.int32s {
+            s.release_i32_local(value, function);
         }
         self.values.clear(function);
         self.shape.clear(function);
@@ -675,7 +732,7 @@ impl PreparedCompactRows<'_, '_> {
                     .projection
                     .as_ref()
                     .expect("prepared projection owner")
-                    .read_row(self.rows, self.slot, builder, function);
+                    .read_row(self.rows, self.slot, false, builder, function);
             }
         }
     }

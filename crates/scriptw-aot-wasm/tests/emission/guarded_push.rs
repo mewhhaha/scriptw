@@ -39,62 +39,6 @@ fn argv_allocation(op: &Operator<'_>, array: u32) -> bool {
         if *array_type_index == array)
 }
 
-fn incoming_empty_argv_normalization(
-    body: &[Operator<'_>],
-    signature: &wasmparser::FuncType,
-    argv: u32,
-) -> usize {
-    let vectors = signature
-        .params()
-        .iter()
-        .enumerate()
-        .filter_map(|(index, ty)| {
-            matches!(ty, ValType::Ref(reference) if reference.is_nullable()
-            && reference.heap_type() == HeapType::Concrete(UnpackedIndex::Module(argv)))
-            .then_some(index as u32)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        vectors.len(),
-        1,
-        "the source entry owns one nullable incoming argument List"
-    );
-    let vector = vectors[0];
-    let count = vector
-        .checked_sub(1)
-        .expect("the incoming count precedes its vector");
-    assert_eq!(signature.params()[count as usize], ValType::I64);
-    // The vector parameter is its own holder (`parameter_gc` aliases it) and
-    // is never written: a null one is replaced by the module's shared empty
-    // List (no per-call allocation), and the normalized List's length is then
-    // checked against the count.
-    let normalizations = body
-        .windows(13)
-        .enumerate()
-        .filter_map(|(start, ops)| {
-            matches!(ops,
-            [Operator::Block { .. }, Operator::LocalGet { local_index: supplied },
-             Operator::BrOnNonNull { relative_depth: 0 },
-             Operator::GlobalGet { .. }, Operator::End,
-             Operator::LocalSet { local_index: normalized },
-             Operator::LocalGet { local_index: read }, Operator::ArrayLen,
-             Operator::I64ExtendI32U, Operator::LocalSet { local_index: length },
-             Operator::LocalGet { local_index: compared },
-             Operator::LocalGet { local_index: supplied_count }, Operator::I64Ne]
-                if *supplied == vector && supplied != normalized && read == normalized
-                    && length == compared && *supplied_count == count)
-            .then_some(start + 3)
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        normalizations.len(),
-        1,
-        "a null incoming vector takes the shared empty List once at entry"
-    );
-    let _ = argv;
-    normalizations[0]
-}
-
 #[test]
 fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback() {
     std::thread::Builder::new()
@@ -105,10 +49,9 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
                 "function one(v){var a=[];var result=a.push(v);return result;} \
                  function two(v){var a=[];var result=a.push(v,v);return result;} \
                  function three(v){var a=[];var result=a.push(v,v,v);return result;} \
-                 function control(v){var a=[];return a;} \
                  function zero(v){var a=[];var result=a.push();return result;} \
                  function nine(v){var a=[];var result=a.push(v,v,v,v,v,v,v,v,v);return result;} \
-                 [one,two,three,control,zero,nine];",
+                 [one,two,three,zero,nine];",
                 ParseOptions::script(),
             ).unwrap());
             let artifact = emit_with_rooted_snapshot(
@@ -151,14 +94,21 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
             let dispatch = program.imported_runtime_function(&runtime, dispatch);
             let (publish, _) = runtime.named("helper::array_indexed_publish_default_data");
             let (descriptor, _) = runtime.named("helper::ordinary_own_descriptor");
-            let (_, control) = program.named("js::control#");
+            let (_, zero) = program.named("js::zero#");
+            let zero_call = zero.iter().position(|op| matches!(op,
+                Operator::Call { function_index } if *function_index == dispatch))
+                .expect("zero-argument control uses ordinary dispatch");
             let source_allocations = |body: &[Operator<'_>]| body.iter().filter(|op| matches!(op,
                 Operator::StructNew { struct_type_index } if *struct_type_index == stored)).count();
+            // Counted sloppy entries preserve their own incoming arguments for
+            // legacy reflection before any push. Compare like entry protocols.
+            let argv_allocations = |body: &[Operator<'_>]| body.iter()
+                .filter(|op| argv_allocation(op, argv)).count();
             let mut kernels = Vec::new();
             let (local_call1, _) = runtime.named("helper::local_call_1");
             for (name, arity) in [("one", 1), ("two", 2), ("three", 3)] {
                 let (definition, kernel) = runtime.named(&format!("helper::array_packed_push{arity}"));
-                let (source, body) = program.named(&format!("js::{name}#"));
+                let (_, body) = program.named(&format!("js::{name}#"));
                 if arity == 1 {
                     let (guarded_def, guarded_body) = runtime.named("helper::array_guarded_push1");
                     let guarded_import = program.imported_runtime_function(&runtime, guarded_def);
@@ -168,14 +118,11 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
                         .expect("the 1-arg source call delegates to shared array_guarded_push1");
                     assert_eq!(
                         source_allocations(&body[..direct]),
-                        source_allocations(control),
+                        source_allocations(&zero[..zero_call]),
                         "1-arg guarded push allocates no StoredValue snapshots in P"
                     );
-                    incoming_empty_argv_normalization(body, program.function_type(source), argv);
-                    assert!(
-                        !body[..direct].iter().any(|op| argv_allocation(op, argv)),
-                        "1-arg guarded push creates no argument List in P"
-                    );
+                    assert_eq!(argv_allocations(&body[..direct]), argv_allocations(&zero[..zero_call]),
+                        "1-arg guarded push creates no additional argument List in P");
                     let packed_call = guarded_body.iter().position(|op| matches!(op,
                         Operator::Call { function_index } if *function_index == definition))
                         .expect("array_guarded_push1 calls array_packed_push1 for growth or promotion");
@@ -216,15 +163,11 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
                         "the actual execution Realm is compared with the caller Realm");
                     assert_eq!(
                         source_allocations(&body[..direct]),
-                        source_allocations(control),
+                        source_allocations(&zero[..zero_call]),
                         "successful fixed push allocates no per-argument argv snapshots"
                     );
-                    incoming_empty_argv_normalization(body, program.function_type(source), argv);
-                    let before_push = body[..direct].iter().enumerate()
-                        .filter_map(|(index, op)| argv_allocation(op, argv).then_some(index))
-                        .collect::<Vec<_>>();
-                    assert!(before_push.is_empty(),
-                        "incoming null argv takes the shared empty List; successful fixed push creates no argument List");
+                    assert_eq!(argv_allocations(&body[..direct]), argv_allocations(&zero[..zero_call]),
+                        "successful fixed push creates no additional argument List");
                     let fallback = body.windows(3).enumerate().find_map(|(start, ops)| {
                         let [Operator::LocalGet { .. }, Operator::I32Eqz, Operator::If { .. }] = ops else { return None; };
                         let end = frame_end(body, start + 2);

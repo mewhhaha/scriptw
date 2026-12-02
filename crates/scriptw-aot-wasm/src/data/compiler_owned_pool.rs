@@ -143,7 +143,9 @@ impl CompilerOwnedPool {
         let start = pool.bytes.len();
         // Mint typed handles through the existing checked constructors. All
         // catalogue strings are already interned and the large images have
-        // their final addresses. Compare the small trailing tables to R.
+        // their final addresses. R's passive Unicode property image already
+        // holds the full catalog. Compare only the small regenerated trailing
+        // tables to R.
         pool.seal_runtime_tables(functions)?;
         if pool.boundary() != boundary || &pool.bytes[start..] != expected_tail {
             return Err(error());

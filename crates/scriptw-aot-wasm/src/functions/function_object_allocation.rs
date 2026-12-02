@@ -484,43 +484,46 @@ impl FunctionBuilder<'_> {
         prototype_materialization: FunctionPrototypeMaterialization,
         function: &mut Function,
     ) -> Result<GcStackReference<FunctionObject>, EmitError> {
+        if !meta.is_named_expression {
+            return self.emit_complete_function_record(
+                meta,
+                inputs,
+                prototype_materialization,
+                function,
+            );
+        }
         let schema = self.runtime_schema();
         let lexical_environment = schema
             .reserve_gc_local::<Environment, Nullable>(function)
             .initialize(inputs.lexical_environment.load(schema, function), function);
-        let named_cell = if meta.is_named_expression {
-            let bindings = [scriptw_ir::OwnedEnvBindingIr {
-                mutability: scriptw_ir::EnvironmentBindingMutabilityIr::Immutable { strict: false },
-                name: meta.name.clone(),
+        let bindings = [scriptw_ir::OwnedEnvBindingIr {
+            mutability: scriptw_ir::EnvironmentBindingMutabilityIr::Immutable { strict: false },
+            name: meta.name.clone(),
+            slot: 0,
+        }];
+        let role = scriptw_ir::EvalEnvironmentRoleIr::Declarative {
+            kind: scriptw_ir::EvalDeclarativeEnvironmentKindIr::Lexical,
+            bindings: vec![scriptw_ir::EvalVisibleBindingIr {
+                source_name: meta.name.clone(),
                 slot: 0,
-            }];
-            let role = scriptw_ir::EvalEnvironmentRoleIr::Declarative {
-                kind: scriptw_ir::EvalDeclarativeEnvironmentKindIr::Lexical,
-                bindings: vec![scriptw_ir::EvalVisibleBindingIr {
-                    source_name: meta.name.clone(),
-                    slot: 0,
-                    mode: BindingMode::Const,
-                    declaration: scriptw_ir::EvalBindingDeclarationIr::NamedFunctionExpression,
-                }],
-            };
-            let cells = self.emit_allocate_environment_cells(&bindings, function);
-            let named_environment = self.emit_initialize_named_environment_header(
-                &lexical_environment,
-                &cells,
-                Some(&role),
-                function,
-            )?;
-            let cell = self.emit_environment_cell_local(&named_environment, 0, function);
-            lexical_environment.replace(
-                named_environment.load(schema, function).nullable(),
-                function,
-            );
-            named_environment.clear(function);
-            cells.clear(function);
-            Some(cell)
-        } else {
-            None
+                mode: BindingMode::Const,
+                declaration: scriptw_ir::EvalBindingDeclarationIr::NamedFunctionExpression,
+            }],
         };
+        let cells = self.emit_allocate_environment_cells(&bindings, function);
+        let named_environment = self.emit_initialize_named_environment_header(
+            &lexical_environment,
+            &cells,
+            Some(&role),
+            function,
+        )?;
+        let cell = self.emit_environment_cell_local(&named_environment, 0, function);
+        lexical_environment.replace(
+            named_environment.load(schema, function).nullable(),
+            function,
+        );
+        named_environment.clear(function);
+        cells.clear(function);
         let callable = schema
             .reserve_gc_local::<FunctionObject, NonNullable>(function)
             .initialize(
@@ -544,13 +547,11 @@ impl FunctionBuilder<'_> {
                 )?,
                 function,
             );
-        if let Some(cell) = named_cell {
-            let value = schema.reserve_value_local(function);
-            value.set_reference(&callable, schema, function);
-            self.emit_initialize_environment_cell(&cell, &value, function);
-            value.clear(function);
-            cell.clear(function);
-        }
+        let value = schema.reserve_value_local(function);
+        value.set_reference(&callable, schema, function);
+        self.emit_initialize_environment_cell(&cell, &value, function);
+        value.clear(function);
+        cell.clear(function);
         lexical_environment.clear(function);
         let result = callable.load(schema, function);
         callable.clear(function);
@@ -603,8 +604,24 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let executable_kind = meta.entry.executable_kind()?;
         let program_operand = inputs.program.capture_operand(executable_kind, schema)?;
+        let compact_arrow_metadata = executable_kind
+            == crate::gc_types::ExecutableCodeKind::JavaScript
+            && matches!(
+                meta.protocol(),
+                FunctionProtocolIr::Arrow | FunctionProtocolIr::AsyncArrow
+            )
+            && meta.length_name_configurable;
         let object = schema.reserve_gc_local(function).initialize(
             match executable_kind {
+                crate::gc_types::ExecutableCodeKind::JavaScript if compact_arrow_metadata => {
+                    // The compact metadata allocator only builds the ordinary
+                    // header with the final descriptors and supplied prototype.
+                    self.emit_alloc_native_function_header(
+                        meta,
+                        inputs.internal_prototype,
+                        function,
+                    )?
+                }
                 crate::gc_types::ExecutableCodeKind::JavaScript => self
                     .emit_alloc_plain_object_with_prototype(
                         Some(inputs.internal_prototype),
@@ -642,7 +659,10 @@ impl FunctionBuilder<'_> {
         let stored_home = schema.reserve_gc_local(function).initialize(
             match executable_kind {
                 crate::gc_types::ExecutableCodeKind::JavaScript
-                    if meta.protocol() != FunctionProtocolIr::Arrow =>
+                    if !matches!(
+                        meta.protocol(),
+                        FunctionProtocolIr::Arrow | FunctionProtocolIr::AsyncArrow
+                    ) =>
                 {
                     schema
                         .struct_type::<StoredValue>()
@@ -748,13 +768,15 @@ impl FunctionBuilder<'_> {
                 function,
             );
 
-        self.emit_publish_function_metadata(
-            meta,
-            inputs.realm,
-            &callable,
-            prototype_materialization,
-            function,
-        )?;
+        if !compact_arrow_metadata {
+            self.emit_publish_function_metadata(
+                meta,
+                inputs.realm,
+                &callable,
+                prototype_materialization,
+                function,
+            )?;
+        }
         stored_public_prototype.clear(function);
         source_text.clear(function);
         stored_home.clear(function);

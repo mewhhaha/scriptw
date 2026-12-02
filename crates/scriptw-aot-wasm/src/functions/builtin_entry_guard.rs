@@ -1390,6 +1390,93 @@ mod tests {
     }
 
     #[test]
+    fn guarded_one_argument_calls_select_only_continuing_fixed_arity_sites() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(check_guarded_call_sites)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn check_guarded_call_sites() {
+        let source = include_str!("guarded_builtin_call/tests/patched_globals.js");
+        let ir = scriptw_ir::lower(&parse(source, ParseOptions::script()).unwrap());
+        let artifact = crate::emit(&ir).unwrap();
+        let runtime = artifact.runtime().unwrap();
+        let names = crate::tests::function_names_in_bytes(runtime.bytes());
+        let imports = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|p| match p.unwrap() {
+                Payload::ImportSection(reader) => Some(reader.into_imports()),
+                _ => None,
+            })
+            .flatten()
+            .map(Result::unwrap)
+            .filter(|import| {
+                matches!(
+                    import.ty,
+                    wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                )
+            })
+            .collect::<Vec<_>>();
+        use crate::runtime_helpers::RuntimeHelperId;
+        let helpers = [
+            RuntimeHelperId::JsonStringifyGuarded1,
+            RuntimeHelperId::JsonParseGuarded1,
+            RuntimeHelperId::StringCoerceGuarded1,
+        ]
+        .map(|helper| {
+            let name = format!("helper::{}", helper.debug_name());
+            let (index, _) = names
+                .iter()
+                .find(|(_, n)| **n == name)
+                .unwrap_or_else(|| panic!("R defines {name}"));
+            let export = format!("f{index}");
+            imports
+                .iter()
+                .position(|import| {
+                    import.module == crate::RUNTIME_IMPORT_NAMESPACE && import.name == export
+                })
+                .unwrap_or_else(|| panic!("P imports {name}")) as u32
+        });
+        let bodies = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|p| match p.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for (prefix, expected) in [
+            ("js::callAll#", 1),
+            ("js::otherArities#", 0),
+            ("js::tail#", 0),
+        ] {
+            let mut matching = artifact
+                .function_sizes
+                .iter()
+                .zip(&bodies)
+                .filter(|(function, _)| function.name.starts_with(prefix));
+            let (summary, body) = matching.next().expect("source body");
+            if expected > 0 {
+                assert!(matching.next().is_none(), "{prefix} has a builtin fallback");
+            }
+            let operators = crate::tests::emitted_operators(body);
+            for helper in helpers {
+                let count = operators
+                    .iter()
+                    .filter(|op| {
+                        matches!(op,
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index }
+                        if *function_index == helper)
+                    })
+                    .count();
+                assert_eq!(count, expected, "{} helper {helper}", summary.name);
+            }
+        }
+    }
+
+    #[test]
     fn namespace_reproof_checks_both_descriptor_paths_before_installing_one_watch() {
         let source = "function run() { return Math.imul(2, 3) + 1; } run();";
         let parsed = parse(source, ParseOptions::script()).unwrap();

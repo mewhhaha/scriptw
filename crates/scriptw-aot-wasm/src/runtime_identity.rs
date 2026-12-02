@@ -190,7 +190,11 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // decoding, local index/declaration packing, and shared R cold interiors for
 // timer/waiter drains, literal shape resolution, and synchronous for-of abrupt
 // close.
-pub(crate) const LAYOUT_VERSION: u32 = 109;
+// ABI 110 canonicalizes standalone core helper signatures and retires unused
+// standalone function types in P while preserving all remaining type indices.
+// ABI 111 extends the shared runtime helper table.
+// ABI 112 initializes eager P literal slots before source execution.
+pub(crate) const LAYOUT_VERSION: u32 = 112;
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

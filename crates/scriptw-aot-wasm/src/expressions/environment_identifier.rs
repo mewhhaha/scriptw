@@ -99,12 +99,11 @@ impl FunctionBuilder<'_> {
         let record = self.environment_identifier_read_record(identifier, function)?;
         let global = site.is_some();
         if let Some(site) = site {
-            let found = self.emit_global_read_site_with_i32(
+            let found = self.emit_global_identifier_site_i32(
                 site,
                 &record,
                 &identifier.name,
                 read,
-                crate::environments::GlobalDeclarativeNames::Unknown,
                 value,
                 function,
             )?;
@@ -321,7 +320,9 @@ impl FunctionBuilder<'_> {
             let receiver = schema.reserve_value_local(function);
             receiver.set_undefined(function);
             let record = self.environment_identifier_read_record(identifier, function)?;
-            let found = self.emit_global_read_site_i32(
+            let site = self.next_site_record::<GlobalReadSiteRecord>()?;
+            let found = self.emit_global_identifier_site_i32(
+                site,
                 &record,
                 &identifier.name,
                 EnvironmentIdentifierRead::Value,

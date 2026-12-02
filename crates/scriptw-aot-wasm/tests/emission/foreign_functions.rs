@@ -1,4 +1,5 @@
 //! Real module lowering, P import indices/wrappers, and the shared R boundary.
+use crate::scalar_masked_rows::assert_linked_core_types;
 use scriptw_aot_wasm::{
     emit, foreign_registry_from_module, WasmArtifact, RUNTIME_IMPORT_NAMESPACE,
 };
@@ -170,7 +171,6 @@ fn assert_foreign_wrappers() {
     validator
         .validate_all(runtime.bytes())
         .expect("actual R validates");
-    let runtime_types = types(runtime.bytes());
     let mut host_prefix = Vec::new();
     let mut runtime_function_types = Vec::new();
     let mut runtime_exports = std::collections::BTreeMap::new();
@@ -214,11 +214,7 @@ fn assert_foreign_wrappers() {
         validator
             .validate_all(&artifact.bytes)
             .expect("actual P wrappers/imports/try_table validate");
-        assert_eq!(
-            &types(&artifact.bytes)[..runtime_types.len()],
-            runtime_types.as_slice(),
-            "P retains R's entire declared type prefix"
-        );
+        assert_linked_core_types(&artifact.bytes, runtime.bytes());
         let admitted = foreign_registry_from_module(&artifact.bytes)
             .expect("persisted actual ABI admits without original source");
         assert_eq!(admitted.error_tag().is_some(), fallible);

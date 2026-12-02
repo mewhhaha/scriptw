@@ -7,12 +7,14 @@ pub(super) struct RowProjection {
     row_mask: u32,
     keys: Vec<Option<CyclicKeyBorrow>>,
     width: u32,
+    integers: Option<I32Local>,
 }
 
 impl RowProjection {
     pub(super) fn new(
         period: Option<u32>,
         paths: &[CompactReadPath],
+        integer_rows: bool,
         builder: &FunctionBuilder<'_>,
         function: &mut Function,
     ) -> Option<Self> {
@@ -32,7 +34,7 @@ impl RowProjection {
         }
         let width = u32::try_from(paths.len()).ok()?;
         let entries = period.checked_mul(width)?;
-        i32::try_from(entries).ok()?;
+        i32::try_from(entries.checked_mul(if integer_rows { 2 } else { 1 })?).ok()?;
         Some(Self {
             values: builder
                 .runtime_schema()
@@ -48,6 +50,7 @@ impl RowProjection {
                 })
                 .collect(),
             width,
+            integers: integer_rows.then(|| builder.runtime_schema().reserve_i32_local(function)),
         })
     }
 
@@ -106,7 +109,11 @@ impl RowProjection {
         let index = s.reserve_i32_local(function);
         let cursor = s.reserve_i32_local(function);
         let bits = s.reserve_i64_local(function);
-        index.set_constant((self.period * self.width) as i32, function);
+        let entries = (self.period * self.width) as i32;
+        index.set_constant(
+            entries * if self.integers.is_some() { 2 } else { 1 },
+            function,
+        );
         self.values.replace(
             s.array_type::<NumberBitsI64Array>()
                 .filled(GcOperand::i64(0), index, function)
@@ -115,6 +122,12 @@ impl RowProjection {
         );
         cursor.set_constant(0, function);
         index.set_constant(0, function);
+        let integer_index = self.integers.map(|all| {
+            all.set_constant(1, function);
+            let index = s.reserve_i32_local(function);
+            index.set_constant(entries, function);
+            index
+        });
         let finished = builder.open_frame(ControlFrameKind::Block, function);
         let next = builder.open_frame(ControlFrameKind::Loop, function);
         cursor.load(function);
@@ -139,6 +152,36 @@ impl RowProjection {
                 s,
                 function,
             );
+            if let (Some(all), Some(integer_index)) = (self.integers, integer_index) {
+                // Preserve the full payload for ordered Number execution.
+                // Only an identical signed-int32 roundtrip enables the
+                // parallel integer columns, including for the sign of zero.
+                number.load(function);
+                function.instruction(&Instruction::I32TruncSatF64S);
+                function.instruction(&Instruction::I64ExtendI32S);
+                let integer = s.reserve_i64_local(function);
+                integer.store(function);
+                all.load(function);
+                integer.load(function);
+                function.instruction(&Instruction::F64ConvertI64S);
+                function.instruction(&Instruction::I64ReinterpretF64);
+                bits.load(function);
+                function.instruction(&Instruction::I64Eq);
+                function.instruction(&Instruction::I32And);
+                all.store(function);
+                s.array_type::<NumberBitsI64Array>().write(
+                    &self.values,
+                    integer_index,
+                    GcOperand::i64_local(integer),
+                    s,
+                    function,
+                );
+                integer_index.load(function);
+                function.instruction(&Instruction::I32Const(1));
+                function.instruction(&Instruction::I32Add);
+                integer_index.store(function);
+                s.release_i64_local(integer, function);
+            }
             index.load(function);
             function.instruction(&Instruction::I32Const(1));
             function.instruction(&Instruction::I32Add);
@@ -154,6 +197,9 @@ impl RowProjection {
         builder.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         s.release_i64_local(bits, function);
+        if let Some(index) = integer_index {
+            s.release_i32_local(index, function);
+        }
         s.release_i32_local(cursor, function);
         s.release_i32_local(index, function);
         Ok(())
@@ -263,6 +309,7 @@ impl RowProjection {
         &self,
         rows: &CompactPathBorrow<'_>,
         slot: I32Local,
+        integer: bool,
         builder: &FunctionBuilder<'_>,
         function: &mut Function,
     ) {
@@ -273,6 +320,10 @@ impl RowProjection {
         function.instruction(&Instruction::I32And);
         function.instruction(&Instruction::I32Const(self.width as i32));
         function.instruction(&Instruction::I32Mul);
+        if integer {
+            function.instruction(&Instruction::I32Const((self.period * self.width) as i32));
+            function.instruction(&Instruction::I32Add);
+        }
         index.store(function);
         for (at, number) in rows.numbers.iter().enumerate() {
             if at != 0 {
@@ -283,10 +334,28 @@ impl RowProjection {
             }
             s.array_type::<NumberBitsI64Array>()
                 .read(&self.values, index, s, function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            number.store(function);
+            if integer {
+                function.instruction(&Instruction::I32WrapI64);
+                rows.int32s[at].store(function);
+            } else {
+                function.instruction(&Instruction::F64ReinterpretI64);
+                number.store(function);
+            }
         }
         s.release_i32_local(index, function);
+    }
+
+    pub(super) fn require_integers(
+        &self,
+        decline: ControlTarget,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        self.integers
+            .expect("integer projection planned")
+            .load(function);
+        function.instruction(&Instruction::I32Eqz);
+        builder.emit_branch_if_to_target(decline, function);
     }
 
     pub(super) fn clear_roots(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
@@ -296,7 +365,10 @@ impl RowProjection {
         }
     }
 
-    pub(super) fn release(self, function: &mut Function) {
+    pub(super) fn release(self, schema: &RuntimeSchema, function: &mut Function) {
+        if let Some(integers) = self.integers {
+            schema.release_i32_local(integers, function);
+        }
         self.values.clear(function);
         for key in self.keys.into_iter().flatten() {
             key.release(function);

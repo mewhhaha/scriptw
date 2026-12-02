@@ -97,6 +97,50 @@ impl FunctionBuilder<'_> {
         }
     }
 
+    /// Populate the bounded prefix from this P's own passive image. The hook
+    /// publishes each result into the same table used by subsequent lazy reads.
+    pub(crate) fn compile_program_literals_initialize_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::gc_types::ProgramLiteralResolveHook;
+        use crate::runtime_helpers::{
+            ProgramLiteralResolveArguments, ProgramLiteralsInitializeParameters,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::ProgramLiteralsInitialize);
+        let p = self.helper_parameters::<ProgramLiteralsInitializeParameters>(&mut f);
+        let schema = self.schema;
+        // Count down so the parameter also serves as the ordinal. The caller
+        // omits the entire call for an empty prefix.
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        p.count.load(&mut f);
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::BrIf(1));
+        p.count.load(&mut f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        p.count.store(&mut f);
+        self.emit_program_hook_dispatch::<ProgramLiteralResolveHook>(
+            |_, hook, f| {
+                schema.call_hook(hook, ProgramLiteralResolveArguments::new(p.count), f);
+                f.instruction(&Instruction::Drop);
+                Ok(())
+            },
+            |_, f| {
+                f.instruction(&Instruction::Unreachable);
+                Ok(())
+            },
+            &mut f,
+        )?;
+        f.instruction(&Instruction::Br(0));
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        self.clear_entry_program(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
     /// A direct P-local read of a shared R string, including its lazy resolver.
     pub(crate) fn compile_runtime_literal_access_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::LiteralAccessRuntime);

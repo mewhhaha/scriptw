@@ -474,7 +474,11 @@ impl CapturedCallRoots {
         s.release_i64_local(bits, function);
         value.clear(function);
     }
-    fn clear_roots(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
+    pub(in super::super) fn clear_roots(
+        &self,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
         for call in &self.calls {
             call.callable.set_null(builder.runtime_schema(), function);
         }

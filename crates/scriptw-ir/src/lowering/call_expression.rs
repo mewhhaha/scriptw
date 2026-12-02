@@ -47,6 +47,14 @@ impl<'a> ScriptLowerer<'a> {
             return call;
         }
 
+        // These calls dispatch on the value read at the site. Resolve the
+        // writable global as a live binding, including the possible effects
+        // of a global accessor before any argument is evaluated.
+        if self.dormant_call_reads_self_guarded_builtin(callee, args) {
+            self.observe_all_planned_source_as_unknown_property_hooks();
+            self.invalidate_unknown_user_code_effects();
+        }
+
         if let Expression::Identifier(identifier) = callee {
             let name = self.interner.resolve_expect(identifier.sym()).to_string();
             let callee_is_intrinsic_global = self.identifier_resolves_to_intrinsic_global(&name);

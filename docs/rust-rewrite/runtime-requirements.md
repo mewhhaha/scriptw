@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **109**. Portable bundles and native images built under an
+The runtime ABI is **112**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -240,7 +240,52 @@ wide argument adapters. Shared R helpers drain nonempty timer and Atomics
 waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
-sleeping. `LAYOUT_VERSION` in
+sleeping.
+
+ABI 112 adds an R helper that fills a Speed program’s eager literal slots before
+source execution. P reads these slots directly from its ProgramInstance. The
+prefix admits strings of up to 256 UTF-16 code units, with at most 2,048 slots
+and 32,768 units in total. Function source texts, strings used only by compact
+array recipes, and over-budget strings resolve on demand. Size programs keep
+their shared literal accessors. Native source factories keep template literals
+lazy across relocated payloads. Both initialize zero eager slots. Standalone
+modules now retire unused function signatures while preserving type indices.
+
+ABI 111 moves synchronous `for..of` iterator acquisition into R. The helper
+returns the completion and a separate nullable iterator record. P checks for
+a throw before taking the record. The dense-array fast path stays in P.
+Zero-argument `new Map()` in dormant functions reads the current global and
+uses the shared constructor dispatcher, including when a getter or replacement
+constructor is installed.
+
+Both program entry points now run their job checkpoint in R. Main drains
+Promise jobs and timers until Atomics waiters stop making progress. The
+retained `scriptw.embed.checkpoint` export polls without waiting. Each passes
+its Realm, environment, program, and pending completion. R finishes weak jobs,
+settles an adopted module entry Promise when present, and applies the caller's
+rejection policy. Intermediate embedding operations drain ready jobs and leave
+rejections for the explicit checkpoint.
+
+ABI 110 gives structurally identical standalone helpers a common function type.
+P retains the exact R recursion group and the indices of every live declaration
+during compaction. It replaces unused standalone function signatures with empty
+struct types so the engine can omit their call trampolines. Synchronous
+`for..of` uses a shared R helper for generic iterator stepping and value
+extraction. P keeps the dense-array protector checks and indexed loop inline.
+Each physical ProgramInstance lazily caches fused multi-stage string split/join
+plans in a paged site table. The first use resolves the literal pairs and
+publishes the finished plan. Later uses pass that plan directly to the helper.
+Programs without multi-stage sites allocate no plan table.
+
+Continuing one-argument calls to `JSON.stringify`, `JSON.parse`, and `String`
+can use R helpers with the existing `LocalCall1` type. P saves the callee and
+receiver before evaluating the argument. R checks the saved callee against the
+execution Realm's intrinsic and dispatches a miss through `LocalCall1` with
+the same three values. Strict tail calls retain their tail transfer. Dormant
+function lowering treats the qualifying writable global as a live lookup,
+so a replacement can return any value. Whole-function entry guards still
+apply when the guarded and proof-free bodies differ elsewhere.
+`LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

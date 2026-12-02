@@ -1,7 +1,7 @@
 //! The ordinary inline backedge stays identical to the published scalar owner.
 #[path = "row_loop_operators.rs"]
 mod row_loop_operators;
-use crate::{property_read_plans::Module, scalar_masked_rows::type_group_sizes};
+use crate::{property_read_plans::Module, scalar_masked_rows::assert_linked_core_types};
 use row_loop_operators::{closed_number_loops, normalize};
 use scriptw_aot_wasm::{emit_with_rooted_snapshot, GcSnapshotLayout, PromiseRejectionPolicy};
 use scriptw_front::{parse, ParseOptions};
@@ -51,11 +51,7 @@ fn ordinary_inline_operators_match_published_baseline_and_dictionary_has_a_separ
         }
         let program = Module::read(&artifact.bytes, true);
         let runtime = Module::read(artifact.runtime().unwrap().bytes(), true);
-        assert!(program.types.len() >= runtime.types.len());
-        assert_eq!(&program.types[..runtime.types.len()], &runtime.types);
-        let pg = type_group_sizes(&artifact.bytes);
-        let rg = type_group_sizes(artifact.runtime().unwrap().bytes());
-        assert_eq!(&pg[..rg.len()], &rg, "authenticate complete canonical recursive groups");
+        assert_linked_core_types(&artifact.bytes, artifact.runtime().unwrap().bytes());
         let (_, body) = program.named("js::run#");
         let loops = closed_number_loops(body);
         assert_eq!(loops.len(), 2, "one inline and one dictionary body, sharing the original continuation");
@@ -79,8 +75,7 @@ fn ordinary_inline_operators_match_published_baseline_and_dictionary_has_a_separ
         let dictionary = reference(runtime.function_type(prepare).params()[0]);
         let CompositeInnerType::Struct(layout) = &runtime.types[dictionary as usize].composite_type.inner else { panic!("canonical dictionary storage"); };
         let table = reference(layout.fields[0].element_type.unpack());
-        // The complete canonical type and recursive-group prefix above authenticates
-        // these R-derived indices in P; P need not import this allocation helper.
+        // The shared GC recursion group preserves these R-derived indices in P.
         let dict = &body[dictionary_loop.start..dictionary_loop.end];
         assert!(dict.iter().any(|op| matches!(op, Operator::RefTestNonNull {
             hty: HeapType::Concrete(UnpackedIndex::Module(index)) } if *index == dictionary)));

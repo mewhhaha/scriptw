@@ -15,6 +15,8 @@ fn completed_parameter_locals_omit_body_checks() {
                 r#"
 export function plain(a,b,c,d,e) { return [a,a,b,b,c,c,d,d,e,e]; }
 export function earlier(a=1,b=a) { return [a,a,b,b]; }
+export function independent(a=1,b=1) { return [a,a,b,b]; }
+export function initializerOnly(a=1,b=a) { return 0; }
 export function captured(a) { return function readCaptured() { return a; }; }
 export function lexical(a) { let hidden=a; return hidden; }
 export function* resumed(a) { yield a; return a; }
@@ -52,8 +54,18 @@ export function* resumed(a) { yield a; return a; }
         "initialized parameters have no body TDZ branch"
     );
     assert_eq!(
-        calls("js::earlier#", failure),
+        calls("js::independent#", failure),
         0,
-        "the frontend proves the earlier default ready; body parameters are sealed"
+        "literal defaults and the completed body have no TDZ branch"
+    );
+    let default_checks = calls("js::initializerOnly#", failure);
+    assert!(
+        default_checks <= 1,
+        "only b=a can need a check in the initializer"
+    );
+    assert_eq!(
+        calls("js::earlier#", failure),
+        default_checks,
+        "the four reads in the body add no checks to the initializer"
     );
 }

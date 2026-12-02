@@ -1,13 +1,14 @@
 //! The inline proof an execution profile selects at a hot static read site.
 //!
 //! A site the profile marks hot with a dominant kind of answer proves that
-//! one kind in P, ahead of exactly the code an unprofiled build emits: the
-//! site's own inline hit, then the call of the R hit entry. The proof is the
-//! hit entry's own for that kind, emitted by the entry's emitters, so the
-//! two cannot drift: the same sealed casts admit the receiver's header and
-//! storage, each record of the site's chain is asked in turn as the entry
-//! asks it, and every re-proof on the live receiver and its live
-//! [[Prototype]] is the one the entry makes. The guard only loads and tests;
+//! one kind in P before the site's inline probe and shared R hit entry.
+//! An ordinary compact site already probes an own slot and can retain the
+//! extended probe when the profile selects closed-tail absence. Dedicated
+//! guards reuse the hit entry's emitters. The same sealed casts admit the
+//! receiver's header and storage. Each record of the site's chain is asked
+//! in turn as the entry asks it, and every re-proof on the live receiver
+//! and its live [[Prototype]] is the one the entry makes. The guard only
+//! loads and tests;
 //! when no record proves the kind, it falls through having observed nothing
 //! and written no part of the read's value, and the branches to that
 //! fallback are hinted unlikely. A wrong profile therefore costs speed only.
@@ -115,10 +116,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(UNVISITED_SLOT));
         f.instruction(&Instruction::I32Eq);
         self.emit_branch_if_to_target(fallback, f);
-        // The proof's value, written to the read's only once it holds: the
-        // read's value may share its locals with `base`.
-        let proved = s.reserve_value_local(f);
-        let hit = self.open_frame(ControlFrameKind::Block, f);
+        // A holder lookup may write partial results before declining. Own
+        // slots and closed tails write only after their last guard succeeds.
+        let staged = match specialisation {
+            ReadSpecialisation::OwnCompact(_) | ReadSpecialisation::AbsentClosedTail(_) => None,
+            ReadSpecialisation::ProtoPlaceCompact(..)
+            | ReadSpecialisation::ProtoPlaceIntrinsic(_)
+            | ReadSpecialisation::StringPrototypePlace => Some((
+                s.reserve_value_local(f),
+                self.open_frame(ControlFrameKind::Block, f),
+            )),
+        };
+        let (proved, hit) = staged
+            .as_ref()
+            .map_or((value, done), |(scratch, hit)| (scratch, *hit));
         let answer = ReadAnswer::Branch(hit);
         match specialisation {
             ReadSpecialisation::OwnCompact(layout) => {
@@ -131,7 +142,7 @@ impl FunctionBuilder<'_> {
                         next,
                         f,
                     );
-                    builder.emit_recorded_own_slot_hit(&receiver.storage, slot, &proved, answer, f);
+                    builder.emit_recorded_own_slot_hit(&receiver.storage, slot, proved, answer, f);
                     builder.runtime_schema().release_i32_local(slot, f);
                     Ok(())
                 })?;
@@ -152,7 +163,7 @@ impl FunctionBuilder<'_> {
                     builder.emit_recorded_closed_tail_hit(
                         &receiver.object,
                         slot,
-                        &proved,
+                        proved,
                         next,
                         answer,
                         f,
@@ -170,7 +181,7 @@ impl FunctionBuilder<'_> {
                     &receiver.object,
                     Some(&receiver.shape),
                     holder_storages(holder),
-                    &proved,
+                    proved,
                     answer,
                     f,
                 )?;
@@ -205,7 +216,7 @@ impl FunctionBuilder<'_> {
                     &object,
                     None,
                     holder_storages(PlaceHolder::Intrinsic),
-                    &proved,
+                    proved,
                     answer,
                     f,
                 )?;
@@ -233,7 +244,7 @@ impl FunctionBuilder<'_> {
                         candidate,
                         &holder,
                         &key,
-                        &proved,
+                        proved,
                         found,
                         next,
                         answer,
@@ -246,16 +257,19 @@ impl FunctionBuilder<'_> {
                 holder.clear(f);
             }
         }
-        // No record proves the kind for this receiver.
-        self.emit_branch_to_target(fallback, f);
+        if let Some((scratch, _)) = &staged {
+            self.emit_branch_to_target(fallback, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            value.copy_from(scratch, f);
+            scratch.reference().clear(f);
+            self.emit_branch_to_target(done, f);
+        }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        value.copy_from(&proved, f);
-        proved.reference().clear(f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        proved.clear(f);
+        if let Some((scratch, _)) = staged {
+            scratch.clear(f);
+        }
         Ok(())
     }
 
@@ -871,10 +885,7 @@ mod tests {
             wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
                 .validate_all(&profiled.bytes)
                 .unwrap_or_else(|error| panic!("{kind:?}: {error}"));
-            if matches!(
-                kind,
-                ReadSpecialisation::OwnCompact(_) | ReadSpecialisation::AbsentClosedTail(_)
-            ) {
+            if matches!(kind, ReadSpecialisation::OwnCompact(_)) {
                 assert_eq!(profiled.bytes, unprofiled.bytes, "{kind:?}");
             } else {
                 assert!(size(&profiled, "js::probe#") > size(&unprofiled, "js::probe#"));

@@ -288,6 +288,20 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
+        let descend = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_flat_compact_members_or_branch(
+            &candidate,
+            &output_owner,
+            &output,
+            descend,
+            overflow,
+            f,
+        )?;
+        emitted.set_constant(1, f);
+        self.emit_branch_to_target(advance, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
         continuations.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         let count = s.reserve_i32_local(f);
@@ -478,6 +492,132 @@ impl FunctionBuilder<'_> {
         current.clear(s, f);
         prototypes.array.clear(f);
         prototypes.object.clear(f);
+        Ok(())
+    }
+
+    /// The caller has proved default ordered data, absent toJSON, and no
+    /// ancestor cycle. Admit only leaves before writing the opening brace.
+    fn emit_json_flat_compact_members_or_branch(
+        &mut self,
+        candidate: &JsonContainerSnapshot,
+        owner: &GcLocal<StringAccumulator>,
+        output: &StringAccumulatorCursor,
+        descend: ControlTarget,
+        overflow: crate::LabelDepth,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let inline = s.reserve_gc_local(f).initialize(
+            candidate
+                .storage
+                .sealed_subtype_or_branch::<InlineCompactDataStorage>(
+                    s,
+                    self.local_branch_label(descend),
+                    f,
+                ),
+            f,
+        );
+        candidate.extent.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(descend, f);
+
+        let tags = s.reserve_i32_local(f);
+        let tag = s.reserve_i32_local(f);
+        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
+            .read(&inline, s, f)
+            .store(tags, f);
+        let admitted = self.open_frame(ControlFrameKind::Block, f);
+        for (index, scalar) in [
+            InlineCompactDataStorageSchema::SCALAR0,
+            InlineCompactDataStorageSchema::SCALAR1,
+            InlineCompactDataStorageSchema::SCALAR2,
+            InlineCompactDataStorageSchema::SCALAR3,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let index = index as i32;
+            if index != 0 {
+                candidate.extent.load(f);
+                f.instruction(&Instruction::I32Const(index));
+                f.instruction(&Instruction::I32Eq);
+                self.emit_branch_if_to_target(admitted, f);
+            }
+            tags.load(f);
+            if index != 0 {
+                f.instruction(&Instruction::I32Const(index * 8));
+                f.instruction(&Instruction::I32ShrU);
+            }
+            f.instruction(&Instruction::I32Const(255));
+            f.instruction(&Instruction::I32And);
+            tag.store(f);
+            tag.load(f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null.tag()));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(
+                WasmRuntimeValueTag::String.tag() - WasmRuntimeValueTag::Null.tag(),
+            ));
+            f.instruction(&Instruction::I32GtU);
+            self.emit_branch_if_to_target(descend, f);
+            tag.load(f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+            f.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, f);
+            s.field(scalar).read(&inline, s, f);
+            f.instruction(&Instruction::F64ReinterpretI64);
+            f.instruction(&Instruction::F64Abs);
+            f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
+            f.instruction(&Instruction::F64Lt);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(descend, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(tag, f);
+        s.release_i32_local(tags, f);
+
+        let keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&candidate.shape, s, f)
+                .reference(),
+            f,
+        );
+        let storage = s
+            .reserve_gc_local(f)
+            .initialize(inline.load(s, f).upcast::<CompactDataStorage>(), f);
+        inline.clear(f);
+        let slot = s.reserve_i32_local(f);
+        let value = s.reserve_value_local(f);
+        slot.set_constant(0, f);
+        output.push_literal(owner, "{", overflow, s, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        let name = s.reserve_gc_local(f).initialize(
+            s.array_type::<CompactShapeKeys>()
+                .read(&keys, slot, s, f)
+                .reference(),
+            f,
+        );
+        self.emit_json_quote_into_cursor(owner, output, &name, Some(slot), overflow, f);
+        name.clear(f);
+        s.emit_compact_recorded_value_at(&storage, slot, &value, f);
+        self.emit_json_serialize_primitive_into_cursor(&value, owner, output, overflow, f)?;
+        Self::emit_json_next_i32(slot, slot, f);
+        slot.load(f);
+        candidate.extent.load(f);
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        output.push_literal(owner, "}", overflow, s, f);
+        value.clear(f);
+        s.release_i32_local(slot, f);
+        keys.clear(f);
+        storage.clear(f);
         Ok(())
     }
 

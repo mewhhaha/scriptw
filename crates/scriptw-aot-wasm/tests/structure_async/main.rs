@@ -18,6 +18,7 @@ mod async_generator_switch_structure;
 mod async_generator_synchronous_using_structure;
 mod async_generator_with_structure;
 mod async_with_environment_structure;
+mod deadline_runtime_loops;
 mod for_await_activation_layout_structure;
 mod for_await_iterator_symbol_domain_structure;
 mod for_of_array_iterator_protocol_structure;
