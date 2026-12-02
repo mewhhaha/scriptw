@@ -25,24 +25,29 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Block(BlockType::Empty));
         let miss = f.label_depth();
         let directory = schema.array_type::<CompactShapePageTable>();
-        let pages = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(ProgramInstanceSchema::COMPACT_SHAPES)
-                .read_top(self.current_program().reference(schema, f), f)
-                .reference()
-                .non_null_or_branch(miss, f),
-            f,
-        );
-        let page_index = GcIndex::Constant(id >> 6);
-        page_index.emit(f);
-        directory.length(&pages, schema, f);
-        f.instruction(&Instruction::I32GeU);
-        f.branch_if_to_label(miss);
-        let page = directory
-            .read(&pages, page_index, schema, f)
+        let pages = schema
+            .field(ProgramInstanceSchema::COMPACT_SHAPES)
+            .read_top(self.current_program().reference(schema, f), f)
             .reference()
             .non_null_or_branch(miss, f);
-        pages.clear(f);
+        let page_number = id >> 6;
+        let page_index = GcIndex::Constant(page_number);
+        // A published directory always holds at least one page slot. Only
+        // later pages need a length guard before probing the leaf.
+        let page = if page_number == 0 {
+            directory.read_top(pages, page_index, f)
+        } else {
+            let pages = schema.reserve_non_null_gc_local(f).initialize(pages, f);
+            page_index.emit(f);
+            directory.length(&pages, schema, f);
+            f.instruction(&Instruction::I32GeU);
+            f.branch_if_to_label(miss);
+            let page = directory.read(&pages, page_index, schema, f);
+            pages.clear(f);
+            page
+        }
+        .reference()
+        .non_null_or_branch(miss, f);
         let _ =
             schema
                 .array_type::<CompactShapeTable>()

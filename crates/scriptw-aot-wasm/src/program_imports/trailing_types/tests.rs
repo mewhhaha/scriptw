@@ -14,8 +14,70 @@ fn reference(index: u32) -> ValType {
 }
 
 #[test]
-fn empty_standalone_scripts_retire_unused_signatures() {
-    for source in ["", "1;"] {
+fn standalone_scalar_scripts_need_only_main() {
+    for source in [
+        "",
+        "1;",
+        "1 + 2;",
+        "true;",
+        "false;",
+        "null;",
+        "undefined;",
+        "void 0;",
+    ] {
+        let parsed = scriptw_front::parse(source, scriptw_front::ParseOptions::script()).unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
+        assert!(artifact.runtime().is_none(), "{source}");
+        let mut sections = Vec::new();
+        for payload in parser().parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::TypeSection(types) => {
+                    assert_eq!(types.count(), 1);
+                    assert_eq!(
+                        types
+                            .into_iter_err_on_gc_types()
+                            .next()
+                            .unwrap()
+                            .unwrap()
+                            .results()
+                            .len(),
+                        5
+                    );
+                    sections.push("types");
+                }
+                Payload::FunctionSection(functions) => {
+                    assert_eq!(functions.count(), 1);
+                    sections.push("functions");
+                }
+                Payload::ExportSection(exports) => {
+                    assert_eq!(exports.count(), 1);
+                    assert_eq!(exports.into_iter().next().unwrap().unwrap().name, "main");
+                    sections.push("exports");
+                }
+                Payload::CodeSectionStart { count: 1, .. } => sections.push("code"),
+                Payload::CustomSection(custom) => sections.push(custom.name()),
+                Payload::Version { .. } | Payload::CodeSectionEntry(_) | Payload::End(_) => {}
+                _ => panic!("unexpected standalone scalar module section for {source:?}"),
+            }
+        }
+        assert_eq!(
+            sections,
+            [
+                "types",
+                "functions",
+                "exports",
+                "code",
+                "name",
+                crate::RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION
+            ],
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn standalone_string_scripts_retire_unused_signatures() {
+    for source in ["'hello';", "'a'; 'b';"] {
         let parsed = scriptw_front::parse(source, scriptw_front::ParseOptions::script()).unwrap();
         let artifact = crate::emit(&scriptw_ir::lower(&parsed)).unwrap();
         assert!(artifact.runtime().is_none());

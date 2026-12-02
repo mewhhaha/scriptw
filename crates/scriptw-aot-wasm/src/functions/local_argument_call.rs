@@ -238,17 +238,16 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let handled = self.emit_local_argument_call_values_for_count(
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        self.emit_local_argument_probe(
             callee,
             receiver,
             arguments,
+            LocalCallSuccess::Branch(done),
             continuation,
             result,
             function,
-        )?;
-        handled.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
+        );
         self.emit_local_argument_call_fallback(
             callee,
             receiver,
@@ -257,9 +256,8 @@ impl FunctionBuilder<'_> {
             result,
             function,
         )?;
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        self.runtime_schema().release_i32_local(handled, function);
         Ok(())
     }
 
@@ -445,12 +443,37 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
+        let handled = self.runtime_schema().reserve_i32_local(function);
+        handled.set_constant(0, function);
+        self.emit_local_argument_probe(
+            callee,
+            receiver,
+            arguments,
+            LocalCallSuccess::SetFlag(handled),
+            continuation,
+            result,
+            function,
+        );
+        Ok(handled)
+    }
+
+    fn emit_local_argument_probe(
+        &mut self,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        arguments: &[&ValueLocals],
+        success: LocalCallSuccess,
+        continuation: &CallContinuation,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) {
         match LocalArgumentsArity::for_actuals(arguments.len()) {
             Some(LocalArgumentsArity::Narrow) => self
                 .emit_local_argument_call_values::<LocalArgumentsCallable>(
                     callee,
                     receiver,
                     arguments,
+                    success,
                     continuation,
                     result,
                     function,
@@ -460,6 +483,7 @@ impl FunctionBuilder<'_> {
                     callee,
                     receiver,
                     arguments,
+                    success,
                     continuation,
                     result,
                     function,
@@ -469,15 +493,12 @@ impl FunctionBuilder<'_> {
                     callee,
                     receiver,
                     arguments,
+                    success,
                     continuation,
                     result,
                     function,
                 ),
-            None => {
-                let handled = self.runtime_schema().reserve_i32_local(function);
-                handled.set_constant(0, function);
-                Ok(handled)
-            }
+            None => {}
         }
     }
 
@@ -486,13 +507,12 @@ impl FunctionBuilder<'_> {
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[&ValueLocals],
+        success: LocalCallSuccess,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
-    ) -> Result<I32Local, EmitError> {
+    ) {
         let schema = self.runtime_schema();
-        let handled = schema.reserve_i32_local(function);
-        handled.set_constant(0, function);
         let fallback = self.open_frame(ControlFrameKind::Block, function);
         let callable = self.emit_local_argument_callable_or_branch(callee, fallback, function);
         let code = schema.reserve_gc_local(function).initialize(
@@ -510,7 +530,7 @@ impl FunctionBuilder<'_> {
         self.emit_published_local_argument_call::<R>(
             &target,
             &code,
-            handled,
+            success,
             continuation,
             result,
             function,
@@ -519,8 +539,6 @@ impl FunctionBuilder<'_> {
         callable.clear(function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-
-        Ok(handled)
     }
 
     pub(crate) fn emit_local_argument_callable_or_branch(
@@ -547,7 +565,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         target: &LocalCallTarget<'_>,
         code: &GcLocal<ExecutableCode>,
-        handled: I32Local,
+        success: LocalCallSuccess,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -567,7 +585,7 @@ impl FunctionBuilder<'_> {
             result,
             function,
         );
-        handled.set_constant(1, function);
+        self.emit_local_call_success(success, continuation, function);
         entry.clear(function);
         if R::ARITY == LocalArgumentsArity::Wide {
             // A narrow local-arguments entry proves args >= 2 are unobservable,
@@ -600,7 +618,7 @@ impl FunctionBuilder<'_> {
                 result,
                 function,
             );
-            handled.set_constant(1, function);
+            self.emit_local_call_success(success, continuation, function);
             narrow_entry.clear(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
@@ -628,7 +646,7 @@ impl FunctionBuilder<'_> {
                 result,
                 function,
             );
-            handled.set_constant(1, function);
+            self.emit_local_call_success(success, continuation, function);
             wide_entry.clear(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
@@ -637,6 +655,20 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         optional.clear(function);
+    }
+
+    fn emit_local_call_success(
+        &self,
+        success: LocalCallSuccess,
+        continuation: &CallContinuation,
+        function: &mut Function,
+    ) {
+        if matches!(continuation, CallContinuation::Continue) {
+            match success {
+                LocalCallSuccess::SetFlag(handled) => handled.set_constant(1, function),
+                LocalCallSuccess::Branch(done) => self.emit_branch_to_target(done, function),
+            }
+        }
     }
 
     fn emit_entered_local_argument_call<R: LocalArgumentsCallableRole>(
@@ -733,6 +765,14 @@ struct LocalCallTarget<'a> {
     callable: &'a GcLocal<FunctionObject>,
     receiver: &'a ValueLocals,
     arguments: &'a [&'a ValueLocals],
+}
+
+#[derive(Clone, Copy)]
+enum LocalCallSuccess {
+    /// External owners decide how to resume after the probe.
+    SetFlag(I32Local),
+    /// The local dispatcher can skip its own vector fallback directly.
+    Branch(ControlTarget),
 }
 
 enum LocalCallEntry<'a, R: LocalArgumentsCallableRole> {

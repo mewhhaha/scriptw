@@ -244,7 +244,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 111 extends the shared runtime helper table.
 // ABI 112 initializes eager P literal slots before source execution.
 // ABI 113 adds guarded Map, Object.hasOwn and Number predicate calls.
-const LAYOUT_VERSION: u32 = 113;
+// ABI 114 moves array iterator guards and ordinary main function setup into R.
+const LAYOUT_VERSION: u32 = 114;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

@@ -1530,6 +1530,9 @@ runtime_helper_domain! {
     StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    MainFunctionAllocate / MainFunctionAllocateArguments / MainFunctionAllocateParameters / "main_function_allocate" { code:(Ref ExecutableCode NonNullable),realm:(Ref RealmRecord NonNullable),env:(Ref Environment Nullable),template:(Ref TemplateSource Nullable),source_ordinal:I32,strict:I32,name:(Ref StringValue NonNullable),length_bits:I64,program:Program } => (Ref FunctionObject NonNullable);
+    ForOfArrayAcquire / ForOfArrayAcquireArguments / ForOfArrayAcquireParameters / "for_of_array_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref ArrayObject Nullable);
+    ForOfDenseHoleRead / ForOfDenseHoleReadArguments / ForOfDenseHoleReadParameters / "for_of_dense_hole_read" { array:(Ref ArrayObject NonNullable),index:I64,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramLiteralsInitialize / ProgramLiteralsInitializeArguments / ProgramLiteralsInitializeParameters / "program_literals_initialize" { caller_program:Program,count:I32 } => Void;
@@ -1567,6 +1570,9 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::MainFunctionAllocate
+            | Self::ForOfArrayAcquire
+            | Self::ForOfDenseHoleRead
             | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose => HelperOwner::Runtime,
@@ -1807,6 +1813,9 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::MainFunctionAllocate
+            | Self::ForOfArrayAcquire
+            | Self::ForOfDenseHoleRead
             | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose

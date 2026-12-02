@@ -10,7 +10,7 @@ use crate::function_entry::{EntryArguments, OrdinaryBodyInputs, PlannedBodyEntry
 use crate::function_layout::SourceBodyOwner;
 use crate::gc_types::{
     CompletionLocals, ExecutableCode, ExecutableCodeKind, ExecutableCodeSchema,
-    FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
+    FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal,
     ValueArray, ValueLocals,
 };
 
@@ -38,13 +38,13 @@ impl<'a> PlannedSourceCall<'a> {
     }
 }
 
-/// A continuing call stores the whole completion and records entry; a
+/// A continuing call stores the whole completion and branches past the fallback; a
 /// proper tail call leaves this body.
 #[derive(Clone, Copy)]
 enum SiteCallRoute<'a> {
     Continue {
         result: &'a CompletionLocals,
-        entered: I32Local,
+        done: ControlTarget,
     },
     Return,
 }
@@ -162,24 +162,19 @@ impl FunctionBuilder<'_> {
                 callee, receiver, arguments, result, function,
             );
         };
-        let schema = self.runtime_schema();
-        let entered = schema.reserve_i32_local(function);
-        entered.set_constant(0, function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
         self.emit_planned_source_entry(
             callee,
             receiver,
             arguments,
             &planned,
-            SiteCallRoute::Continue { result, entered },
+            SiteCallRoute::Continue { result, done },
             function,
         )?;
-        entered.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
         self.emit_function_or_proxy_call_with_argv(callee, receiver, arguments, result, function)?;
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(entered, function);
         Ok(())
     }
 
@@ -216,6 +211,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let miss = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(miss, function);
         let callable = self.emit_local_argument_callable_or_branch(callee, miss, function);
         let code = schema.reserve_gc_local(function).initialize(
             schema
@@ -240,7 +236,8 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32Or);
             function.instruction(&Instruction::I32And);
         }
-        self.open_frame(ControlFrameKind::If, function);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, function);
         let PlannedBodyEntry::Ordinary(entry) = planned.meta.entry.body() else {
             unreachable!("planned source call admits only an ordinary body");
         };
@@ -302,8 +299,7 @@ impl FunctionBuilder<'_> {
         let effective_receiver = bound_receiver.as_ref().unwrap_or(receiver);
         let caller_realm = self.load_current_realm(function);
         match route {
-            SiteCallRoute::Continue { result, entered } => {
-                entered.set_constant(1, function);
+            SiteCallRoute::Continue { result, .. } => {
                 self.emit_change_call_realm(&caller_realm, &realm, function);
                 result.store_call(
                     entry.emit_source_call(
@@ -349,9 +345,10 @@ impl FunctionBuilder<'_> {
             bound.clear(function);
         }
         realm.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
         callable.clear(function);
+        if let SiteCallRoute::Continue { done, .. } = route {
+            self.emit_branch_to_target(done, function);
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(())

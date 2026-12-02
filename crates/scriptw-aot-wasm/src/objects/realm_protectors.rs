@@ -468,6 +468,51 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    /// Recheck the live storage at each step. The body (or a getter on a
+    /// previous hole) may have changed the backing after iterator acquisition.
+    pub(crate) fn emit_protected_for_of_array_read(
+        &mut self,
+        array: &GcLocal<ArrayObject>,
+        index: crate::gc_types::I64Local,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let found = schema.reserve_i32_local(function);
+        found.set_constant(0, function);
+        schema.array_storage_is_packed(array, function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_packed_array_value(array, index, value, found, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        found.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::ForOfDenseHoleReadArguments::new(
+                    array,
+                    index,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, function);
+        realm.clear(function);
+        self.emit_propagate_pending_throw(&pending, &[pending.value()], function);
+        value.copy_from(pending.value(), function);
+        pending.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(found, function);
+        Ok(())
+    }
+
     /// Falls through when `array` is an actual Array whose own header holds an
     /// empty dictionary (no own `@@iterator`), whose [[Prototype]] is unchanged
     /// `%Array.prototype%` -> `%Object.prototype%`, and whose Realm's

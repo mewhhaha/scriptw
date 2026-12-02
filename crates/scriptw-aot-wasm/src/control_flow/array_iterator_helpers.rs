@@ -282,6 +282,106 @@ impl FunctionBuilder<'_> {
         Ok(self.finish_function(function))
     }
 
+    pub(super) fn emit_for_of_array_acquire_call(
+        &mut self,
+        source: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<GcLocal<ArrayObject, Nullable>, EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.load_current_realm(function);
+        let array = schema
+            .call_helper(
+                crate::runtime_helpers::ForOfArrayAcquireArguments::new(
+                    source,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, schema.reserve_gc_local(function), function);
+        realm.clear(function);
+        Ok(array)
+    }
+
+    pub(crate) fn compile_for_of_array_acquire_helper(&mut self) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::ForOfArrayAcquire);
+        let p =
+            self.helper_parameters::<crate::runtime_helpers::ForOfArrayAcquireParameters>(&mut f);
+        let s = self.runtime_schema();
+        let array = s
+            .reserve_gc_local::<ArrayObject, Nullable>(&mut f)
+            .initialize_null(s, &mut f);
+        let generic = self.open_frame(ControlFrameKind::Block, &mut f);
+        let candidate = s.reserve_gc_local(&mut f).initialize(
+            p.source.sealed_reference_or_branch::<ArrayObject>(
+                s,
+                self.local_branch_label(generic),
+                &mut f,
+            ),
+            &mut f,
+        );
+        self.emit_fast_array_for_of_protectors_or_branch(&candidate, generic, &mut f)?;
+        array.replace(candidate.load(s, &mut f).nullable(), &mut f);
+        candidate.clear(&mut f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        array.load(s, &mut f);
+        array.clear(&mut f);
+        self.clear_helper_execution_realm(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    pub(crate) fn compile_for_of_dense_hole_read_helper(&mut self) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::ForOfDenseHoleRead);
+        let p =
+            self.helper_parameters::<crate::runtime_helpers::ForOfDenseHoleReadParameters>(&mut f);
+        let s = self.runtime_schema();
+        let result = s.reserve_completion(&mut f);
+        let done = self.open_frame(ControlFrameKind::Block, &mut f);
+        // A packed miss is a known hole. Descriptor-backed arrays can still
+        // have own data at every index, so probe those slots before forming a key.
+        s.array_storage_is_packed(&p.array, &mut f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let found = s.reserve_i32_local(&mut f);
+        self.emit_array_own_indexed_value(&p.array, p.index, result.value(), found, &mut f);
+        result.set_normal(result.value(), &mut f);
+        found.load(&mut f);
+        s.release_i32_local(found, &mut f);
+        self.emit_branch_if_to_target(done, &mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let negative = s.reserve_i32_local(&mut f);
+        negative.set_constant(0, &mut f);
+        let text = s
+            .call_helper(
+                crate::runtime_helpers::IntegerDecimalStringArguments::new(p.index, negative),
+                self.runtime_helper_base()?,
+                &mut f,
+            )
+            .bind(s, s.reserve_gc_local(&mut f), &mut f);
+        s.release_i32_local(negative, &mut f);
+        let key = crate::operations::PropertyKeyLocals::from_string(s, &text, &mut f);
+        text.clear(&mut f);
+        let receiver = s.reserve_value_local(&mut f);
+        receiver.set_reference(&p.array, s, &mut f);
+        self.emit_object_read(&receiver, &receiver, &key, &result, &mut f)?;
+        key.clear(&mut f);
+        receiver.clear(&mut f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        result.emit(&mut f);
+        result.clear(&mut f);
+        self.clear_helper_execution_realm(&mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
     pub(super) fn emit_for_of_iterator_acquire_call(
         &mut self,
         source: &ValueLocals,
@@ -600,8 +700,9 @@ mod tests {
                         if imports.get(*function_index as usize) == Some(&Some(name)))
                         })
                     };
-                    // A hole in the dense lane needs a decimal index for Get.
-                    assert_eq!(calls("helper::integer_decimal_string"), !cold);
+                    assert_eq!(calls("helper::for_of_array_acquire"), !cold);
+                    assert_eq!(calls("helper::for_of_dense_hole_read"), !cold);
+                    assert!(!calls("helper::integer_decimal_string"));
                     assert!(calls("helper::for_of_iterator_acquire"));
                     assert!(calls("helper::for_of_iterator_step"));
                     assert!(calls("helper::for_of_abrupt_close"));

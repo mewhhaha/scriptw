@@ -22,6 +22,9 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::ProgramTimerDrain
             | RuntimeHelperId::ProgramWaiterDrain
             | RuntimeHelperId::CompactDataShapeResolve
+            | RuntimeHelperId::MainFunctionAllocate
+            | RuntimeHelperId::ForOfArrayAcquire
+            | RuntimeHelperId::ForOfDenseHoleRead
             | RuntimeHelperId::ForOfIteratorAcquire
             | RuntimeHelperId::ForOfIteratorStep
             | RuntimeHelperId::ForOfAbruptClose

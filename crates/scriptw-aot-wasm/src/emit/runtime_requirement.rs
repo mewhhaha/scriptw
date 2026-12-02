@@ -1,3 +1,8 @@
+use super::{
+    write_size_report_file_if_requested, CompletionKind, EmitError, EmittedFunction, Function,
+    FunctionBodyBudget, Instruction, LocalDeclarations, ModuleCode, RuntimeModuleTypes,
+    StaticSignature, WasmArtifact, WasmRuntimeValueTag,
+};
 use crate::data::StringPool;
 use scriptw_ir::{
     ArithmeticBinaryOp, BlockIr, ExprIr, GlobalBindingPlan, GlobalDeclarationSetIr,
@@ -51,6 +56,142 @@ fn script_has_standalone_environment(script: &ScriptIr) -> bool {
         && script.owned_env_bindings.is_empty()
         && script.global_bindings.lexical_bindings().is_empty()
         && script.top_level_this_uses == 0
+}
+
+/// A straight-line, declaration-free script with a proven scalar completion.
+pub(super) enum StandalonePrimitive {
+    Undefined,
+    Null,
+    Boolean(bool),
+    Number(f64),
+}
+
+impl StandalonePrimitive {
+    pub(super) fn admit(script: &ScriptIr) -> Option<Self> {
+        if !script_has_standalone_environment(script)
+            || !script.host_builtins.is_empty()
+            || script.body.lexical_environment.is_some()
+            || script
+                .global_bindings
+                .iter()
+                .any(|binding| binding.declarations != GlobalDeclarationSetIr::None)
+        {
+            return None;
+        }
+        let mut completion = Self::Undefined;
+        for statement in &script.body.statements {
+            match statement {
+                StatementIr::Empty => {}
+                StatementIr::Expression(expr) => {
+                    completion = Self::expression(expr, &script.global_bindings)?;
+                }
+                _ => return None,
+            }
+        }
+        Some(completion)
+    }
+
+    fn expression(expr: &TypedExpr, globals: &GlobalBindingPlan) -> Option<Self> {
+        Some(match &expr.expr {
+            ExprIr::Undefined => Self::Undefined,
+            ExprIr::Null => Self::Null,
+            ExprIr::Boolean(value) => Self::Boolean(*value),
+            ExprIr::Void { expr } => {
+                Self::expression(expr, globals)?;
+                Self::Undefined
+            }
+            _ if global_read_name(expr)
+                .and_then(|name| globals.get(name))
+                .is_some_and(|binding| {
+                    binding.initializer == GlobalPropertyInitializerIr::Undefined
+                }) =>
+            {
+                Self::Undefined
+            }
+            _ => Self::Number(constant_number(expr, globals)?),
+        })
+    }
+
+    pub(super) fn wire(&self) -> (crate::WasmRuntimeValueTag, i64) {
+        use crate::WasmRuntimeValueTag as Tag;
+        match self {
+            Self::Undefined => (Tag::Undefined, 0),
+            Self::Null => (Tag::Null, 0),
+            Self::Boolean(value) => (Tag::Boolean, i64::from(*value)),
+            Self::Number(value) => (Tag::Number, value.to_bits() as i64),
+        }
+    }
+}
+
+pub(super) fn emit_standalone_primitive(
+    primitive: &StandalonePrimitive,
+) -> Result<WasmArtifact, EmitError> {
+    use wasm_encoder::{ExportKind, ExportSection, Module, TypeSection};
+
+    let mut types = TypeSection::new();
+    let signature = StaticSignature::Main.definition(&RuntimeModuleTypes::canonical_layouts());
+    types.ty().function(
+        signature.parameters().iter().copied(),
+        signature.results().iter().copied(),
+    );
+    let mut main = Function::new(LocalDeclarations::from_types([]));
+    let (tag, scalar) = primitive.wire();
+    finish_scalar_main(&mut main, tag, scalar);
+    let mut code = ModuleCode::new(0);
+    code.push(EmittedFunction::main(main));
+    let (functions, code, table) = code.finish();
+    let mut exports = ExportSection::new();
+    exports.export("main", ExportKind::Func, 0);
+    let mut module = Module::new();
+    module
+        .section(&types)
+        .section(&functions)
+        .section(&exports)
+        .section(&code);
+    finish_standalone(module, table, tag, "data segments: 0".into())
+}
+
+pub(super) fn finish_scalar_main(main: &mut Function, tag: WasmRuntimeValueTag, scalar: i64) {
+    main.instruction(&Instruction::I32Const(tag.tag()));
+    main.instruction(&Instruction::I64Const(scalar));
+    main.instruction(&Instruction::RefNull(
+        wasm_encoder::RefType::EQREF.heap_type,
+    ));
+    main.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+    main.instruction(&Instruction::I32Const(0));
+    main.instruction(&Instruction::End);
+}
+
+pub(super) fn finish_standalone(
+    mut module: wasm_encoder::Module,
+    table: crate::emitted_function::ModuleFunctionTable,
+    tag: WasmRuntimeValueTag,
+    sections: String,
+) -> Result<WasmArtifact, EmitError> {
+    if let Some(budget) = FunctionBodyBudget::from_env() {
+        table.check_budget(budget)?;
+    }
+    module.section(&table.name_section());
+    let profile = crate::RuntimeSourceCompilationProfile::Portable;
+    module.section(&wasm_encoder::CustomSection {
+        name: crate::RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION.into(),
+        data: (&[profile.wire()][..]).into(),
+    });
+    let function_sizes = table.summaries();
+    write_size_report_file_if_requested(&function_sizes);
+    Ok(WasmArtifact {
+        bytes: module.finish(),
+        invariant_note: "direct-js-to-wasm module",
+        debug_dump: format!(
+            "module: js-aot\nexport func: main -> tag/scalar/reference/kind/target\nmain completion ABI: tag/scalar/reference/kind/target\nstatic result kind: {}\nlocals: 0\n{sections}\nruntime helper functions: 0\nemitted code bytes: {}",
+            tag.value_kind().as_str(),
+            table.total_body_bytes(),
+        ),
+        function_sizes,
+        gc_host_imports: Vec::new(),
+        runtime: None,
+        site_map: crate::profile::SiteMap::default(),
+    })
 }
 
 /// A complete straight-line script whose only observable operations are calls
