@@ -1,7 +1,19 @@
-//! JSON Strings: an unescaped token is one `array.copy` slice of the text;
-//! escaped tokens decode into one backing, sized by the raw span.
+//! JSON Strings: unescaped tokens copy straight from the source backing.
+//! Escaped tokens decode into one backing, sized by the raw span.
 use super::parse_cursor::JsonCursor;
 use super::*;
+
+pub(super) fn emit_json_string_run_stop(unit: I32Local, f: &mut Function) {
+    unit.load(f);
+    f.instruction(&Instruction::I32Const(0x20));
+    f.instruction(&Instruction::I32LtU);
+    for escaped in [b'"', b'\\'] {
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(escaped)));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32Or);
+    }
+}
 
 impl FunctionBuilder<'_> {
     /// Parse the contents and closing quote after consuming the opening quote.
@@ -26,7 +38,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         result.replace(
-            cursor.slice_string(start, cursor.at, self, f)?.nullable(),
+            cursor
+                .copy_string_slice(start, cursor.at, self, f)?
+                .nullable(),
             f,
         );
         cursor.advance(f);
@@ -48,14 +62,48 @@ impl FunctionBuilder<'_> {
     /// Advances over units that stand for themselves and leaves the first
     /// other one (`"`, `\`, a control unit, or -1 at the end) in `unit`.
     fn emit_json_string_run(&mut self, cursor: &JsonCursor<'_>, unit: I32Local, f: &mut Function) {
+        const INLINE_PREFIX: i32 = 8;
         let s = self.runtime_schema();
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        if let Some(base) = self.runtime_helper_base {
+        let limit = s.reserve_i32_local(f);
+        cursor.end.load(f);
+        if self.runtime_helper_base.is_some() {
+            // Scan short keys, values and runs here. Hand off only after
+            // seeing eight consecutive plain units rather than on every token
+            // that happens to have at least eight source units remaining.
+            cursor.at.load(f);
+            f.instruction(&Instruction::I32Const(INLINE_PREFIX));
+            f.instruction(&Instruction::I32Add);
             cursor.end.load(f);
             cursor.at.load(f);
             f.instruction(&Instruction::I32Sub);
-            f.instruction(&Instruction::I32Const(8));
-            f.instruction(&Instruction::I32GeU);
+            f.instruction(&Instruction::I32Const(INLINE_PREFIX));
+            f.instruction(&Instruction::I32LeU);
+            f.instruction(&Instruction::Select);
+        }
+        limit.store(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let prefixed = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        cursor.at.load(f);
+        limit.load(f);
+        f.instruction(&Instruction::I32Eq);
+        self.emit_branch_if_to_target(prefixed, f);
+        s.array_type::<CodeUnitArray>()
+            .read(&cursor.units, cursor.at, s, f)
+            .store(unit, f);
+        emit_json_string_run_stop(unit, f);
+        self.emit_branch_if_to_target(done, f);
+        cursor.advance(f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        unit.set_constant(-1, f);
+        if let Some(base) = self.runtime_helper_base {
+            cursor.at.load(f);
+            cursor.end.load(f);
+            f.instruction(&Instruction::I32LtU);
             self.open_frame(ControlFrameKind::If, f);
             s.call_helper(
                 crate::runtime_helpers::JsonParsePlainRunArguments::new(
@@ -68,40 +116,12 @@ impl FunctionBuilder<'_> {
             )
             .store(cursor.at, f);
             cursor.peek(unit, s, f);
-            self.emit_branch_to_target(done, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
-        let next = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.at.load(f);
-        cursor.end.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, f);
-        unit.set_constant(-1, f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.array_type::<CodeUnitArray>()
-            .read(&cursor.units, cursor.at, s, f)
-            .store(unit, f);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(32));
-        f.instruction(&Instruction::I32LtU);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(34));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::I32Or);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(92));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::I32Or);
-        self.emit_branch_if_to_target(done, f);
-        cursor.advance(f);
-        self.emit_branch_to_target(next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        s.release_i32_local(limit, f);
     }
 
     /// Decodes a token whose first run, `start..at`, stopped at `unit`, which

@@ -6,6 +6,8 @@
 use super::*;
 use crate::builtins::json::stringify::JSON_INITIAL_PATH_CAPACITY;
 
+mod flat_array;
+
 struct JsonPrototypeWitnesses {
     object: GcLocal<OrdinaryObject, Nullable>,
     array: GcLocal<ArrayObject, Nullable>,
@@ -289,6 +291,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
 
         let descend = self.open_frame(ControlFrameKind::Block, f);
+        let flat = self.open_frame(ControlFrameKind::Block, f);
+        let compact = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_flat_value_array_or_branch(
+            &candidate,
+            &output_owner,
+            &output,
+            compact,
+            descend,
+            overflow,
+            f,
+        )?;
+        self.emit_branch_to_target(flat, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         self.emit_json_flat_compact_members_or_branch(
             &candidate,
             &output_owner,
@@ -297,6 +313,8 @@ impl FunctionBuilder<'_> {
             overflow,
             f,
         )?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         emitted.set_constant(1, f);
         self.emit_branch_to_target(advance, f);
         self.pop_control(ControlFrameKind::Block);

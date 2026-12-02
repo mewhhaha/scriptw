@@ -115,6 +115,11 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonStringifyGuarded1
             | RuntimeHelperId::JsonParseGuarded1
             | RuntimeHelperId::StringCoerceGuarded1
+            | RuntimeHelperId::MapGetGuarded
+            | RuntimeHelperId::MapSetGuarded
+            | RuntimeHelperId::ObjectHasOwnGuarded2
+            | RuntimeHelperId::NumberIsIntegerGuarded1
+            | RuntimeHelperId::NumberIsFiniteGuarded1
             | RuntimeHelperId::ArrayGuardedPush1
             | RuntimeHelperId::StringGuardedIndexOf1
             | RuntimeHelperId::StringGuardedSlice1

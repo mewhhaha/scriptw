@@ -31,16 +31,19 @@
 use super::environment_reference::EnvironmentIdentifierRead;
 use super::*;
 use crate::emit::ControlTarget;
-use crate::function_entry::{EntryArguments, OrdinaryBodyInputs, RuntimeFunctionEntryDispatch};
+use crate::function_entry::{
+    EntryArguments, LocalArgumentCallInputs, LocalArgumentsCallableRole, OrdinaryBodyInputs,
+    RuntimeFunctionEntryDispatch,
+};
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObjectSchema,
     FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
     GlobalAbsenceWitnessSchema, GlobalBuiltinBacking, GlobalBuiltinBackingSchema,
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject,
-    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
-    OrdinaryPropertyStorageSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
-    PropertyEntrySchema, PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema,
-    SiteRecordGlobal, StoredValueSchema,
+    LocalArgumentsCallable, ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema,
+    OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, PropertyDescriptor,
+    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, PropertyValue,
+    RealmRecord, RealmRecordSchema, SiteRecordGlobal, StoredValueSchema,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -387,45 +390,60 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(miss, function);
+        let local = LocalArgumentsCallable::load_optional_entry(&code, schema, function);
         code.clear(function);
 
-        let dispatch = RuntimeFunctionEntryDispatch::from_function(&callable, schema, function);
-        callable.clear(function);
-        let called = self.open_frame(ControlFrameKind::Block, function);
-        dispatch.ordinary(self, function, |entry, builder, function| {
-            let realm = schema
-                .field(EnvironmentSchema::DEFINING_REALM)
-                .read(global, schema, function)
-                .reference();
-            let object = schema.reserve_gc_local(function).initialize(
-                schema
-                    .field(RealmRecordSchema::GLOBAL_OBJECT)
-                    .read_top(realm, function)
-                    .reference(),
-                function,
-            );
-            let receiver = schema.reserve_value_local(function);
+        let realm = schema
+            .field(EnvironmentSchema::DEFINING_REALM)
+            .read(global, schema, function)
+            .reference();
+        let object = schema.reserve_gc_local(function).initialize(
             schema
-                .struct_type::<StoredValue>()
-                .read_into(&object, &receiver, schema, function);
-            object.clear(function);
+                .field(RealmRecordSchema::GLOBAL_OBJECT)
+                .read_top(realm, function)
+                .reference(),
+            function,
+        );
+        let receiver = schema.reserve_value_local(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&object, &receiver, schema, function);
+        object.clear(function);
+        let context = schema
+            .field(FunctionObjectSchema::CONTEXT)
+            .read(&callable, schema, function)
+            .reference();
+        let callee_realm = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionContextSchema::REALM)
+                .read_top(context, function)
+                .reference(),
+            function,
+        );
+        let caller_realm = self.load_current_realm(function);
+        let result = schema.reserve_completion(function);
+        let called = self.open_frame(ControlFrameKind::Block, function);
+        local.load(function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let entry = schema
+            .reserve_function_local(function)
+            .initialize(local.load(function).require_non_null(function), function);
+        self.replace_current_realm(&callee_realm, function);
+        result.store_call(
+            LocalArgumentCallInputs::call(&receiver, &[], &caller_realm, self.current_program())
+                .emit_call(&callable, &entry, schema, function),
+            function,
+        );
+        entry.clear(function);
+        self.emit_branch_to_target(called, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
 
-            let context = schema
-                .field(FunctionObjectSchema::CONTEXT)
-                .read(entry.function_object(), schema, function)
-                .reference();
-            let callee_realm = schema.reserve_gc_local(function).initialize(
-                schema
-                    .field(FunctionContextSchema::REALM)
-                    .read_top(context, function)
-                    .reference(),
-                function,
-            );
-            let caller_realm = builder.load_current_realm(function);
+        let dispatch = RuntimeFunctionEntryDispatch::from_function(&callable, schema, function);
+        dispatch.ordinary(self, function, |entry, builder, function| {
             builder.replace_current_realm(&callee_realm, function);
-            callee_realm.clear(function);
             let arguments = builder.emit_pre_evaluated_arg_vector(&[], function);
-            let result = schema.reserve_completion(function);
             result.store_call(
                 entry.emit_call(
                     OrdinaryBodyInputs::call(
@@ -439,13 +457,7 @@ impl FunctionBuilder<'_> {
                 ),
                 function,
             );
-            builder.replace_current_realm(&caller_realm, function);
-            caller_realm.clear(function);
             arguments.clear(function);
-            receiver.clear(function);
-            builder.emit_propagate_pending_throw(&result, &[], function);
-            value.copy_from(result.value(), function);
-            result.clear(function);
             builder.emit_branch_to_target(called, function);
             Ok(())
         })?;
@@ -454,6 +466,15 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         dispatch.release(function);
+        self.replace_current_realm(&caller_realm, function);
+        caller_realm.clear(function);
+        callee_realm.clear(function);
+        receiver.clear(function);
+        local.clear(function);
+        callable.clear(function);
+        self.emit_propagate_pending_throw(&result, &[], function);
+        value.copy_from(result.value(), function);
+        result.clear(function);
         Ok(())
     }
 

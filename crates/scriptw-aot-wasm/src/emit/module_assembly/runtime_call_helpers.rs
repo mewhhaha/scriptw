@@ -41,6 +41,11 @@ pub(super) fn compile(
         JsonStringifyGuarded1, compile_json_stringify_guarded1_helper;
         JsonParseGuarded1, compile_json_parse_guarded1_helper;
         StringCoerceGuarded1, compile_string_coerce_guarded1_helper;
+        MapGetGuarded, compile_map_get_guarded_helper;
+        MapSetGuarded, compile_map_set_guarded_helper;
+        ObjectHasOwnGuarded2, compile_object_has_own_guarded2_helper;
+        NumberIsIntegerGuarded1, compile_number_is_integer_guarded1_helper;
+        NumberIsFiniteGuarded1, compile_number_is_finite_guarded1_helper;
         ArrayGuardedPush1, compile_array_guarded_push1_helper;
         StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
         StringGuardedSlice1, compile_string_guarded_slice1_helper;

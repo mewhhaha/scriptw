@@ -46,8 +46,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        s.struct_type::<JsonParseFrame>()
-            .field(JsonParseFrameSchema::STATE)
+        s.field(JsonParseFrameSchema::STATE)
             .write(frame, GcOperand::constant(state), s, f);
     }
     pub(super) fn emit_json_parse_record(
@@ -107,21 +106,16 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let found = s.reserve_i32_local(f);
         json_i32(found, 0, f);
-        let head = s.reserve_gc_local(f).initialize(
-            s.struct_type::<JsonParseFrame>()
-                .field(JsonParseFrameSchema::CHILDREN)
+        let cursor = s.reserve_gc_local(f).initialize(
+            s.field(JsonParseFrameSchema::CHILDREN)
                 .read(frame, s, f)
                 .reference(),
             f,
         );
-        let cursor = s.reserve_gc_local(f).initialize(head.load(s, f), f);
         let done = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         cursor.load(s, f).is_null(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        self.emit_branch_if_to_target(done, f);
         let child = s
             .reserve_gc_local(f)
             .initialize(cursor.load(s, f).require_non_null(f), f);
@@ -134,8 +128,7 @@ impl FunctionBuilder<'_> {
         );
         self.emit_string_payload_equality_i32(key, &child_key, f);
         self.open_frame(ControlFrameKind::If, f);
-        s.struct_type::<JsonParseChild>()
-            .field(JsonParseChildSchema::RECORD)
+        s.field(JsonParseChildSchema::RECORD)
             .write(&child, GcOperand::reference(record, s), s, f);
         json_i32(found, 1, f);
         self.pop_control(ControlFrameKind::If);
@@ -150,10 +143,7 @@ impl FunctionBuilder<'_> {
         child_key.clear(f);
         child.clear(f);
         found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        self.emit_branch_if_to_target(done, f);
         self.emit_branch_to_target(next, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
@@ -166,7 +156,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         cursor.clear(f);
-        head.clear(f);
         s.release_i32_local(found, f);
         Ok(())
     }
@@ -231,6 +220,41 @@ pub(super) struct JsonParseObjectWindow {
 }
 
 impl JsonParseObjectScratch {
+    /// A replay can establish the first canonical transitions for this key
+    /// sequence. Let subsequent objects reuse those keys immediately.
+    pub(super) fn remember_replayed_shape(
+        &self,
+        container: &ValueLocals,
+        s: &RuntimeSchema,
+        f: &mut Function,
+    ) {
+        let object = s
+            .reserve_gc_local(f)
+            .initialize(container.cast_reference::<OrdinaryObject>(s, f), f);
+        let base = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&object, s, f)
+                .reference(),
+            f,
+        );
+        object.clear(f);
+        base.is_subtype::<CompactDataStorage>(s, f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let compact = s
+            .reserve_gc_local(f)
+            .initialize(base.load(s, f).cast_subtype::<CompactDataStorage>(s, f), f);
+        self.previous_shape.replace(
+            s.field(CompactDataStorageSchema::SHAPE)
+                .read(&compact, s, f)
+                .reference()
+                .nullable(),
+            f,
+        );
+        compact.clear(f);
+        f.instruction(&Instruction::End);
+        base.clear(f);
+    }
+
     pub(super) fn open(s: &RuntimeSchema, f: &mut Function) -> Self {
         let top = s.reserve_i32_local(f);
         top.set_constant(0, f);

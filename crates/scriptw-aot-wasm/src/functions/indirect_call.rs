@@ -1,3 +1,4 @@
+use super::builtin_entry_guard::IntrinsicMethodReceiver;
 use super::guarded_builtin_call::GuardedBuiltinCall1;
 use super::guarded_string_call::GuardedStringCall;
 use super::*;
@@ -7,7 +8,9 @@ use crate::gc_types::{
     ValueLocals,
 };
 use crate::runtime_helpers::{
-    JsonParseGuarded1Arguments, JsonStringifyGuarded1Arguments, StringCoerceGuarded1Arguments,
+    JsonParseGuarded1Arguments, JsonStringifyGuarded1Arguments, MapGetGuardedArguments,
+    MapSetGuardedArguments, NumberIsFiniteGuarded1Arguments, NumberIsIntegerGuarded1Arguments,
+    ObjectHasOwnGuarded2Arguments, StringCoerceGuarded1Arguments,
 };
 use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializationIr};
 
@@ -93,7 +96,62 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let callee = schema.reserve_value_local(function);
         let receiver = schema.reserve_value_local(function);
-        self.compile_callee_to_value(callee_expression, &callee, function)?;
+        let fixed_member = matches!(continuation, CallContinuation::Continue)
+            && this_expression.is_some()
+            && arguments.iter().all(|arg| {
+                !matches!(
+                    arg.expr,
+                    ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+                )
+            });
+        let guarded_method = fixed_member
+            .then(|| GuardedStaticMethod::of(callee_expression, arguments.len()))
+            .flatten();
+        let guarded_method = guarded_method.filter(|site| {
+            site.map_name().is_none()
+                || self.functions.property_access == crate::planning::ProgramPropertyAccess::Inline
+        });
+        let cached_read = static_member(callee_expression).and_then(|(target, name)| {
+            if !fixed_member
+                || self.functions.property_access != crate::planning::ProgramPropertyAccess::Inline
+            {
+                return None;
+            }
+            let owner = match (guarded_method, name, arguments.len()) {
+                (Some(GuardedStaticMethod::MapGet | GuardedStaticMethod::MapSet), _, _) => {
+                    IntrinsicMethodReceiver::MapPrototype
+                }
+                (Some(GuardedStaticMethod::ObjectHasOwn), _, _) => {
+                    IntrinsicMethodReceiver::ObjectConstructor
+                }
+                (
+                    Some(
+                        GuardedStaticMethod::NumberIsInteger | GuardedStaticMethod::NumberIsFinite,
+                    ),
+                    _,
+                    _,
+                ) => IntrinsicMethodReceiver::NumberConstructor,
+                (_, "floor", 1) | (_, "min" | "max", 2) => IntrinsicMethodReceiver::Math,
+                _ => return None,
+            };
+            let property = self
+                .strings
+                .intrinsic_named_data_property(owner.layout(), name)?;
+            Some((owner, property, target, name))
+        });
+        if let Some((owner, property, target, name)) = cached_read {
+            self.compile_intrinsic_method_read(
+                owner,
+                property,
+                callee_expression,
+                target,
+                name,
+                &callee,
+                function,
+            )?;
+        } else {
+            self.compile_callee_to_value(callee_expression, &callee, function)?;
+        }
         self.emit_propagate_current_throw_if_needed(function);
         match this_expression {
             Some(expression) => {
@@ -112,6 +170,12 @@ impl FunctionBuilder<'_> {
                 function,
             )?
         {
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
+        }
+        if let Some(site) = guarded_method {
+            site.emit(self, &callee, &receiver, arguments, output, function)?;
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -893,20 +957,7 @@ impl<'a> IndexedCalleeRead<'a> {
 /// The callee is a `Get` of the static property `name`. Syntax only nominates
 /// a guarded native route; it never proves the callee.
 fn callee_reads_static_property(callee: &TypedExpr, name: &str) -> bool {
-    match &callee.expr {
-        ExprIr::PropertyRead {
-            key: PropertyKeyIr::StaticString(key),
-            ..
-        } => key == name,
-        ExprIr::SpecOperation {
-            operation: scriptw_ir::SpecOperationIr::GetV,
-            operands,
-        } => matches!(
-            operands.get(1).map(|key| &key.expr),
-            Some(ExprIr::String(key)) if key == name
-        ),
-        _ => false,
-    }
+    static_member(callee).is_some_and(|(_, key)| key == name)
 }
 
 /// The callee is an identifier, global read, or static property named
@@ -925,6 +976,178 @@ fn callee_nominates_identifier(callee: &TypedExpr, expected: &str) -> bool {
                 )
         }
         _ => callee_reads_static_property(callee, expected),
+    }
+}
+
+fn static_member(callee: &TypedExpr) -> Option<(&TypedExpr, &str)> {
+    match &callee.expr {
+        ExprIr::PropertyRead {
+            target,
+            key: PropertyKeyIr::StaticString(name),
+        } => Some((target, name)),
+        ExprIr::SpecOperation {
+            operation: scriptw_ir::SpecOperationIr::GetV,
+            operands,
+        } => {
+            let [target, key] = operands.as_slice() else {
+                return None;
+            };
+            let ExprIr::String(name) = &key.expr else {
+                return None;
+            };
+            Some((target, name))
+        }
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GuardedStaticMethod {
+    MapGet,
+    MapSet,
+    ObjectHasOwn,
+    NumberIsInteger,
+    NumberIsFinite,
+}
+
+impl GuardedStaticMethod {
+    fn of(callee: &TypedExpr, arity: usize) -> Option<Self> {
+        let (_, name) = static_member(callee)?;
+        // A known WeakMap site already has a one-probe inline implementation.
+        if matches!(name, "get" | "set")
+            && matches!(
+                callee
+                    .function_targets
+                    .exact_single_target()
+                    .and_then(|id| StandardBuiltinId::from_function_id(id)),
+                Some(
+                    StandardBuiltinId::WeakMapPrototypeGet | StandardBuiltinId::WeakMapPrototypeSet
+                )
+            )
+        {
+            return None;
+        }
+        match (name, arity) {
+            ("get", 1) => Some(Self::MapGet),
+            ("set", 2) => Some(Self::MapSet),
+            ("hasOwn", 2) => Some(Self::ObjectHasOwn),
+            ("isInteger", 1) => Some(Self::NumberIsInteger),
+            ("isFinite", 1) => Some(Self::NumberIsFinite),
+            _ => None,
+        }
+    }
+
+    fn map_name(self) -> Option<&'static str> {
+        match self {
+            Self::MapGet => Some("get"),
+            Self::MapSet => Some("set"),
+            _ => None,
+        }
+    }
+
+    fn emit(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        callee: &ValueLocals,
+        receiver: &ValueLocals,
+        arguments: &[TypedExpr],
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = builder.runtime_schema();
+        let mut saved = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            let value = s.reserve_value_local(f);
+            builder.compile_expr_to_value(argument, &value, f)?;
+            builder.emit_propagate_current_throw_if_needed(f);
+            saved.push(value);
+        }
+
+        // Map and WeakMap share the same two method names. Preserve the existing
+        // inline WeakMap probe with the values acquired before this dispatch.
+        let done = builder.open_frame(ControlFrameKind::Block, f);
+        if self.map_name().is_some() {
+            receiver.reference().load(f);
+            f.instruction(&Instruction::RefTestNonNull(
+                s.reference_type::<crate::gc_types::WeakMapObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            builder.open_frame(ControlFrameKind::If, f);
+            builder.push_scope();
+            let (operands, bindings): (Vec<_>, Vec<_>) = ["$map.key", "$map.value"]
+                .into_iter()
+                .zip(&saved)
+                .map(|(name, value)| builder.retain_expression_operand(name, value, f))
+                .unzip();
+            let emitted = match self {
+                Self::MapGet => builder.try_emit_weak_map_get_call(
+                    callee,
+                    receiver,
+                    &operands,
+                    &CallContinuation::Continue,
+                    output,
+                    f,
+                )?,
+                Self::MapSet => builder.try_emit_weak_map_set_call(
+                    callee,
+                    receiver,
+                    &operands,
+                    &CallContinuation::Continue,
+                    output,
+                    f,
+                )?,
+                _ => unreachable!(),
+            };
+            debug_assert!(emitted);
+            builder.pop_scope();
+            for binding in bindings.into_iter().rev() {
+                builder.release_local_binding(binding, f);
+            }
+            builder.emit_branch_to_target(done, f);
+            builder.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+
+        let realm = builder.load_current_realm(f);
+        let result = s.reserve_completion(f);
+        let base = builder.runtime_helper_base()?;
+        macro_rules! invoke {
+            ($args:ident, $($arg:ident),+) => {
+                s.call_helper(
+                    $args::new(
+                        callee,
+                        receiver,
+                        $($arg,)+
+                        &realm,
+                        builder.current_environment(),
+                        builder.current_program(),
+                    ),
+                    base,
+                    f,
+                )
+                .store(&result, f)
+            };
+        }
+        match (self, saved.as_slice()) {
+            (Self::MapGet, [key]) => invoke!(MapGetGuardedArguments, key),
+            (Self::MapSet, [key, value]) => invoke!(MapSetGuardedArguments, key, value),
+            (Self::ObjectHasOwn, [object, key]) => {
+                invoke!(ObjectHasOwnGuarded2Arguments, object, key)
+            }
+            (Self::NumberIsInteger, [value]) => invoke!(NumberIsIntegerGuarded1Arguments, value),
+            (Self::NumberIsFinite, [value]) => invoke!(NumberIsFiniteGuarded1Arguments, value),
+            _ => unreachable!("guarded method requires its nominated arity"),
+        }
+        realm.clear(f);
+        builder.emit_propagate_pending_throw(&result, &[], f);
+        output.copy_from(result.value(), f);
+        result.clear(f);
+        builder.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        for value in saved.into_iter().rev() {
+            value.clear(f);
+        }
+        Ok(())
     }
 }
 

@@ -9,8 +9,6 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        key.scalar().load(f);
-        hash.store(f);
         key.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         f.instruction(&Instruction::I32Eq);
@@ -21,6 +19,8 @@ impl FunctionBuilder<'_> {
         self.emit_string_key_hash(&text, hash, f);
         text.clear(f);
         f.instruction(&Instruction::Else);
+        key.scalar().load(f);
+        hash.store(f);
         key.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
         f.instruction(&Instruction::I32Eq);
@@ -130,9 +130,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        self.emit_key_hash_tag_mix(key, hash, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.emit_key_hash_tag_mix(key, hash, f);
     }
     pub(crate) fn emit_ordinary_collection_identity(
         &mut self,
@@ -184,7 +184,13 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         // Every CollectionHashTable is allocated with a power-of-two bucket
         // count (4 initially, rounded up to a power of two on rehash).
+        // Fold the high bits into the bucket for prepared UTF-16 FNV hashes.
+        // The original hash remains available to reject string-key collisions.
         hash.load(f);
+        hash.load(f);
+        f.instruction(&Instruction::I64Const(32));
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I64Xor);
         f.instruction(&Instruction::I32WrapI64);
         s.array_type::<CollectionHashTable>().length(table, s, f);
         f.instruction(&Instruction::I32Const(1));

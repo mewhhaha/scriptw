@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **112**. Portable bundles and native images built under an
+The runtime ABI is **113**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,10 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 113 adds guarded Map get/set, Object.hasOwn, Number.isInteger and
+Number.isFinite calls. They share the existing one- and two-argument call
+signatures. Guard misses dispatch with the saved callee, receiver and arguments.
 
 ABI 112 adds an R helper that fills a Speed program’s eager literal slots before
 source execution. P reads these slots directly from its ProgramInstance. The

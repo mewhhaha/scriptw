@@ -70,13 +70,15 @@ impl FunctionBuilder<'_> {
     }
     /// Attempts to follow the existing canonical default-data transitions
     /// using the buffered keys alone. A miss is handled by the usual
-    /// definition path, which can establish the missing transitions.
+    /// definition path, which can establish the missing transitions. The
+    /// canonical default-data transition for "__proto__" is also an own
+    /// property, with the same attributes as the definition path.
     fn emit_json_private_object_shape(
         &mut self,
         scratch: &JsonParseObjectScratch,
         window: &JsonParseObjectWindow,
         f: &mut Function,
-    ) -> Result<GcLocal<CompactDataShape, Nullable>, EmitError> {
+    ) -> GcLocal<CompactDataShape, Nullable> {
         let s = self.runtime_schema();
         let result = s
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
@@ -142,10 +144,6 @@ impl FunctionBuilder<'_> {
         let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
         let hash = s.reserve_i64_local(f);
-        let proto_name = self.emit_json_string("__proto__", f)?;
-        let proto_hash = s.reserve_i64_local(f);
-        self.emit_string_key_hash(&proto_name, proto_hash, f);
-        proto_name.clear(f);
         item.set_constant(0, f);
         let declined = self.open_frame(ControlFrameKind::Block, f);
         let complete = self.open_frame(ControlFrameKind::Block, f);
@@ -156,12 +154,6 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(complete, f);
         let name = window.key(item, s, f);
         self.emit_string_key_hash(&name, hash, f);
-        // The existing __proto__ definition is an ordinary own data property.
-        // Keep that spelling on its existing path even if a transition exists.
-        proto_hash.load(f);
-        hash.load(f);
-        f.instruction(&Instruction::I64Eq);
-        self.emit_branch_if_to_target(declined, f);
         let table_opt = s.reserve_gc_local(f).initialize(
             s.field(CompactDataShapeSchema::TRANSITIONS)
                 .read(&shape, s, f)
@@ -246,7 +238,6 @@ impl FunctionBuilder<'_> {
         result.replace(shape.load(s, f).nullable(), f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i64_local(proto_hash, f);
         s.release_i64_local(hash, f);
         s.release_i32_local(length, f);
         s.release_i32_local(offset, f);
@@ -254,7 +245,7 @@ impl FunctionBuilder<'_> {
         shape.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        Ok(result)
+        result
     }
 
     /// Builds every slot in the final inline record before publishing storage.
@@ -408,10 +399,11 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let window = scratch.window(index, s, f);
-        let shape = self.emit_json_private_object_shape(scratch, &window, f)?;
+        let shape = self.emit_json_private_object_shape(scratch, &window, f);
         shape.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_replay_private_object(container, &window, f)?;
+        scratch.remember_replayed_shape(container, s, f);
         f.instruction(&Instruction::Else);
         let known = s
             .reserve_gc_local(f)

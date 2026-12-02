@@ -764,8 +764,6 @@ impl FunctionBuilder<'_> {
         let needle = s
             .reserve_gc_local(f)
             .initialize(pending.value().cast_reference::<StringValue>(s, f), f);
-        self.emit_native_gc_string_length(input, input_length, f);
-        self.emit_native_gc_string_length(&needle, needle_length, f);
         let split_done = self.open_frame(ControlFrameKind::Block, f);
         // 1. max == 0 -> empty Array (no PackedValueTable allocation).
         max.load(f);
@@ -794,13 +792,6 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(split_done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        // 3. Fast 1-unit separator split (max > 0, separator defined): hoist
-        // input_units and sep_unit once and scan in i32 directly with CodeUnitFind.
-        needle_length.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        let helper_base = self.runtime_helper_base()?;
         let input_units = s.reserve_gc_local(f).initialize(
             s.field(StringValueSchema::CODE_UNITS)
                 .read(input, s, f)
@@ -814,17 +805,25 @@ impl FunctionBuilder<'_> {
             f,
         );
         let input_len32 = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&input_units, s, f);
+        input_len32.store(f);
+        // The one-unit search and its exact singleton miss use the backing
+        // directly, deferring the wider indices to the general split below.
+        let needle_len32 = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        needle_len32.store(f);
+        needle_len32.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        let helper_base = self.runtime_helper_base()?;
         let sep_unit = s.reserve_i32_local(f);
         let last_end32 = s.reserve_i32_local(f);
         let pos32 = s.reserve_i32_local(f);
-        input_length.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        input_len32.store(f);
         last_end32.set_constant(0, f);
         s.array_type::<CodeUnitArray>()
             .read(&needle_units, last_end32, s, f)
             .store(sep_unit, f);
-        needle_units.clear(f);
         s.call_helper(
             crate::runtime_helpers::CodeUnitFindArguments::new(
                 &input_units,
@@ -901,11 +900,19 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(pos32, f);
         s.release_i32_local(last_end32, f);
         s.release_i32_local(sep_unit, f);
-        s.release_i32_local(input_len32, f);
-        input_units.clear(f);
         self.emit_branch_to_target(split_done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        input_len32.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        input_length.store(f);
+        needle_len32.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        needle_length.store(f);
+        s.release_i32_local(needle_len32, f);
+        s.release_i32_local(input_len32, f);
+        needle_units.clear(f);
+        input_units.clear(f);
         // 4. General path: empty separator (needle_length == 0) or multi-unit separator.
         // The result List is private until CreateArrayFromList returns it,
         // so each piece is appended once into the Array's own packed backing.
@@ -1067,49 +1074,6 @@ impl FunctionBuilder<'_> {
         output.set_normal(&elem_value, f);
         array.clear(f);
         elem_value.clear(f);
-        Ok(())
-    }
-
-    /// Slice `units[start..end]` into `destination`, returning the interned
-    /// empty String when `start == end` and allocating one exact-size String
-    /// otherwise.
-    fn emit_code_units_slice_to_value(
-        &mut self,
-        units: &GcLocal<CodeUnitArray>,
-        start: I32Local,
-        end: I32Local,
-        destination: &ValueLocals,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        let s = self.runtime_schema();
-        let span = s.reserve_i32_local(f);
-        end.load(f);
-        start.load(f);
-        f.instruction(&Instruction::I32Sub);
-        span.store(f);
-        span.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        let empty = s
-            .reserve_gc_local(f)
-            .initialize(self.emit_interned_string_reference("", f)?, f);
-        destination.set_reference(&empty, s, f);
-        empty.clear(f);
-        f.instruction(&Instruction::Else);
-        let zero = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        let construction =
-            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), span, f);
-        construction.copy_units_range_from(zero, units, start, span, s, f);
-        s.release_i32_local(zero, f);
-        let part = s
-            .reserve_gc_local(f)
-            .initialize(construction.publish(s, f), f);
-        destination.set_reference(&part, s, f);
-        part.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.release_i32_local(span, f);
         Ok(())
     }
 

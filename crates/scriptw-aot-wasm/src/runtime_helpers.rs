@@ -1157,8 +1157,13 @@ macro_rules! runtime_helper_domain {
                     | Self::JsonParseGuarded1
                     | Self::StringCoerceGuarded1
                     | Self::StringGuardedIndexOf1
+                    | Self::MapGetGuarded
+                    | Self::NumberIsIntegerGuarded1
+                    | Self::NumberIsFiniteGuarded1
                     | Self::StringGuardedSlice1 => Self::LocalCall1,
-                    Self::StringGuardedSlice2 => Self::LocalCall2,
+                    Self::MapSetGuarded
+                    | Self::ObjectHasOwnGuarded2
+                    | Self::StringGuardedSlice2 => Self::LocalCall2,
                     _ => self,
                 }
             }
@@ -1528,6 +1533,11 @@ runtime_helper_domain! {
     ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramLiteralsInitialize / ProgramLiteralsInitializeArguments / ProgramLiteralsInitializeParameters / "program_literals_initialize" { caller_program:Program,count:I32 } => Void;
+    MapGetGuarded / MapGetGuardedArguments / MapGetGuardedParameters / "map_get_guarded" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    MapSetGuarded / MapSetGuardedArguments / MapSetGuardedParameters / "map_set_guarded" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ObjectHasOwnGuarded2 / ObjectHasOwnGuarded2Arguments / ObjectHasOwnGuarded2Parameters / "object_has_own_guarded2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1771,6 +1781,11 @@ impl RuntimeHelperId {
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1
             | Self::StringCoerceGuarded1
+            | Self::MapGetGuarded
+            | Self::MapSetGuarded
+            | Self::ObjectHasOwnGuarded2
+            | Self::NumberIsIntegerGuarded1
+            | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
@@ -1999,6 +2014,11 @@ impl RuntimeHelperId {
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1
             | Self::StringCoerceGuarded1
+            | Self::MapGetGuarded
+            | Self::MapSetGuarded
+            | Self::ObjectHasOwnGuarded2
+            | Self::NumberIsIntegerGuarded1
+            | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2

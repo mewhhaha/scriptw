@@ -25,7 +25,7 @@ const EXACT_POWER_OF_TEN_LIMIT: i64 = 22;
 /// The three digit sequences of the JSON number grammar.
 #[derive(Clone, Copy)]
 enum JsonDigits {
-    Integer,
+    IntegerTail,
     Fraction,
     Exponent,
 }
@@ -62,7 +62,6 @@ impl FunctionBuilder<'_> {
         cursor.at.load(f);
         start.store(f);
         negative.set_constant(0, f);
-        number.significand.set_constant(0, f);
         number.inexact.set_constant(0, f);
         first.load(f);
         unit.store(f);
@@ -73,20 +72,35 @@ impl FunctionBuilder<'_> {
         negative.set_constant(1, f);
         cursor.advance(f);
         cursor.peek(unit, s, f);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_bad_text(realm, message, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        // The first digit fits directly. Only nonzero first digits can
+        // extend the integer, and single-digit tokens never enter its loop.
         unit.load(f);
         f.instruction(&Instruction::I32Const(48));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I64ExtendI32U);
+        number.significand.store(f);
         cursor.advance(f);
         cursor.peek(unit, s, f);
-        f.instruction(&Instruction::Else);
+        number.significand.load(f);
+        f.instruction(&Instruction::I64Eqz);
+        f.instruction(&Instruction::I32Eqz);
+        json_cursor_digit(unit, f);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
         self.emit_json_number_digits(
             cursor,
             unit,
             &number,
-            JsonDigits::Integer,
+            JsonDigits::IntegerTail,
             realm,
             message,
             f,
@@ -94,8 +108,8 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
-        // Fast path for exact plain integers (no `.` or `e`/`E`, exact within 2^53).
-        // Both integer arms above leave `unit == cursor.peek()`.
+        // A significand within 2^53 cannot have saturated the digit scan.
+        // In the absence of a decimal point or exponent it converts directly.
         let bits = s.reserve_i64_local(f);
         unit.load(f);
         f.instruction(&Instruction::I32Const(46));
@@ -106,29 +120,21 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(101));
         f.instruction(&Instruction::I32Ne);
         f.instruction(&Instruction::I32And);
-        number.inexact.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
         number.significand.load(f);
         f.instruction(&Instruction::I64Const(EXACT_SIGNIFICAND_LIMIT));
         f.instruction(&Instruction::I64LeU);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        let value = s.reserve_f64_local(f);
         number.significand.load(f);
         f.instruction(&Instruction::F64ConvertI64U);
-        value.store(f);
-        negative.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        value.load(f);
-        f.instruction(&Instruction::F64Neg);
-        value.store(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        value.load(f);
         f.instruction(&Instruction::I64ReinterpretF64);
+        // Install the sign bit even when the magnitude is zero.
+        negative.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Const(63));
+        f.instruction(&Instruction::I64Shl);
+        f.instruction(&Instruction::I64Or);
         bits.store(f);
-        s.release_f64_local(value, f);
         f.instruction(&Instruction::Else);
         let exponent_negative = s.reserve_i32_local(f);
         exponent_negative.set_constant(0, f);
@@ -265,6 +271,7 @@ impl FunctionBuilder<'_> {
     }
 
     /// One required digit, then every following one, folded into `number`.
+    /// The caller has already checked the first `IntegerTail` digit.
     #[allow(clippy::too_many_arguments)]
     fn emit_json_number_digits(
         &mut self,
@@ -277,14 +284,16 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        json_cursor_digit(unit, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_bad_text(realm, message, f)?;
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        if !matches!(digits, JsonDigits::IntegerTail) {
+            json_cursor_digit(unit, f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_bad_text(realm, message, f)?;
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         let (accumulator, bound) = match digits {
-            JsonDigits::Integer | JsonDigits::Fraction => {
+            JsonDigits::IntegerTail | JsonDigits::Fraction => {
                 (number.significand, SIGNIFICAND_DIGIT_BOUND)
             }
             JsonDigits::Exponent => (number.exponent, EXPONENT_DIGIT_BOUND),

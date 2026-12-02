@@ -15,8 +15,19 @@ function numberString(value) { return [String(value)][0]; }
 
 if (escapeHtml(Symbol("x")) !== "Symbol(x)" || escapeHtml(Symbol()) !== "Symbol()")
     throw "Symbol descriptive string";
-if (numberString(-0) !== "0" || numberString(-12) !== "-12" || numberString(2.5) !== "2.5")
-    throw "number string";
+// Exercise cold and warm cache hits, both boundaries of the u32 digit
+// loop, and the general formatter through the dynamic String call.
+const numericInputs = [-0, 0, 1, 9, 10, 31, 32, 99, 100, 127, 128, 2147483647,
+                       2147483648, 4294967295, 4294967296, -1, 1.5, NaN, Infinity, -Infinity];
+const spellings = ["0", "0", "1", "9", "10", "31", "32", "99", "100", "127", "128",
+                   "2147483647", "2147483648", "4294967295", "4294967296", "-1", "1.5",
+                   "NaN", "Infinity", "-Infinity"];
+for (let pass = 0; pass < 2; ++pass) {
+    for (let i = 0; i < numericInputs.length; ++i) {
+        if (numberString(numericInputs[i]) !== spellings[i] ||
+            ("n" + numericInputs[i]) !== ("n" + spellings[i])) throw "number string " + i;
+    }
+}
 if (respond({toJSON() { return 7; }}).body !== "7" || parseBody({body: "1"}) !== 1)
     throw "native JSON";
 

@@ -1,11 +1,14 @@
-//! Single-argument continuing calls carry their already-evaluated operands into R.
+//! Continuing builtin calls carry their already-evaluated operands into R.
 use super::*;
 use crate::function_entry::{LocalArgumentCallInputs, LocalArgumentsCallableRole};
 use crate::gc_types::*;
 use crate::intrinsics::IntrinsicPropertyLayoutId;
+use crate::operations::PropertyKeyLocals;
 use crate::runtime_helpers::{
     HelperParameters, JsonParseGuarded1Parameters, JsonStringifyGuarded1Parameters,
-    LocalCall1Arguments, StringCoerceGuarded1Parameters,
+    LocalCall1Arguments, LocalCall2Arguments, NumberIsFiniteGuarded1Parameters,
+    NumberIsIntegerGuarded1Parameters, ObjectHasOwnGuarded2Parameters,
+    StringCoerceGuarded1Parameters,
 };
 
 pub(super) enum GuardedBuiltinCall1 {
@@ -85,7 +88,155 @@ macro_rules! guarded_builtin_helper {
     };
 }
 
+// These predicates can answer without invoking user code. Dispatch misses with the
+// saved operands so getters and argument side effects occur exactly once.
+macro_rules! guarded_predicate_helper {
+    ($method:ident, $params:ident, $builtin:ident, $fallback:ident,
+     [$($arg:ident),+], $kernel:ident) => {
+        pub(crate) fn $method(&mut self) -> Result<Function, EmitError> {
+            let s = self.runtime_schema();
+            let mut f = self.begin_helper_body($params::ID);
+            let p = self.helper_parameters::<$params>(&mut f);
+            let miss = self.open_frame(ControlFrameKind::Block, &mut f);
+            self.emit_standard_builtin_or_branch(&p.callee, StandardBuiltinId::$builtin, miss, &mut f);
+            let answer = s.reserve_i32_local(&mut f);
+            self.$kernel($(&p.$arg,)+ answer, miss, &mut f)?;
+            let result = s.reserve_completion(&mut f);
+            result.value().set_boolean(answer, &mut f);
+            result.set_normal(result.value(), &mut f);
+            result.emit(&mut f);
+            result.clear(&mut f);
+            s.release_i32_local(answer, &mut f);
+            f.instruction(&Instruction::Return);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            s.return_call_helper(
+                $fallback::new(
+                    &p.callee, &p.this_value, $(&p.$arg,)+ &p.caller_execution_realm,
+                    &p.caller_environment, self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                &mut f,
+            );
+            self.clear_helper_execution_realm(&mut f);
+            p.release(&mut f);
+            f.instruction(&Instruction::End);
+            Ok(self.finish_function(f))
+        }
+    };
+}
+
 impl FunctionBuilder<'_> {
+    guarded_predicate_helper!(
+        compile_object_has_own_guarded2_helper,
+        ObjectHasOwnGuarded2Parameters,
+        ObjectHasOwn,
+        LocalCall2Arguments,
+        [first, second],
+        emit_guarded_has_own
+    );
+    guarded_predicate_helper!(
+        compile_number_is_integer_guarded1_helper,
+        NumberIsIntegerGuarded1Parameters,
+        NumberIsInteger,
+        LocalCall1Arguments,
+        [first],
+        emit_guarded_is_integer
+    );
+    guarded_predicate_helper!(
+        compile_number_is_finite_guarded1_helper,
+        NumberIsFiniteGuarded1Parameters,
+        NumberIsFinite,
+        LocalCall1Arguments,
+        [first],
+        emit_guarded_is_finite
+    );
+
+    fn emit_guarded_has_own(
+        &mut self,
+        object: &ValueLocals,
+        key: &ValueLocals,
+        answer: I32Local,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        let object = s.reserve_gc_local(f).initialize(
+            object.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        let string = s.reserve_gc_local(f).initialize(
+            key.sealed_reference_or_branch::<StringValue>(s, label, f),
+            f,
+        );
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let full_lookup = self.open_frame(ControlFrameKind::Block, f);
+        s.emit_hinted_compact_own_key_or_branch(
+            &object,
+            &string,
+            self.local_branch_label(full_lookup),
+            f,
+        );
+        answer.set_constant(1, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let key = PropertyKeyLocals::from_string(s, &string, f);
+        let enumerable = s.reserve_i32_local(f);
+        self.emit_ordinary_own_property_enumerability(&object, &key, answer, enumerable, f)?;
+        s.release_i32_local(enumerable, f);
+        key.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        string.clear(f);
+        object.clear(f);
+        Ok(())
+    }
+
+    fn emit_number_is_finite(&self, value: &ValueLocals, f: &mut Function) {
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Eq);
+        value.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        f.instruction(&Instruction::F64Abs);
+        f.instruction(&Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+        f.instruction(&Instruction::F64Lt);
+        f.instruction(&Instruction::I32And);
+    }
+
+    fn emit_guarded_is_finite(
+        &self,
+        value: &ValueLocals,
+        answer: I32Local,
+        _: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_number_is_finite(value, f);
+        answer.store(f);
+        Ok(())
+    }
+
+    fn emit_guarded_is_integer(
+        &self,
+        value: &ValueLocals,
+        answer: I32Local,
+        _: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_number_is_finite(value, f);
+        value.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        f.instruction(&Instruction::F64Trunc);
+        value.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        f.instruction(&Instruction::F64Eq);
+        f.instruction(&Instruction::I32And);
+        answer.store(f);
+        Ok(())
+    }
+
     guarded_builtin_helper!(
         compile_json_stringify_guarded1_helper,
         JsonStringifyGuarded1Parameters,

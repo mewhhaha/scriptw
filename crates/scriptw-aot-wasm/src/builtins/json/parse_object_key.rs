@@ -1,6 +1,7 @@
 //! Reuse the last compact object's canonical keys when their raw UTF-16 matches.
 use super::parse_cursor::JsonCursor;
 use super::parse_frame_state::{JsonParseObjectScratch, JSON_OBJECT_FRAME_STRIDE};
+use super::parse_string::emit_json_string_run_stop;
 use super::*;
 
 impl FunctionBuilder<'_> {
@@ -144,19 +145,11 @@ impl FunctionBuilder<'_> {
             .store(actual, f);
         // A shape key itself can contain a decoded escape. An equal raw
         // control unit, quote, or backslash is still not a plain key token.
-        for (code, op) in [
-            (32, Instruction::I32LtU),
-            (34, Instruction::I32Eq),
-            (92, Instruction::I32Eq),
-        ] {
-            actual.load(f);
-            f.instruction(&Instruction::I32Const(code));
-            f.instruction(&op);
-            self.emit_branch_if_to_target(fallback, f);
-        }
+        emit_json_string_run_stop(actual, f);
         s.array_type::<CodeUnitArray>().read(&units, offset, s, f);
         actual.load(f);
         f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(fallback, f);
         self.emit_json_next_key_index(offset, f);
         self.emit_branch_to_target(next, f);

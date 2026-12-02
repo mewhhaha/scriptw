@@ -1165,37 +1165,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
         f.instruction(&Instruction::F64Lt);
         self.open_frame(ControlFrameKind::If, f);
-        // An integral Number in the nonnegative I32 range, either zero
-        // included, is spelled by its decimal digits alone, which are
-        // appended without a String; every other finite Number converts.
+        // The signed truncation round trip admits exactly the I32 integers,
+        // including both spellings of zero. Append them without a String.
         let integer = s.reserve_i32_local(f);
-        integer.set_constant(-1, f);
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::F64Abs);
-        f.instruction(&Instruction::F64Const(2147483648.0.into()));
-        f.instruction(&Instruction::F64Lt);
-        self.open_frame(ControlFrameKind::If, f);
-        value.scalar().load(f);
-        f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::I32TruncF64S);
+        f.instruction(&Instruction::I32TruncSatF64S);
         integer.store(f);
         integer.load(f);
         f.instruction(&Instruction::F64ConvertI32S);
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::F64Ne);
+        f.instruction(&Instruction::F64Eq);
         self.open_frame(ControlFrameKind::If, f);
-        integer.set_constant(-1, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        integer.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_small_decimal(accumulator, output, integer, overflow, f);
+        self.emit_json_append_i32_decimal(accumulator, output, integer, overflow, f);
         f.instruction(&Instruction::Else);
         let text = s
             .reserve_gc_local(f)

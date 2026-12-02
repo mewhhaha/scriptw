@@ -22,7 +22,7 @@
 use super::*;
 
 impl<'a> ScriptLowerer<'a> {
-    /// One-argument ordinary calls that can dispatch on the saved callee.
+    /// Fixed-arity ordinary calls that can dispatch on the saved callee.
     /// Widen at the read, before any primitive conversion, property lookup
     /// or call-result inference can consume a fresh-realm fact. A separate
     /// builtin proof earlier in the body still participates in the full IR
@@ -32,13 +32,15 @@ impl<'a> ScriptLowerer<'a> {
         callee: &Expression,
         args: &[Expression],
     ) -> bool {
-        if !self.is_function_body || args.len() != 1 || matches!(args[0], Expression::Spread(_)) {
+        if !self.is_function_body || args.iter().any(|arg| matches!(arg, Expression::Spread(_))) {
             return false;
         }
         let name = match callee {
             Expression::Identifier(id) => {
                 let name = self.interner.resolve_expect(id.sym()).to_string();
-                if !matches!(name.as_str(), STRING_NAME | DECODE_URI_COMPONENT_NAME) {
+                if args.len() != 1
+                    || !matches!(name.as_str(), STRING_NAME | DECODE_URI_COMPONENT_NAME)
+                {
                     return false;
                 }
                 name
@@ -52,12 +54,13 @@ impl<'a> ScriptLowerer<'a> {
                     return false;
                 };
                 let name = self.interner.resolve_expect(base.sym()).to_string();
-                if name != JSON_NAME
-                    || !matches!(
-                        self.interner.resolve_expect(key.sym()).to_string().as_str(),
-                        "parse" | "stringify"
-                    )
-                {
+                let method = self.interner.resolve_expect(key.sym()).to_string();
+                if !matches!(
+                    (name.as_str(), method.as_str(), args.len()),
+                    (JSON_NAME, "parse" | "stringify", 1)
+                        | (NUMBER_NAME, "isInteger" | "isFinite", 1)
+                        | (OBJECT_NAME, "hasOwn", 2)
+                ) {
                     return false;
                 }
                 name

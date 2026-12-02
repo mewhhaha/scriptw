@@ -6,7 +6,7 @@ use scriptw_aot_wasm::{
 };
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
-use wasmparser::{Operator, Validator, WasmFeatures};
+use wasmparser::{CompositeInnerType, Operator, Validator, WasmFeatures};
 
 #[test]
 fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pure() {
@@ -49,11 +49,24 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
         let (_, body) = program.named(name);
         let getter = body.iter().position(reads_getter).expect(name);
         let refill = body[getter..].iter().position(refills).expect(name);
-        assert!(
-            body[getter..getter + refill]
-                .iter()
-                .any(|op| matches!(op, Operator::CallRef { .. })),
-            "{name} must call the descriptor's getter inline before the record miss path"
+        let entry_parameters = body[getter..getter + refill]
+            .iter()
+            .filter_map(|op| match op {
+                Operator::CallRef { type_index } => {
+                    let CompositeInnerType::Func(signature) =
+                        &program.types[*type_index as usize].composite_type.inner
+                    else {
+                        panic!("getter dispatch calls a typed function reference");
+                    };
+                    Some(signature.params().len())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entry_parameters,
+            [15, 11],
+            "{name} tries the two-lane local entry before the argument-vector entry and record refill"
         );
     }
 
