@@ -1060,11 +1060,30 @@ macro_rules! runtime_helper_domain {
             pub(crate) const fn type_region(self) -> HelperTypeRegion {
                 self.owner().type_region()
             }
+            /// Guards with identical operands can share a standalone type
+            /// without sharing function identity or a dispatch route.
+            pub(crate) const fn type_declaration(self) -> Self {
+                match self {
+                    Self::StringGuardedTrim0
+                    | Self::StringGuardedToLowerCase0
+                    | Self::DecodeUriComponentPlusToSpace => Self::LocalCall0,
+                    Self::ArrayGuardedPush1
+                    | Self::StringGuardedIndexOf1
+                    | Self::StringGuardedSlice1 => Self::LocalCall1,
+                    Self::StringGuardedSlice2 => Self::LocalCall2,
+                    _ => self,
+                }
+            }
+            pub(crate) const fn declares_type(self) -> bool {
+                self.type_declaration() as u32 == self as u32
+            }
             pub(crate) const fn type_count(region: HelperTypeRegion) -> usize {
                 let mut count = 0;
                 let mut position = 0;
                 while position < Self::ALL.len() {
-                    if Self::ALL[position].type_region() as u32 == region as u32 {
+                    if Self::ALL[position].declares_type()
+                        && Self::ALL[position].type_region() as u32 == region as u32
+                    {
                         count += 1;
                     }
                     position += 1;
@@ -1096,7 +1115,8 @@ macro_rules! runtime_helper_domain {
                 let mut rank = 0;
                 let mut position = 0;
                 while position < self as usize {
-                    if Self::ALL[position].type_region() as u32 == region as u32
+                    if Self::ALL[position].declares_type()
+                        && Self::ALL[position].type_region() as u32 == region as u32
                         && Self::ALL[position].requires_runtime_group() == self.requires_runtime_group()
                     {
                         rank += 1;
@@ -1109,6 +1129,9 @@ macro_rules! runtime_helper_domain {
             /// group. Ordinary runtime signatures follow as standalone types;
             /// direct program signatures follow the complete shared schema.
             pub(crate) const fn type_index(self) -> u32 {
+                if !self.declares_type() {
+                    return self.type_declaration().type_index();
+                }
                 let first = match self.type_region() {
                     HelperTypeRegion::Core if self.requires_runtime_group() => StaticSignature::ALL.len(),
                     HelperTypeRegion::Core => StaticSignature::ALL.len()
@@ -1399,6 +1422,17 @@ runtime_helper_domain! {
     EmbeddingHttpRequest / EmbeddingHttpRequestArguments / EmbeddingHttpRequestParameters / "embedding_http_request" { callee:(Ref FunctionObject NonNullable),request_id:(Ref StringValue NonNullable),url:(Ref StringValue NonNullable),input_request_id:(Ref StringValue Nullable),headers:(Ref StringValue Nullable),handles:I64,limits:I64,options:I32,now_bits:I64,perf_bits:I64 } => Completion;
     ProgramWaiterPoll / ProgramWaiterPollArguments / ProgramWaiterPollParameters / "program_waiter_poll" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
     ProgramCheckpointDiagnostics / ProgramCheckpointDiagnosticsArguments / ProgramCheckpointDiagnosticsParameters / "program_checkpoint_diagnostics" { pending:Completion,policy:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ProgramTimerDrain / ProgramTimerDrainArguments / ProgramTimerDrainParameters / "program_timer_drain" { queue:(Ref TimerQueue NonNullable),wait:I32,pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
+    ProgramWaiterDrain / ProgramWaiterDrainArguments / ProgramWaiterDrainParameters / "program_waiter_drain" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
+    CompactDataShapeResolve / CompactDataShapeResolveArguments / CompactDataShapeResolveParameters / "compact_data_shape_resolve" { caller_program:Program,site:I32,ordinals:(Ref OrdinaryPropertyIndex NonNullable),own_keys_ordered:I32,lacks_to_json:I32 } => (Ref CompactDataShape NonNullable);
+    ForOfAbruptClose / ForOfAbruptCloseArguments / ForOfAbruptCloseParameters / "for_of_abrupt_close" { fast_array:(Ref ArrayObject Nullable),fast_index:I64,iterator:(Ref IteratorRecord Nullable),pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ArrayGuardedPush1 / ArrayGuardedPush1Arguments / ArrayGuardedPush1Parameters / "array_guarded_push1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedIndexOf1 / StringGuardedIndexOf1Arguments / StringGuardedIndexOf1Parameters / "string_guarded_index_of1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedSlice1 / StringGuardedSlice1Arguments / StringGuardedSlice1Parameters / "string_guarded_slice1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedSlice2 / StringGuardedSlice2Arguments / StringGuardedSlice2Parameters / "string_guarded_slice2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1422,7 +1456,12 @@ impl RuntimeHelperId {
     pub(crate) const fn owner(self) -> HelperOwner {
         match self {
             Self::EmbeddingExport | Self::EmbeddingCheckpoint => HelperOwner::Program,
-            Self::ProgramWaiterPoll | Self::ProgramCheckpointDiagnostics => HelperOwner::Runtime,
+            Self::ProgramWaiterPoll
+            | Self::ProgramCheckpointDiagnostics
+            | Self::ProgramTimerDrain
+            | Self::ProgramWaiterDrain
+            | Self::CompactDataShapeResolve
+            | Self::ForOfAbruptClose => HelperOwner::Runtime,
             // Every source body's rejected entry tail-calls this one P body;
             // it never enters R's index space or type section.
             Self::SourceDepthOverflow => HelperOwner::Program,
@@ -1630,6 +1669,13 @@ impl RuntimeHelperId {
             | Self::StringSplitJoin
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun => HelperOwner::Runtime,
+            Self::ArrayGuardedPush1
+            | Self::StringGuardedIndexOf1
+            | Self::StringGuardedSlice1
+            | Self::StringGuardedSlice2
+            | Self::StringGuardedTrim0
+            | Self::StringGuardedToLowerCase0
+            | Self::DecodeUriComponentPlusToSpace => HelperOwner::Runtime,
             Self::JsonStringifyValue | Self::JsonStringifyPlainValue => HelperOwner::Runtime,
             Self::CompactArrayLiteral => HelperOwner::Program,
             Self::InitializeInstanceElements => HelperOwner::ContextHook,
@@ -1641,6 +1687,10 @@ impl RuntimeHelperId {
             | Self::EmbeddingCheckpoint
             | Self::ProgramWaiterPoll
             | Self::ProgramCheckpointDiagnostics
+            | Self::ProgramTimerDrain
+            | Self::ProgramWaiterDrain
+            | Self::CompactDataShapeResolve
+            | Self::ForOfAbruptClose
             | Self::SourceDepthOverflow
             | Self::EmbeddingCall
             | Self::EmbeddingHttpRequestAdmission
@@ -1841,6 +1891,13 @@ impl RuntimeHelperId {
             | Self::StringSplitJoin
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun => true,
+            Self::ArrayGuardedPush1
+            | Self::StringGuardedIndexOf1
+            | Self::StringGuardedSlice1
+            | Self::StringGuardedSlice2
+            | Self::StringGuardedTrim0
+            | Self::StringGuardedToLowerCase0
+            | Self::DecodeUriComponentPlusToSpace => true,
             Self::JsonStringifyValue | Self::JsonStringifyPlainValue => {
                 emission.holds(RuntimeHelperFact::UsesJsonStringify)
             }

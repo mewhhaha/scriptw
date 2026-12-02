@@ -197,6 +197,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.emit_builtin_arg_to_value(1, &this_arg, f);
         let prepared = self.emit_prepare_array_callback(&predicate, f);
+        let packed =
+            (!typed_array).then(|| self.emit_prepare_array_callback_receiver(&receiver, f));
         match kind.projection() {
             FindProjection::Value => answer.set_undefined(f),
             FindProjection::Index => answer.set_scalar(
@@ -228,41 +230,18 @@ impl FunctionBuilder<'_> {
             }
         };
         self.emit_branch_if_to_target(exit, f);
-        // FindViaPredicate performs Get even for holes; an own data slot on an
-        // actual ArrayObject answers Get directly without a string key, while
-        // holes, accessors and Proxies fall through to the complete Get.
-        if !typed_array {
-            let found = s.reserve_i32_local(f);
-            found.set_constant(0, f);
-            receiver.reference().load(f);
-            f.instruction(&Instruction::RefTestNonNull(
-                s.reference_type::<ArrayObject>(crate::gc_types::GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, f);
-            let array_ref = s
-                .reserve_gc_local(f)
-                .initialize(receiver.cast_reference::<ArrayObject>(s, f), f);
-            self.emit_array_own_indexed_value(&array_ref, index, &element, found, f);
-            array_ref.clear(f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            found.load(f);
-            f.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, f);
-            self.emit_typed_array_or_object_index_read_from_locals(&receiver, index, &pending, f)?;
-            self.emit_array_native_propagate(&pending, f);
-            element.copy_from(pending.value(), f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            s.release_i32_local(found, f);
+        // FindViaPredicate performs Get even for holes.
+        if let Some(packed) = &packed {
+            self.emit_array_callback_read_index(
+                &receiver, packed, index, &element, None, &pending, f,
+            )?;
         } else {
             self.emit_typed_array_or_object_index_read_from_locals(&receiver, index, &pending, f)?;
             self.emit_array_native_propagate(&pending, f);
             element.copy_from(pending.value(), f);
         }
         self.emit_array_native_number(index, &index_value, f);
-        self.emit_prepared_array_callback_call(
+        self.emit_invoke_prepared_array_callback(
             &prepared,
             &this_arg,
             &[&element, &index_value, &receiver],
@@ -297,6 +276,9 @@ impl FunctionBuilder<'_> {
         }
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        if let Some(packed) = packed {
+            packed.clear(f);
+        }
         prepared.clear(s, f);
         pending.clear(f);
         answer.clear(f);

@@ -14,6 +14,8 @@ use scriptw_ir::{NativeErrorKind, StaticRegExpCompilation};
 
 mod environment_identifier;
 mod foreign_call;
+#[path = "functions/guarded_uri_call.rs"]
+mod guarded_uri_call;
 mod optional_chain;
 mod regexp_program;
 pub(crate) use regexp_program::ConstantRegExpConstructionSite;

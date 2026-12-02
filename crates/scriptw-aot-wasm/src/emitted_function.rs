@@ -1037,7 +1037,24 @@ mod tests {
             (3, ValType::I32),
             (2, ValType::Ref(wasm_encoder::RefType::EQREF)),
         ]));
-        function.reserve_typed_local(ValType::F64);
+        let extra = function.reserve_typed_local(ValType::F64);
+        for local in 0..7 {
+            function.instruction(&Instruction::I64Const(0));
+            function.instruction(&Instruction::LocalSet(local));
+        }
+        for local in 7..10 {
+            function.instruction(&Instruction::I32Const(0));
+            function.instruction(&Instruction::LocalSet(local));
+        }
+        for local in 10..12 {
+            function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Eq,
+            }));
+            function.instruction(&Instruction::LocalSet(local));
+        }
+        function.instruction(&Instruction::F64Const(0.0.into()));
+        function.instruction(&Instruction::LocalSet(extra));
         function.instruction(&Instruction::End);
         let emitted = EmittedFunction::new(FunctionIdentity::Main, function);
         assert_eq!(emitted.declared_locals.count(), 13);

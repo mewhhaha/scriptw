@@ -5,7 +5,7 @@ use crate::runtime_helpers::{
     ArrayAccumulationStepValueArguments, ArrayAccumulationStepValueParameters,
     ArrayIteratorCloseArguments, ArrayIteratorCloseParameters, ArrayIteratorElisionArguments,
     ArrayIteratorElisionParameters, ArrayIteratorStepValueArguments,
-    ArrayIteratorStepValueParameters, HelperParameters,
+    ArrayIteratorStepValueParameters, ForOfAbruptCloseParameters, HelperParameters,
 };
 
 impl FunctionBuilder<'_> {
@@ -293,5 +293,176 @@ impl FunctionBuilder<'_> {
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_for_of_abrupt_close_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ForOfAbruptClose);
+        let parameters = self.helper_parameters::<ForOfAbruptCloseParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let closed = schema.reserve_completion(&mut function);
+        parameters
+            .fast_array
+            .load(schema, &mut function)
+            .is_null(&mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let record = schema.reserve_gc_local(&mut function).initialize(
+            parameters
+                .iterator
+                .load(schema, &mut function)
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        schema
+            .call_helper(
+                ArrayIteratorCloseArguments::new(
+                    &record,
+                    &parameters.pending,
+                    &parameters.caller_execution_realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                &mut function,
+            )
+            .store(&closed, &mut function);
+        record.clear(&mut function);
+        function.instruction(&Instruction::Else);
+        closed.copy_from(&parameters.pending, &mut function);
+        let close_done = self.open_frame(ControlFrameKind::Block, &mut function);
+        let needs_close = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.emit_array_iterator_prototype_chain_unchanged_or_branch(needs_close, &mut function)?;
+        self.emit_branch_to_target(close_done, &mut function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        // Rare path: the loop body mutated %ArrayIteratorPrototype%,
+        // %IteratorPrototype%, or %Object.prototype% before an abrupt exit.
+        // Materialize the live ArrayIteratorObject and run full IteratorClose.
+        let arr_val = schema.reserve_value_local(&mut function);
+        let arr_nn = schema.reserve_gc_local(&mut function).initialize(
+            parameters
+                .fast_array
+                .load(schema, &mut function)
+                .require_non_null(&mut function),
+            &mut function,
+        );
+        arr_val.set_reference(&arr_nn, schema, &mut function);
+        arr_nn.clear(&mut function);
+        let raw_iter = schema.reserve_gc_local(&mut function).initialize(
+            self.emit_array_iterator_create_from_locals(
+                &arr_val,
+                crate::gc_types::ArrayIterationKind::Value,
+                &mut function,
+            )?,
+            &mut function,
+        );
+        arr_val.clear(&mut function);
+        schema.field(ArrayIteratorObjectSchema::NEXT_INDEX).write(
+            &raw_iter,
+            GcOperand::i64_local(parameters.fast_index),
+            schema,
+            &mut function,
+        );
+        let iter_val = schema.reserve_value_local(&mut function);
+        iter_val.set_reference(&raw_iter, schema, &mut function);
+        raw_iter.clear(&mut function);
+        self.emit_iterator_close_with_completion(
+            &iter_val,
+            &parameters.pending,
+            &closed,
+            &mut function,
+        )?;
+        iter_val.clear(&mut function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        closed.emit(&mut function);
+        closed.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CompletionKind;
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{KnownCustom, Name, Operator, Parser, Payload, TypeRef};
+
+    #[test]
+    fn for_of_close_calls_one_runtime_body_only_inside_the_abrupt_arm() {
+        let source = "for (var value of [1, 2]) { if (value === 1) continue; break; }";
+        let script = parse(source, ParseOptions::script()).unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&script)).unwrap();
+        let runtime = artifact.runtime().unwrap();
+        let mut export = None;
+        for payload in Parser::new(0).parse_all(runtime.bytes()) {
+            if let Payload::CustomSection(section) = payload.unwrap() {
+                if let KnownCustom::Name(names) = section.as_known() {
+                    for subsection in names {
+                        if let Name::Function(map) = subsection.unwrap() {
+                            for name in map {
+                                let name = name.unwrap();
+                                if name.name == "helper::for_of_abrupt_close" {
+                                    assert!(export.replace(format!("f{}", name.index)).is_none());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let export = export.expect("one named helper in R");
+        let mut helper = None;
+        let mut calls = 0;
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::ImportSection(reader) => {
+                    let functions = reader
+                        .into_imports()
+                        .map(Result::unwrap)
+                        .filter(|row| matches!(row.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)));
+                    for (index, row) in functions.enumerate() {
+                        if row.module == crate::RUNTIME_IMPORT_NAMESPACE && row.name == export {
+                            assert!(helper.replace(index as u32).is_none());
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let operators = crate::tests::emitted_operators(&body);
+                    let mut abrupt_arms = Vec::new();
+                    for (index, op) in operators.iter().enumerate() {
+                        match op {
+                            Operator::If { .. } => abrupt_arms.push(matches!(
+                                &operators[..index],
+                                [.., Operator::I32Const { value }, Operator::I32Ne]
+                                    if *value == CompletionKind::Normal.code() as i32
+                            )),
+                            Operator::Block { .. }
+                            | Operator::Loop { .. }
+                            | Operator::TryTable { .. } => abrupt_arms.push(false),
+                            Operator::Else => *abrupt_arms.last_mut().unwrap() = false,
+                            Operator::End => {
+                                abrupt_arms.pop();
+                            }
+                            Operator::Call { function_index }
+                                if Some(*function_index) == helper =>
+                            {
+                                assert!(
+                                    abrupt_arms.contains(&true),
+                                    "normal iteration cannot call close"
+                                );
+                                calls += 1;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(calls, 1, "one abrupt-close site for the loop");
     }
 }

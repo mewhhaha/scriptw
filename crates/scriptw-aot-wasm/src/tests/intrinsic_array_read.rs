@@ -330,7 +330,7 @@ fn mixed_join_keeps_source_calls_and_uses_the_guarded_reads() {
             for range in ranges {
                 check_guard(&operators[range], types);
             }
-            let append = helpers["helper::array_packed_push1"];
+            let append = helpers["helper::array_guarded_push1"];
             assert!(operators.iter().any(|op| matches!(op, Operator::Call { function_index } if *function_index == append)),
             "the existing native append call remains after callee capture");
         },

@@ -71,6 +71,331 @@ enum StringSearchOperation {
 use crate::operations::EcmaTrimMode as StringTrimOperation;
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn emit_guarded_string_index_of_1(
+        &mut self,
+        receiver: &GcLocal<StringValue>,
+        search: &ValueLocals,
+        output: &CompletionLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        search.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let needle = s
+            .reserve_gc_local(f)
+            .initialize(search.cast_reference::<StringValue>(s, f), f);
+        let needle_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&needle, s, f)
+                .reference(),
+            f,
+        );
+        let needle_length = s.reserve_i32_local(f);
+        let found = s.reserve_i64_local(f);
+        found.set_constant(0, f);
+        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        needle_length.store(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        needle_length.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(done, f);
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(receiver, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        length.store(f);
+        needle_length.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        let zero = s.reserve_i32_local(f);
+        let first = s.reserve_i32_local(f);
+        let index = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        s.array_type::<CodeUnitArray>()
+            .read(&needle_units, zero, s, f)
+            .store(first, f);
+        s.call_helper(
+            crate::runtime_helpers::CodeUnitFindArguments::new(&units, zero, length, first),
+            self.runtime_helper_base()?,
+            f,
+        )
+        .store(index, f);
+        index.load(f);
+        f.instruction(&Instruction::I32Const(-1));
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::Select);
+        f.instruction(&Instruction::I64ExtendI32S);
+        found.store(f);
+        s.release_i32_local(index, f);
+        s.release_i32_local(first, f);
+        s.release_i32_local(zero, f);
+        f.instruction(&Instruction::Else);
+        let start = s.reserve_i64_local(f);
+        start.set_constant(0, f);
+        let input_length = s.reserve_i64_local(f);
+        let search_length = s.reserve_i64_local(f);
+        length.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        input_length.store(f);
+        needle_length.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        search_length.store(f);
+        self.emit_native_string_index_of(
+            receiver,
+            &needle,
+            input_length,
+            search_length,
+            start,
+            found,
+            f,
+        );
+        s.release_i64_local(search_length, f);
+        s.release_i64_local(input_length, f);
+        s.release_i64_local(start, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        units.clear(f);
+        s.release_i32_local(length, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        found.load(f);
+        f.instruction(&Instruction::F64ConvertI64S);
+        f.instruction(&Instruction::I64ReinterpretF64);
+        found.store(f);
+        output.value().set_number(found, f);
+        output.set_kind(CompletionKind::Normal, f);
+        s.release_i64_local(found, f);
+        s.release_i32_local(needle_length, f);
+        needle_units.clear(f);
+        needle.clear(f);
+        Ok(())
+    }
+
+    pub(crate) fn emit_guarded_string_trim_0(
+        &mut self,
+        receiver: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(receiver, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        let start = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
+        let cursor = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        length.store(f);
+        length.load(f);
+        end.store(f);
+        start.set_constant(0, f);
+        let trimmed = self.open_frame(ControlFrameKind::Block, f);
+        let scan = self.open_frame(ControlFrameKind::Block, f);
+        length.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        length.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        cursor.store(f);
+        for index in [start, cursor] {
+            s.array_type::<CodeUnitArray>().read(&units, index, s, f);
+            f.instruction(&Instruction::I32Const(0x21));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(0x7E - 0x21));
+            f.instruction(&Instruction::I32GtU);
+            self.emit_branch_if_to_target(scan, f);
+        }
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        output.value().set_reference(receiver, s, f);
+        output.set_kind(CompletionKind::Normal, f);
+        self.emit_branch_to_target(trimmed, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        for leading in [true, false] {
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            start.load(f);
+            end.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            let index = if leading {
+                start
+            } else {
+                end.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                cursor.store(f);
+                cursor
+            };
+            s.array_type::<CodeUnitArray>()
+                .read(&units, index, s, f)
+                .store(unit, f);
+            self.emit_require_ascii_unit(unit, miss, f);
+            // ECMAScript's ASCII whitespace is space or one of U+0009–U+000D.
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x20));
+            f.instruction(&Instruction::I32Eq);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(9));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(4));
+            f.instruction(&Instruction::I32LeU);
+            f.instruction(&Instruction::I32Or);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(done, f);
+            if leading {
+                start.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                start.store(f);
+            } else {
+                cursor.load(f);
+                end.store(f);
+            }
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        }
+        self.emit_primitive_string_range(receiver, start, end, length, output, f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        units.clear(f);
+        for local in [unit, cursor, end, start, length] {
+            s.release_i32_local(local, f);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn emit_latin1_to_lower_case(
+        &mut self,
+        receiver: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        fallback: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(receiver, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        let index = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        let first_uppercase = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        length.store(f);
+        length.load(f);
+        first_uppercase.store(f);
+        index.set_constant(0, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let scanned = self.open_frame(ControlFrameKind::Block, f);
+        let scan = self.open_frame(ControlFrameKind::Loop, f);
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(scanned, f);
+        s.array_type::<CodeUnitArray>()
+            .read(&units, index, s, f)
+            .store(unit, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x100));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(fallback, f);
+        index.load(f);
+        first_uppercase.load(f);
+        emit_latin1_uppercase_test(unit, f);
+        first_uppercase.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::Select);
+        first_uppercase.store(f);
+        emit_string_index_increment(index, f);
+        self.emit_branch_to_target(scan, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        first_uppercase.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        output.value().set_reference(receiver, s, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        // Copy the unchanged prefix once, then lowercase the remaining units.
+        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+        index.set_constant(0, f);
+        construction.copy_units_from(index, &units, first_uppercase, s, f);
+        first_uppercase.load(f);
+        index.store(f);
+        let complete = self.open_frame(ControlFrameKind::Block, f);
+        let fill = self.open_frame(ControlFrameKind::Loop, f);
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(complete, f);
+        s.array_type::<CodeUnitArray>()
+            .read(&units, index, s, f)
+            .store(unit, f);
+        unit.load(f);
+        emit_latin1_uppercase_test(unit, f);
+        f.instruction(&Instruction::I32Const(5));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Add);
+        unit.store(f);
+        construction.write(index, unit, s, f);
+        emit_string_index_increment(index, f);
+        self.emit_branch_to_target(fill, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let result = s
+            .reserve_gc_local(f)
+            .initialize(construction.publish(s, f), f);
+        output.value().set_reference(&result, s, f);
+        result.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.set_kind(CompletionKind::Normal, f);
+        for local in [first_uppercase, unit, index, length] {
+            s.release_i32_local(local, f);
+        }
+        units.clear(f);
+        Ok(())
+    }
+
+    fn emit_require_ascii_unit(&self, unit: I32Local, miss: ControlTarget, f: &mut Function) {
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x80));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(miss, f);
+    }
+
     fn emit_native_string_abrupt_exit(
         &mut self,
         pending: &CompletionLocals,
@@ -628,6 +953,29 @@ impl FunctionBuilder<'_> {
             Ok(())
         })
     }
+}
+
+fn emit_latin1_uppercase_test(unit: I32Local, f: &mut Function) {
+    for (index, (first, last)) in [(0x41, 0x5a), (0xc0, 0xd6), (0xd8, 0xde)]
+        .into_iter()
+        .enumerate()
+    {
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(first));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(last - first));
+        f.instruction(&Instruction::I32LeU);
+        if index != 0 {
+            f.instruction(&Instruction::I32Or);
+        }
+    }
+}
+
+fn emit_string_index_increment(index: I32Local, f: &mut Function) {
+    index.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    index.store(f);
 }
 
 impl FunctionBuilder<'_> {

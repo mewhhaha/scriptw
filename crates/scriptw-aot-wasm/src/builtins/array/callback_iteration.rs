@@ -1,6 +1,9 @@
 //! The observable Array map/filter/every/some loop. The length is captured
 //! once; each subsequent HasProperty and Get uses the live receiver.
 use super::*;
+use crate::gc_types::{
+    ArrayIndexedStorageMode, Nullable, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
+};
 #[derive(Clone, Copy)]
 pub(super) enum ArrayCallbackIterationKind {
     Map,
@@ -72,6 +75,7 @@ impl FunctionBuilder<'_> {
             ArrayCallbackIterationKind::Every | ArrayCallbackIterationKind::Some => {}
         }
         let prepared = self.emit_prepare_array_callback(&callback, f);
+        let source = self.emit_prepare_array_callback_receiver(&receiver, f);
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -81,11 +85,19 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(exhausted, f);
-        self.emit_array_native_has_and_get_index(&receiver, index, &element, present, &pending, f)?;
+        self.emit_array_callback_read_index(
+            &receiver,
+            &source,
+            index,
+            &element,
+            Some(present),
+            &pending,
+            f,
+        )?;
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &index_value, f);
-        self.emit_prepared_array_callback_call(
+        self.emit_invoke_prepared_array_callback(
             &prepared,
             &this_arg,
             &[&element, &index_value, &receiver],
@@ -101,7 +113,7 @@ impl FunctionBuilder<'_> {
                 let fresh = s
                     .reserve_gc_local(f)
                     .initialize(target.cast_reference::<ArrayObject>(s, f), f);
-                self.emit_array_indexed_publish_default_data(&fresh, index, &element, f)?;
+                self.emit_fresh_callback_result_write(&fresh, index, &element, f)?;
                 fresh.clear(f);
                 f.instruction(&Instruction::Else);
                 let key = self.emit_array_native_index_key(index, f)?;
@@ -119,7 +131,7 @@ impl FunctionBuilder<'_> {
                 let fresh = s
                     .reserve_gc_local(f)
                     .initialize(target.cast_reference::<ArrayObject>(s, f), f);
-                self.emit_array_indexed_publish_default_data(&fresh, target_index, &element, f)?;
+                self.emit_fresh_callback_result_write(&fresh, target_index, &element, f)?;
                 target_index.load(f);
                 f.instruction(&Instruction::I64Const(1));
                 f.instruction(&Instruction::I64Add);
@@ -192,6 +204,7 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(target_index, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        source.clear(f);
         prepared.clear(s, f);
         pending.clear(f);
         answer.clear(f);
@@ -202,5 +215,257 @@ impl FunctionBuilder<'_> {
         callback.clear(f);
         receiver.clear(f);
         Ok(())
+    }
+}
+
+impl FunctionBuilder<'_> {
+    /// The receiver's identity survives a callback. Its length, storage
+    /// mode, backing and occupancy do not.
+    pub(super) fn emit_prepare_array_callback_receiver(
+        &mut self,
+        receiver: &ValueLocals,
+        f: &mut Function,
+    ) -> GcLocal<ArrayObject, Nullable> {
+        let s = self.runtime_schema();
+        let array = s.reserve_gc_local(f).initialize_null(s, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        array.replace(
+            receiver
+                .sealed_reference_or_branch::<ArrayObject>(s, self.local_branch_label(done), f)
+                .nullable(),
+            f,
+        );
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        array
+    }
+
+    /// A present packed slot answers both HasProperty and Get. A miss can
+    /// still name an inherited index, accessor or Proxy trap.
+    pub(super) fn emit_array_callback_read_index(
+        &mut self,
+        receiver: &ValueLocals,
+        array: &GcLocal<ArrayObject, Nullable>,
+        index: I64Local,
+        output: &ValueLocals,
+        present: Option<I32Local>,
+        pending: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let generic = self.open_frame(ControlFrameKind::Block, f);
+        self.rarely_taken(generic, f);
+        self.emit_read_packed_callback_index(array, index, output, generic, f);
+        if let Some(present) = present {
+            present.set_constant(1, f);
+        }
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        if let Some(present) = present {
+            self.emit_array_native_has_and_get_index(receiver, index, output, present, pending, f)?;
+        } else {
+            self.emit_typed_array_or_object_index_read_from_locals(receiver, index, pending, f)?;
+            self.emit_array_native_propagate(pending, f);
+            output.copy_from(pending.value(), f);
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
+    fn emit_read_packed_callback_index(
+        &mut self,
+        array: &GcLocal<ArrayObject, Nullable>,
+        index: I64Local,
+        output: &ValueLocals,
+        generic: crate::ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let array = s.reserve_gc_local(f).initialize(
+            array.non_null_or_branch(self.local_branch_label(generic), f),
+            f,
+        );
+        index.load(f);
+        s.field(ArrayObjectSchema::LENGTH).read(&array, s, f);
+        f.instruction(&Instruction::I64GeU);
+        self.emit_branch_if_to_target(generic, f);
+
+        let slot = s.reserve_i32_local(f);
+        index.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        slot.store(f);
+        s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedValues, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let values = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::VALUES)
+                .read(&array, s, f)
+                .reference()
+                .require_non_null(f),
+            f,
+        );
+        slot.load(f);
+        s.array_type::<PackedValueTable>().length(&values, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(generic, f);
+        let value = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>()
+                .read(&values, slot, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(generic), f),
+            f,
+        );
+        s.struct_type::<StoredValue>()
+            .read_into(&value, output, s, f);
+        value.clear(f);
+        values.clear(f);
+        f.instruction(&Instruction::Else);
+
+        s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedNumbers, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(generic, f);
+        let numbers = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::NUMBERS)
+                .read(&array, s, f)
+                .reference(),
+            f,
+        );
+        slot.load(f);
+        s.array_type::<NumberBitsI64Array>().length(&numbers, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(generic, f);
+
+        let presence = s
+            .field(ArrayObjectSchema::NUMBER_PRESENT)
+            .read(&array, s, f);
+        let word = s.reserve_i32_local(f);
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(6));
+        f.instruction(&Instruction::I32ShrU);
+        word.store(f);
+        let bits = s.reserve_i64_local(f);
+        s.array_type::<NumberPresenceU64Array>()
+            .read_top(presence.reference(), word, f)
+            .store_i64(bits, f);
+        bits.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64And);
+        f.instruction(&Instruction::I64Eqz);
+        self.emit_branch_if_to_target(generic, f);
+        s.array_type::<NumberBitsI64Array>()
+            .read(&numbers, slot, s, f)
+            .store_i64(bits, f);
+        output.set_number(bits, f);
+        s.release_i64_local(bits, f);
+        s.release_i32_local(word, f);
+        numbers.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(slot, f);
+        array.clear(f);
+    }
+
+    fn emit_fresh_callback_result_write(
+        &mut self,
+        target: &GcLocal<ArrayObject>,
+        index: I64Local,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let grow_or_fill = self.open_frame(ControlFrameKind::Block, f);
+        self.rarely_taken(grow_or_fill, f);
+        let s = self.runtime_schema();
+        s.array_storage_mode_is(target, ArrayIndexedStorageMode::PackedNumbers, f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_fresh_callback_number_append(target, index, value, grow_or_fill, f);
+        f.instruction(&Instruction::Else);
+        self.emit_dense_packed_value_append_or_branch(target, index, value, grow_or_fill, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        // Map can preserve holes. Filter can outgrow its initial backing.
+        self.emit_array_indexed_publish_default_data(target, index, value, f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
+    /// Private result, numeric mode. A gap from a skipped map index or
+    /// growth/promotion goes to the general packed store.
+    fn emit_fresh_callback_number_append(
+        &mut self,
+        target: &GcLocal<ArrayObject>,
+        index: I64Local,
+        value: &ValueLocals,
+        fallback: crate::ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        index.load(f);
+        s.field(ArrayObjectSchema::COUNT).read(target, s, f);
+        f.instruction(&Instruction::I64Ne);
+        self.emit_branch_if_to_target(fallback, f);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback, f);
+        let numbers = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::NUMBERS)
+                .read(target, s, f)
+                .reference(),
+            f,
+        );
+        let slot = s.reserve_i32_local(f);
+        index.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        slot.store(f);
+        slot.load(f);
+        s.array_type::<NumberBitsI64Array>().length(&numbers, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(fallback, f);
+        s.array_type::<NumberBitsI64Array>().write(
+            &numbers,
+            slot,
+            GcOperand::i64_local(value.scalar()),
+            s,
+            f,
+        );
+        let presence = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::NUMBER_PRESENT)
+                .read(target, s, f)
+                .reference(),
+            f,
+        );
+        let word = s.reserve_i32_local(f);
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(6));
+        f.instruction(&Instruction::I32ShrU);
+        word.store(f);
+        let bits = s.reserve_i64_local(f);
+        let bitmap = s.array_type::<NumberPresenceU64Array>();
+        bitmap.read(&presence, word, s, f);
+        f.instruction(&Instruction::I64Const(1));
+        index.load(f);
+        f.instruction(&Instruction::I64Shl);
+        f.instruction(&Instruction::I64Or);
+        bits.store(f);
+        bitmap.write(&presence, word, GcOperand::i64_local(bits), s, f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Add);
+        bits.store(f);
+        s.field(ArrayObjectSchema::COUNT)
+            .write(target, GcOperand::i64_local(bits), s, f);
+        s.release_i64_local(bits, f);
+        s.release_i32_local(word, f);
+        s.release_i32_local(slot, f);
+        presence.clear(f);
+        numbers.clear(f);
     }
 }

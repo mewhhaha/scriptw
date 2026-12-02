@@ -234,7 +234,12 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // packed Array.prototype.slice copying, single-pass short URI decoding, shared
 // R ProgramWaiterPoll and ProgramCheckpointDiagnostics helpers, and inline
 // 0..=2 argument lanes on DeferredLegacyArguments.
-const LAYOUT_VERSION: u32 = 108;
+// ABI 109 adds packed Array callback loops, in-Wasm Latin-1 toLowerCase,
+// shared guarded R helpers for Array.push/String methods/URI plus-to-space
+// decoding, local index/declaration packing, and shared R cold interiors for
+// timer/waiter drains, literal shape resolution, and synchronous for-of abrupt
+// close.
+const LAYOUT_VERSION: u32 = 109;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

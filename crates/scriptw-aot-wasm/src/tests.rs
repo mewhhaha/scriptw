@@ -208,7 +208,7 @@ fn function_names(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     function_names_in_bytes(&artifact.bytes)
 }
 
-fn function_names_in_bytes(bytes: &[u8]) -> BTreeMap<u32, String> {
+pub(crate) fn function_names_in_bytes(bytes: &[u8]) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::CustomSection(section) = payload.expect("module should parse") else {
@@ -258,7 +258,7 @@ fn imported_function_count(artifact: &WasmArtifact) -> u32 {
     imported_function_count_in_bytes(&artifact.bytes)
 }
 
-fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
+pub(crate) fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
     let mut count = 0u32;
     for payload in Parser::new(0).parse_all(bytes) {
         let Payload::ImportSection(reader) = payload.expect("module should parse") else {

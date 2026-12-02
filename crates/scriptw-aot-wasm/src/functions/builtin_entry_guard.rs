@@ -49,11 +49,11 @@ use crate::gc_types::{
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable, NonNullable, Nullable,
     ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
-    OrdinaryPropertyStorageSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, RealmRecord,
-    RealmRecordSchema, RuntimeSchema, SiteRecordGlobal, StoredValue, StoredValueSchema,
-    StringValue, ValueLocals,
+    OrdinaryPropertyStorageSchema, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
+    PropertyTable, RealmRecord, RealmRecordSchema, RuntimeSchema, SiteRecordGlobal,
+    StoredValueSchema, StringValue, ValueLocals,
 };
-use crate::heap::{DemandConstructor, ErrorIntrinsicConstructor};
+use crate::heap::{DemandConstructor, DescriptorMask, ErrorIntrinsicConstructor};
 use crate::intrinsics::IntrinsicPropertyLayoutId;
 use crate::objects::ProtectedPrototypeRows;
 use scriptw_ir::{BuiltinEntryFactIr, BuiltinNamespaceIr};
@@ -360,48 +360,6 @@ impl FunctionBuilder<'_> {
             let name = fact.global_name();
             let site = self.next_site_record::<GlobalReadSiteRecord>()?;
             sites.push(site);
-            // The value cell the binding held when this guard last proved
-            // the fact. A value cell never changes, so while the binding
-            // still holds that cell, in this Environment, it holds the
-            // intrinsic; only the storage of the intrinsic's own objects is
-            // read again below.
-            let cell = self.next_site_record::<StoredValue>()?;
-            let proved = self.open_frame(ControlFrameKind::Block, function);
-            let unproved = self.open_frame(ControlFrameKind::Block, function);
-            let kept = schema
-                .reserve_gc_local::<StoredValue, Nullable>(function)
-                .initialize(cell.load(schema, function), function);
-            kept.load(schema, function).is_null(function);
-            self.emit_branch_if_to_target(unproved, function);
-            let record = schema
-                .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(function)
-                .initialize(site.load(schema, function), function);
-            record.load(schema, function).is_null(function);
-            self.emit_branch_if_to_target(unproved, function);
-            let data = self.emit_global_read_record_data_or_branch(
-                &record,
-                &environment,
-                GlobalDeclarativeNames::ProvedOther,
-                unproved,
-                function,
-            );
-            record.clear(function);
-            let _ = data.load(schema, function);
-            let _ = kept.load(schema, function);
-            function.instruction(&Instruction::RefEq);
-            function.instruction(&Instruction::I32Eqz);
-            self.emit_branch_if_to_target(unproved, function);
-            data.clear(function);
-            schema
-                .field(StoredValueSchema::REFERENCE)
-                .read(&kept, schema, function)
-                .store_eq(value.reference(), function);
-            kept.clear(function);
-            self.emit_branch_to_target(proved, function);
-            self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
-            // The guard's first use, and after the binding's value changed.
-            function.rarely_reached();
             let found = self.emit_global_read_site_with_i32(
                 site,
                 &environment,
@@ -415,122 +373,47 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32Eqz);
             schema.release_i32_local(found, function);
             self.open_frame(ControlFrameKind::If, function);
-            // The site's record did not answer. It still proves the binding
-            // an own data property of the global object, with no declarative
-            // name to shadow it, when the value is one the Realm has not
-            // made yet: reading such a property runs no source code and
-            // cannot throw, so the complete read only makes the intrinsic.
+            // On a miss the site may just have installed its record, or the
+            // live entry may hold a recipe. Check the refreshed record before
+            // observing the descriptor. Only the data arm can resolve a
+            // recipe, and the resolver runs no source code.
             function.rarely_reached();
             let record = schema
                 .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(function)
                 .initialize(site.load(schema, function), function);
             record.load(schema, function).is_null(function);
             self.emit_branch_if_to_target(miss, function);
-            let data = self.emit_global_read_record_data_or_branch(
-                &record,
-                &environment,
-                GlobalDeclarativeNames::ProvedOther,
-                miss,
-                function,
-            );
-            record.clear(function);
-            data.load(schema, function).is_null(function);
-            self.emit_branch_if_to_target(miss, function);
-            data.clear(function);
-            self.emit_global_identifier_read_at(
-                site,
-                name,
-                EnvironmentIdentifierRead::Value,
-                &value,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            match fact {
-                BuiltinEntryFactIr::Function {
-                    function: builtin, ..
-                } => {
-                    self.emit_realm_builtin_function_identity_or_branch(
-                        &value, builtin, &realm, miss, function,
-                    )?;
-                }
-                BuiltinEntryFactIr::Namespace(namespace) => {
-                    let layout = namespace_layout(*namespace);
-                    let header = schema
-                        .reserve_gc_local::<OrdinaryObject, NonNullable>(function)
-                        .initialize(
-                            value.sealed_reference_or_branch::<OrdinaryObject>(
-                                schema,
-                                self.local_branch_label(miss),
-                                function,
-                            ),
-                            function,
-                        );
-                    self.emit_realm_intrinsic_rows_or_branch(
-                        &header,
-                        Some(layout),
-                        &realm,
-                        miss,
-                        function,
-                    )?;
-                    header.clear(function);
-                }
-                BuiltinEntryFactIr::GlobalThis => {
-                    let stored = schema
-                        .struct_type::<RealmRecord>()
-                        .field(RealmRecordSchema::GLOBAL_THIS)
-                        .read(&realm, schema, function)
-                        .reference();
-                    schema
-                        .field(StoredValueSchema::REFERENCE)
-                        .read_top(stored, function);
-                    value.reference().load(function);
-                    function.instruction(&Instruction::RefEq);
-                    function.instruction(&Instruction::I32Eqz);
-                    self.emit_branch_if_to_target(miss, function);
-                }
-            }
-            // Keep the cell that now holds the proved intrinsic.
-            let record = schema
-                .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(function)
-                .initialize(site.load(schema, function), function);
-            record.load(schema, function).is_null(function);
-            self.emit_branch_if_to_target(miss, function);
-            let data = self.emit_global_read_record_data_or_branch(
-                &record,
-                &environment,
-                GlobalDeclarativeNames::ProvedOther,
-                miss,
-                function,
-            );
-            record.clear(function);
-            let stored = schema
-                .reserve_gc_local::<StoredValue, NonNullable>(function)
-                .initialize(
-                    data.sealed_subtype_or_branch::<StoredValue>(
-                        schema,
-                        self.local_branch_label(miss),
-                        function,
-                    ),
-                    function,
-                );
-            data.clear(function);
-            // The cell must hold the value just proved.
             schema
-                .field(StoredValueSchema::REFERENCE)
-                .read(&stored, schema, function);
-            value.reference().load(function);
+                .field(GlobalReadSiteRecordSchema::ENVIRONMENT)
+                .read(&record, schema, function);
+            let _ = environment.load(schema, function);
             function.instruction(&Instruction::RefEq);
             function.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(miss, function);
-            cell.store(stored.load(schema, function), function);
-            stored.clear(function);
-            self.pop_control(ControlFrameKind::Block);
+            let entry = schema
+                .field(GlobalReadSiteRecordSchema::ENTRY)
+                .read(&record, schema, function)
+                .reference();
+            let descriptor = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(PropertyEntrySchema::DESCRIPTOR)
+                    .read_top(entry, function)
+                    .reference()
+                    .nullable(),
+                function,
+            );
+            record.clear(function);
+            schema
+                .field(PropertyDescriptorSchema::FLAGS)
+                .read(&descriptor, schema, function);
+            function.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+            function.instruction(&Instruction::I32And);
+            self.emit_branch_if_to_target(miss, function);
+            self.emit_descriptor_data_value_into(&descriptor, &value, function);
+            descriptor.clear(function);
+            self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
-            // Live on every re-proof (first entry and after any epoch advance):
-            // verify the intrinsic's mutable own properties, [[Prototype]] link,
-            // and prototype chain (without materializing dormant prototype slots).
-            self.emit_fact_mutable_state_or_branch(
+            self.emit_fact_identity_and_shape_or_branch(
                 fact,
                 &value,
                 &realm,
@@ -541,9 +424,7 @@ impl FunctionBuilder<'_> {
         }
         value.clear(function);
         self.emit_protected_prototype_rows_unchanged_or_branch(protected, miss, function);
-        self.emit_keep_builtin_entry_proof_or_branch(
-            whole, &sites, &global, &realm, miss, function,
-        );
+        self.emit_keep_builtin_entry_proof(whole, &sites, &global, &realm, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         realm.clear(function);
@@ -616,41 +497,24 @@ impl FunctionBuilder<'_> {
     /// proved from, for this Environment. Nothing between the facts' reads
     /// and this point runs source code, so the epoch read here is the one
     /// the facts held in.
-    fn emit_keep_builtin_entry_proof_or_branch(
+    fn emit_keep_builtin_entry_proof(
         &mut self,
         whole: SiteRecordGlobal<BuiltinEntryProof>,
         sites: &[SiteRecordGlobal<GlobalReadSiteRecord>],
         environment: &GcLocal<Environment>,
         realm: &GcLocal<RealmRecord>,
-        miss: ControlTarget,
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
         for site in sites {
-            let record = schema
-                .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(function)
-                .initialize(site.load(schema, function), function);
-            record.load(schema, function).is_null(function);
-            self.emit_branch_if_to_target(miss, function);
-            let _ = schema
-                .field(GlobalReadSiteRecordSchema::ENVIRONMENT)
-                .read(&record, schema, function)
-                .reference();
-            let _ = environment.load(schema, function);
-            function.instruction(&Instruction::RefEq);
-            function.instruction(&Instruction::I32Eqz);
-            self.emit_branch_if_to_target(miss, function);
-            // A record that names an Environment holds an entry.
-            let entry = schema
-                .reserve_gc_local::<PropertyEntry, Nullable>(function)
-                .initialize(
-                    schema
-                        .field(GlobalReadSiteRecordSchema::ENTRY)
-                        .read(&record, schema, function)
-                        .reference(),
-                    function,
-                );
-            record.clear(function);
+            // Each private site still holds the record that answered its fact.
+            let entry = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(GlobalReadSiteRecordSchema::ENTRY)
+                    .read_top(site.load(schema, function), function)
+                    .reference(),
+                function,
+            );
             schema.field(PropertyEntrySchema::WATCHED).write(
                 &entry,
                 GcOperand::boolean(true),
@@ -751,21 +615,16 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// Falls through when `value` is the function object the current Realm
-    /// created for `builtin` (an immutable identity check cached per cell).
+    /// Returns the callable after verifying its Realm and native code.
     fn emit_realm_builtin_function_identity_or_branch(
         &mut self,
         value: &ValueLocals,
-        builtin: &str,
+        meta: &WasmFunctionMeta,
         realm: &GcLocal<RealmRecord>,
         miss: ControlTarget,
         function: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> Result<GcLocal<FunctionObject>, EmitError> {
         let schema = self.runtime_schema();
-        let functions = self.functions;
-        let meta = functions.get(builtin).ok_or_else(|| {
-            EmitError::unsupported("compiler invariant: builtin entry fact names no builtin")
-        })?;
         enum NativeBuiltinKey {
             Standard(scriptw_ir::StandardBuiltinId),
             Host(scriptw_ir::HostBuiltinId),
@@ -779,7 +638,7 @@ impl FunctionBuilder<'_> {
                 ));
             }
         };
-        let callable = self.emit_native_code_identity_or_branch(
+        self.emit_native_code_identity_or_branch(
             value,
             realm,
             miss,
@@ -808,15 +667,10 @@ impl FunctionBuilder<'_> {
                 function.instruction(&Instruction::I32Ne);
                 function.instruction(&Instruction::I32Or);
             },
-        )?;
-        callable.clear(function);
-        Ok(())
+        )
     }
 
-    /// Live mutable-state verification for a fact whose binding identity in
-    /// `value` (note: only `value.reference()` is guaranteed populated) is
-    /// already proved for `realm`.
-    fn emit_fact_mutable_state_or_branch(
+    fn emit_fact_identity_and_shape_or_branch(
         &mut self,
         fact: &BuiltinEntryFactIr,
         value: &ValueLocals,
@@ -827,7 +681,20 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         match fact {
-            BuiltinEntryFactIr::GlobalThis => Ok(()),
+            BuiltinEntryFactIr::GlobalThis => {
+                let stored = schema
+                    .field(RealmRecordSchema::GLOBAL_THIS)
+                    .read(realm, schema, function)
+                    .reference();
+                schema
+                    .field(StoredValueSchema::REFERENCE)
+                    .read_top(stored, function);
+                value.reference().load(function);
+                function.instruction(&Instruction::RefEq);
+                function.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(miss, function);
+                Ok(())
+            }
             BuiltinEntryFactIr::Namespace(namespace) => {
                 let layout = namespace_layout(*namespace);
                 let header = schema
@@ -869,20 +736,17 @@ impl FunctionBuilder<'_> {
                 let plan = guarded_builtin_plan(meta)?;
                 protected.object = true;
                 protected.function = true;
-                let callable = value.sealed_reference_or_branch::<FunctionObject>(
-                    schema,
-                    self.local_branch_label(miss),
+                let callable = self.emit_realm_builtin_function_identity_or_branch(
+                    value, meta, realm, miss, function,
+                )?;
+                let header = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(FunctionObjectSchema::OBJECT)
+                        .read(&callable, schema, function)
+                        .reference(),
                     function,
                 );
-                let header = schema
-                    .reserve_gc_local::<OrdinaryObject, NonNullable>(function)
-                    .initialize(
-                        schema
-                            .field(FunctionObjectSchema::OBJECT)
-                            .read_top(callable, function)
-                            .reference(),
-                        function,
-                    );
+                callable.clear(function);
                 match plan {
                     GuardedBuiltinPlan::NonConstructorNative => {
                         let storage = schema.reserve_gc_local(function).initialize(
@@ -1505,5 +1369,101 @@ impl FunctionBuilder<'_> {
         }
         rows.clear(function);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::gc_types::{BuiltinEntryProof, PropertyDescriptor, PropertyEntry, RuntimeSchema};
+    use crate::gc_types::{GcHeapType, GcNullability, GlobalLedger, RuntimeModuleTypes};
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
+
+    fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
+        match schema
+            .reference_type::<T>(GcNullability::NonNullable)
+            .heap_type
+        {
+            wasm_encoder::HeapType::Concrete(index) => index,
+            _ => unreachable!("schema heap types have concrete indices"),
+        }
+    }
+
+    #[test]
+    fn namespace_reproof_checks_both_descriptor_paths_before_installing_one_watch() {
+        let source = "function run() { return Math.imul(2, 3) + 1; } run();";
+        let parsed = parse(source, ParseOptions::script()).unwrap();
+        let ir = scriptw_ir::lower(&parsed);
+        let artifact = crate::emit(&ir).unwrap();
+        Validator::new_with_features(WasmFeatures::all())
+            .validate_all(&artifact.bytes)
+            .expect("guard and tail fallback validate");
+        let body_position = artifact
+            .function_sizes
+            .iter()
+            .position(|body| {
+                body.name.starts_with("js::run#") && !body.name.ends_with("$builtin-fallback")
+            })
+            .expect("guarded run");
+        let fallback = artifact
+            .function_sizes
+            .iter()
+            .find(|body| {
+                body.name.starts_with("js::run#") && body.name.ends_with("$builtin-fallback")
+            })
+            .expect("run fallback")
+            .wasm_index;
+        let body = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .nth(body_position)
+            .unwrap();
+        let ops = crate::tests::emitted_operators(&body);
+        let fallback_call = ops.iter().position(|op| {
+            matches!(op, Operator::ReturnCall { function_index } if *function_index == fallback)
+        }).expect("failed proof tail-calls its proof-free twin");
+        let guard = &ops[..fallback_call];
+        let types = RuntimeModuleTypes::register(crate::tests::standalone_kind()).finalize_globals(
+            GlobalLedger::new(),
+            false,
+            0,
+        );
+        let schema = types.globals().schema();
+        let descriptor = type_index::<PropertyDescriptor>(schema);
+        let entry = type_index::<PropertyEntry>(schema);
+        let proof = type_index::<BuiltinEntryProof>(schema);
+        let publish = guard.iter().position(|op| {
+            matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == proof)
+        }).expect("successful proof is published");
+        let mut writes = guard[..publish].iter().enumerate().filter(|(_, op)| {
+            matches!(op, Operator::StructSet { struct_type_index, .. } if *struct_type_index == entry)
+        });
+        let (watch, _) = writes
+            .next()
+            .expect("proved entry is watched before publication");
+        assert!(
+            writes.next().is_none(),
+            "one proved binding receives one watch"
+        );
+        let flags = crate::GcSnapshotField::DescriptorFlags.index();
+        let data_checks = guard[..watch]
+            .windows(4)
+            .filter(|ops| {
+                matches!(ops, [
+                Operator::StructGet { struct_type_index, field_index },
+                Operator::I32Const { value },
+                Operator::I32And,
+                Operator::BrIf { .. }
+            ] if *struct_type_index == descriptor && *field_index == flags
+                && *value == crate::heap::DescriptorMask::ACCESSOR.as_i32())
+            })
+            .count();
+        assert_eq!(
+            data_checks, 2,
+            "cached and refreshed records each check the descriptor once"
+        );
     }
 }

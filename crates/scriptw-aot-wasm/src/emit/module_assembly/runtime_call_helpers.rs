@@ -1,0 +1,47 @@
+use super::*;
+
+pub(super) fn compile(
+    schema: &RuntimeSchema,
+    strings: &StringPool,
+    functions: &FunctionMetaRegistry,
+    uses_heap: bool,
+    bootstrap: &RuntimeBootstrapPlan,
+    base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+) -> Result<BTreeMap<RuntimeHelperId, Function>, EmitError> {
+    let mut bodies = BTreeMap::new();
+    macro_rules! register {
+        ($($helper:ident, $compile:ident);+ $(;)?) => {$({
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                schema,
+                RuntimeHelperId::$helper,
+                strings,
+                functions,
+                uses_heap,
+                bootstrap.clone(),
+                base,
+            );
+            bodies.insert(RuntimeHelperId::$helper, builder.$compile()?);
+        })+};
+    }
+
+    register!(
+        ArrayIndexedPublishDefaultData, compile_array_indexed_publish_default_data_helper;
+        ArrayPackedJoin, compile_array_packed_join_helper;
+        ArrayPackedPush1, compile_array_packed_push1_helper;
+        ArrayPackedPush2, compile_array_packed_push2_helper;
+        ArrayPackedPush3, compile_array_packed_push3_helper;
+        ArrayIndexedPublish, compile_array_indexed_publish_helper;
+        ArrayIndexedDelete, compile_array_indexed_delete_helper;
+        LocalCall0, compile_local_call_0_helper;
+        LocalCall1, compile_local_call_1_helper;
+        LocalCall2, compile_local_call_2_helper;
+        ArrayGuardedPush1, compile_array_guarded_push1_helper;
+        StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
+        StringGuardedSlice1, compile_string_guarded_slice1_helper;
+        StringGuardedSlice2, compile_string_guarded_slice2_helper;
+        StringGuardedTrim0, compile_string_guarded_trim0_helper;
+        StringGuardedToLowerCase0, compile_string_guarded_to_lower_case0_helper;
+        DecodeUriComponentPlusToSpace, compile_decode_uri_component_plus_to_space_helper
+    );
+    Ok(bodies)
+}

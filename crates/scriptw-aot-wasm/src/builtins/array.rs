@@ -2686,6 +2686,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.emit_builtin_arg_to_value(1, &this_arg, f);
         let prepared = self.emit_prepare_array_callback(&callback, f);
+        let packed = matches!(kind, ArrayCallbackReceiverKind::ArrayLike)
+            .then(|| self.emit_prepare_array_callback_receiver(&receiver, f));
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);
@@ -2696,8 +2698,14 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(finished, f);
         match kind {
             ArrayCallbackReceiverKind::ArrayLike => {
-                self.emit_array_native_has_and_get_index(
-                    &receiver, index, &element, present, &pending, f,
+                self.emit_array_callback_read_index(
+                    &receiver,
+                    packed.as_ref().expect("Array callback receiver"),
+                    index,
+                    &element,
+                    Some(present),
+                    &pending,
+                    f,
                 )?;
             }
             ArrayCallbackReceiverKind::TypedArray => {
@@ -2713,7 +2721,7 @@ impl FunctionBuilder<'_> {
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &number, f);
-        self.emit_prepared_array_callback_call(
+        self.emit_invoke_prepared_array_callback(
             &prepared,
             &this_arg,
             &[&element, &number, &receiver],
@@ -2734,6 +2742,9 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(present, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        if let Some(packed) = packed {
+            packed.clear(f);
+        }
         prepared.clear(s, f);
         pending.clear(f);
         number.clear(f);
@@ -2834,6 +2845,8 @@ impl FunctionBuilder<'_> {
         initialized.store(f);
         self.emit_builtin_arg_to_value(1, &accumulator, f);
         let prepared = self.emit_prepare_array_callback(&callback, f);
+        let packed = matches!(kind, ArrayCallbackReceiverKind::ArrayLike)
+            .then(|| self.emit_prepare_array_callback_receiver(&receiver, f));
         match direction {
             ArrayReduceDirection::LeftToRight => f.instruction(&Instruction::I64Const(0)),
             ArrayReduceDirection::RightToLeft => {
@@ -2860,8 +2873,14 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(finished, f);
         match kind {
             ArrayCallbackReceiverKind::ArrayLike => {
-                self.emit_array_native_has_and_get_index(
-                    &receiver, index, &element, present, &pending, f,
+                self.emit_array_callback_read_index(
+                    &receiver,
+                    packed.as_ref().expect("Array callback receiver"),
+                    index,
+                    &element,
+                    Some(present),
+                    &pending,
+                    f,
                 )?;
             }
             ArrayCallbackReceiverKind::TypedArray => {
@@ -2879,7 +2898,7 @@ impl FunctionBuilder<'_> {
         initialized.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &number, f);
-        self.emit_prepared_array_callback_call(
+        self.emit_invoke_prepared_array_callback(
             &prepared,
             &undefined,
             &[&accumulator, &element, &number, &receiver],
@@ -2938,6 +2957,9 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(present, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        if let Some(packed) = packed {
+            packed.clear(f);
+        }
         prepared.clear(s, f);
         pending.clear(f);
         undefined.clear(f);

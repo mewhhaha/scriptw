@@ -1,3 +1,4 @@
+use super::guarded_string_call::GuardedStringCall;
 use super::*;
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContext, FunctionContextSchema,
@@ -96,6 +97,20 @@ impl FunctionBuilder<'_> {
                 self.emit_propagate_current_throw_if_needed(function);
             }
             None => receiver.set_undefined(function),
+        }
+        if this_expression.is_none()
+            && self.try_emit_decode_uri_component_plus_to_space(
+                &callee,
+                callee_expression,
+                arguments,
+                continuation,
+                output,
+                function,
+            )?
+        {
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
         }
         let targets = callee_expression.function_targets.known_targets();
         let known_target = if targets.len() == 1 {
@@ -200,10 +215,20 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
-        let packed_push_candidate = targets.iter().any(|id| {
-            StandardBuiltinId::from_function_id(id) == Some(StandardBuiltinId::ArrayPrototypePush)
-        });
+        let targets_builtin = |builtin| {
+            targets
+                .iter()
+                .any(|id| StandardBuiltinId::from_function_id(id) == Some(builtin))
+        };
+        let has_member_name = |name: &str| {
+            this_expression.is_some() && callee_reads_static_property(callee_expression, name)
+        };
+        let known_packed_push = targets_builtin(StandardBuiltinId::ArrayPrototypePush);
+        let packed_push_candidate = known_packed_push || has_member_name("push");
+        let shared_push =
+            arguments.len() == 1 && matches!(continuation, CallContinuation::Continue);
         if packed_push_candidate
+            && (known_packed_push || shared_push)
             && self.try_emit_packed_array_push_call(
                 &callee,
                 &receiver,
@@ -216,6 +241,25 @@ impl FunctionBuilder<'_> {
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
+        }
+        let receiver_may_be_string = this_expression
+            .is_some_and(|expression| expression.possible_kinds.contains(ValueKind::String));
+        if let Some(site) = GuardedStringCall::nominate(arguments.len(), |builtin, name| {
+            targets_builtin(builtin) || (receiver_may_be_string && has_member_name(name))
+        }) {
+            if site.try_emit(
+                self,
+                &callee,
+                &receiver,
+                arguments,
+                continuation,
+                output,
+                function,
+            )? {
+                receiver.clear(function);
+                callee.clear(function);
+                return Ok(());
+            }
         }
         let packed_join_candidate = targets.iter().any(|id| {
             StandardBuiltinId::from_function_id(id) == Some(StandardBuiltinId::ArrayPrototypeJoin)

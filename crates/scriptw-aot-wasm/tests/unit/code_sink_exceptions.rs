@@ -285,7 +285,7 @@ fn cloning_and_allocating_typed_locals_preserve_handler_state_and_identity() {
     rejected_without_mutation(&mut cloned, Instruction::Delegate(0));
     cloned.instruction(&Instruction::End);
     cloned.instruction(&Instruction::End);
-    let mut expected = wasm_encoder::Function::new([(4, ValType::I64), (1, exception_type)]);
+    let mut expected = wasm_encoder::Function::new([]);
     for instruction in [
         Instruction::Try(BlockType::Empty),
         Instruction::CatchAll,

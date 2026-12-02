@@ -736,10 +736,13 @@ impl RuntimeModuleTypes {
             .expect("type count fits u32");
         section.ty().rec(members);
         // A runtime helper signature can refer to the complete GC schema
-        // without making every helper part of its recursive identity. Separate
-        // declarations let the native engine intern equal signatures once.
+        // without making every helper part of its recursive identity. Guards
+        // that share a declaration also share one slot in P's core prefix.
         for helper in RuntimeHelperId::ALL {
-            if helper.type_region() == HelperTypeRegion::Core && !helper.requires_runtime_group() {
+            if helper.declares_type()
+                && helper.type_region() == HelperTypeRegion::Core
+                && !helper.requires_runtime_group()
+            {
                 let definition = helper.definition(&layouts);
                 section.ty().function(
                     definition.parameters().iter().copied(),
@@ -750,7 +753,7 @@ impl RuntimeModuleTypes {
         }
         if program_globals {
             for helper in RuntimeHelperId::ALL {
-                if helper.type_region() == HelperTypeRegion::Program {
+                if helper.declares_type() && helper.type_region() == HelperTypeRegion::Program {
                     let definition = helper.definition(&layouts);
                     section.ty().function(
                         definition.parameters().iter().copied(),

@@ -136,7 +136,8 @@ impl<'ir> PlainDataLiteral<'ir> {
         let schema = builder.runtime_schema();
         let names: Vec<&str> = self.fields.iter().map(|field| field.key).collect();
         let shape = builder.emit_compact_literal_shape(&names, f)?;
-        if self.fields.len() <= DIRECT_ARRAY_COMPACT_FIELDS {
+        let cold = builder.in_builtin_fallback_region();
+        if !cold && self.fields.len() <= DIRECT_ARRAY_COMPACT_FIELDS {
             // Evaluate every field value in source order before publishing
             // the complete record. The fresh header cannot escape during evaluation.
             let mut values = Vec::with_capacity(self.fields.len());
@@ -239,30 +240,35 @@ impl<'ir> PlainDataLiteral<'ir> {
         );
         let value = schema.reserve_value_local(f);
         let slot = schema.reserve_i32_local(f);
-        // The allocator chose the layout from this same key count, and the
-        // fresh storage is reachable only from here until its last store. A
-        // shape with arrays takes a value without a scalar word inline once
-        // it has its reference backing; R makes every other store, and the
-        // one that allocates a backing.
-        let array = schema
-            .reserve_gc_local::<ArrayCompactDataStorage, NonNullable>(f)
-            .initialize(storage.load(schema, f).cast_subtype(schema, f), f);
+        // Only a hot large literal proves this is array storage and
+        // specializes reference writes. The shared store handles both layouts.
+        let array = (!cold).then(|| {
+            schema
+                .reserve_gc_local::<ArrayCompactDataStorage, NonNullable>(f)
+                .initialize(storage.load(schema, f).cast_subtype(schema, f), f)
+        });
         for (index, field) in self.fields.into_iter().enumerate() {
             builder.compile_expr_to_value(field.value, &value, f)?;
             builder.emit_propagate_current_throw_if_needed(f);
             f.instruction(&Instruction::I32Const(index as i32));
             slot.store(f);
+            let Some(array) = &array else {
+                builder.emit_compact_store_at(&storage, slot, &value, f);
+                continue;
+            };
             f.instruction(&Instruction::Block(BlockType::Empty));
             let stored = f.label_depth();
             f.instruction(&Instruction::Block(BlockType::Empty));
             let general = f.label_depth();
-            builder.emit_fresh_array_compact_store_or_branch(&array, slot, &value, general, f);
+            builder.emit_fresh_array_compact_store_or_branch(array, slot, &value, general, f);
             f.branch_to_label(stored);
             f.instruction(&Instruction::End);
             builder.emit_compact_store_at(&storage, slot, &value, f);
             f.instruction(&Instruction::End);
         }
-        array.clear(f);
+        if let Some(array) = array {
+            array.clear(f);
+        }
         output.set_reference(&object, schema, f);
         schema.release_i32_local(slot, f);
         value.clear(f);
@@ -364,5 +370,121 @@ impl FunctionBuilder<'_> {
         };
         plan.emit(self, output, function)?;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scriptw_front::{parse, ParseOptions};
+    use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
+
+    #[test]
+    fn guarded_and_fallback_literals_use_their_respective_compact_storage_paths() {
+        let source = parse(
+            "function make(v) {
+                var n = Math.imul(v, 3) + 1;
+                var small = { __proto__: null, a: v, b: n };
+                var five = { a: small, b: v, c: n, d: small, e: n };
+                var large = { a: five, b: v, c: small, d: five, e: n, f: v };
+                return large;
+            } make(globalThis.value);",
+            ParseOptions::script(),
+        )
+        .unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&source)).unwrap();
+        Validator::new_with_features(WasmFeatures::all())
+            .validate_all(&artifact.bytes)
+            .unwrap();
+        let types = RuntimeModuleTypes::register(crate::tests::standalone_kind()).finalize_globals(
+            GlobalLedger::new(),
+            false,
+            0,
+        );
+        let schema = types.globals().schema();
+        let index = |ty: wasm_encoder::RefType| match ty.heap_type {
+            wasm_encoder::HeapType::Concrete(index) => index,
+            _ => panic!("expected a registered GC type"),
+        };
+        let inline =
+            index(schema.reference_type::<InlineCompactDataStorage>(GcNullability::NonNullable));
+        let array =
+            index(schema.reference_type::<ArrayCompactDataStorage>(GcNullability::NonNullable));
+        let tags = index(schema.reference_type::<CompactTagArray>(GcNullability::NonNullable));
+        let function_types: Vec<_> = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .find_map(|payload| match payload.unwrap() {
+                Payload::ImportSection(imports) => Some(imports),
+                _ => None,
+            })
+            .unwrap()
+            .into_imports()
+            .filter_map(|import| match import.unwrap().ty {
+                wasmparser::TypeRef::Func(ty) | wasmparser::TypeRef::FuncExact(ty) => Some(ty),
+                _ => None,
+            })
+            .collect();
+        let import = |helper: crate::runtime_helpers::RuntimeHelperId| {
+            function_types
+                .iter()
+                .position(|ty| *ty == helper.type_index())
+                .unwrap() as u32
+        };
+        let allocate = import(crate::runtime_helpers::RuntimeHelperId::CompactLiteralAllocate);
+        let store = import(crate::runtime_helpers::RuntimeHelperId::CompactDataStore);
+        let bodies = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            });
+        let mut seen = [false; 2];
+        for (function, body) in artifact.function_sizes.iter().zip(bodies) {
+            if !function.name.starts_with("js::make#") {
+                continue;
+            }
+            let cold = function.name.ends_with("$builtin-fallback");
+            let mut allocations = 0;
+            let mut shared_stores = 0;
+            let mut inline_birth = 0;
+            let mut array_birth = 0;
+            let mut tag_stores = 0;
+            for op in body.get_operators_reader().unwrap() {
+                match op.unwrap() {
+                    Operator::Call { function_index } if function_index == allocate => {
+                        allocations += 1
+                    }
+                    Operator::Call { function_index } if function_index == store => {
+                        shared_stores += 1
+                    }
+                    Operator::StructNew { struct_type_index } if struct_type_index == inline => {
+                        inline_birth += 1
+                    }
+                    Operator::StructNew { struct_type_index } if struct_type_index == array => {
+                        array_birth += 1
+                    }
+                    Operator::ArraySet { array_type_index } if array_type_index == tags => {
+                        tag_stores += 1
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(
+                (
+                    allocations,
+                    shared_stores,
+                    inline_birth,
+                    array_birth,
+                    tag_stores
+                ),
+                if cold {
+                    (3, 13, 0, 0, 0)
+                } else {
+                    (1, 6, 1, 1, 6)
+                }
+            );
+            seen[usize::from(cold)] = true;
+        }
+        assert_eq!(seen, [true, true]);
     }
 }

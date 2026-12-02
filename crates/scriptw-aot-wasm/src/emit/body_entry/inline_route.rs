@@ -1,0 +1,241 @@
+use super::*;
+
+impl FunctionBuilder<'_> {
+    pub(super) fn disable_helper_inline_route(&mut self, helper: RuntimeHelperId) {
+        match helper {
+            RuntimeHelperId::StringEquality => self.outline_string_equality = false,
+            RuntimeHelperId::NumberToString => self.outline_number_to_string = false,
+            RuntimeHelperId::StringToNumber => self.outline_string_to_number = false,
+            RuntimeHelperId::ValueToString => self.outline_value_to_string = false,
+            RuntimeHelperId::ValueToNumber => self.outline_value_to_number = false,
+            RuntimeHelperId::ValueToNumeric => self.outline_value_to_numeric = false,
+            // Embedding and P-local helpers take explicit Realm/program operands.
+            RuntimeHelperId::EmbeddingExport
+            | RuntimeHelperId::EmbeddingCall
+            | RuntimeHelperId::EmbeddingHttpRequestAdmission
+            | RuntimeHelperId::EmbeddingHttpRequest
+            | RuntimeHelperId::EmbeddingRead
+            | RuntimeHelperId::EmbeddingCheckpoint
+            | RuntimeHelperId::ProgramWaiterPoll
+            | RuntimeHelperId::ProgramCheckpointDiagnostics
+            | RuntimeHelperId::ProgramTimerDrain
+            | RuntimeHelperId::ProgramWaiterDrain
+            | RuntimeHelperId::CompactDataShapeResolve
+            | RuntimeHelperId::ForOfAbruptClose
+            | RuntimeHelperId::SourceDepthOverflow
+            | RuntimeHelperId::EmbeddingString
+            | RuntimeHelperId::EmbeddingBytes
+            | RuntimeHelperId::EmbeddingOwnedBytes
+            | RuntimeHelperId::EmbeddingBytesRead
+            | RuntimeHelperId::EmbeddingPromise
+            | RuntimeHelperId::EmbeddingCancel
+            | RuntimeHelperId::EmbeddingAsyncContext => {}
+            // Storage kernels have no inline facade; cached ops bind caller state.
+            RuntimeHelperId::OrdinaryPropertyStorageEnsure
+            | RuntimeHelperId::OrdinaryOwnDescriptor
+            | RuntimeHelperId::ArrayPrototypeDataRead
+            | RuntimeHelperId::IntrinsicPropertyFind
+            | RuntimeHelperId::IntrinsicPropertyValue
+            | RuntimeHelperId::CompactLiteralAllocate
+            | RuntimeHelperId::CompactDataStore
+            | RuntimeHelperId::CompactDataDefine
+            | RuntimeHelperId::CompactObjectAllocate
+            | RuntimeHelperId::CompactShapeIndex
+            | RuntimeHelperId::IntrinsicDataPublish
+            | RuntimeHelperId::IntrinsicAccessorPublish
+            | RuntimeHelperId::GlobalBuiltinAppendFind
+            | RuntimeHelperId::SnapshotGlobalBuiltinRow
+            | RuntimeHelperId::IntrinsicAccessorAllocate
+            | RuntimeHelperId::IntrinsicConstructorAllocate
+            | RuntimeHelperId::DeferredIntrinsicInstall
+            | RuntimeHelperId::DeferredIntrinsicInstallRun
+            | RuntimeHelperId::NativeFunctionAllocate
+            | RuntimeHelperId::NativeConstructorHeaderAllocate
+            | RuntimeHelperId::ValueArray1
+            | RuntimeHelperId::ValueArray2
+            | RuntimeHelperId::ValueArray3
+            | RuntimeHelperId::ValueArray4
+            | RuntimeHelperId::ValueArray5
+            | RuntimeHelperId::ValueArray6
+            | RuntimeHelperId::ArgumentListAppend
+            | RuntimeHelperId::CachedPropertyRead
+            | RuntimeHelperId::SharedStaticPropertyRead
+            | RuntimeHelperId::CachedPropertyReadMiss
+            | RuntimeHelperId::CachedPropertyWrite
+            | RuntimeHelperId::CachedPropertyWriteMiss
+            | RuntimeHelperId::CachedPropertyAdd
+            | RuntimeHelperId::CachedPropertyRecord
+            | RuntimeHelperId::CachedRuntimePropertyRecord
+            | RuntimeHelperId::CachedProgramPropertyRecord
+            | RuntimeHelperId::ComputedPropertyWrite => {}
+            // These bodies call their physical typed kernel directly. Their
+            // public facades retain registered call boundaries for recursion.
+            RuntimeHelperId::TransientByteAlloc
+            | RuntimeHelperId::ArrayIndexedPublishDefaultData
+            | RuntimeHelperId::ArrayPackedJoin
+            | RuntimeHelperId::ArrayPackedPush1
+            | RuntimeHelperId::ArrayPackedPush2
+            | RuntimeHelperId::ArrayPackedPush3
+            | RuntimeHelperId::ArrayIndexedPublish
+            | RuntimeHelperId::ArrayIndexedDelete
+            | RuntimeHelperId::ObjectRead
+            | RuntimeHelperId::ObjectWrite
+            | RuntimeHelperId::ObjectDefineData
+            | RuntimeHelperId::OrdinaryPropertyFind
+            | RuntimeHelperId::OrdinaryPropertyAppend
+            | RuntimeHelperId::OrdinaryPropertyPrepare
+            | RuntimeHelperId::CollectionPrepareMap
+            | RuntimeHelperId::CollectionPrepareSet
+            | RuntimeHelperId::CollectionNextMap
+            | RuntimeHelperId::CollectionNextSet
+            | RuntimeHelperId::ObjectHeaderProjection
+            | RuntimeHelperId::OrdinaryObjectAllocate
+            | RuntimeHelperId::ValueToObject
+            | RuntimeHelperId::FunctionNameFromKey
+            | RuntimeHelperId::RegExpLiteralAllocate
+            | RuntimeHelperId::NativeRegExpLiteralFactory
+            | RuntimeHelperId::PropertyValueResolve
+            | RuntimeHelperId::FunctionMetadataPublish
+            | RuntimeHelperId::RealmInitializeIntrinsics
+            | RuntimeHelperId::RealmEnsureTemporal
+            | RuntimeHelperId::RealmEnsureBinaryData
+            | RuntimeHelperId::RealmEnsureErrors
+            | RuntimeHelperId::RealmEnsureConstructor
+            | RuntimeHelperId::RealmEnsureDate
+            | RuntimeHelperId::RealmEnsureRegExp
+            | RuntimeHelperId::RealmEnsureIntl
+            | RuntimeHelperId::FunctionCall
+            | RuntimeHelperId::ProxyCall
+            | RuntimeHelperId::LocalCall0
+            | RuntimeHelperId::LocalCall1
+            | RuntimeHelperId::LocalCall2
+            | RuntimeHelperId::ArrayGuardedPush1
+            | RuntimeHelperId::StringGuardedIndexOf1
+            | RuntimeHelperId::StringGuardedSlice1
+            | RuntimeHelperId::StringGuardedSlice2
+            | RuntimeHelperId::StringGuardedTrim0
+            | RuntimeHelperId::StringGuardedToLowerCase0
+            | RuntimeHelperId::DecodeUriComponentPlusToSpace
+            | RuntimeHelperId::ArrayIteratorStepValue
+            | RuntimeHelperId::ArrayIteratorElision
+            | RuntimeHelperId::ArrayIteratorClose
+            | RuntimeHelperId::ArrayAccumulationStepValue
+            | RuntimeHelperId::ProxyConstruct
+            | RuntimeHelperId::ObjectGetPrototypeOf
+            | RuntimeHelperId::ObjectSetPrototypeOf
+            | RuntimeHelperId::ObjectDelete
+            | RuntimeHelperId::ObjectIsExtensible
+            | RuntimeHelperId::ObjectPreventExtensions
+            | RuntimeHelperId::ObjectReadProxy
+            | RuntimeHelperId::IndexedElementRead
+            | RuntimeHelperId::ValueToPrimitiveDefault
+            | RuntimeHelperId::ValueToPrimitiveNumber
+            | RuntimeHelperId::ValueToPrimitiveString
+            | RuntimeHelperId::ValueToPropertyKey
+            | RuntimeHelperId::CoerciveAdd
+            | RuntimeHelperId::LexicalBindingUninitialized
+            | RuntimeHelperId::RelationalComparison
+            | RuntimeHelperId::LooseEquality
+            | RuntimeHelperId::HasInstance
+            | RuntimeHelperId::InstanceofEntry
+            | RuntimeHelperId::InstanceofRecord
+            | RuntimeHelperId::GlobalReadRecord
+            | RuntimeHelperId::ForInAdvance
+            | RuntimeHelperId::ObjectOwnKeys
+            | RuntimeHelperId::ObjectGetOwnProperty
+            | RuntimeHelperId::BigIntEquality
+            | RuntimeHelperId::RegExpMatcher
+            | RuntimeHelperId::RegExpCompiler
+            | RuntimeHelperId::ModuleInitialize
+            | RuntimeHelperId::ModuleEvaluate
+            | RuntimeHelperId::ModuleReady
+            | RuntimeHelperId::ModuleGather
+            | RuntimeHelperId::ModuleExecute
+            | RuntimeHelperId::ModuleFulfilled
+            | RuntimeHelperId::ModuleRejected
+            | RuntimeHelperId::ModuleDeferredImport
+            | RuntimeHelperId::AsyncGeneratorStartBody
+            | RuntimeHelperId::AsyncGeneratorDrainQueue
+            | RuntimeHelperId::PromiseDrainJobs
+            | RuntimeHelperId::AsyncAwaitReactions
+            | RuntimeHelperId::AsyncGeneratorAwaitReactions
+            | RuntimeHelperId::AsyncGeneratorYieldReactions
+            | RuntimeHelperId::AsyncGeneratorYieldReturnReactions
+            | RuntimeHelperId::AsyncGeneratorAwaitReturnReactions
+            | RuntimeHelperId::DynamicPropertyRead
+            | RuntimeHelperId::OrdinarySetDataOnReceiver
+            | RuntimeHelperId::OrdinarySet
+            | RuntimeHelperId::DecimalToBinary64
+            | RuntimeHelperId::BigIntArithmetic
+            | RuntimeHelperId::TemporalCalendarIsoDateProbe
+            | RuntimeHelperId::TemporalCalendarIdentifier
+            | RuntimeHelperId::TemporalZonedDateTimeConvert
+            | RuntimeHelperId::TemporalPlainDateConvert
+            | RuntimeHelperId::TemporalChineseYear
+            | RuntimeHelperId::TemporalDangiYear
+            | RuntimeHelperId::TemporalUmmAlQuraYear
+            | RuntimeHelperId::TemporalUmmAlQuraEpoch
+            | RuntimeHelperId::TemporalCalendarProjectDate
+            | RuntimeHelperId::TemporalCalendarFieldsToIso
+            | RuntimeHelperId::TemporalCalendarDaysInMonth
+            | RuntimeHelperId::TemporalCalendarBalanceYearMonth
+            | RuntimeHelperId::TemporalCalendarDifferenceDate
+            | RuntimeHelperId::ObjectHasProperty
+            | RuntimeHelperId::WithEnvironmentHasBinding
+            | RuntimeHelperId::WithEnvironmentGetBindingValueSloppy
+            | RuntimeHelperId::WithEnvironmentGetBindingValueStrict
+            | RuntimeHelperId::EnvironmentIdentifierReadSloppy
+            | RuntimeHelperId::EnvironmentIdentifierReadStrict
+            | RuntimeHelperId::EnvironmentIdentifierReadTypeofSloppy
+            | RuntimeHelperId::EnvironmentIdentifierReadTypeofStrict
+            | RuntimeHelperId::EnvironmentIdentifierResolve
+            | RuntimeHelperId::EnvironmentIdentifierGetSloppy
+            | RuntimeHelperId::EnvironmentIdentifierGetStrict
+            | RuntimeHelperId::EnvironmentIdentifierTypeofSloppy
+            | RuntimeHelperId::EnvironmentIdentifierTypeofStrict
+            | RuntimeHelperId::EnvironmentIdentifierPutSloppy
+            | RuntimeHelperId::EnvironmentIdentifierPutStrict
+            | RuntimeHelperId::GlobalIdentifierReadSloppy
+            | RuntimeHelperId::GlobalIdentifierReadStrict
+            | RuntimeHelperId::GlobalIdentifierTypeofSloppy
+            | RuntimeHelperId::GlobalIdentifierTypeofStrict
+            | RuntimeHelperId::PrivateElementAdd
+            | RuntimeHelperId::PrivateFieldDefine
+            | RuntimeHelperId::PreparedDynamicFunction
+            | RuntimeHelperId::PreparedScript
+            | RuntimeHelperId::RealmModuleImport
+            | RuntimeHelperId::ModuleBodyReaction
+            | RuntimeHelperId::RegExpProgramCandidate
+            | RuntimeHelperId::ProgramLiteralResolve
+            | RuntimeHelperId::LiteralAccessProgram
+            | RuntimeHelperId::LiteralAccessRuntime
+            | RuntimeHelperId::RuntimeErrorObject
+            | RuntimeHelperId::RuntimeErrorForThrow
+            | RuntimeHelperId::RuntimeErrorInRealm
+            | RuntimeHelperId::PooledStringResolve
+            | RuntimeHelperId::WellKnownSymbolResolve
+            | RuntimeHelperId::IntegerDecimalString
+            | RuntimeHelperId::StringConcat
+            | RuntimeHelperId::StringConcatThree
+            | RuntimeHelperId::StringConcatStringNumber
+            | RuntimeHelperId::StringConcatChecked
+            | RuntimeHelperId::StringAppendValue
+            | RuntimeHelperId::PooledStringsInitialize
+            | RuntimeHelperId::GlobalLexicalDeclarationCheck
+            | RuntimeHelperId::GlobalVarDeclarationCheck
+            | RuntimeHelperId::GlobalVarDeclarationInstall
+            | RuntimeHelperId::JsonStringifyValue
+            | RuntimeHelperId::JsonStringifyPlainValue
+            | RuntimeHelperId::AsciiNarrow
+            | RuntimeHelperId::AsciiWiden
+            | RuntimeHelperId::CodeUnitEqual
+            | RuntimeHelperId::CodeUnitFind
+            | RuntimeHelperId::StringSplitJoin
+            | RuntimeHelperId::JsonPlainRun
+            | RuntimeHelperId::JsonParsePlainRun
+            | RuntimeHelperId::CompactArrayLiteral
+            | RuntimeHelperId::InitializeInstanceElements
+            | RuntimeHelperId::NativeDirectEvalFactory => {}
+        }
+    }
+}

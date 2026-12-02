@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **108**. Portable bundles and native images built under an
+The runtime ABI is **109**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -227,7 +227,20 @@ and admission helpers. ABI 108 refreshes shared R with hoisted Array callback di
 `Array.prototype.slice` bulk copying, single-pass short-input URI percent
 decoding, shared R `ProgramWaiterPoll` and `ProgramCheckpointDiagnostics`
 helpers (moved out of P), and inline 0–2 argument lanes on
-`DeferredLegacyArguments` for sloppy `LocalArguments` entries. `LAYOUT_VERSION` in
+`DeferredLegacyArguments` for sloppy `LocalArguments` entries.
+
+ABI 109 adds single-loop packed Array callbacks, in-Wasm Latin-1 lowercase
+conversion, shared guarded R helpers for continuing `Array.prototype.push`,
+primitive `String` methods (`indexOf`, `slice`, `trim`, `toLowerCase`), and
+fused `decodeURIComponent(s.split("+").join(" "))` decoding (sharing standalone
+signatures with `LocalCall0`/`LocalCall1`/`LocalCall2`). The emitter drops
+unused Wasm locals and packs frequently used locals at lower indices, and
+compacts cold `$builtin-fallback` `for..of`, object literals, entry guards, and
+wide argument adapters. Shared R helpers drain nonempty timer and Atomics
+waiter queues, resolve uncached object literal shapes, and close synchronous
+`for..of` iterators on abrupt exit; P retains the queue and shape guards and
+the normal iteration path. Embedding checkpoints continue to poll without
+sleeping. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

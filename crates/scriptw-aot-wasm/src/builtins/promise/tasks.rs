@@ -1,6 +1,9 @@
 //! Host tasks retain compiled callbacks in the ordinary Wasm GC heap. Timers
 //! have a separate queue; Promise jobs and queueMicrotask share one FIFO.
 use super::*;
+use crate::runtime_helpers::{
+    HelperParameters, ProgramTimerDrainArguments, ProgramTimerDrainParameters, RuntimeHelperId,
+};
 
 impl FunctionBuilder<'_> {
     fn emit_check_task_callback(
@@ -564,11 +567,10 @@ impl FunctionBuilder<'_> {
         wait: bool,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if wait && self.functions.sleep_nanos_import_function_index().is_none() {
+            return Err(EmitError::unsupported("timer drain requires host sleep"));
+        }
         let s = self.runtime_schema();
-        let clock = self
-            .functions
-            .monotonic_clock_nanos_import_function_index()
-            .ok_or_else(|| EmitError::unsupported("timer checkpoint requires a monotonic clock"))?;
         let existing = s.load_existing_timer_queue(f);
         existing.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
@@ -576,8 +578,70 @@ impl FunctionBuilder<'_> {
         let queue = s
             .reserve_gc_local(f)
             .initialize(existing.load(s, f).require_non_null(f), f);
-        let saved = s.reserve_completion(f);
-        saved.copy_from(self.completion(), f);
+        s.field(TimerQueueSchema::HEAD)
+            .read(&queue, s, f)
+            .reference()
+            .is_null(f);
+        // The timer loop polls waiters before scanning timers. Even with an
+        // empty timer list, a waiter reaction can schedule a timer for this turn.
+        if self.functions.agent_call_import_function_index().is_some() {
+            let waiter = s.load_atomics_async_waiter_queue(RuntimeQueueEnd::Head, f);
+            waiter.load(s, f).is_null(f);
+            waiter.clear(f);
+            f.instruction(&Instruction::I32And);
+        }
+        self.open_frame(ControlFrameKind::If, f);
+        // Keep the checkpoint's nesting reset even if both queues already emptied.
+        s.field(TimerQueueSchema::NESTING)
+            .write(&queue, GcOperand::i64(0), s, f);
+        f.instruction(&Instruction::Else);
+        let realm = self.emit_execution_realm(f);
+        s.call_helper(
+            ProgramTimerDrainArguments::new(
+                &queue,
+                GcIndex::Constant(u32::from(wait)),
+                self.completion(),
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.runtime_helper_base()?,
+            f,
+        );
+        realm.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        queue.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        existing.clear(f);
+        Ok(())
+    }
+
+    pub(crate) fn compile_program_timer_drain(&mut self) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::ProgramTimerDrain);
+        if let Some(clock) = self.functions.monotonic_clock_nanos_import_function_index() {
+            let params = self.helper_parameters::<ProgramTimerDrainParameters>(&mut f);
+            // The caller retains its own completion across the drain.
+            self.completion().copy_from(&params.pending, &mut f);
+            self.emit_timer_drain(&params.queue, params.wait, clock, &mut f)?;
+            self.clear_helper_execution_realm(&mut f);
+            params.release(&mut f);
+        } else {
+            f.instruction(&Instruction::Unreachable);
+        }
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_timer_drain(
+        &mut self,
+        queue: &GcLocal<TimerQueue>,
+        wait: I32Local,
+        clock: u32,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         let saved_realm = self.load_current_realm(f);
         let saved_async_context = s.load_async_context(f);
         let saved_name = s.load_throw_diagnostic(ThrowDiagnosticRole::Name, f);
@@ -615,7 +679,7 @@ impl FunctionBuilder<'_> {
         previous.set_null(s, f);
         current.replace(
             s.field(TimerQueueSchema::HEAD)
-                .read(&queue, s, f)
+                .read(queue, s, f)
                 .reference(),
             f,
         );
@@ -661,18 +725,18 @@ impl FunctionBuilder<'_> {
         now.load(f);
         f.instruction(&Instruction::I64GtU);
         self.open_frame(ControlFrameKind::If, f);
-        if wait {
+        wait.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(done, f);
+        if let Some(sleep) = self.functions.sleep_nanos_import_function_index() {
             nearest.load(f);
             now.load(f);
             f.instruction(&Instruction::I64Sub);
-            f.instruction(&Instruction::Call(
-                self.functions
-                    .sleep_nanos_import_function_index()
-                    .ok_or_else(|| EmitError::unsupported("timer drain requires host sleep"))?,
-            ));
+            f.instruction(&Instruction::Call(sleep));
             self.emit_branch_to_target(again, f);
         } else {
-            self.emit_branch_to_target(done, f);
+            // A scheduling profile without sleep admits only nonblocking callers.
+            f.instruction(&Instruction::Unreachable);
         }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -686,7 +750,7 @@ impl FunctionBuilder<'_> {
         selected_previous.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         s.field(TimerQueueSchema::HEAD)
-            .write(&queue, GcOperand::reference(&next, s), s, f);
+            .write(queue, GcOperand::reference(&next, s), s, f);
         f.instruction(&Instruction::Else);
         let prev = s
             .reserve_gc_local(f)
@@ -718,7 +782,7 @@ impl FunctionBuilder<'_> {
             .read(&task, s, f)
             .store_i64(nesting, f);
         s.field(TimerQueueSchema::NESTING)
-            .write(&queue, GcOperand::i64_local(nesting), s, f);
+            .write(queue, GcOperand::i64_local(nesting), s, f);
         let stored = s.reserve_gc_local(f).initialize(
             s.field(TimerTaskSchema::CALLBACK)
                 .read(&task, s, f)
@@ -769,10 +833,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.field(TimerQueueSchema::NESTING)
-            .write(&queue, GcOperand::i64(0), s, f);
+            .write(queue, GcOperand::i64(0), s, f);
         self.replace_current_realm(&saved_realm, f);
         s.replace_async_context(&saved_async_context, f);
-        self.completion().copy_from(&saved, f);
         s.replace_throw_diagnostic(ThrowDiagnosticRole::Name, &saved_name, f);
         s.replace_throw_diagnostic(ThrowDiagnosticRole::Message, &saved_message, f);
         s.replace_throw_diagnostic(ThrowDiagnosticRole::ConstructorName, &saved_constructor, f);
@@ -789,11 +852,6 @@ impl FunctionBuilder<'_> {
         current.clear(f);
         saved_async_context.clear(f);
         saved_realm.clear(f);
-        saved.clear(f);
-        queue.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        existing.clear(f);
         Ok(())
     }
 }

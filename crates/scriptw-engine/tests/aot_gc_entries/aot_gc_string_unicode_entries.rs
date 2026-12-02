@@ -53,6 +53,15 @@ check('\u0301\u0323'.normalize('NFD') === '\u0323\u0301', 'leading nonstarter or
 check('A\u0305\u030a'.normalize('NFC') === 'A\u0305\u030a', 'equal-class blocking');
 check('\ud800A\udc00\ud83d\ude00'.normalize('NFKD') === '\ud800A\udc00\ud83d\ude00', 'surrogates retained');
 check(''.normalize('NFC') === '' && ''.toUpperCase() === '', 'empty roots');
+for (var unit = 0; unit < 0x100; unit++) {
+  var upper = (unit >= 0x41 && unit <= 0x5a)
+    || (unit >= 0xc0 && unit <= 0xd6) || (unit >= 0xd8 && unit <= 0xde);
+  var input = '\u0000\u00ff' + String.fromCharCode(unit);
+  var expected = '\u0000\u00ff' + String.fromCharCode(unit + (upper ? 0x20 : 0));
+  check(input.toLowerCase() === expected, 'Latin-1 guarded lowercase ' + unit);
+  check(String.prototype.toLowerCase.call(input) === expected, 'Latin-1 builtin lowercase ' + unit);
+}
+check('CAF\u00c9\u0100'.toLowerCase() === 'caf\u00e9\u0101', 'Unicode after Latin-1');
 check('A\u03a3\u0301'.toLowerCase() === 'a\u03c2\u0301', 'final sigma through ignorable');
 check('A\u03a3\u0301B'.toLowerCase() === 'a\u03c3\u0301b', 'following cased defeats final sigma');
 check('\u03a3'.toLowerCase() === '\u03c3', 'sigma needs preceding cased');

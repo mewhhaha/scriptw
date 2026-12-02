@@ -28,6 +28,157 @@ impl NormalizedStringRange {
 }
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn emit_guarded_string_slice(
+        &mut self,
+        receiver: &GcLocal<StringValue>,
+        start: &ValueLocals,
+        end: Option<&ValueLocals>,
+        output: &CompletionLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let length = s.reserve_i32_local(f);
+        let from = s.reserve_i32_local(f);
+        let to = s.reserve_i32_local(f);
+        let units = s
+            .field(StringValueSchema::CODE_UNITS)
+            .read(receiver, s, f)
+            .reference();
+        s.array_type::<CodeUnitArray>().length_top(units, f);
+        length.store(f);
+        self.emit_integral_slice_bound(start, length, from, miss, f);
+        length.load(f);
+        to.store(f);
+        if let Some(end) = end {
+            end.tag().load(f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_integral_slice_bound(end, length, to, miss, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+        self.emit_primitive_string_range(receiver, from, to, length, output, f)?;
+        for local in [to, from, length] {
+            s.release_i32_local(local, f);
+        }
+        Ok(())
+    }
+
+    fn emit_integral_slice_bound(
+        &mut self,
+        value: &ValueLocals,
+        length: I32Local,
+        bound: I32Local,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let number = s.reserve_f64_local(f);
+        value.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        number.store(f);
+        number.load(f);
+        f.instruction(&Instruction::F64Trunc);
+        number.load(f);
+        f.instruction(&Instruction::F64Ne);
+        number.load(f);
+        f.instruction(&Instruction::F64Abs);
+        f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
+        f.instruction(&Instruction::F64Eq);
+        f.instruction(&Instruction::I32Or);
+        self.emit_branch_if_to_target(miss, f);
+
+        // The entire String length domain fits in i32. Saturation preserves
+        // exactly which end is selected by a larger integral argument.
+        number.load(f);
+        f.instruction(&Instruction::I32TruncSatF64S);
+        bound.store(f);
+        s.release_f64_local(number, f);
+        bound.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32LtS);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        bound.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Add);
+        bound.store(f);
+        bound.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        bound.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GtS);
+        f.instruction(&Instruction::Select);
+        f.instruction(&Instruction::Else);
+        bound.load(f);
+        length.load(f);
+        bound.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::Select);
+        f.instruction(&Instruction::End);
+        bound.store(f);
+    }
+
+    pub(super) fn emit_primitive_string_range(
+        &mut self,
+        receiver: &GcLocal<StringValue>,
+        from: I32Local,
+        to: I32Local,
+        length: I32Local,
+        output: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        from.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        to.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        output.value().set_reference(receiver, s, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        from.load(f);
+        to.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        let empty = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_interned_string_reference("", f)?, f);
+        output.value().set_reference(&empty, s, f);
+        empty.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let start = s.reserve_i64_local(f);
+        let end = s.reserve_i64_local(f);
+        from.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        start.store(f);
+        to.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        end.store(f);
+        let range = NormalizedStringRange { start, end };
+        let selected = s
+            .reserve_gc_local(f)
+            .initialize(range.materialize(self, receiver, f), f);
+        output.value().set_reference(&selected, s, f);
+        selected.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.set_kind(CompletionKind::Normal, f);
+        Ok(())
+    }
+
     pub(crate) fn compile_string_slice_range_builtin(
         &mut self,
         f: &mut Function,
