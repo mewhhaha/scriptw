@@ -26,6 +26,7 @@ mod for_in_descriptor_observation;
 mod for_in_visited_set;
 mod foreign_functions;
 mod function_own_data_probe;
+mod global_accessor_read_site;
 mod guarded_push;
 mod has_instance_helper;
 mod has_instance_local_arguments;

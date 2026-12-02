@@ -349,6 +349,26 @@ export function wide(array, seed) {
   }
   return [sum, value];
 }
+export function rounded(array, phase, sum) {
+  for (var i = 1; i < 34; i++) {
+    var value = array[(i + phase) & 3];
+    if (value === null) {
+      sum += 1;
+      sum -= 1;
+    }
+  }
+  return [sum, i, value];
+}
+export function wideDelta(array, phase, sum) {
+  for (var i = 0; i < 32; i++) {
+    var value = array[(i + phase) & 3];
+    if (value === null) {
+      sum += 2147483647;
+      sum += 1;
+    }
+  }
+  return sum;
+}
 export function zero(array, seed) {
   var sum = seed, value = 42;
   for (var i = 0; i < 0; i++) {
@@ -392,15 +412,18 @@ export function moving(array, seed) {
             assert_linked_core_types(&artifact.bytes, runtime);
             let program = Module::read(&artifact.bytes, true);
             let bodies = module_bodies(&artifact.bytes);
-            for (name, predicates) in [
-                ("singletons", 4),
-                ("types", 8),
-                ("wide", 1),
-                ("zero", 0),
-                ("effects", 0),
-                ("moving", 0),
+            for (name, predicates, whole_periods, has_tail) in [
+                ("singletons", 4, Some(512), false),
+                ("types", 8, Some(512), false),
+                ("wide", 1, Some(2), true),
+                ("rounded", 1, Some(8), true),
+                ("wideDelta", 1, None, false),
+                ("zero", 0, None, false),
+                ("effects", 0, None, false),
+                ("moving", 0, None, false),
             ] {
                 let mut found = false;
+                let integer_delta = whole_periods.is_some() || has_tail;
                 for variant in bodies
                     .iter()
                     .filter(|body| body.name.starts_with(&format!("js::{name}#")))
@@ -408,6 +431,48 @@ export function moving(array, seed) {
                     found = true;
                     let (_, body) = program.named(&variant.name);
                     let regions = loops(body);
+                    if let Some(periods) = whole_periods {
+                        assert!(
+                            body.windows(3).any(|ops| matches!(ops, [
+                            Operator::I64Const { value },
+                            Operator::I64Mul,
+                            Operator::I64Add,
+                        ] if *value == periods)),
+                            "{} folds the complete classified periods",
+                            variant.name
+                        );
+                    }
+                    let integer = regions
+                        .iter()
+                        .filter(|region| {
+                            read_only(region)
+                                && region.iter().any(|op| matches!(op, Operator::I64Add))
+                                && region
+                                    .iter()
+                                    .any(|op| matches!(op, Operator::ArrayGet { .. }))
+                        })
+                        .collect::<Vec<_>>();
+                    assert_eq!(integer.len(), usize::from(has_tail), "{}", variant.name);
+                    if let Some(integer) = integer.first() {
+                        assert_eq!(
+                            integer
+                                .iter()
+                                .filter(|op| matches!(op, Operator::ArrayGet { .. }))
+                                .count(),
+                            1
+                        );
+                        assert_eq!(
+                            integer
+                                .iter()
+                                .filter(|op| matches!(op, Operator::I64Add))
+                                .count(),
+                            1
+                        );
+                        assert!(integer.iter().all(|op| !matches!(
+                            op,
+                            Operator::F64Add | Operator::F64Sub | Operator::If { .. }
+                        )));
+                    }
                     let hot = regions
                         .iter()
                         .filter(|region| {
@@ -436,13 +501,49 @@ export function moving(array, seed) {
                                 | Operator::RefCastNonNull { .. }
                         )));
                         assert!(regions.iter().any(|region| {
-                            read_only(region)
+                            region
+                                .iter()
+                                .any(|op| matches!(op, Operator::ArrayGet { .. }))
+                                && region.iter().any(|op| matches!(op, Operator::I64Shl))
                                 && region
                                     .iter()
-                                    .any(|op| matches!(op, Operator::ArrayGet { .. }))
-                                && region.iter().any(|op| matches!(op, Operator::I64Shl))
+                                    .any(|op| matches!(op, Operator::ArraySet { .. }))
+                                    == integer_delta
                         }));
                         assert!(regions.iter().any(|region| !read_only(region)));
+                    }
+                    if name == "rounded" {
+                        // Although the net delta is zero, every individual
+                        // addition must fit. Larger initial values can round
+                        // on the first add and cannot use the collapsed step.
+                        let max_initial = ((1_i64 << 52) - 33 * 2) as f64;
+                        assert!(body.windows(3).any(|ops| matches!(ops, [
+                            Operator::F64Abs,
+                            Operator::F64Const { value },
+                            Operator::F64Le,
+                        ] if value.bits() == max_initial.to_bits())));
+                        // A saturated conversion alone would accept NaN and
+                        // fractions. The returned local remains a Number for
+                        // both those cases and the distinct -0 bit pattern.
+                        assert!(body
+                            .iter()
+                            .any(|op| matches!(op, Operator::I64TruncSatF64S)));
+                        assert!(body.windows(3).any(|ops| matches!(
+                            ops,
+                            [
+                                Operator::F64ConvertI64S,
+                                Operator::LocalGet { .. },
+                                Operator::F64Eq,
+                            ]
+                        )));
+                        assert!(body.windows(3).any(|ops| matches!(
+                            ops,
+                            [
+                                Operator::I64ReinterpretF64,
+                                Operator::I64Const { value: i64::MIN },
+                                Operator::I64Ne,
+                            ]
+                        )));
                     }
                 }
                 assert!(found, "actual source body {name}");

@@ -4,6 +4,8 @@ use dense_array::{private_local, ReadKey, RegionInputSource};
 use number_inputs::MaskedTrip;
 use scriptw_ir::{EnvironmentIdentifierOperationIr, EnvironmentIdentifierResolutionStart};
 
+pub(super) const EXACT_ACCUMULATION_LIMIT: i64 = 1_i64 << 52;
+
 pub(super) struct PackedDispatch {
     trip: MaskedTrip,
     alias: LocalBindingId,
@@ -12,6 +14,8 @@ pub(super) struct PackedDispatch {
     mask: u32,
     predicates: Vec<i32>,
     undefined_binding: Option<(CapturedReads, usize)>,
+    integer_delta: Option<IntegerDelta>,
+    observes_completion: bool,
 }
 
 impl PackedDispatch {
@@ -70,6 +74,8 @@ impl PackedDispatch {
             mask,
             predicates: Vec::new(),
             undefined_binding: None,
+            integer_delta: None,
+            observes_completion: builder.observes_statement_completion_value(),
         })
     }
 
@@ -82,7 +88,7 @@ impl PackedDispatch {
     }
 
     pub(super) fn complete(
-        &self,
+        &mut self,
         bindings: &mut [NumberBinding],
         body: &[NumberStatement],
     ) -> Option<()> {
@@ -103,6 +109,9 @@ impl PackedDispatch {
         // exit. Body writes to the original alias, phase or array are declined
         // by the binding proof, so their entry observations stay valid.
         bindings[induction].domain = NumberDomain::Signed32;
+        if !self.observes_completion {
+            self.integer_delta = IntegerDelta::new(body, &self.predicates, self.trip.trips);
+        }
         Some(())
     }
 
@@ -245,14 +254,34 @@ impl PackedDispatch {
                 word
             })
             .collect::<Vec<_>>();
+        let deltas = self.integer_delta.as_ref().map(|_| {
+            s.reserve_gc_local::<NumberBitsI64Array, Nullable>(function)
+                .initialize_null(s, function)
+        });
+        let period_delta = (deltas.is_some() && self.cycles().0 != 0).then(|| {
+            let total = s.reserve_i64_local(function);
+            total.set_constant(0, function);
+            total
+        });
         accepted.load(function);
         builder.open_frame(ControlFrameKind::If, function);
+        if let Some(deltas) = &deltas {
+            slot.set_constant((self.mask + 1) as i32, function);
+            deltas.replace(
+                s.array_type::<NumberBitsI64Array>()
+                    .filled(GcOperand::i64(0), slot, function)
+                    .nullable(),
+                function,
+            );
+            slot.set_constant(0, function);
+        }
         let cursor = s.reserve_i32_local(function);
         cursor.set_constant(0, function);
         let value = s.reserve_value_local(function);
         value.set_undefined(function);
         let kind = s.reserve_i32_local(function);
         let shift = s.reserve_i64_local(function);
+        let delta = deltas.as_ref().map(|_| s.reserve_i64_local(function));
         let repeat = builder.open_frame(ControlFrameKind::Loop, function);
         array.emit_value_at(cursor, &value, builder, function);
         emit_kind_bit(&value, builder, function);
@@ -273,6 +302,23 @@ impl PackedDispatch {
             function.instruction(&Instruction::I64Or);
             word.store(function);
         }
+        if let (Some(plan), Some(table), Some(delta)) = (&self.integer_delta, &deltas, delta) {
+            plan.emit_delta(kind, function);
+            delta.store(function);
+            if let Some(total) = period_delta {
+                total.load(function);
+                delta.load(function);
+                function.instruction(&Instruction::I64Add);
+                total.store(function);
+            }
+            s.array_type::<NumberBitsI64Array>().write(
+                table,
+                cursor,
+                GcOperand::i64_local(delta),
+                s,
+                function,
+            );
+        }
         cursor.load(function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);
@@ -283,6 +329,9 @@ impl PackedDispatch {
         builder.emit_branch_if_to_target(repeat, function);
         builder.pop_control(ControlFrameKind::Loop);
         function.instruction(&Instruction::End);
+        if let Some(delta) = delta {
+            s.release_i64_local(delta, function);
+        }
         s.release_i64_local(shift, function);
         s.release_i32_local(kind, function);
         value.clear(function);
@@ -295,8 +344,192 @@ impl PackedDispatch {
             phase,
             slot,
             truth,
+            deltas,
+            period_delta,
         })
     }
+
+    fn cycles(&self) -> (u32, u32) {
+        let period = self.mask + 1;
+        if period.is_power_of_two() {
+            (self.trip.trips / period, self.trip.trips % period)
+        } else {
+            (0, self.trip.trips)
+        }
+    }
+}
+
+/// One Number accumulator, with a constant integer change for each classified
+/// kind. The absolute cost counts source additions before they are combined:
+/// even a canceling prefix must stay exact in binary64.
+struct IntegerDelta {
+    accumulator: usize,
+    max_initial: i64,
+    default: i32,
+    kind_masks: BTreeMap<i32, i32>,
+}
+
+impl IntegerDelta {
+    fn new(body: &[NumberStatement], predicates: &[i32], trips: u32) -> Option<Self> {
+        let mut accumulator = None;
+        let (default, mut max_cost) = Self::sum(body, predicates, 0, &mut accumulator)?;
+        let default = i32::try_from(default).ok()?;
+        let mut kind_masks = BTreeMap::new();
+        for bit in 0..32 {
+            let kind = 1_i32 << bit;
+            let (delta, cost) = Self::sum(body, predicates, kind, &mut accumulator)?;
+            let delta = i32::try_from(delta).ok()?;
+            max_cost = max_cost.max(cost);
+            if delta != default {
+                *kind_masks.entry(delta).or_insert(0) |= kind;
+            }
+        }
+        let max_initial =
+            EXACT_ACCUMULATION_LIMIT.checked_sub(max_cost.checked_mul(i64::from(trips))?)?;
+        Some(Self {
+            accumulator: accumulator?,
+            max_initial: (max_initial >= 0).then_some(max_initial)?,
+            default,
+            kind_masks,
+        })
+    }
+
+    fn sum(
+        body: &[NumberStatement],
+        predicates: &[i32],
+        kind: i32,
+        accumulator: &mut Option<usize>,
+    ) -> Option<(i64, i64)> {
+        body.iter()
+            .try_fold((0_i64, 0_i64), |(sum, cost), statement| {
+                let (delta, magnitude) = match statement {
+                    NumberStatement::Expression(expression) => {
+                        let (binding, delta) = Self::increment(expression)?;
+                        if *accumulator.get_or_insert(binding) != binding {
+                            return None;
+                        }
+                        (delta, delta.abs())
+                    }
+                    NumberStatement::If {
+                        test,
+                        consequent,
+                        alternate,
+                    } => {
+                        let branch = if Self::test(test, predicates, kind)? {
+                            consequent
+                        } else {
+                            alternate
+                        };
+                        Self::sum(branch, predicates, kind, accumulator)?
+                    }
+                    _ => return None,
+                };
+                Some((sum.checked_add(delta)?, cost.checked_add(magnitude)?))
+            })
+    }
+
+    fn test(test: &NumberPredicate, predicates: &[i32], kind: i32) -> Option<bool> {
+        match test {
+            NumberPredicate::Dispatch(index, equal) => {
+                Some((predicates[*index] & kind != 0) == *equal)
+            }
+            // Some loose inequalities reach the proof as a negated equality.
+            NumberPredicate::Not(inner) => Self::test(inner, predicates, kind).map(|test| !test),
+            _ => None,
+        }
+    }
+
+    fn increment(expression: &NumberExpression) -> Option<(usize, i64)> {
+        let (binding, op, rhs) = match expression {
+            NumberExpression::Compound(binding, op, rhs) => (*binding, op, rhs),
+            NumberExpression::Assign(binding, value) => {
+                let NumberExpression::Arithmetic(op, lhs, rhs) = value.as_ref() else {
+                    return None;
+                };
+                if !matches!(lhs.as_ref(), NumberExpression::Binding(lhs) if lhs == binding) {
+                    return None;
+                }
+                (*binding, op, rhs)
+            }
+            NumberExpression::Update(binding, NumericUpdateOp::Increment, _) => {
+                return Some((*binding, 1));
+            }
+            NumberExpression::Update(binding, NumericUpdateOp::Decrement, _) => {
+                return Some((*binding, -1));
+            }
+            _ => return None,
+        };
+        let constant = match rhs.as_ref() {
+            NumberExpression::Constant(bits) => f64::from_bits(*bits),
+            NumberExpression::Negate(value) => {
+                let NumberExpression::Constant(bits) = value.as_ref() else {
+                    return None;
+                };
+                -f64::from_bits(*bits)
+            }
+            _ => return None,
+        };
+        if constant.to_bits() == (-0.0_f64).to_bits()
+            || constant.abs() > EXACT_ACCUMULATION_LIMIT as f64
+            || constant.trunc() != constant
+        {
+            return None;
+        }
+        Some((
+            binding,
+            match op {
+                NumberArithmetic::Add => constant as i64,
+                NumberArithmetic::Sub => -(constant as i64),
+                _ => return None,
+            },
+        ))
+    }
+
+    fn emit_delta(&self, kind: I32Local, function: &mut Function) {
+        for &delta in self.kind_masks.keys() {
+            function.instruction(&Instruction::I64Const(i64::from(delta)));
+        }
+        function.instruction(&Instruction::I64Const(i64::from(self.default)));
+        for &mask in self.kind_masks.values().rev() {
+            kind.load(function);
+            function.instruction(&Instruction::I32Const(mask));
+            function.instruction(&Instruction::I32And);
+            function.instruction(&Instruction::Select);
+        }
+    }
+}
+
+/// Checks a bounded binary64 operand before any source writes. Integer locals
+/// cannot represent -0, and a saturated conversion alone would accept NaN
+/// and truncated fractions.
+pub(super) fn emit_guarded_integer(
+    value: F64Local,
+    max_abs: i64,
+    builder: &FunctionBuilder<'_>,
+    miss: ControlTarget,
+    function: &mut Function,
+) -> I64Local {
+    let integer = builder.runtime_schema().reserve_i64_local(function);
+    value.load(function);
+    function.instruction(&Instruction::F64Abs);
+    function.instruction(&Instruction::F64Const(Ieee64::from(max_abs as f64)));
+    function.instruction(&Instruction::F64Le);
+    value.load(function);
+    function.instruction(&Instruction::I64TruncSatF64S);
+    integer.store(function);
+    integer.load(function);
+    function.instruction(&Instruction::F64ConvertI64S);
+    value.load(function);
+    function.instruction(&Instruction::F64Eq);
+    function.instruction(&Instruction::I32And);
+    value.load(function);
+    function.instruction(&Instruction::I64ReinterpretF64);
+    function.instruction(&Instruction::I64Const(i64::MIN));
+    function.instruction(&Instruction::I64Ne);
+    function.instruction(&Instruction::I32And);
+    function.instruction(&Instruction::I32Eqz);
+    builder.emit_branch_if_to_target(miss, function);
+    integer
 }
 
 // This separate class represents the host [[IsHTMLDDA]] object. It has
@@ -361,9 +594,110 @@ pub(super) struct DispatchProjection<'a> {
     phase: I32Local,
     slot: I32Local,
     truth: Vec<I64Local>,
+    deltas: Option<GcLocal<NumberBitsI64Array, Nullable>>,
+    period_delta: Option<I64Local>,
 }
 
 impl DispatchProjection<'_> {
+    pub(super) fn has_integer_delta(&self) -> bool {
+        self.deltas.is_some()
+    }
+
+    pub(super) fn emit_integer_delta(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        done: ControlTarget,
+        function: &mut Function,
+    ) {
+        let (Some(plan), Some(deltas)) = (&self.plan.integer_delta, &self.deltas) else {
+            return;
+        };
+        let LoopLocal::Number(sum) = locals.values[plan.accumulator] else {
+            unreachable!("linear accumulation has a Number fallback");
+        };
+        let schema = builder.runtime_schema();
+        let miss = builder.open_frame(ControlFrameKind::Block, function);
+        let accumulator = emit_guarded_integer(sum, plan.max_initial, builder, miss, function);
+        let (periods, tail) = self.plan.cycles();
+        if let Some(period_delta) = self.period_delta {
+            // Every full low-bit period visits the same slots. The ordered
+            // prefix bound already proves these reordered additions exact.
+            accumulator.load(function);
+            period_delta.load(function);
+            function.instruction(&Instruction::I64Const(i64::from(periods)));
+            function.instruction(&Instruction::I64Mul);
+            function.instruction(&Instruction::I64Add);
+            accumulator.store(function);
+        }
+        let counter = MaskedTrip::counter(self.plan.trip.counter, locals);
+        if tail != 0 {
+            self.emit_integer_tail(tail, deltas, accumulator, counter, builder, function);
+        }
+        function.instruction(&Instruction::I32Const((self.plan.trip.limit - 1) as i32));
+        self.phase.load(function);
+        function.instruction(&Instruction::I32Add);
+        function.instruction(&Instruction::I32Const(self.plan.mask as i32));
+        function.instruction(&Instruction::I32And);
+        self.slot.store(function);
+        counter.set_constant(self.plan.trip.limit as i32, function);
+        accumulator.load(function);
+        function.instruction(&Instruction::F64ConvertI64S);
+        sum.store(function);
+        builder.emit_branch_to_target(done, function);
+        builder.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        schema.release_i64_local(accumulator, function);
+    }
+
+    fn emit_integer_tail(
+        &self,
+        tail: u32,
+        deltas: &GcLocal<NumberBitsI64Array, Nullable>,
+        accumulator: I64Local,
+        counter: I32Local,
+        builder: &mut FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        let schema = builder.runtime_schema();
+        let cursor = schema.reserve_i32_local(function);
+        let end = schema.reserve_i32_local(function);
+        // Adding the phase once and comparing a wrapped endpoint avoids a
+        // second live induction in the hot loop. The original Number sum of
+        // phase and counter is exact throughout; the mask consumes its i32 bits.
+        counter.load(function);
+        self.phase.load(function);
+        function.instruction(&Instruction::I32Add);
+        cursor.store(function);
+        cursor.load(function);
+        function.instruction(&Instruction::I32Const(tail as i32));
+        function.instruction(&Instruction::I32Add);
+        end.store(function);
+        let next = builder.open_frame(ControlFrameKind::Loop, function);
+        cursor.load(function);
+        function.instruction(&Instruction::I32Const(self.plan.mask as i32));
+        function.instruction(&Instruction::I32And);
+        self.slot.store(function);
+        accumulator.load(function);
+        schema
+            .array_type::<NumberBitsI64Array>()
+            .read(deltas, self.slot, schema, function);
+        function.instruction(&Instruction::I64Add);
+        accumulator.store(function);
+        cursor.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        cursor.store(function);
+        cursor.load(function);
+        end.load(function);
+        function.instruction(&Instruction::I32Ne);
+        builder.emit_branch_if_to_target(next, function);
+        builder.pop_control(ControlFrameKind::Loop);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(end, function);
+        schema.release_i32_local(cursor, function);
+    }
+
     pub(super) fn emit_test(&self, locals: &LoopLocals<'_>, function: &mut Function) {
         MaskedTrip::emit_test(
             self.plan.trip.counter,
@@ -423,7 +757,13 @@ impl DispatchProjection<'_> {
 
     pub(super) fn release(self, builder: &FunctionBuilder<'_>, function: &mut Function) {
         self.array.release(builder, function);
+        if let Some(deltas) = self.deltas {
+            deltas.clear(function);
+        }
         let s = builder.runtime_schema();
+        if let Some(period_delta) = self.period_delta {
+            s.release_i64_local(period_delta, function);
+        }
         for word in self.truth {
             s.release_i64_local(word, function);
         }

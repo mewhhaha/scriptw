@@ -257,13 +257,16 @@ impl SourceResult {
 
     pub(super) fn emit(
         &self,
+        representation: CallResultRepresentation,
         builder: &mut FunctionBuilder<'_>,
         locals: &LoopLocals<'_>,
         function: &mut Function,
     ) {
         match self {
-            Self::Expression(expression) => expression.emit(builder, locals, function),
-            Self::Switch(switch) => switch.emit(builder, locals, function),
+            Self::Expression(expression) => {
+                representation.emit_expression(expression, builder, locals, function)
+            }
+            Self::Switch(switch) => switch.emit(representation, builder, locals, function),
         }
     }
 }
@@ -271,12 +274,13 @@ impl SourceResult {
 impl CapturedSwitch {
     fn emit(
         &self,
+        representation: CallResultRepresentation,
         builder: &mut FunctionBuilder<'_>,
         locals: &LoopLocals<'_>,
         function: &mut Function,
     ) {
         let schema = builder.runtime_schema();
-        let result = schema.reserve_f64_local(function);
+        let result = representation.reserve(schema, function);
         let done = builder.open_frame(ControlFrameKind::Block, function);
         let entries: Vec<_> = (0..self.arms.len())
             .map(|_| builder.open_frame(ControlFrameKind::Block, function))
@@ -313,7 +317,7 @@ impl CapturedSwitch {
         for (index, arm) in self.arms.iter().enumerate() {
             builder.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
-            arm.emit(builder, locals, function);
+            representation.emit_expression(arm, builder, locals, function);
             result.store(function);
             if index + 1 != self.arms.len() {
                 builder.emit_branch_to_target(done, function);
@@ -321,7 +325,6 @@ impl CapturedSwitch {
         }
         builder.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        result.load(function);
-        schema.release_f64_local(result, function);
+        result.load_and_release(schema, function);
     }
 }

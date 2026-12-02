@@ -484,7 +484,17 @@ impl ArrayReadLoop {
     }
 
     pub(super) fn has_complete_projection(&self) -> bool {
-        self.is_compact() && self.iteration.projection_period().is_some()
+        self.iteration.projection_period().is_some()
+            && matches!(&self.paths, ReadPaths::Compact(paths)
+                if paths.iter().all(|path| !matches!(path, CompactReadPath::ArrayNumber(..))))
+    }
+
+    pub(super) fn uses_local_input(&self, id: LocalBindingId) -> bool {
+        self.is_array(id)
+            || matches!(&self.paths, ReadPaths::Compact(paths) if paths.iter().any(|path| {
+                path.input() == Some(id)
+                    || path.cyclic_key().is_some_and(|key| key.is_local_receiver(id))
+            }))
     }
 
     pub(super) fn is_row(&self, builder: &FunctionBuilder<'_>, value: &TypedExpr) -> bool {
@@ -737,6 +747,17 @@ impl<'a> ArrayReadBorrow<'a> {
         accepted: I32Local,
         function: &mut Function,
     ) -> Self {
+        Self::new_at(plan, None, false, builder, accepted, function)
+    }
+
+    pub(super) fn new_at(
+        plan: &'a ArrayReadLoop,
+        first: Option<u32>,
+        integer_rows: bool,
+        builder: &mut FunctionBuilder<'_>,
+        accepted: I32Local,
+        function: &mut Function,
+    ) -> Self {
         let s = builder.runtime_schema();
         let borrow = Self {
             array: s.reserve_gc_local(function).initialize_null(s, function),
@@ -752,6 +773,7 @@ impl<'a> ArrayReadBorrow<'a> {
                     paths,
                     plan.row_alias,
                     plan.iteration.projection_period(),
+                    integer_rows,
                     builder,
                     function,
                 )),
@@ -768,7 +790,7 @@ impl<'a> ArrayReadBorrow<'a> {
         let decline = builder.open_frame(ControlFrameKind::Block, function);
         // A literal-trip loop does not evaluate its array expression when the
         // test is false. Decline before even inspecting a captured TDZ cell.
-        if let ArrayIteration::Masked { limit, .. } = plan.iteration {
+        if let (None, ArrayIteration::Masked { limit, .. }) = (first, plan.iteration) {
             builder
                 .local_binding(plan.counter)
                 .value()
@@ -881,35 +903,39 @@ impl<'a> ArrayReadBorrow<'a> {
             // distinct. Capacity/density above use the actual array length.
             borrow.length.set_constant(i64::from(limit), function);
         }
-        let counter = builder.local_binding(plan.counter).value().scalar();
-        // The enclosing scalar guard established this initialized Number.
-        // Keep binary64 storage so an untouched negative zero stays negative.
-        counter.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-        function.instruction(&Instruction::F64Ge);
-        function.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(decline, function);
-        counter.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        borrow.length.load(function);
-        function.instruction(&Instruction::F64ConvertI64U);
-        function.instruction(&Instruction::F64Le);
-        function.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(decline, function);
-        counter.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        counter.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Trunc);
-        function.instruction(&Instruction::F64Ne);
-        builder.emit_branch_if_to_target(decline, function);
-        // This mirror follows each original f64 update. Its proof never
-        // changes the source counter's representation, including negative zero.
-        counter.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::I32TruncSatF64U);
-        borrow.slot.store(function);
+        if let Some(first) = first {
+            borrow.reset(first, function);
+        } else {
+            let counter = builder.local_binding(plan.counter).value().scalar();
+            // The enclosing scalar guard established this initialized Number.
+            // Keep binary64 storage so an untouched negative zero stays negative.
+            counter.load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
+            function.instruction(&Instruction::F64Ge);
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(decline, function);
+            counter.load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            borrow.length.load(function);
+            function.instruction(&Instruction::F64ConvertI64U);
+            function.instruction(&Instruction::F64Le);
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(decline, function);
+            counter.load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            counter.load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            function.instruction(&Instruction::F64Trunc);
+            function.instruction(&Instruction::F64Ne);
+            builder.emit_branch_if_to_target(decline, function);
+            // This mirror follows each original f64 update. Its proof never
+            // changes the source counter's representation, including negative zero.
+            counter.load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            function.instruction(&Instruction::I32TruncSatF64U);
+            borrow.slot.store(function);
+        }
         borrow.length.load(function);
         function.instruction(&Instruction::F64ConvertI64U);
         borrow.length_number.store(function);
@@ -957,6 +983,58 @@ impl<'a> ArrayReadBorrow<'a> {
             builder,
             function,
         )?))
+    }
+
+    pub(super) fn prepare_projection(
+        &self,
+        decline: ControlTarget,
+        builder: &mut FunctionBuilder<'_>,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let ReadBacking::Compact(rows) = &self.backing else {
+            unreachable!("closed nested loops require a complete projection");
+        };
+        rows.prepare_projection(self.slot, self.length, decline, builder, function)
+    }
+
+    pub(super) fn read_projected_row(
+        &self,
+        integer: bool,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        let ReadBacking::Compact(rows) = &self.backing else {
+            unreachable!("closed nested loops require a complete projection");
+        };
+        rows.read_projected_row(self.slot, integer, builder, function);
+    }
+
+    pub(super) fn require_integer_rows(
+        &self,
+        decline: ControlTarget,
+        builder: &FunctionBuilder<'_>,
+        function: &mut Function,
+    ) {
+        let ReadBacking::Compact(rows) = &self.backing else {
+            unreachable!("integer row admission requires a complete projection");
+        };
+        rows.require_integer_rows(decline, builder, function);
+    }
+
+    pub(super) fn emit_compact_int32(&self, path: CompactPathId, function: &mut Function) {
+        let ReadBacking::Compact(rows) = &self.backing else {
+            unreachable!("compact leaves require their matching guarded backing");
+        };
+        rows.emit_int32(path, function);
+    }
+
+    pub(super) fn reset(&self, first: u32, function: &mut Function) {
+        self.slot.set_constant(first as i32, function);
+    }
+
+    pub(super) fn clear_roots(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
+        self.array.set_null(builder.runtime_schema(), function);
+        self.backing.clear_roots(builder, function);
     }
 
     pub(super) fn publish_row_alias(

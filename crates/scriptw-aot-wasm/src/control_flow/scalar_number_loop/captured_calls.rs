@@ -42,6 +42,63 @@ struct Call {
     cases: Vec<Case>,
 }
 
+#[derive(Clone, Copy)]
+enum CallResultRepresentation {
+    Number,
+    /// Only requested for a result proven to fit its signed or unsigned
+    /// 32-bit domain. Signedness is supplied by the consuming expression.
+    Bits,
+}
+
+enum CallResultLocal {
+    Number(F64Local),
+    Bits(I32Local),
+}
+
+impl CallResultRepresentation {
+    fn reserve(self, schema: &RuntimeSchema, function: &mut Function) -> CallResultLocal {
+        match self {
+            Self::Number => CallResultLocal::Number(schema.reserve_f64_local(function)),
+            Self::Bits => CallResultLocal::Bits(schema.reserve_i32_local(function)),
+        }
+    }
+
+    fn emit_expression(
+        self,
+        expression: &NumberExpression,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
+        match self {
+            Self::Number => expression.emit(builder, locals, function),
+            Self::Bits => expression.emit_uint32(builder, locals, function),
+        }
+    }
+}
+
+impl CallResultLocal {
+    fn store(&self, function: &mut Function) {
+        match self {
+            Self::Number(local) => local.store(function),
+            Self::Bits(local) => local.store(function),
+        }
+    }
+
+    fn load_and_release(self, schema: &RuntimeSchema, function: &mut Function) {
+        match self {
+            Self::Number(local) => {
+                local.load(function);
+                schema.release_f64_local(local, function);
+            }
+            Self::Bits(local) => {
+                local.load(function);
+                schema.release_i32_local(local, function);
+            }
+        }
+    }
+}
+
 enum Slot {
     Temporary,
     Capture {
@@ -54,6 +111,9 @@ enum Slot {
 pub(super) struct CapturedCalls {
     calls: Vec<Call>,
     slots: Vec<Slot>,
+    /// Outer scalar bindings read by the initial argument expressions. The
+    /// source compiler resolves the callee's own bindings to slots instead.
+    local_reads: BTreeSet<usize>,
     /// Per slot, whether it keeps int32 bits rather than a binary64 Number;
     /// set once by `type_int32_slots` after the whole region is proven.
     int32: Vec<bool>,
@@ -198,7 +258,13 @@ pub(super) fn compile(
             if !pure_argument(argument) {
                 return None;
             }
-            values.push(Argument::Number(proof.expression(argument, depth)?));
+            let mut value = proof.expression(argument, depth)?;
+            value.visit_mut(&mut |expression| {
+                if let NumberExpression::Binding(index) = expression {
+                    proof.calls.local_reads.insert(*index);
+                }
+            });
+            values.push(Argument::Number(value));
         }
     }
     let candidates = candidates(proof.builder, values.len(), hints.known_targets())?;
@@ -749,6 +815,46 @@ fn forwarding_read(value: &TypedExpr) -> Option<PropertyReadView<'_>> {
 }
 
 impl CapturedCalls {
+    /// A temporary has no source owner. Use an integer register only if all
+    /// of its writes are exact on the admitted row path. The pass discovers
+    /// dependencies across arguments and inlined forwarding in either order.
+    pub(super) fn integer_temporary_ranges(
+        &mut self,
+        bindings: &[NumberBinding],
+    ) -> Vec<Option<IntegerRange>> {
+        let mut ranges = vec![None; self.slots.len()];
+        loop {
+            let mut writes: Vec<Option<Option<IntegerRange>>> = vec![None; self.slots.len()];
+            let mut record = |expression: &mut NumberExpression| {
+                if let NumberExpression::AssignCallSlot(slot, rhs) = expression {
+                    if matches!(self.slots[*slot], Slot::Temporary) && ranges[*slot].is_none() {
+                        let new = rhs.projected_range(bindings, &|index| ranges[index]);
+                        writes[*slot] = Some(match writes[*slot] {
+                            None => new,
+                            Some(old) => old.zip(new).map(|(old, new)| old.join(new)),
+                        });
+                    }
+                }
+            };
+            for case in self.calls.iter_mut().flat_map(|call| &mut call.cases) {
+                for statement in &mut case.body {
+                    statement.visit_mut(&mut record);
+                }
+                case.result.visit_mut(&mut record);
+            }
+            let mut added = false;
+            for (range, writes) in ranges.iter_mut().zip(writes) {
+                if let Some(Some(proven)) = writes {
+                    *range = Some(proven);
+                    added = true;
+                }
+            }
+            if !added {
+                return ranges;
+            }
+        }
+    }
+
     /// Types a written captured slot int32 when every write to it in the
     /// region is an int32-domain value (`tick = (tick + 1) & 255`): its
     /// entry value is then admitted only as an exact int32 that is not -0,
@@ -847,6 +953,17 @@ impl CapturedCalls {
     pub(super) fn is_empty(&self) -> bool {
         self.calls.is_empty()
     }
+
+    pub(super) fn uses_local_target(&self, id: LocalBindingId) -> bool {
+        self.calls
+            .iter()
+            .any(|call| matches!(&call.target, Target::Input(source) if source.is_local(id)))
+    }
+
+    pub(super) fn reads_local_binding(&self, index: usize) -> bool {
+        self.local_reads.contains(&index)
+    }
+
     pub(super) fn emit_call(
         &self,
         index: usize,
@@ -855,28 +972,66 @@ impl CapturedCalls {
         locals: &LoopLocals<'_>,
         function: &mut Function,
     ) {
+        self.emit_call_as(
+            index,
+            roots,
+            CallResultRepresentation::Number,
+            builder,
+            locals,
+            function,
+        );
+    }
+
+    pub(super) fn emit_call_bits(
+        &self,
+        index: usize,
+        roots: &CapturedCallRoots,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
+        self.emit_call_as(
+            index,
+            roots,
+            CallResultRepresentation::Bits,
+            builder,
+            locals,
+            function,
+        );
+    }
+
+    fn emit_call_as(
+        &self,
+        index: usize,
+        roots: &CapturedCallRoots,
+        representation: CallResultRepresentation,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
         if let [case] = self.calls[index].cases.as_slice() {
             // Entry has already authenticated this sole source. Its selected
             // index cannot change inside the closed region.
             NumberStatement::emit_list(&case.body, builder, locals, None, function);
-            case.result.emit(builder, locals, function);
+            case.result.emit(representation, builder, locals, function);
             return;
         }
-        let result = builder.runtime_schema().reserve_f64_local(function);
+        let schema = builder.runtime_schema();
+        let result = representation.reserve(schema, function);
         for (case_index, case) in self.calls[index].cases.iter().enumerate() {
             roots.selected(index, function);
             function.instruction(&Instruction::I32Const(case_index as i32));
             function.instruction(&Instruction::I32Eq);
             builder.open_frame(ControlFrameKind::If, function);
             NumberStatement::emit_list(&case.body, builder, locals, None, function);
-            case.result.emit(builder, locals, function);
+            case.result.emit(representation, builder, locals, function);
             result.store(function);
             builder.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        result.load(function);
-        builder.runtime_schema().release_f64_local(result, function);
+        result.load_and_release(schema, function);
     }
+
     pub(super) fn emit_selection(
         &self,
         sites: &[usize],
@@ -885,22 +1040,58 @@ impl CapturedCalls {
         locals: &LoopLocals<'_>,
         function: &mut Function,
     ) {
+        self.emit_selection_as(
+            sites,
+            roots,
+            CallResultRepresentation::Number,
+            builder,
+            locals,
+            function,
+        );
+    }
+
+    pub(super) fn emit_selection_bits(
+        &self,
+        sites: &[usize],
+        roots: &CapturedCallRoots,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
+        self.emit_selection_as(
+            sites,
+            roots,
+            CallResultRepresentation::Bits,
+            builder,
+            locals,
+            function,
+        );
+    }
+
+    fn emit_selection_as(
+        &self,
+        sites: &[usize],
+        roots: &CapturedCallRoots,
+        representation: CallResultRepresentation,
+        builder: &mut FunctionBuilder<'_>,
+        locals: &LoopLocals<'_>,
+        function: &mut Function,
+    ) {
         let s = builder.runtime_schema();
         let index = s.reserve_i32_local(function);
         index.store(function);
-        let result = s.reserve_f64_local(function);
+        let result = representation.reserve(s, function);
         for (slot, site) in sites.iter().enumerate() {
             index.load(function);
             function.instruction(&Instruction::I32Const(slot as i32));
             function.instruction(&Instruction::I32Eq);
             builder.open_frame(ControlFrameKind::If, function);
-            self.emit_call(*site, roots, builder, locals, function);
+            self.emit_call_as(*site, roots, representation, builder, locals, function);
             result.store(function);
             builder.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        result.load(function);
-        s.release_f64_local(result, function);
+        result.load_and_release(s, function);
         s.release_i32_local(index, function);
     }
 }

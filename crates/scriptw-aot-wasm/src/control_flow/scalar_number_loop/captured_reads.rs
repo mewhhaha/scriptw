@@ -6,6 +6,8 @@
 //! declarative cell or guarded global data property therefore holds one
 //! value for the whole region. A failed snapshot gives the original loop
 //! ownership of every read, ReferenceError and coercion.
+use super::invariant_step::exact_literal;
+use super::packed_dispatch::{emit_guarded_integer, EXACT_ACCUMULATION_LIMIT};
 use super::*;
 use crate::environments::environment_reference::EnvironmentIdentifierRead;
 use crate::function_layout::SourceBodyOwner;
@@ -277,8 +279,23 @@ impl CapturedReads {
         Some(self.tests.len() - 1)
     }
 
-    /// Reads each source once. Global sites are reached only with a proven
-    /// first trip, and only while all preceding entry checks succeeded.
+    /// The Number snapshots that feed integer increments must come from
+    /// exact Add/Sub trees. Every leaf and intermediate is checked at run
+    /// time. Literal operands live in the tree rather than in a snapshot.
+    pub(super) fn supports_integer_step(&self) -> bool {
+        self.arithmetic.iter().all(|arithmetic| {
+            matches!(arithmetic.op, NumberArithmetic::Add | NumberArithmetic::Sub)
+                && [&arithmetic.left, &arithmetic.right]
+                    .into_iter()
+                    .all(|operand| match operand {
+                        ArithmeticOperand::Number(bits) => exact_literal(*bits).is_some(),
+                        ArithmeticOperand::Snapshot(_) => true,
+                    })
+        })
+    }
+
+    /// Reads each source once, only while the region's preceding checks
+    /// succeed. The caller admits the first trip before reaching any global.
     pub(super) fn guard(
         &self,
         builder: &mut FunctionBuilder<'_>,
@@ -292,14 +309,11 @@ impl CapturedReads {
             .map(|_| schema.reserve_value_local(function))
             .collect();
         let mut numbers = Vec::with_capacity(self.reads.len());
-        let miss = self.reads_globals().then(|| {
-            let miss = builder.open_frame(ControlFrameKind::Block, function);
-            accepted.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            builder.emit_branch_if_to_target(miss, function);
-            miss
-        });
-        let global = miss.map(|_| {
+        let miss = builder.open_frame(ControlFrameKind::Block, function);
+        accepted.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        builder.emit_branch_if_to_target(miss, function);
+        let global = self.reads_globals().then(|| {
             let global = builder.emit_source_global_environment_to_local(function);
             let record = schema
                 .reserve_gc_local(function)
@@ -344,11 +358,9 @@ impl CapturedReads {
                 number.store(function);
                 number
             }));
-            if let Some(miss) = miss {
-                accepted.load(function);
-                function.instruction(&Instruction::I32Eqz);
-                builder.emit_branch_if_to_target(miss, function);
-            }
+            accepted.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(miss, function);
         }
         let mut snapshots = CapturedSnapshot {
             numbers,
@@ -378,10 +390,8 @@ impl CapturedReads {
                 literal.clear(function);
             }
         }
-        if miss.is_some() {
-            builder.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
-        }
+        builder.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         if let Some(global) = global {
             global.clear(function);
         }
@@ -400,6 +410,20 @@ pub(super) struct CapturedSnapshot {
 }
 
 impl CapturedSnapshot {
+    pub(super) fn exact_step_guard(
+        &self,
+        builder: &FunctionBuilder<'_>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = builder.runtime_schema();
+        for &value in self.numbers.iter().flatten().chain(&self.arithmetic) {
+            let integer =
+                emit_guarded_integer(value, EXACT_ACCUMULATION_LIMIT, builder, miss, function);
+            schema.release_i64_local(integer, function);
+        }
+    }
+
     pub(super) fn load_number(&self, snapshot: NumberSnapshot, function: &mut Function) {
         let number = match snapshot {
             NumberSnapshot::Read(index) => {
@@ -430,6 +454,7 @@ impl CapturedSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use super::EXACT_ACCUMULATION_LIMIT;
     use scriptw_front::{parse, ParseOptions};
     use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
@@ -532,6 +557,122 @@ mod tests {
             assert_eq!(closed_loop_additions(body), expected, "{name}");
             for (_, body) in matching {
                 assert_eq!(closed_loop_additions(body), expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn invariant_integer_step_guards_each_number_and_keeps_ordered_fallback() {
+        let source = r#"
+            export function make(a, b, left, right) {
+                function folded(seed) {
+                    var sum = seed;
+                    for (var i = 1; i < 4; i++) {
+                        sum += a + b;
+                        if (left === right) sum++;
+                    }
+                    return [sum, i];
+                }
+                function zero(seed) {
+                    var sum = seed;
+                    for (var i = 0; i < 0; i++) sum += a + b;
+                    return [sum, i];
+                }
+                function dependent(seed) {
+                    var sum = seed;
+                    for (var i = 1; i < 4; i++) sum += a + sum;
+                    return [sum, i];
+                }
+                return [folded, zero, dependent];
+            }
+        "#;
+        let module = parse(source, ParseOptions::module()).expect("module parses");
+        let artifact = crate::emit(&scriptw_ir::lower(&module)).expect("module emits");
+        Validator::new_with_features(WasmFeatures::all())
+            .validate_all(&artifact.bytes)
+            .expect("integer guard and both fallback paths validate");
+        let bodies = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|item| match item.expect("emitted module parses") {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            });
+        let bodies: Vec<_> = artifact.function_sizes.iter().zip(bodies).collect();
+        for (name, admitted) in [("folded", true), ("zero", false), ("dependent", false)] {
+            let prefix = format!("js::{name}#");
+            let mut matching = bodies
+                .iter()
+                .filter(|(size, _)| size.name.starts_with(&prefix));
+            let first = matching.next().expect("named source body emitted");
+            for (_, body) in std::iter::once(first).chain(matching) {
+                let ops = crate::tests::emitted_operators(body);
+                let prefix_guard = ops.windows(4).position(|ops| {
+                    matches!(
+                        ops,
+                        [
+                            Operator::I64Const { value: 3 },
+                            Operator::I64DivU,
+                            Operator::I64GtU,
+                            Operator::BrIf { .. },
+                        ]
+                    )
+                });
+                assert_eq!(prefix_guard.is_some(), admitted, "{name}");
+                let Some(prefix_guard) = prefix_guard else {
+                    continue;
+                };
+                let preflight = &ops[..prefix_guard];
+                // The seed, both captured operands and their binary64 sum
+                // each reject fractions (and NaN), negative zero and a
+                // magnitude above the exact integer limit before any write.
+                for guard_count in [
+                    preflight
+                        .windows(2)
+                        .filter(|ops| {
+                            matches!(ops, [
+                        Operator::F64Const { value },
+                        Operator::F64Le,
+                    ] if value.bits() == (EXACT_ACCUMULATION_LIMIT as f64).to_bits())
+                        })
+                        .count(),
+                    preflight
+                        .windows(3)
+                        .filter(|ops| {
+                            matches!(
+                                ops,
+                                [
+                                    Operator::F64ConvertI64S,
+                                    Operator::LocalGet { .. },
+                                    Operator::F64Eq,
+                                ]
+                            )
+                        })
+                        .count(),
+                    preflight
+                        .windows(3)
+                        .filter(|ops| {
+                            matches!(
+                                ops,
+                                [
+                                    Operator::I64ReinterpretF64,
+                                    Operator::I64Const { value: i64::MIN },
+                                    Operator::I64Ne,
+                                ]
+                            )
+                        })
+                        .count(),
+                ] {
+                    assert!(guard_count >= 4, "{name} guards all four Number inputs");
+                }
+                assert!(ops[prefix_guard..].windows(2).any(|ops| matches!(
+                    ops,
+                    [Operator::I64Const { value: 3 }, Operator::I64Mul,]
+                )));
+                assert_eq!(
+                    closed_loop_additions(body),
+                    Some(3),
+                    "ordered binary64 fallback"
+                );
             }
         }
     }

@@ -5,6 +5,7 @@ use dense_array::{private_local, ReadKey, RegionInputSource};
 /// Positive bounded literal induction shared by the projected mixed-value loops.
 pub(super) struct MaskedTrip {
     pub(super) counter: LocalBindingId,
+    pub(super) first: u32,
     pub(super) limit: u32,
     pub(super) trips: u32,
 }
@@ -70,6 +71,7 @@ impl MaskedTrip {
         }
         Some(Self {
             counter,
+            first,
             limit,
             trips,
         })
@@ -233,6 +235,7 @@ impl StrictPairInputs {
             counter,
             limit,
             trips,
+            ..
         } = MaskedTrip::of(builder, init, test, update)?;
         let StatementIr::Block(block) = body else {
             return None;

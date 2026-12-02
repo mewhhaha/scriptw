@@ -181,14 +181,11 @@ accepts `--case <file.js>`.
   instantiation and Linker registration outside the timer (about 2.3M
   instructions) ([measurement](benchmark-archive.md#fresh-entries-and-compile-time-2026-11-17)).
   Owner: AOT runtime bootstrap.
-- Lazy P literals (ABI 89) cut a React SSR fresh entry by about 4.7M
-  instructions but add about 10K (0.45%) to each retained RSC request: every P
-  literal read now has a cold resolver call, and Cranelift spills GC
-  references live across any call at their definition and reloads them at
-  each use (`js::ft` runs 17 more stack moves per call). Decide whether hot
-  literal reads should drop the call, for example by building the literals P
-  code reads at publication and keeping only source texts lazy. Owner: AOT
-  codegen.
+- Runtime ABI 112 resolved the lazy P literal read overhead by publishing a
+  contiguous eager prefix of code-read literals up to 256 UTF-16 units each,
+  capped at 2,048 slots and 32,768 units in total. React Flight resolver call
+  sites fell from 1,021 to 4 (3 to 0 in `js::ft`), with 97.0% of UTF-16
+  units still lazy.
 - Program size and compile time: program Wasm is about 68 bytes per source
   byte, the inference prepass lowers every body twice, and the lowering maps
   use `String` keys. Owner: AOT codegen and IR lowering.
@@ -201,22 +198,17 @@ accepts `--case <file.js>`.
   (`0.40×`) and React SSR is `0.592 ms` vs V8 `0.406 ms` (`1.46×`)
   ([situations](benchmark-archive.md#focused-performance-situations)). Owner: RSC
   compiler/runtime.
-- Close the remaining execution-deadline gaps. A deadline now removes access
-  to the Store's GC heap and private linear memory instead of relying on epoch
-  checks ([contract](contracts/execution-deadlines.md)). 570 runtime loops
-  touch neither and rely on being bounded; add a structural guard that
-  classifies the runtime module's loops and rejects a new one of that shape.
-  Delivery is exercised on Linux x86-64 only, and other hosts reject a
-  timeout. The pinned Test262 status has not been rerun with this mechanism.
+- Extend execution-deadline delivery beyond Linux x86-64 and rerun full
+  pinned Test262 with deadlines enabled. Runtime ABI 111 added the
+  [wasmparser loop classifier](../../crates/scriptw-aot-wasm/tests/structure_async/deadline_runtime_loops.rs),
+  which checks that pure scalar loops in R have an audited owner, a conditional
+  exit and a local update. [Deadline contract](contracts/execution-deadlines.md).
   Owner: Engine native policy.
-- Shorten typed funcref reads from GC structs further. Each `struct.get` of an
-  `ExecutableCode` entry now reads the interned table inline (bounds check,
-  entry load, registered-type compare) and calls Wasmtime only for a subtype
-  or a bad id ([host-side costs](benchmark-archive.md#host-side-costs-2026-11-13)).
-  A funcref table shared by R and P with an `i32` entry index and
-  `call_indirect` would drop the type compare and the extra loads; it changes
-  the `ExecutableCode` layout, publication, host-created code and the runtime
-  ABI. Owner: AOT call lowering.
+- The active `wtime-aot` backend (`9897cb1d`) supersedes the proposed
+  `call_indirect` table. A typed funcref `struct.get` compiles to one `mov`
+  and `call_ref` dispatches in four instructions without an interned-table
+  lookup or type check. `call_indirect` adds five memory loads, two `lfence`
+  barriers and a canonical type check.
 - Reduce copying-collection cost per request. A retained RSC Realm's compiled
   code allocates about 10,200 objects and 480 KB per sync request (11,200 and
   535 KB async; StoredValue boxes are 30% of the objects) with about 1.67 MB
@@ -227,8 +219,12 @@ accepts `--case <file.js>`.
   card-marking store barrier would stop that. A sync request makes about
   12,200 reference stores into existing objects (13,200 async), 4% of them
   into objects older than the last collection, so an unfiltered card mark
-  would add roughly 0.5% to every request's instructions. Owner: runtime
-  value/storage representation and collector patch.
+  would add roughly 0.5% to every request's instructions. The nursery and its
+  barrier belong in the external `wtime-aot-host` repository (rev `9897cb1d`).
+  That host pools concurrency slots. The linear-memory virtual-address reuse
+  assumed by [pooled_private_memory](../../crates/scriptw-engine/src/embedding/tests/pooled_private_memory.rs)
+  requires host allocator support beyond that pool. Owner: runtime value/storage
+  representation and host collector.
 - Reduce the current Fast gaps on `args-unused.js` and `frame-compact.js`. Measure remaining full Number conversions, classify rows during projection, preserve original payloads, and branch once to integer or existing Number loops. Carry conditional domains through call slots and exact Add/Sub bounds; retain fractions, negative zero, nonfinite values, overflow and fallback. Owner: scalar-call planning.
 - Test amortizing `frame-compact.js` projection across its closed outer loop. Recount projection allocations and own-data probes on the current source, then prove intervening effects cannot invalidate rows before hoisting. Owner: scalar-call planning.
 - Reduce cross-block value transport or establish a stronger spill-home compaction hypothesis. The isolated block-local prototype reduces current Fast `vn`/`ft` fixed frames 213,856→200,864 B / 85,664→81,696 B, but request medians move only −0.35% / −0.97% (sync/async). Keep the fork outside the product. The anonymous static census lacks named-function/module and dynamic-frequency attribution; precompiled Backtracking R is outside it. Preserve CFG lifetimes, explicit GC roots, debug locations, argument slots, alignment and move order. [Evidence](react-architecture-current.json). Owner: compiler backend/spill homes.
@@ -277,7 +273,13 @@ accepts `--case <file.js>`.
   [sampled callers](react-attribution-current.json); preserve Proxy ordering,
   namespace TDZ, mapped arguments, typed arrays and execution Realm.
   Owner: AOT object operations.
-- Test a connected NormalValue/Throw operation region across Get, conversion and callbacks before changing the global Completion ABI. A single boundary adapter can preserve StatementList/finally/resumable completions while removing repeated normal kind/target transport. Measure native traffic first: Wasmtime Tail ABI can return the five integer-class lanes in registers; they do not automatically imply sret. Native EH must preserve Realm, activation, invocation-depth cleanup and arbitrary thrown values. Owner: AOT operation/call lowering.
+- The Runtime ABI 112 audit found that hot literal and global read helpers
+  already avoid unnecessary Completion packing. Both x86-64 `wtime` and
+  Wasmtime Tail pass all five Completion lanes in registers. Measure repeated
+  normal kind/target transport across Get, conversion and callbacks before
+  testing a connected NormalValue/Throw region. Preserve StatementList,
+  finally and resumable completions, Realm, activation, invocation-depth
+  cleanup and arbitrary thrown values. Owner: AOT operation/call lowering.
 
 - Move embedding-only benchmark hosts to Engine examples so emitter iterations
   do not rebuild the Test262-linked CLI library. Reuse native producer/consumer
@@ -293,10 +295,15 @@ accepts `--case <file.js>`.
   30-case [screen](performance-gaps-20261101.json) has no repeated wall/worker-CPU flags, but all
   30 peak-RSS checks regress by roughly 4.25–5.28 MiB. A zero-trip probe locates
   4.39 MiB of extra clean host-executable residency; anonymous memory differs
-  by 2 KiB and native R backing residency is unchanged. Diagnose the kernel/link
-  layout mechanism and remaining V8 gaps; do not report a passing memory gate
-  or add another heap/cache. Preserve setup boundaries and original workloads.
-  Owner: unassigned.
+  by 2 KiB and native R backing residency is unchanged. On ABI 111, a live
+  precompiled `scriptw run` reached 15,876 KiB VmHWM (5,664 KiB anonymous
+  and 10,212 KiB file-backed). Matching `/proc/<pid>/smaps` and
+  `/proc/<pid>/pagemap` to ELF symbols attributed the 5,992 KiB of resident
+  `r-xp` pages to embedded precompiled R mapped from `.rodata` (1,860 KiB)
+  and host `.text` (4,132 KiB). Fault-around brought in cold neighboring
+  `scriptw_ir`, `scriptw_test262`, `wtime_validate` and `gimli` code.
+  Measure linker section ordering or a separate lean runner on the original
+  workloads. Owner: unassigned.
 - Attribute remaining cold compiler emission before changing P type generation.
   The [catalog checkpoint](regexp-catalog-20261101.json) removes repeated ICU
   Script-range enumeration after the earlier executable-identity removal.
