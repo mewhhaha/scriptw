@@ -329,6 +329,7 @@ mod tests {
         assert_eq!(explicit.unwrap().fingerprint(), default.fingerprint());
     }
 
+    #[cfg(feature = "compiler")]
     #[test]
     fn full_image_cohorts_hash_the_opened_loaded_image_and_keep_sha_evidence_separate() {
         let blake =

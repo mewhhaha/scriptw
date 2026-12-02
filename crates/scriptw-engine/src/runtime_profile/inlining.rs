@@ -114,6 +114,7 @@ mod tests {
             .contains("observed compiler inlining Intrinsics"));
     }
 
+    #[cfg(feature = "compiler")]
     #[test]
     fn shared_profile_engines_keep_inlining_identity_distinct_without_changing_speed_default() {
         let ordinary = WasmRuntimeProfileOptions::new(

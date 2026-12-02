@@ -262,6 +262,41 @@ impl EmbeddedRuntime {
         serialized_program: &[u8],
         foreign: ForeignModuleRegistry,
     ) -> Result<Self, EngineError> {
+        Self::from_precompiled_native_host_program_with(engine, foreign, |engine| {
+            // SAFETY: caller upholds the `precompile_native_host_program` provenance contract.
+            unsafe { WasmtimeModule::deserialize(engine, serialized_program) }
+        })
+    }
+
+    /// Loads a build-time precompiled `NativeHost` program module directly from
+    /// an open file (zero-copy `mmap` on Linux) against the `NativeHost`
+    /// runtime `R` without running JS lowering, Wasm emission, or AOT
+    /// compilation.
+    ///
+    /// # Safety
+    ///
+    /// `file` must contain the exact unchanged output of
+    /// `precompile_native_host_program` produced by this same compiler build
+    /// and target architecture, and must not be mutated while loaded.
+    pub unsafe fn from_precompiled_native_host_program_file(
+        engine: &wasmtime::Engine,
+        file: std::fs::File,
+        foreign: ForeignModuleRegistry,
+    ) -> Result<Self, EngineError> {
+        Self::from_precompiled_native_host_program_with(engine, foreign, |engine| {
+            // SAFETY: caller upholds the `precompile_native_host_program` provenance contract.
+            unsafe { WasmtimeModule::deserialize_open_file(engine, file) }
+        })
+    }
+
+    fn from_precompiled_native_host_program_with<F>(
+        engine: &wasmtime::Engine,
+        foreign: ForeignModuleRegistry,
+        deserialize: F,
+    ) -> Result<Self, EngineError>
+    where
+        F: FnOnce(&wasmtime::Engine) -> Result<WasmtimeModule, wasmtime::Error> + Send,
+    {
         run_on_sized_stack(|| {
             PRODUCT_WASMTIME_POLICY
                 .verify_engine(engine)
@@ -293,13 +328,11 @@ impl EmbeddedRuntime {
             loading.runtime_cache = Some(WasmRuntimeModuleCacheOutcome::Bypassed);
             let intl = intl_data_images::WasmIntlKernel::cargo_minimal(Arc::clone(owner));
             let started = std::time::Instant::now();
-            // SAFETY: caller upholds the `precompile_native_host_program` provenance contract.
-            let program = unsafe { WasmtimeModule::deserialize(engine, serialized_program) }
-                .map_err(|error| {
-                    EngineError::new(format!(
-                        "precompiled native-host program is incompatible: {error:#}"
-                    ))
-                })?;
+            let program = deserialize(engine).map_err(|error| {
+                EngineError::new(format!(
+                    "precompiled native-host program is incompatible: {error:#}"
+                ))
+            })?;
             loading.program = started.elapsed();
             let modules = wasm_runtime_link::WasmModules::new(
                 program,

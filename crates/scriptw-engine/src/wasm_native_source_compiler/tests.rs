@@ -42,6 +42,7 @@ fn owner(
         WasmNativeCompilationMode::Fast,
         &mut timings,
     )
+    .unwrap()
     .unwrap_or_else(|| compile_wasm_module(engine, runtime.bytes()).unwrap());
     let realm = RealmBuilder::new().build();
     let mut store = WasmtimeStore::new(

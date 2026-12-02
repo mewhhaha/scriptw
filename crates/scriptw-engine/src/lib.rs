@@ -120,6 +120,10 @@ mod wasm_runtime_link;
 use execution_failure::finish_wasm_execution;
 use execution_failure::EngineExecutionFailure;
 pub use execution_failure::WasmExecutionFailureKind;
+pub use scriptw_intl::{
+    configure_data_pack_path as configure_external_intl_data_path, intl_data_pack_sha256,
+    INTL_DATA_PACK_SHA256,
+};
 #[cfg(feature = "external-native-image")]
 pub use scriptw_runtime_image::configure_external_native_path;
 #[cfg(feature = "compiler")]
