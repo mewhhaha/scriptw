@@ -18,12 +18,13 @@ use crate::{
     ArithmeticBinaryOp, ArrayPatternProtocol, ArraySpreadProtocol, AsyncFunctionForOfBodyError,
     AsyncFunctionForOfBodyIr, AsyncFunctionIfPlanIr, AsyncFunctionLabelledPlanIr,
     AsyncFunctionSwitchIr, AsyncFunctionWhileConditionIr, BindingMode, BitwiseBinaryOp,
-    CallableToStringRepresentation, CompletionRecordIr, EcmaLanguageType, EqualityBinaryOp,
-    FunctionProtocolIr, GeneratorDelegationProtocol, GeneratorForOfIteratorPlanIr, HostBuiltinId,
-    IrDiagnostic, IrDiagnosticKind, IteratorProtocolWitness, IteratorRecordIr, LogicalBinaryOp,
-    LoweringStage, NativeErrorKind, NumericUpdateOp, NumericUpdateValueKind,
-    PreparedDynamicFunction, RegExpProgram, RelationalBinaryOp, SpecOperationIr,
-    SpreadArgumentProtocol, StandardBuiltinId, ToPrimitiveHint, UnaryBitwiseOp, UpdateReturnMode,
+    CallableToStringRepresentation, ClassFunctionKind, CompletionRecordIr, EqualityBinaryOp,
+    FunctionExecutionKind, FunctionFlavor, FunctionProtocolIr, GeneratorDelegationProtocol,
+    GeneratorForOfIteratorPlanIr, HostBuiltinId, IrDiagnostic, IrDiagnosticKind,
+    IteratorProtocolWitness, IteratorRecordIr, LogicalBinaryOp, LoweringStage, NativeErrorKind,
+    NumericUpdateOp, NumericUpdateValueKind, PreparedDynamicFunction, RegExpProgram,
+    RelationalBinaryOp, SpecOperationIr, SpreadArgumentProtocol, StandardBuiltinId,
+    ToPrimitiveHint, UnaryBitwiseOp, UpdateReturnMode, ValueKind,
 };
 use crate::{
     AsyncGeneratorIfIr, AsyncGeneratorLoopIr, EmptyStatementCompletionIr, GeneratorLoopKindIr,
@@ -124,22 +125,6 @@ pub fn private_setter_key(private_name_id: PrivateNameId) -> String {
     format!("$class.private.setter.{private_name_id}")
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ValueKind {
-    Undefined,
-    Null,
-    Boolean,
-    Number,
-    String,
-    Symbol,
-    Object,
-    Array,
-    Function,
-    Arguments,
-    BigInt,
-    Dynamic,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BigIntLiteralIr {
     pub decimal: String,
@@ -233,75 +218,6 @@ impl BigIntLiteralIr {
             low_bits.wrapping_neg()
         } else {
             low_bits
-        }
-    }
-}
-
-impl ValueKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Undefined => "undefined",
-            Self::Null => "null",
-            Self::Boolean => "boolean",
-            Self::Number => "number",
-            Self::String => "string",
-            Self::Symbol => "symbol",
-            Self::Object => "object",
-            Self::Array => "array",
-            Self::Function => "function",
-            Self::Arguments => "arguments",
-            Self::BigInt => "bigint",
-            Self::Dynamic => "dynamic",
-        }
-    }
-
-    pub const fn known_ecmascript_type(self) -> Option<EcmaLanguageType> {
-        match self {
-            Self::Undefined => Some(EcmaLanguageType::Undefined),
-            Self::Null => Some(EcmaLanguageType::Null),
-            Self::Boolean => Some(EcmaLanguageType::Boolean),
-            Self::Number => Some(EcmaLanguageType::Number),
-            Self::String => Some(EcmaLanguageType::String),
-            Self::Symbol => Some(EcmaLanguageType::Symbol),
-            Self::BigInt => Some(EcmaLanguageType::BigInt),
-            Self::Object | Self::Array | Self::Function | Self::Arguments => {
-                Some(EcmaLanguageType::Object)
-            }
-            Self::Dynamic => None,
-        }
-    }
-
-    pub const fn tag(self) -> i32 {
-        match self {
-            Self::Undefined => 0,
-            Self::Null => 1,
-            Self::Boolean => 2,
-            Self::Number => 3,
-            Self::String => 4,
-            Self::Symbol => 5,
-            Self::Object => 6,
-            Self::Array => 7,
-            Self::Function => 8,
-            Self::Arguments => 9,
-            Self::BigInt => 10,
-            Self::Dynamic => 11,
-        }
-    }
-
-    pub const fn from_tag(tag: i32) -> Option<Self> {
-        match tag {
-            0 => Some(Self::Undefined),
-            1 => Some(Self::Null),
-            2 => Some(Self::Boolean),
-            3 => Some(Self::Number),
-            4 => Some(Self::String),
-            5 => Some(Self::Symbol),
-            6 => Some(Self::Object),
-            7 => Some(Self::Array),
-            8 => Some(Self::Function),
-            9 => Some(Self::Arguments),
-            10 => Some(Self::BigInt),
-            _ => None,
         }
     }
 }
@@ -651,20 +567,6 @@ pub enum HeapShapeProvenance {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FunctionFlavor {
-    Ordinary,
-    Arrow,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FunctionExecutionKind {
-    Ordinary,
-    Generator,
-    Async,
-    AsyncGenerator,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ResumableSuspensionKindIr {
     Await,
     Yield,
@@ -930,15 +832,6 @@ impl GeneratorPlanIr {
             suspension_points: Vec::new(),
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClassFunctionKind {
-    None,
-    Constructor,
-    Method,
-    Getter,
-    Setter,
 }
 
 /// The only function roles a class method definition can carry.

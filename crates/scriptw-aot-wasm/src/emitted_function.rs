@@ -42,8 +42,8 @@ use wasm_encoder::{CodeSection, FunctionSection, NameMap, NameSection};
 // raw encoder type: `Function::into_body` is what asserts the body closed every
 // frame it opened. See `code_sink.rs`.
 use crate::code_sink::Function;
-use crate::module::{EmitError, StaticSignature};
 use crate::runtime_helpers::RuntimeHelperId;
+use crate::{module::StaticSignature, EmitError};
 
 /// Environment variable that turns on the full per-function size report in
 /// `WasmArtifact::debug_dump`. Off by default: the report is one line per

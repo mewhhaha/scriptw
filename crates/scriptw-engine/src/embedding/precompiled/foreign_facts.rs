@@ -6,22 +6,26 @@ use scriptw_ir::foreign::{
 };
 
 pub(super) const MAX_BYTES: usize = 1024 * 1024;
+#[cfg(any(feature = "compiler", test))]
 const HEADER_BYTES: usize = 4 + 1 + 4;
 const MIN_TEXT_BYTES: usize = 4 + 1;
 const MIN_FUNCTION_BYTES: usize = 3 * MIN_TEXT_BYTES + 1 + 4 + 1;
 const MIN_MODULE_BYTES: usize = MIN_TEXT_BYTES + 4 + MIN_FUNCTION_BYTES;
 
+#[cfg(any(feature = "compiler", test))]
 fn add_size(length: &mut usize, additional: usize) -> Option<()> {
     *length = length.checked_add(additional)?;
     (*length <= MAX_BYTES).then_some(())
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn add_text_size(length: &mut usize, text: &str) -> Option<()> {
     u32::try_from(text.len()).ok()?;
     add_size(length, 4)?;
     add_size(length, text.len())
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn encoded_size(registry: &ForeignModuleRegistry) -> Option<usize> {
     let mut length = HEADER_BYTES;
     u32::try_from(registry.modules().len()).ok()?;
@@ -41,17 +45,20 @@ fn encoded_size(registry: &ForeignModuleRegistry) -> Option<usize> {
     Some(length)
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn append_count(bytes: &mut Vec<u8>, count: usize) -> Option<()> {
     bytes.extend_from_slice(&u32::try_from(count).ok()?.to_le_bytes());
     Some(())
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn append_text(bytes: &mut Vec<u8>, text: &str) -> Option<()> {
     append_count(bytes, text.len())?;
     bytes.extend_from_slice(text.as_bytes());
     Some(())
 }
 
+#[cfg(any(feature = "compiler", test))]
 pub(super) fn encode(registry: &ForeignModuleRegistry) -> Option<Vec<u8>> {
     // Check every count and the complete byte budget before allocating output.
     let mut bytes = Vec::with_capacity(encoded_size(registry)?);

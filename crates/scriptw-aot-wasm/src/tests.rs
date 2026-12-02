@@ -155,7 +155,7 @@ fn heap_programs_link_against_one_runtime_module() {
     }
     let kept_host = actual
         .iter()
-        .filter(|(module, ..)| module == crate::module::HOST_IMPORT_MODULE)
+        .filter(|(module, ..)| module == crate::HOST_IMPORT_MODULE)
         .count() as u32;
     assert!(kept_host > 0 && kept_host < host_imports);
     assert!(
@@ -3162,7 +3162,7 @@ pub(crate) fn linked_function_imports(runtime: &RuntimeArtifact) -> Vec<(String,
                     if let wasmparser::TypeRef::Func(index)
                     | wasmparser::TypeRef::FuncExact(index) = import.ty
                     {
-                        assert_eq!(import.module, crate::module::HOST_IMPORT_MODULE);
+                        assert_eq!(import.module, crate::HOST_IMPORT_MODULE);
                         imports.push((import.module.to_owned(), import.name.to_owned(), index));
                     }
                 }
@@ -3738,10 +3738,7 @@ fn nested_with_writes_share_dynamic_property_set_dispatch() {
                         wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
                     ) {
                         if imported == program_set {
-                            assert_eq!(
-                                import.module,
-                                crate::runtime_artifact::RUNTIME_IMPORT_NAMESPACE
-                            );
+                            assert_eq!(import.module, crate::RUNTIME_IMPORT_NAMESPACE);
                             assert_eq!(import.name, format!("f{set}"));
                             matched_import = true;
                         }

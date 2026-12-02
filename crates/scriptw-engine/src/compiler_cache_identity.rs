@@ -122,6 +122,7 @@ impl CacheImage {
 #[derive(Debug)]
 pub struct CompilerCacheIdentity {
     image: CacheImage,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     fingerprint: [u8; 32],
 }
 
@@ -141,6 +142,7 @@ impl CompilerCacheIdentity {
             .collect()
     }
 
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     pub(crate) fn fingerprint(&self) -> &[u8; 32] {
         &self.fingerprint
     }

@@ -1,4 +1,7 @@
-const LAYOUTS: &str = include_str!("../../src/gc_types/layouts.rs");
+const LAYOUTS: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const SNAPSHOT: &str = include_str!("../../../scriptw-engine/src/wasm_rooted_snapshot.rs");
 const DECIMAL: &str = include_str!("../../../scriptw-engine/src/wasm_rooted_snapshot/bigint.rs");
 fn bounded<'a>(source: &'a str, start: &str, end: &str) -> &'a str {

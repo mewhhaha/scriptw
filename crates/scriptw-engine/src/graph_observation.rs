@@ -10,6 +10,7 @@ pub struct GraphRunOutcome {
     pub note: String,
 }
 
+#[cfg(feature = "compiler")]
 impl Engine {
     pub fn observe_script_graph(
         &self,
@@ -210,6 +211,7 @@ impl Engine {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn graph_artifact_key(base: [u8; 32]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(b"scriptw-rooted-snapshot-artifact-v1");

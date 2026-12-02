@@ -26,13 +26,16 @@
 //! run, [`ExecutionProfile::from_collection`] turns the build's
 //! `scriptw.profile.sites` section and its `scriptw.profile` memory into a
 //! profile.
-use crate::module::EmitError;
+use crate::EmitError;
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(feature = "compiler")]
+use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 pub(crate) mod collect;
+pub(crate) mod dump_slot;
 pub use collect::{
     PROFILE_DUMP_EXPORT, PROFILE_MEMORY_EXPORT, PROFILE_SITES_SECTION,
     PROFILE_SITES_SECTION_VERSION,
@@ -377,7 +380,7 @@ impl ReadSiteObservation {
     /// chain's records, and a dominant kind only at a site that still
     /// learns and has a record proving it. A profile holds no other.
     fn check(&self) -> Result<(), ProfileError> {
-        if self.records > crate::objects::MAX_OBSERVED_RECORDS {
+        if self.records > dump_slot::MAX_OBSERVED_RECORDS {
             return Err(ProfileError::Malformed(
                 "a read site names more records than a chain holds",
             ));
@@ -472,6 +475,7 @@ impl std::fmt::Display for ProfileError {
 
 impl std::error::Error for ProfileError {}
 
+#[cfg(feature = "compiler")]
 impl ProfileError {
     pub(crate) fn into_emit_error(self) -> EmitError {
         EmitError::profile(self)
@@ -707,6 +711,7 @@ pub struct AdmittedProfile(Arc<Admitted>);
 struct Admitted {
     site_map: SiteMapDigest,
     reads: HashMap<SiteRef, ReadSpecialisation>,
+    #[cfg(feature = "compiler")]
     unexecuted_reads: HashSet<SiteRef>,
 }
 
@@ -722,6 +727,7 @@ impl AdmittedProfile {
             .hot_reads()
             .map(|(site, dominant)| (site.clone(), dominant))
             .collect();
+        #[cfg(feature = "compiler")]
         let unexecuted_reads = profile
             .reads()
             .filter(|(_, observation)| observation.executions == 0)
@@ -730,6 +736,7 @@ impl AdmittedProfile {
         Ok(Self(Arc::new(Admitted {
             site_map: profile.site_map,
             reads,
+            #[cfg(feature = "compiler")]
             unexecuted_reads,
         })))
     }
@@ -743,17 +750,20 @@ impl AdmittedProfile {
         self.0.reads.len()
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn read_specialisation(&self, site: &SiteRef) -> Option<ReadSpecialisation> {
         self.0.reads.get(site).copied()
     }
 
     /// A site with an explicit zero execution count in the training run.
+    #[cfg(feature = "compiler")]
     pub(crate) fn read_was_unexecuted(&self, site: &SiteRef) -> bool {
         self.0.unexecuted_reads.contains(site)
     }
 
     /// Fails unless the site map the emitter enumerated is the one this
     /// profile was trained on.
+    #[cfg(feature = "compiler")]
     pub(crate) fn require_site_map(&self, site_map: &SiteMap) -> Result<(), ProfileError> {
         if site_map.digest() == self.0.site_map {
             Ok(())
@@ -764,6 +774,7 @@ impl AdmittedProfile {
 }
 
 /// What an emission does with its profile, owned past the entry point.
+#[cfg(feature = "compiler")]
 #[derive(Clone, Debug, Default)]
 pub(crate) enum ProfileUse {
     #[default]
@@ -772,6 +783,7 @@ pub(crate) enum ProfileUse {
     Apply(AdmittedProfile),
 }
 
+#[cfg(feature = "compiler")]
 impl ProfileUse {
     pub(crate) fn of(mode: ProfileMode<'_>) -> Self {
         match mode {
@@ -863,7 +875,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
 

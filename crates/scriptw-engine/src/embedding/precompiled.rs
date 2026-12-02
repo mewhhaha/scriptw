@@ -7,12 +7,13 @@ use std::ops::Range;
 use std::path::Path;
 use std::time::Instant;
 
+#[cfg(feature = "compiler")]
 mod admission;
 mod envelope;
 #[cfg(all(unix, not(miri)))]
 mod file_bytes;
 mod foreign_facts;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 #[cfg(all(target_os = "linux", not(miri)))]
 mod verity;
@@ -78,6 +79,7 @@ enum ProgramRuntimeRequirement {
 }
 
 impl ProgramExecutionFacts {
+    #[cfg(feature = "compiler")]
     fn from_compiled(runtime: &EmbeddedRuntime, key: Option<RuntimeArtifactKey>) -> Self {
         Self {
             foreign: runtime.foreign.clone(),
@@ -304,6 +306,7 @@ impl PrecompiledEmbeddedProgram {
 }
 
 impl EmbeddedRuntime {
+    #[cfg(feature = "compiler")]
     /// Compile actual Portable Wasm once and retain its native P for another
     /// process. Linked programs must use this build's exact Cargo Minimal R;
     /// custom profiles and native source-compiler imports are unsupported.
@@ -320,6 +323,7 @@ impl EmbeddedRuntime {
         )
     }
 
+    #[cfg(feature = "compiler")]
     /// Precompile Portable Wasm for deployment without retaining its raw bytes.
     /// The producer performs the same Wasm admission and the resulting image
     /// requires the same compiler, CPU features, and runtime as `precompile`.
@@ -336,6 +340,7 @@ impl EmbeddedRuntime {
         )
     }
 
+    #[cfg(feature = "compiler")]
     /// Use the supplied trusted Binaryen `wasm-opt` binary to optimize the
     /// native compiler input, then share repeated typed allocations and x86-64
     /// context restoration in the program. Any portable Wasm in the resulting
@@ -350,6 +355,7 @@ impl EmbeddedRuntime {
         Self::precompile_image(engine, artifact, format, Some(wasm_opt), None)
     }
 
+    #[cfg(feature = "compiler")]
     /// Precompile x86-64 native P and return its file-offset map for sampling.
     /// An optional profile orders defined functions and their local read-only
     /// data, and can share repeated native instructions in cold code. It must
@@ -379,6 +385,7 @@ impl EmbeddedRuntime {
         Ok((image, map))
     }
 
+    #[cfg(feature = "compiler")]
     /// Precompile a Linux x86-64 program and record its linked code and data
     /// ranges. The same API can build an ordinary image for training or apply
     /// a startup plan to place first-use code next to the Store metadata.
@@ -418,6 +425,7 @@ impl EmbeddedRuntime {
         Ok((image, map))
     }
 
+    #[cfg(feature = "compiler")]
     fn precompile_image(
         engine: &wasmtime::Engine,
         artifact: &Artifact,
@@ -513,8 +521,12 @@ impl EmbeddedRuntime {
             let (runtime, intl) = match image.facts.runtime {
                 ProgramRuntimeRequirement::CargoMinimalPortable { key } => {
                     let started = Instant::now();
-                    let (module, intl, cache) =
-                        wasm_runtime_link::precompiled_minimal_runtime(engine, key, image.mode)?;
+                    let (module, intl, cache) = wasm_runtime_link::precompiled_minimal_runtime(
+                        engine,
+                        scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,
+                        key,
+                        image.mode,
+                    )?;
                     loading.runtime = started.elapsed();
                     loading.runtime_cache = Some(cache.into());
                     (Some(module), intl)

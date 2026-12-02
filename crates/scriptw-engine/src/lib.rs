@@ -1,16 +1,21 @@
-use scriptw_aot_wasm::{
-    WasmModuleEvaluationStatus, WasmRuntimeValueTag, MODULE_EVALUATION_STATUS_EXPORT,
-};
+#[cfg(feature = "compiler")]
+use scriptw_aot_wasm::MODULE_EVALUATION_STATUS_EXPORT;
+use scriptw_aot_wasm::{WasmModuleEvaluationStatus, WasmRuntimeValueTag};
+#[cfg(feature = "compiler")]
 use scriptw_front::{parse, ParseDiagnostic, ParseGoal, ParseOptions, ParsedSource, SourceUnit};
+#[cfg(feature = "compiler")]
+use scriptw_intl::IntlDataIdentity;
 use scriptw_intl::{
-    CanonicalizeLocale, EmbeddedIntlProvider, IntlDataIdentity, IntlHostOp, IntlKernel, LocaleId,
+    CanonicalizeLocale, EmbeddedIntlProvider, IntlHostOp, IntlKernel, LocaleId,
     LocaleTransformError, LocaleTransformRequest, MaximizeLocale, MinimizeLocale,
     INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION,
 };
 use scriptw_ir::{
-    CompletionKindIr, DynamicSourceRuntimeOperation, IrDiagnostic, ProgramIr, RuntimeSemanticGap,
-    RuntimeSemanticRejection, ValueKind,
+    CompletionKindIr, DynamicSourceRuntimeOperation, RuntimeSemanticGap, RuntimeSemanticRejection,
+    ValueKind,
 };
+#[cfg(feature = "compiler")]
+use scriptw_ir::{IrDiagnostic, ProgramIr};
 pub use scriptw_runtime::rooted_snapshot::{SnapshotCompletion, SnapshotLimits, SnapshotOutcome};
 use scriptw_runtime::AgentHostOperation;
 use sha2::{Digest, Sha256};
@@ -23,23 +28,31 @@ use wasmtime::{
     StoreLimitsBuilder as WasmtimeStoreLimitsBuilder, Trap as WasmtimeTrap, Val as WasmtimeVal,
 };
 
+#[cfg(feature = "compiler")]
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+#[cfg(feature = "compiler")]
+use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod agent_failure_tests;
+#[cfg_attr(not(feature = "compiler"), allow(dead_code, unused_imports))]
 mod cache;
+#[cfg(feature = "compiler")]
 mod compilation_profile;
 mod compiler_cache_identity;
 mod compiler_identity;
+#[cfg(feature = "compiler")]
 mod compiler_inspection;
 #[path = "cache/native_module.rs"]
 mod native_modules;
+#[cfg(feature = "compiler")]
 pub use compilation_profile::{
     ScriptCompilationProfile, WasmArtifactFootprint, WasmSectionFootprint,
 };
+#[cfg(feature = "compiler")]
 pub use compiler_inspection::{CompilerInspectionFailure, CompilerInspectionStage};
 mod runtime_profile;
 pub use compiler_cache_identity::{
@@ -68,9 +81,11 @@ mod embedding;
 pub use embedding::{
     BenchmarkModuleImage, BenchmarkModuleImages, BenchmarkModuleSection, BenchmarkModuleSections,
 };
+#[cfg(feature = "compiler")]
 mod execution_deadline;
 mod execution_failure;
 mod execution_profile;
+#[cfg(feature = "compiler")]
 use execution_profile::ResolvedExecutionProfile;
 pub use execution_profile::{ExecutionProfile, ExecutionProfileUse, ProfileError, ProfileMismatch};
 mod host_memory_imports;
@@ -81,10 +96,9 @@ pub use embedding::{
     configure_precompiled_wasm_runtime, configure_wasm_runtime, throw_foreign_error,
     EmbeddedEvaluation, EmbeddedInstance, EmbeddedRuntime, EmbeddedSnapshot, ForeignArguments,
     ForeignCompleter, ForeignValue, HostArgument, HttpRequestArguments, HttpRequestEntry,
-    JsCompletion, JsPromiseState, JsValue,
-    JsValueKind, NativeCompilationPolicy, NativeFunctionPlacement, NativeLayoutFunction,
-    NativeLayoutMap, NativeStartupLayoutMap, PrecompiledEmbeddedProgram, PrecompiledProgramFormat,
-    WasmStoreState,
+    JsCompletion, JsPromiseState, JsValue, JsValueKind, NativeCompilationPolicy,
+    NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
+    PrecompiledEmbeddedProgram, PrecompiledProgramFormat, WasmStoreState,
 };
 pub use pooled_stores::{
     PooledStoreReset, PooledStores, MAX_POOLED_KEEP_RESIDENT_BYTES, MAX_POOLED_STORES,
@@ -92,14 +106,23 @@ pub use pooled_stores::{
 mod global_script_prelude;
 mod graph_observation;
 mod host_imports;
+#[cfg(feature = "compiler")]
 mod portable_bundle;
+#[cfg(feature = "compiler")]
 mod prepared_source_catalog;
 pub use graph_observation::GraphRunOutcome;
+#[cfg(feature = "compiler")]
 mod wasm_rooted_snapshot;
 mod wasm_runtime_link;
+#[cfg(feature = "compiler")]
+use execution_failure::finish_wasm_execution;
+use execution_failure::EngineExecutionFailure;
 pub use execution_failure::WasmExecutionFailureKind;
-use execution_failure::{finish_wasm_execution, EngineExecutionFailure};
+#[cfg(feature = "external-native-image")]
+pub use scriptw_runtime_image::configure_external_native_path;
+#[cfg(feature = "compiler")]
 pub use wasm_runtime_link::LinkedRuntime;
+#[cfg(feature = "compiler")]
 use wasm_runtime_link::WasmProgramRef;
 mod intl_collator_host;
 mod intl_data_images;
@@ -120,15 +143,18 @@ use memory_module_cache::MemoryWasmModuleCache;
 mod embedded_runtime;
 mod execution_stack;
 use execution_stack::run_on_execution_stack;
+#[cfg(feature = "compiler")]
 mod module_loader;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod system_time_zone_host_tests;
+#[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 mod wasm_shared_resource;
 mod wasmtime_config;
 mod wasmtime_policy;
 use wasm_shared_resource::{
     WasmSharedBufferResource, WasmSharedMemoryBacking, WasmStoreAsyncWaiters,
 };
+#[cfg_attr(not(feature = "compiler"), allow(dead_code))]
 mod wasm_agent_control;
 mod wasm_agent_host;
 mod wasm_agent_resource_host;
@@ -139,7 +165,7 @@ use wasmtime_config::WASM_MAX_STACK_SIZE;
 use wasmtime_config::{
     WasmNativeCompilationMode, ENGINE_WORKER_STACK_SIZE, WASM_STORE_MEMORY_CAP_BYTES,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 #[path = "../tests/unit/native_compilation_dispatch.rs"]
 mod native_compilation_dispatch_tests;
 #[cfg(all(test, feature = "native-source-compiler"))]
@@ -150,8 +176,9 @@ mod native_function_compiler_tests;
 mod native_global_script_compiler_tests;
 #[cfg(all(test, feature = "native-source-compiler"))]
 mod native_language_feature_policy_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod source_compilation_profile_tests;
+#[cfg(feature = "compiler")]
 mod wasm_compilation_policy;
 mod wasm_gc_completion;
 mod wasm_gc_host;
@@ -165,13 +192,16 @@ mod wasm_native_global_script_compiler;
 mod wasm_native_program_template;
 #[cfg(feature = "native-source-compiler")]
 mod wasm_native_source_compiler;
+#[cfg(feature = "compiler")]
 pub use wasm_compilation_policy::WasmCompilationPolicy;
 mod wasm_gc_intl_host;
 mod wasm_gc_weak_host;
 use wasm_gc_completion::GcMainCompletion;
+#[cfg(feature = "compiler")]
 use wasmtime::AsContext;
 
 pub use cache::{cache_status, prune_caches, CacheDirectoryStatus, CachePruneReport, CacheStatus};
+#[cfg(feature = "compiler")]
 pub use module_loader::{
     load_module_graph, FilesystemModuleLoader, HostModuleLoader, LoadedModule, LoadedModuleKind,
     ModuleEntry, ModuleKey, ModuleLoadError, ModuleRequestKeyIr,
@@ -233,6 +263,7 @@ const WASM_HOST_IMPORT_WALL_CLOCK_MILLIS: &str = "wall_clock_millis";
 const WASM_HOST_IMPORT_MONOTONIC_CLOCK_NANOS: &str = "monotonic_clock_nanos";
 const WASM_HOST_IMPORT_SLEEP_NANOS: &str = "sleep_nanos";
 const WASM_HOST_IMPORT_REJECT_RUNTIME_SEMANTICS: &str = "reject_runtime_semantics";
+#[cfg(feature = "compiler")]
 /// Cut over before the multi-megabyte function bodies seen in slow Test262
 /// artifacts can exhaust Cranelift's fast-compilation per-function limits.
 /// This is a performance heuristic only; the normal compiler retains its
@@ -526,6 +557,7 @@ fn native_module_cache() -> Option<&'static native_modules::NativeModuleCache> {
         .as_ref()
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn cranelift_function_cache() -> Option<Arc<cache::NativeFunctionCache>> {
     static CACHE: OnceLock<Option<Arc<cache::NativeFunctionCache>>> = OnceLock::new();
     CACHE
@@ -555,6 +587,7 @@ fn cranelift_function_cache() -> Option<Arc<cache::NativeFunctionCache>> {
         .clone()
 }
 
+#[cfg(feature = "compiler")]
 fn program_wasm_cache() -> Option<Arc<cache::FunctionCache>> {
     static CACHE: OnceLock<Option<Arc<cache::FunctionCache>>> = OnceLock::new();
     CACHE
@@ -578,12 +611,14 @@ fn program_wasm_cache() -> Option<Arc<cache::FunctionCache>> {
         .clone()
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone)]
 struct ProgramWasmCacheEntry {
     cache: Arc<cache::FunctionCache>,
     key: [u8; 32],
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone)]
 struct ProgramWasmArtifact {
     /// The program module; standalone when `runtime` is `None`.
@@ -593,6 +628,7 @@ struct ProgramWasmArtifact {
     compilation_policy: WasmCompilationPolicy,
 }
 
+#[cfg(feature = "compiler")]
 impl ProgramWasmArtifact {
     fn program(&self) -> WasmProgramRef<'_> {
         WasmProgramRef::admitted(self.bytes.as_ref(), self.runtime.as_ref())
@@ -616,6 +652,7 @@ impl ProgramWasmArtifact {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[cfg(test)]
 fn compiler_identity_cache_fingerprint(identity: &CompilerIdentity) -> [u8; 32] {
     compiler_cache_identity::cache_fingerprint(
@@ -629,6 +666,7 @@ thread_local! {
     static COMPILER_CACHE_IDENTITY_REQUESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "compiler")]
 fn compiler_fingerprint() -> Option<&'static [u8; 32]> {
     #[cfg(test)]
     COMPILER_CACHE_IDENTITY_REQUESTS.with(|requests| requests.set(requests.get() + 1));
@@ -640,14 +678,17 @@ fn compiler_fingerprint() -> Option<&'static [u8; 32]> {
         .map(CompilerCacheIdentity::fingerprint)
 }
 
+#[cfg(feature = "compiler")]
 const PROGRAM_WASM_CACHE_KEY_DOMAIN: &[u8] = b"scriptw-program-wasm-cache-key-v20";
 
+#[cfg(feature = "compiler")]
 fn hash_program_cache_field(hash: &mut Sha256, bytes: &[u8]) {
     let length = u64::try_from(bytes.len()).expect("cache-key field length must fit in u64");
     hash.update(length.to_le_bytes());
     hash.update(bytes);
 }
 
+#[cfg(feature = "compiler")]
 fn hash_optional_program_cache_field(hash: &mut Sha256, value: Option<&str>) {
     match value {
         Some(value) => {
@@ -658,6 +699,7 @@ fn hash_optional_program_cache_field(hash: &mut Sha256, value: Option<&str>) {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn hash_optional_program_cache_locales(
     hash: &mut Sha256,
     locales: Option<&[scriptw_intl::LocaleId]>,
@@ -675,6 +717,7 @@ fn hash_optional_program_cache_locales(
     }
 }
 
+#[cfg(feature = "compiler")]
 /// Hashes one injectively framed program-compilation tuple.
 ///
 /// Fixed-width enum discriminators and presence-tagged, length-prefixed byte
@@ -697,6 +740,7 @@ fn program_wasm_cache_key_with_compiler_fingerprint(
     )
 }
 
+#[cfg(feature = "compiler")]
 /// The key of `options` compiled with the execution-profile choice
 /// `profile`: the unprofiled key, extended by a profiled build's choice.
 fn program_key_with_profile(
@@ -846,6 +890,7 @@ fn program_key_with_profile(
     hash.finalize().into()
 }
 
+#[cfg(feature = "compiler")]
 /// Digest of every module in a graph *other than* the entry, in graph order.
 ///
 /// Without this a stale artifact survives an edit to an imported file: the
@@ -911,6 +956,7 @@ fn module_graph_digest(sources: &scriptw_ir::ModuleGraphSources) -> [u8; 32] {
     hash.finalize().into()
 }
 
+#[cfg(feature = "compiler")]
 fn program_wasm_cache_key(
     source: &str,
     goal: ParseGoal,
@@ -925,12 +971,14 @@ fn program_wasm_cache_key(
     ))
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy)]
 enum AmbientModuleLoaderPolicy {
     Filesystem,
     RejectAll,
 }
 
+#[cfg(feature = "compiler")]
 fn configured_module_loader(
     options: &CompileOptions,
     policy: AmbientModuleLoaderPolicy,
@@ -952,6 +1000,7 @@ fn configured_module_loader(
     }
 }
 
+#[cfg(feature = "compiler")]
 fn parse_ambient_entry(
     source_text: impl Into<String>,
     goal: ParseGoal,
@@ -1001,6 +1050,7 @@ fn parse_ambient_entry(
     ))
 }
 
+#[cfg(feature = "compiler")]
 fn parse_module_prelude(
     prelude: Option<&str>,
 ) -> Result<Option<scriptw_front::ParsedScript>, EngineError> {
@@ -1016,6 +1066,7 @@ fn parse_module_prelude(
         .transpose()
 }
 
+#[cfg(feature = "compiler")]
 /// Cache key for a program, covering the whole module graph when there is one.
 ///
 /// A module artifact embeds every module of its graph, so hashing the entry
@@ -1031,6 +1082,7 @@ fn program_cache_key(
     program_graph_key(source, goal, options, graph, &options.execution_profile)
 }
 
+#[cfg(feature = "compiler")]
 fn program_graph_key(
     source: &str,
     goal: ParseGoal,
@@ -1049,6 +1101,7 @@ fn program_graph_key(
     ))
 }
 
+#[cfg(feature = "compiler")]
 fn program_cache_key_for_role(
     source: &str,
     goal: ParseGoal,
@@ -1066,6 +1119,7 @@ fn program_cache_key_for_role(
     )
 }
 
+#[cfg(feature = "compiler")]
 /// The program cache key of a compilation in `role` under the
 /// execution-profile choice `profile`. With [`ExecutionProfileUse::None`] it
 /// is the [`scriptw_aot_wasm::ProgramKey`] that names the program in its
@@ -1095,6 +1149,7 @@ fn program_key_for_role(
     })
 }
 
+#[cfg(feature = "compiler")]
 /// One parse/graph-discovery result consumed by one lowering attempt.
 ///
 /// The cache key and the lowerer borrow this same graph. Previously each built
@@ -1113,6 +1168,7 @@ enum PreparedModuleCompilation {
     },
 }
 
+#[cfg(feature = "compiler")]
 impl PreparedModuleCompilation {
     fn graph(&self) -> Option<&scriptw_ir::ModuleGraphSources> {
         match self {
@@ -1122,6 +1178,7 @@ impl PreparedModuleCompilation {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// Retained syntax and admitted module authority before lowering. A cache miss
 /// consumes this owner once; cached programs retain no analysis or IR facts.
 struct ParsedCompilation {
@@ -1135,6 +1192,7 @@ thread_local! {
     static LOWERING_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(feature = "compiler")]
 struct PreparedCompilation {
     source: ParsedSource,
     module_prelude: Option<scriptw_front::ParsedScript>,
@@ -1146,6 +1204,7 @@ struct PreparedCompilation {
     execution_profile: ResolvedExecutionProfile,
 }
 
+#[cfg(feature = "compiler")]
 fn wasm_aot_program_is_cached(source: &str, goal: ParseGoal, options: &CompileOptions) -> bool {
     if cache::program_cache_limit_bytes() == 0 {
         return false;
@@ -1171,11 +1230,13 @@ fn wasm_aot_program_is_cached(source: &str, goal: ParseGoal, options: &CompileOp
     program_wasm_cache().is_some_and(|cache| cache.contains(&key))
 }
 
+#[cfg(feature = "compiler")]
 #[doc(hidden)]
 pub fn wasm_aot_script_is_cached(source: &str, options: &CompileOptions) -> bool {
     wasm_aot_program_is_cached(source, ParseGoal::Script, options)
 }
 
+#[cfg(feature = "compiler")]
 #[doc(hidden)]
 pub fn wasm_aot_module_is_cached(source: &str, options: &CompileOptions) -> bool {
     wasm_aot_program_is_cached(source, ParseGoal::Module, options)
@@ -1341,6 +1402,7 @@ fn on_native_compilation_thread<T: Send>(
     }
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy)]
 enum WasmModuleMemoryCachePolicy {
     Retain,
@@ -1356,6 +1418,7 @@ enum WasmModuleMemoryCacheOutcome {
     Bypassed,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WasmNativeCompilationPlan {
     mode: WasmNativeCompilationMode,
@@ -1364,6 +1427,7 @@ struct WasmNativeCompilationPlan {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WasmModuleMemoryCacheKey {
+    #[cfg(any(feature = "compiler", test))]
     Execution {
         native_compilation_mode: WasmNativeCompilationMode,
         runtime_image_policy: WasmRuntimeImagePolicy,
@@ -1383,6 +1447,7 @@ impl WasmModuleMemoryCacheKey {
     }
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// Image storage is an explicit experimental variable. Ordinary execution
 /// admits its Cargo-produced image; all forced policy cohorts use the same
 /// matching producer/retention path, including the 16 MiB control.
@@ -1397,6 +1462,7 @@ fn memory_wasm_modules() -> &'static Mutex<MemoryWasmModuleCache> {
     MODULES.get_or_init(|| Mutex::new(MemoryWasmModuleCache::from_env()))
 }
 
+#[cfg(feature = "compiler")]
 fn plan_wasm_native_compilation(bytes: &[u8]) -> WasmNativeCompilationPlan {
     let largest_code_body_bytes = largest_wasm_code_body_size(bytes);
     let mode = if largest_code_body_bytes
@@ -1535,6 +1601,7 @@ fn describe_largest_wasm_code_body(bytes: &[u8]) -> Option<String> {
     ))
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn largest_wasm_code_body_size(bytes: &[u8]) -> Option<usize> {
     let mut largest_code_body_bytes = 0;
     for payload in WasmParser::new(0).parse_all(bytes) {
@@ -1546,6 +1613,7 @@ fn largest_wasm_code_body_size(bytes: &[u8]) -> Option<usize> {
     Some(largest_code_body_bytes)
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy)]
 enum WasmModuleSource<'a> {
     Program(&'a [u8]),
@@ -1558,6 +1626,7 @@ enum WasmModuleSource<'a> {
     ),
 }
 
+#[cfg(feature = "compiler")]
 impl<'a> WasmModuleSource<'a> {
     fn bytes(self) -> &'a [u8] {
         match self {
@@ -1588,6 +1657,7 @@ impl<'a> WasmModuleSource<'a> {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn wasm_module_memory_cache_key(
     source: WasmModuleSource<'_>,
     native_compilation_mode: WasmNativeCompilationMode,
@@ -1695,6 +1765,7 @@ fn memory_cached_wasm_module(
     Ok((module, WasmModuleMemoryCacheOutcome::Miss))
 }
 
+#[cfg(feature = "compiler")]
 fn wasm_module_for_execution(
     engine: &WasmtimeEngine,
     bytes: &[u8],
@@ -1714,6 +1785,7 @@ fn wasm_module_for_execution(
     )
 }
 
+#[cfg(feature = "compiler")]
 fn wasm_module_for_execution_with_factory(
     engine: &WasmtimeEngine,
     source: WasmModuleSource<'_>,
@@ -1753,6 +1825,7 @@ fn memory_wasm_module_is_cached(bytes: &[u8]) -> bool {
         .contains_wasm_sha256(&wasm_sha256)
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// Retained, typed context for a product Wasmtime configuration failure.
 #[derive(Debug, Clone)]
 struct WasmtimeEngineSetupError {
@@ -1761,6 +1834,7 @@ struct WasmtimeEngineSetupError {
     source: String,
 }
 
+#[cfg(any(feature = "compiler", test))]
 impl WasmtimeEngineSetupError {
     fn new(mode: WasmNativeCompilationMode, source: impl Into<String>) -> Self {
         Self {
@@ -1771,6 +1845,7 @@ impl WasmtimeEngineSetupError {
     }
 }
 
+#[cfg(any(feature = "compiler", test))]
 impl core::fmt::Display for WasmtimeEngineSetupError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
@@ -1783,6 +1858,7 @@ impl core::fmt::Display for WasmtimeEngineSetupError {
     }
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// Builds the sole product Wasmtime configuration.
 ///
 /// Native compiler profiles differ only in optimization level (and the
@@ -1822,6 +1898,7 @@ fn product_wasmtime_config(
     Ok(config)
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn product_wasmtime_engine(
     mode: WasmNativeCompilationMode,
 ) -> Result<WasmtimeEngine, WasmtimeEngineSetupError> {
@@ -1834,6 +1911,7 @@ fn product_wasmtime_engine(
     Ok(engine)
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn cached_product_wasmtime_engine(
     engine: &'static OnceLock<Result<WasmtimeEngine, WasmtimeEngineSetupError>>,
     mode: WasmNativeCompilationMode,
@@ -1844,6 +1922,7 @@ fn cached_product_wasmtime_engine(
         .map_err(EngineError::from_wasmtime_setup)
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// The fast-compilation `wasmtime::Engine` used for ordinary Wasm-AOT modules.
 ///
 /// Built once rather than per run. Oversized modules use the companion
@@ -1856,16 +1935,19 @@ fn shared_wasm_engine() -> Result<WasmtimeEngine, EngineError> {
     cached_product_wasmtime_engine(&ENGINE, WasmNativeCompilationMode::Fast)
 }
 
+#[cfg(feature = "compiler")]
 fn shared_size_optimized_wasm_engine() -> Result<WasmtimeEngine, EngineError> {
     static ENGINE: OnceLock<Result<WasmtimeEngine, WasmtimeEngineSetupError>> = OnceLock::new();
     cached_product_wasmtime_engine(&ENGINE, WasmNativeCompilationMode::SizeOptimized)
 }
 
+#[cfg(feature = "compiler")]
 fn shared_speed_wasm_engine() -> Result<WasmtimeEngine, EngineError> {
     static ENGINE: OnceLock<Result<WasmtimeEngine, WasmtimeEngineSetupError>> = OnceLock::new();
     cached_product_wasmtime_engine(&ENGINE, WasmNativeCompilationMode::Speed)
 }
 
+#[cfg(feature = "compiler")]
 fn shared_native_mode_wasm_engine(
     mode: WasmNativeCompilationMode,
 ) -> Result<WasmtimeEngine, EngineError> {
@@ -1876,6 +1958,7 @@ fn shared_native_mode_wasm_engine(
     }
 }
 
+#[cfg(feature = "compiler")]
 /// Two hot diagnostic configurations may retain immutable Engines. Modules still
 /// use the existing bounded image cache, checked against their actual Engine;
 /// an evicted/recreated configuration cannot reuse a foreign Module. No Store,
@@ -1979,6 +2062,7 @@ impl ExecutionBackend {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Artifact {
     pub bytes: Vec<u8>,
@@ -2007,6 +2091,7 @@ pub struct Artifact {
     pub compilation_policy: Option<WasmCompilationPolicy>,
 }
 
+#[cfg(feature = "compiler")]
 impl Artifact {
     /// Validated native import requirements carried by P itself. This works
     /// after source-free persistence and never consults a host closure registry.
@@ -2106,6 +2191,7 @@ impl Default for RunOptions {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompilationUnit {
     pub source: SourceUnit,
@@ -2118,11 +2204,13 @@ pub struct CompilationUnit {
     execution_profile: ResolvedExecutionProfile,
 }
 
+#[cfg(feature = "compiler")]
 enum WasmEmission {
     Ordinary,
     Compact,
 }
 
+#[cfg(feature = "compiler")]
 fn require_default_intl_profile(
     profile: &IntlCompilationProfile,
     backend: &str,
@@ -2143,6 +2231,7 @@ fn require_default_intl_profile(
     }
 }
 
+#[cfg(feature = "compiler")]
 fn validate_execution_language_features(
     policy: LanguageFeaturePolicy,
     backend: ExecutionBackend,
@@ -2155,6 +2244,7 @@ fn validate_execution_language_features(
     Ok(())
 }
 
+#[cfg(feature = "compiler")]
 fn validate_foreign_oracle(
     registry: &ForeignModuleRegistry,
     backend: ExecutionBackend,
@@ -2167,6 +2257,7 @@ fn validate_foreign_oracle(
     Ok(())
 }
 
+#[cfg(feature = "compiler")]
 fn validate_execution_intl_profile(
     profile: &IntlCompilationProfile,
     backend: ExecutionBackend,
@@ -2194,6 +2285,7 @@ pub struct ObservedRunOutcome {
     pub note: String,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InspectionReport {
     pub goal: ParseGoal,
@@ -2213,7 +2305,9 @@ pub struct EngineError {
         scriptw_runtime::OracleExceptionPhase,
         scriptw_runtime::OracleExceptionType,
     )>,
+    #[cfg(feature = "compiler")]
     parse_diagnostic: Option<ParseDiagnostic>,
+    #[cfg(feature = "compiler")]
     ir_diagnostic: Option<IrDiagnostic>,
     intl_artifact_identity_error: Option<IntlArtifactIdentityError>,
     wasmtime_policy: Option<WasmtimeRuntimePolicy>,
@@ -2268,13 +2362,25 @@ impl EngineError {
         self
     }
 
+    #[cfg(not(feature = "native-source-compiler"))]
+    fn source_compilation_disabled() -> Self {
+        #[cfg(not(feature = "compiler"))]
+        let message = "JavaScript source compilation is disabled in this runtime-only build";
+        #[cfg(feature = "compiler")]
+        let message =
+            "native source compilation is unavailable in this build; enable native-source-compiler";
+        Self::new(message)
+    }
+
     fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
             oracle_entry_syntax_rejection: false,
             global_prelude_failure: false,
             oracle_javascript_exception: None,
+            #[cfg(feature = "compiler")]
             parse_diagnostic: None,
+            #[cfg(feature = "compiler")]
             ir_diagnostic: None,
             intl_artifact_identity_error: None,
             wasmtime_policy: None,
@@ -2284,6 +2390,7 @@ impl EngineError {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn from_parse_error(err: scriptw_front::ParseError) -> Self {
         Self {
             message: err.to_string(),
@@ -2291,6 +2398,7 @@ impl EngineError {
             global_prelude_failure: false,
             oracle_javascript_exception: None,
             parse_diagnostic: Some(err.diagnostic().clone()),
+            #[cfg(feature = "compiler")]
             ir_diagnostic: None,
             intl_artifact_identity_error: None,
             wasmtime_policy: None,
@@ -2300,12 +2408,14 @@ impl EngineError {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn from_ir_diagnostic(diagnostic: IrDiagnostic) -> Self {
         Self {
             message: diagnostic.message.clone(),
             oracle_entry_syntax_rejection: false,
             global_prelude_failure: diagnostic.is_global_prelude_failure(),
             oracle_javascript_exception: None,
+            #[cfg(feature = "compiler")]
             parse_diagnostic: None,
             ir_diagnostic: Some(diagnostic),
             intl_artifact_identity_error: None,
@@ -2329,6 +2439,7 @@ impl EngineError {
         self.execution_profile_error.as_ref()
     }
 
+    #[cfg(feature = "compiler")]
     fn from_wasm_emit_error(program: &ProgramIr, err: scriptw_aot_wasm::EmitError) -> Self {
         if let Some(error) = err.profile_error() {
             return Self::from_execution_profile(error.clone());
@@ -2342,13 +2453,16 @@ impl EngineError {
         ))
     }
 
+    #[cfg(any(feature = "compiler", test))]
     fn from_wasmtime_setup(err: WasmtimeEngineSetupError) -> Self {
         Self {
             message: err.to_string(),
             oracle_entry_syntax_rejection: false,
             global_prelude_failure: false,
             oracle_javascript_exception: None,
+            #[cfg(feature = "compiler")]
             parse_diagnostic: None,
+            #[cfg(feature = "compiler")]
             ir_diagnostic: None,
             intl_artifact_identity_error: None,
             wasmtime_policy: Some(err.policy),
@@ -2358,13 +2472,16 @@ impl EngineError {
         }
     }
 
+    #[cfg(feature = "compiler")]
     fn from_intl_artifact_identity(error: IntlArtifactIdentityError) -> Self {
         Self {
             message: error.to_string(),
             oracle_entry_syntax_rejection: false,
             global_prelude_failure: false,
             oracle_javascript_exception: None,
+            #[cfg(feature = "compiler")]
             parse_diagnostic: None,
+            #[cfg(feature = "compiler")]
             ir_diagnostic: None,
             intl_artifact_identity_error: Some(error),
             wasmtime_policy: None,
@@ -2430,10 +2547,12 @@ impl EngineError {
         result
     }
 
+    #[cfg(feature = "compiler")]
     pub fn parse_diagnostic(&self) -> Option<&ParseDiagnostic> {
         self.parse_diagnostic.as_ref()
     }
 
+    #[cfg(feature = "compiler")]
     pub fn ir_diagnostic(&self) -> Option<&IrDiagnostic> {
         self.ir_diagnostic.as_ref()
     }
@@ -2497,18 +2616,21 @@ pub struct Engine {
         Option<Arc<wasm_native_direct_eval_compiler::NativeDirectEvalCompilationObserver>>,
 }
 
+#[cfg(feature = "compiler")]
 enum WasmExecutionMode {
     Legacy,
     Structured,
     Graph(SnapshotLimits),
 }
 
+#[cfg(feature = "compiler")]
 enum WasmExecutionOutcome {
     Legacy(RunOutcome),
     Structured(ObservedRunOutcome),
     Graph(GraphRunOutcome),
 }
 
+#[cfg(feature = "compiler")]
 impl WasmExecutionOutcome {
     fn into_legacy(self) -> Result<RunOutcome, EngineError> {
         match self {
@@ -2531,22 +2653,35 @@ impl WasmExecutionOutcome {
 
 #[derive(Clone)]
 enum WasmOutputEvents {
+    #[cfg(any(feature = "compiler", test))]
     DelegateOnly,
     Capture(Arc<Mutex<Vec<HostOutputEvent>>>),
 }
 
 impl WasmOutputEvents {
+    #[cfg(feature = "compiler")]
     fn for_mode(mode: &WasmExecutionMode) -> Self {
         match mode {
             WasmExecutionMode::Legacy => Self::DelegateOnly,
-            WasmExecutionMode::Structured | WasmExecutionMode::Graph(_) => {
-                Self::Capture(Arc::new(Mutex::new(Vec::new())))
-            }
+            WasmExecutionMode::Structured | WasmExecutionMode::Graph(_) => Self::capture(),
+        }
+    }
+
+    fn capture() -> Self {
+        Self::Capture(Arc::new(Mutex::new(Vec::new())))
+    }
+
+    fn events(&self) -> Option<&Mutex<Vec<HostOutputEvent>>> {
+        match self {
+            #[cfg(any(feature = "compiler", test))]
+            Self::DelegateOnly => None,
+            Self::Capture(events) => Some(events),
         }
     }
 
     fn record(&self, text: &str) {
-        if let Self::Capture(events) = self {
+        let events = self.events();
+        if let Some(events) = events {
             events
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2555,7 +2690,8 @@ impl WasmOutputEvents {
     }
 
     fn record_exception(&self, text: &str) {
-        if let Self::Capture(events) = self {
+        let events = self.events();
+        if let Some(events) = events {
             events
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2564,7 +2700,7 @@ impl WasmOutputEvents {
     }
 
     fn take(&self) -> Vec<HostOutputEvent> {
-        let Self::Capture(events) = self else {
+        let Some(events) = self.events() else {
             return Vec::new();
         };
         let mut events = events
@@ -2580,12 +2716,14 @@ fn shared_embedded_intl_kernel() -> Result<Arc<IntlKernel<EmbeddedIntlProvider>>
     scriptw_intl::shared_embedded_intl_kernel().map_err(|error| EngineError::new(error.to_string()))
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy)]
 enum IntlArtifactIdentityRequirement {
     HostImports,
     AdmittedComponents,
 }
 
+#[cfg(feature = "compiler")]
 /// Enforces the selected data-to-provider identity relation while the artifact is
 /// still inert bytes. The section is compared to `scriptw-intl`'s canonical
 /// serialization directly; the engine deliberately owns no parallel decoder
@@ -2681,14 +2819,17 @@ enum WasmAgentCommand {
         broadcast: WasmAgentBroadcast,
         retrieved: std::sync::mpsc::Sender<()>,
     },
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     Shutdown,
 }
 
 struct WasmAgentWorker {
     commands: std::sync::mpsc::Sender<WasmAgentCommand>,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     join: std::thread::JoinHandle<Result<(), EngineError>>,
 }
 
+#[cfg(feature = "compiler")]
 /// The closed subset of root compilation authority inherited by an agent.
 ///
 /// Keeping these policies in one value prevents either the harness-to-group
@@ -2703,6 +2844,7 @@ struct WasmAgentCompilePolicy {
     intl_profile: IntlCompilationProfile,
 }
 
+#[cfg(feature = "compiler")]
 impl WasmAgentCompilePolicy {
     fn from_root(options: &CompileOptions) -> Self {
         Self {
@@ -2728,26 +2870,36 @@ impl WasmAgentCompilePolicy {
 }
 
 struct WasmAgentGroup {
+    #[cfg(feature = "compiler")]
     engine: WasmtimeEngine,
     /// The native mode `engine` was built for.
+    #[cfg(feature = "compiler")]
     native_compilation_mode: WasmNativeCompilationMode,
+    #[cfg(feature = "compiler")]
     realm: Realm,
+    #[cfg(feature = "compiler")]
     shared_memory_backing: Arc<WasmSharedMemoryBacking>,
+    #[cfg(feature = "compiler")]
     prelude: Arc<str>,
+    #[cfg(feature = "compiler")]
     compile_policy: WasmAgentCompilePolicy,
+    #[cfg(feature = "compiler")]
     timeout_ms: Option<u64>,
     execution_control: Arc<WasmAgentExecutionControl>,
     started_at: MonotonicClockInstant,
     reports: Mutex<VecDeque<Vec<u8>>>,
+    #[cfg(feature = "compiler")]
     worker_artifacts: Mutex<HashMap<String, ProgramWasmArtifact>>,
     workers: Mutex<Vec<WasmAgentWorker>>,
 }
 
+#[cfg(feature = "compiler")]
 struct WasmAgentHarness {
     prelude: Arc<str>,
     compile_policy: WasmAgentCompilePolicy,
 }
 
+#[cfg(feature = "compiler")]
 struct WasmAgentExecution {
     group: Arc<WasmAgentGroup>,
     commands: Arc<Mutex<std::sync::mpsc::Receiver<WasmAgentCommand>>>,
@@ -2923,6 +3075,7 @@ impl WasmAgentGroup {
         Ok(count)
     }
 
+    #[cfg(feature = "compiler")]
     fn finish(&self) -> Result<(), EngineError> {
         self.execution_control.finish();
         self.shared_memory_backing.cancel_all_waiters();
@@ -2985,7 +3138,10 @@ impl Engine {
     pub fn shell_name(&self) -> &str {
         self.realm.shell_name()
     }
+}
 
+#[cfg(feature = "compiler")]
+impl Engine {
     pub fn compile_script(
         &self,
         source: &str,
@@ -3535,7 +3691,6 @@ impl Engine {
 
     /// Emits a `NativeHost` Wasm artifact capable of runtime `eval` / `Function`
     /// native compilation when admitted via [`EmbeddedRuntime::compile_native_host`].
-    #[cfg(feature = "native-source-compiler")]
     pub fn emit_wasm_native_host(&self, unit: &CompilationUnit) -> Result<Artifact, EngineError> {
         run_on_sized_stack(|| {
             let cache = program_wasm_cache();
@@ -4830,6 +4985,7 @@ impl Engine {
     }
 }
 
+#[cfg(feature = "compiler")]
 fn read_module_entry_status(
     instance: &wasmtime::Instance,
     store: &mut impl wasmtime::AsContextMut<Data = WasmHostState>,
@@ -4970,17 +5126,17 @@ impl ThrownErrorText {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod regexp_program_boundary_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod runtime_regexp_compiler_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod array_present_index_tests;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod module_async_runtime_tests;

@@ -6,7 +6,10 @@ const INTRINSICS: &str = include_str!("../../src/intrinsics/mod.rs");
 const ARRAY: &str = include_str!("../../src/functions/created_realm_array_prototype.rs");
 const BOOTSTRAP: &str = include_str!("../../src/builtins/bootstrap.rs");
 const PROJECTION: &str = include_str!("../../src/gc_types/value/object_header_projection.rs");
-const LAYOUTS: &str = include_str!("../../src/gc_types/layouts.rs");
+const LAYOUTS: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 fn bounded<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     source
         .split_once(start)

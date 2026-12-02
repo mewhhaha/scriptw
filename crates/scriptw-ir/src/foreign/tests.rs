@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(feature = "compiler")]
 use crate::{
     ExprIr, FunctionProtocolIr, ModuleGraphSources, ModuleKey, ModuleRequestKeyIr, ModuleSourceIr,
     StatementIr,
@@ -51,7 +52,15 @@ fn normalized_order_and_optional_error_authority_round_trip() {
         first
     );
     let throwing = first.clone().with_error_tag(ForeignErrorTag::code_v1());
-    assert_ne!(first.to_normalized_json(), throwing.to_normalized_json());
+    assert_eq!(
+        throwing.to_normalized_json(),
+        concat!(
+            r#"{"abi_version":2,"error_tag":{"module":"scriptw_foreign","name":"error_v1","payload":["i32"]},"modules":["#,
+            r#"{"functions":[{"export":"a","mode":"sync","module":"native","name":"a","parameters":["number","number"],"result":"number"}],"specifier":"a:host"},"#,
+            r#"{"functions":[{"export":"z","mode":"sync","module":"native","name":"z","parameters":["number","number"],"result":"number"}],"specifier":"z:host"}]}"#,
+        )
+        .as_bytes()
+    );
     let decoded =
         ForeignModuleRegistry::from_normalized_json(&throwing.to_normalized_json()).unwrap();
     assert_eq!(decoded.error_tag().unwrap().module(), "scriptw_foreign");
@@ -185,6 +194,7 @@ fn async_mode_and_lossless_transfer_types_have_distinct_canonical_authority() {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[test]
 fn asynchronous_number_declaration_lowers_as_a_promise_instead_of_a_number() {
     let module = ForeignModuleDeclaration::new(
@@ -229,6 +239,7 @@ fn asynchronous_number_declaration_lowers_as_a_promise_instead_of_a_number() {
     assert_eq!(declaration.protocol, FunctionProtocolIr::OrdinaryCallOnly);
 }
 
+#[cfg(feature = "compiler")]
 fn graph(module: ForeignModuleDeclaration, source: &str) -> ModuleGraphSources {
     ModuleGraphSources {
         realm_requests: Default::default(),
@@ -245,6 +256,7 @@ fn graph(module: ForeignModuleDeclaration, source: &str) -> ModuleGraphSources {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[test]
 fn imported_wrappers_have_real_foreign_ir_native_names_and_call_only_protocols() {
     let module = ForeignModuleDeclaration::new(
@@ -302,6 +314,7 @@ fn imported_wrappers_have_real_foreign_ir_native_names_and_call_only_protocols()
     }
 }
 
+#[cfg(feature = "compiler")]
 #[test]
 fn ordinary_source_cannot_forge_foreign_provenance_and_payload_retains_native_target() {
     let parsed = scriptw_front::parse(

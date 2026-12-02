@@ -3,7 +3,10 @@ use std::path::Path;
 
 const DEFINE_PROPERTY_SOURCE: &str = include_str!("../../src/objects/define_property.rs");
 const TARGET_DESCRIPTOR_SOURCE: &str = include_str!("../../src/objects/proxy_target_descriptor.rs");
-const LAYOUT_SOURCE: &str = include_str!("../../src/gc_types/layouts.rs");
+const LAYOUT_SOURCE: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const PROPERTY_VALUE_SOURCE: &str = include_str!("../../src/intrinsics/deferred_methods.rs");
 fn bounded<'a>(source: &'a str, start: &str, end: &str) -> &'a str {
     source

@@ -18,7 +18,7 @@
 //! `br_on_cast_fail` too, so the section carries those as well; a consumer
 //! that follows the proposal alone never looks at their offsets. A hint
 //! changes where native code is placed, never what it computes.
-use crate::module::EmitError;
+use crate::EmitError;
 use wasmparser::{Parser, Payload, TypeRef};
 
 pub(crate) const SECTION_NAME: &str = "metadata.code.branch_hint";

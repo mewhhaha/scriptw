@@ -14,9 +14,19 @@ pub(super) fn embed(out: &Path, target: &str) {
     println!("cargo:rustc-check-cfg=cfg(scriptw_runtime_image)");
     println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
     let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
+    let embedded_package = std::env::var_os("CARGO_FEATURE_EMBEDDED_PACKAGE").is_some();
+    let external_native_image = std::env::var_os("CARGO_FEATURE_EXTERNAL_NATIVE_IMAGE").is_some();
     let active_parts: Vec<_> = PARTS
         .into_iter()
         .filter(|(_, _, _, is_portable)| !native_host_only || !is_portable)
+        .filter(|(symbol, _, _, _)| {
+            embedded_package
+                || !matches!(
+                    *symbol,
+                    "SCRIPTW_RUNTIME_PACKAGE" | "SCRIPTW_RUNTIME_PORTABLE_PACKAGE"
+                )
+        })
+        .filter(|(symbol, _, _, _)| !external_native_image || *symbol != "SCRIPTW_RUNTIME_NATIVE")
         .collect();
     let lengths: Vec<u64> = active_parts
         .iter()
@@ -41,9 +51,20 @@ pub(super) fn embed(out: &Path, target: &str) {
             "#[repr(C, align({PAGE_ALIGNMENT}))]\n{visibility}struct PageAligned<const N: usize>({visibility}[u8; N]);\n"
         )
     };
-    let mut definitions = format!("#![no_std]\n{}", wrapper("pub "));
-    let mut declarations = format!("{}unsafe extern \"C\" {{\n", wrapper(""));
-    let shared = super::shared_package::prepare(out, native_host_only);
+    let shared = embedded_package
+        .then(|| super::shared_package::prepare(out, native_host_only))
+        .flatten();
+    let mut definitions = String::from("#![no_std]\n");
+    let mut declarations = String::new();
+    if shared.is_some()
+        || active_parts
+            .iter()
+            .any(|(_, _, alignment, _)| matches!(alignment, Alignment::Page))
+    {
+        definitions.push_str(&wrapper("pub "));
+        declarations.push_str(&wrapper(""));
+    }
+    declarations.push_str("unsafe extern \"C\" {\n");
     for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
         let (name, alignment, length) = match &shared {
             Some(layout) => layout.object_input(symbol, name, alignment, length),

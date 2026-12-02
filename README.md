@@ -46,6 +46,7 @@ The optimizer runs during precompilation. [Deployment details](docs/rust-rewrite
 Going further:
 
 - **Embed in Rust.** Use your own Engine, Store and Linker with sync and async host functions ([embedding guide](docs/rust-rewrite/contracts/foreign-modules.md), [precompiled flow](docs/rust-rewrite/contracts/foreign-modules.md#precompiled-execution)).
+- **Deploy a runtime-only worker host.** Compile an ES module with `Engine::compile_embedded_wasm_program`. Use `scriptw-engine` with defaults disabled and features `native-host-only,external-native-image`, then load the Wasm with `EmbeddedRuntime::from_embedded_wasm_program`. Set `SCRIPTW_EXPORT_ASSETS_DIR` at build time to collect the matching `scriptw-runtime.so`, and set `SCRIPTW_RUNTIME_NATIVE_PATH` or call `configure_external_native_path` at runtime. Keep the mapped file immutable and publish replacements by rename.
 - **Prefetch profiled worker pages on Linux.** Attach measured startup and first-request file ranges to a sealed native image. [Prefetch guide](docs/rust-rewrite/contracts/foreign-modules.md#prefetch-a-sealed-native-image)
 - **Snapshot an initialized app.** Restore it into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
 - **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.

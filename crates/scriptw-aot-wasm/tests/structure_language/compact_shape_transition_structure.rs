@@ -3,7 +3,10 @@
 const TRANSITION: &str = include_str!("../../src/objects/compact_data/transition.rs");
 const DEFINE: &str = include_str!("../../src/objects/define_property.rs");
 const ALLOCATION: &str = include_str!("../../src/objects/allocation.rs");
-const LAYOUTS: &str = include_str!("../../src/gc_types/layouts.rs");
+const LAYOUTS: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const SHAPES: &str = include_str!("../../src/gc_types/compact_shapes.rs");
 const OBJECTS: &str = include_str!("../../src/objects.rs");
 const LITERAL: &str = include_str!("../../src/objects/plain_data_literal.rs");

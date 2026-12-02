@@ -4,6 +4,7 @@
 //! the compiler-owned JavaScript builtin catalog and contain no host closures.
 use std::collections::BTreeSet;
 
+#[cfg(feature = "compiler")]
 use crate::TypedExpr;
 
 pub const FOREIGN_ABI_VERSION: u32 = 2;
@@ -250,6 +251,7 @@ impl ForeignModuleDeclaration {
     /// Compiler-owned scaffold. Its return-array pointers are replaced with
     /// ForeignCall IR from retained provenance; no user-spellable intrinsic
     /// or ambient global authorizes a foreign call.
+    #[cfg(feature = "compiler")]
     pub(crate) fn wrapper_source(&self) -> String {
         let mut source = String::new();
         for (index, function) in self.functions.iter().enumerate() {
@@ -368,16 +370,20 @@ impl ForeignModuleRegistry {
         None
     }
     pub fn to_normalized_json(&self) -> Vec<u8> {
+        // Keep object keys in sorted order even when another crate enables
+        // serde_json's preserve_order feature.
         serde_json::to_vec(&serde_json::json!({
             "abi_version": FOREIGN_ABI_VERSION,
             "error_tag": self.error_tag.map(|tag| serde_json::json!({"module": tag.module(), "name": tag.name(), "payload": ["i32"]})),
             "modules": self.modules.iter().map(|module| serde_json::json!({
-                "specifier": module.specifier(), "functions": module.functions().iter().map(|function| serde_json::json!({
-                    "export": function.js_export(), "module": function.import_module(), "name": function.import_name(),
+                "functions": module.functions().iter().map(|function| serde_json::json!({
+                    "export": function.js_export(),
                     "mode": match function.mode() { ForeignFunctionMode::Synchronous => "sync", ForeignFunctionMode::Asynchronous => "async" },
+                    "module": function.import_module(), "name": function.import_name(),
                     "parameters": function.parameters().iter().map(|parameter| match parameter { ForeignValueType::Number => "number", ForeignValueType::StringUtf16 => "utf16", ForeignValueType::Bytes => "bytes" }).collect::<Vec<_>>(),
                     "result": match function.result() { ForeignResultType::Number => "number", ForeignResultType::NumberPair => "number-pair", ForeignResultType::StringUtf16 => "utf16", ForeignResultType::Bytes => "bytes", ForeignResultType::SharedBuffer => "shared-buffer", ForeignResultType::MemoryBuffer => "memory-buffer", ForeignResultType::Void => "void" }
-                })).collect::<Vec<_>>()
+                })).collect::<Vec<_>>(),
+                "specifier": module.specifier(),
             })).collect::<Vec<_>>()
         })).expect("validated registry serializes")
     }
@@ -505,17 +511,20 @@ impl ForeignModuleRegistry {
 }
 
 /// Only trusted module-wrapper lowering can mint the actual call operation.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForeignCallIr {
     function: ForeignFunctionId,
     operands: Vec<TypedExpr>,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ForeignModuleSource {
     pub(crate) registry: ForeignModuleRegistry,
     pub(crate) canonical_bytes: Vec<u8>,
 }
+#[cfg(feature = "compiler")]
 impl ForeignCallIr {
     pub(crate) fn new(
         registry: &ForeignModuleRegistry,

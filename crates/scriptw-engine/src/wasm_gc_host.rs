@@ -6,7 +6,7 @@ use crate::host_imports::FixedHostFunctions;
 use scriptw_aot_wasm::GcHostImport;
 use wasmtime::{ExternRef, Rooted};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 
 #[derive(Default)]
@@ -25,6 +25,7 @@ impl<'module> TypedGcHostImport<'module> {
         };
     }
 
+    #[cfg(any(feature = "native-source-compiler", all(test, feature = "compiler")))]
     pub(super) fn is_present(&self) -> bool {
         !matches!(self, Self::Missing)
     }
@@ -104,6 +105,7 @@ impl<'module> ScannedGcHostImports<'module> {
         Ok(scanned)
     }
 
+    #[cfg(any(feature = "native-source-compiler", all(test, feature = "compiler")))]
     fn has_native_source_compiler(&self) -> bool {
         self.compile_dynamic_function.is_present()
             || self.compile_global_script.is_present()
@@ -111,7 +113,7 @@ impl<'module> ScannedGcHostImports<'module> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 fn imports_native_source_compiler(module: &WasmtimeModule) -> bool {
     ScannedGcHostImports::scan(module, |_| Ok(()))
         .expect("recording no names cannot fail")
@@ -160,13 +162,8 @@ pub(super) fn link_scanned(
     linker: &mut FixedHostFunctions<'_, '_>,
     scanned: ScannedGcHostImports<'_>,
 ) -> Result<(), EngineError> {
+    #[cfg(feature = "native-source-compiler")]
     let has_native_source_compiler = scanned.has_native_source_compiler();
-    #[cfg(not(feature = "native-source-compiler"))]
-    if has_native_source_compiler {
-        return Err(EngineError::new(
-            "native source compilation is unavailable in this build; enable native-source-compiler",
-        ));
-    }
     let bind_error =
         |error| EngineError::new(format!("wasmtime GC host linker setup failed: {error}"));
     let import = GcHostImport::CollectGc;
@@ -383,6 +380,32 @@ pub(super) fn link_scanned(
         wasm_native_function_compiler::link(linker.linker, scanned.compile_dynamic_function)?;
         wasm_native_global_script_compiler::link(linker.linker, scanned.compile_global_script)?;
         wasm_native_direct_eval_compiler::link(linker.linker, scanned.compile_direct_eval)?;
+    }
+    #[cfg(not(feature = "native-source-compiler"))]
+    for (row, import) in [
+        (
+            GcHostImport::CompileDynamicFunction,
+            scanned.compile_dynamic_function,
+        ),
+        (
+            GcHostImport::CompileGlobalScript,
+            scanned.compile_global_script,
+        ),
+        (GcHostImport::CompileDirectEval, scanned.compile_direct_eval),
+    ] {
+        if let Some(function) = import.into_func(
+            "duplicate native source compiler import",
+            "native source compiler import is not a function",
+        )? {
+            linker
+                .linker
+                .func_new(row.module(), row.name(), function, |_, _, _| {
+                    Err(wasmtime::Error::new(
+                        EngineError::source_compilation_disabled(),
+                    ))
+                })
+                .map_err(bind_error)?;
+        }
     }
     wasm_gc_intl_host::link_imports(
         linker.linker,

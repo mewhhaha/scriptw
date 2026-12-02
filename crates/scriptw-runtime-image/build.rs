@@ -35,6 +35,7 @@ fn main() {
         "SCRIPTW_FUNCTION_CACHE_LIMIT_BYTES",
         "SCRIPTW_MODULE_CACHE_LIMIT_BYTES",
         "SCRIPTW_BUILD_MODULE_CACHE_DIR",
+        "SCRIPTW_EXPORT_ASSETS_DIR",
         "XDG_CACHE_HOME",
         "HOME",
     ] {

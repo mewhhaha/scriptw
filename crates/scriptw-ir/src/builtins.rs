@@ -721,7 +721,6 @@ mod host_catalog;
 mod host_surface;
 
 pub use host_catalog::HostBuiltinId;
-pub use host_surface::HostSurfacePolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct FunctionOrdinal(usize);

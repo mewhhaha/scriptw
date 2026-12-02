@@ -23,7 +23,7 @@
 //! |---|---|---|---|
 //! | member name | `"iterator"` | [`WellKnownSymbol::member_name`] | §19.4.2's key on the `Symbol` intrinsic; source text |
 //! | description | `"Symbol.iterator"` | [`WellKnownSymbol::description`] | Table 1's `[[Description]]`; never the Symbol's value or identity |
-//! | shape namespace key | `"@@Symbol.iterator"` | [`shape_namespace_key`] | user object-literal shape maps, which must be unreachable from string-keyed reads |
+//! | shape namespace key | `"@@Symbol.iterator"` | `shape_namespace_key` | user object-literal shape maps, which must be unreachable from string-keyed reads |
 //!
 //! [`WellKnownSymbol::description`] is generated as
 //! `concat!("Symbol.", member_name)`, so the S2 coherence invariant
@@ -45,6 +45,7 @@
 //! `From<WellKnownSymbol> for String`. With three strings per variant an
 //! implicit stringification is not merely loose, it is *ambiguous*.
 
+#[cfg(feature = "compiler")]
 use crate::ir::SYMBOL_SHAPE_PROPERTY_PREFIX;
 
 /// Byte-wise `&str` equality usable in a `const` initializer. Private for the
@@ -68,7 +69,7 @@ const fn str_eq(a: &str, b: &str) -> bool {
 
 /// The `[[Description]]` prefix shared by every row of §6.1.5.1 Table 1.
 ///
-/// This is *not* the same string as [`SYMBOL_SHAPE_PROPERTY_PREFIX`], which
+/// This is *not* the same string as `SYMBOL_SHAPE_PROPERTY_PREFIX`, which
 /// marks a shape-map entry as symbol-keyed. See the module docs.
 const SYMBOL_DESCRIPTION_PREFIX: &str = "Symbol.";
 
@@ -291,6 +292,7 @@ well_known_symbols! {
 /// string-keyed read resolves — `read_heap_shape_property` filters on the `@@`
 /// prefix. Handing it a bare description instead would let
 /// `obj["Symbol.iterator"]` reach a symbol-keyed entry, which §6.1.5 forbids.
+#[cfg(feature = "compiler")]
 #[must_use]
 pub fn shape_namespace_key(symbol: WellKnownSymbol) -> String {
     format!("{SYMBOL_SHAPE_PROPERTY_PREFIX}{}", symbol.description())

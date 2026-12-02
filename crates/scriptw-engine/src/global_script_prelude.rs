@@ -2,6 +2,7 @@
 use super::*;
 use wasmtime::{AsContextMut, Instance as WasmtimeInstance};
 
+#[cfg(feature = "compiler")]
 pub(super) fn failed(
     instance: &WasmtimeInstance,
     store: &mut impl AsContextMut<Data = WasmHostState>,
@@ -58,5 +59,5 @@ pub(super) fn completion_error(
     Ok(error.in_global_prelude())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;

@@ -1,7 +1,9 @@
-use crate::{EarlyErrorCode, ExportName, IrDiagnostic, MAX_LINKABLE_MODULE_UNIT_ID};
+use crate::{
+    EarlyErrorCode, ExportName, IrDiagnostic, ModuleKey, ModuleRequestKeyIr,
+    MAX_LINKABLE_MODULE_UNIT_ID,
+};
 
-use super::module_key::ModuleKey;
-use super::record::{ModuleRequestIr, ModuleRequestKeyIr, ModuleUnitId};
+use super::record::{ModuleRequestIr, ModuleUnitId};
 
 /// A linking failure. Every variant is a `SyntaxError` reported at compile
 /// time, which is what test262's `phase: resolution` negatives expect — with

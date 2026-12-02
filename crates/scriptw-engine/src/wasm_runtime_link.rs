@@ -11,16 +11,19 @@
 //! ordinary fallback compilation always use that execution Engine's mode.
 
 use super::*;
+#[cfg(feature = "compiler")]
 use embedded_runtime::CargoExecutionRuntime;
-use scriptw_aot_wasm::{
-    RuntimeArtifact, RuntimeArtifactCache, RuntimeArtifactCacheKey, RuntimeArtifactKey,
-};
+use scriptw_aot_wasm::RuntimeArtifactKey;
+#[cfg(feature = "compiler")]
+use scriptw_aot_wasm::{RuntimeArtifact, RuntimeArtifactCache, RuntimeArtifactCacheKey};
+#[cfg(feature = "compiler")]
 use std::collections::VecDeque;
 
-/// Trusted precompiled P names only this Cargo build's Portable Minimal R.
+/// Bind a program key to this Cargo build's matching Minimal R.
 /// Retain only this linked Cargo image in the bounded native module cache.
 pub(super) fn precompiled_minimal_runtime(
     engine: &WasmtimeEngine,
+    profile: scriptw_aot_wasm::RuntimeSourceCompilationProfile,
     key: RuntimeArtifactKey,
     mode: WasmNativeCompilationMode,
 ) -> Result<
@@ -31,7 +34,16 @@ pub(super) fn precompiled_minimal_runtime(
     ),
     EngineError,
 > {
-    let owner = embedded_runtime::CargoExecutionRuntime::portable()?;
+    let owner = match profile {
+        scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable => {
+            embedded_runtime::CargoExecutionRuntime::portable()?
+        }
+        scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost => Arc::clone(
+            embedded_runtime::CargoExecutionRuntime::native_host()
+                .transpose()?
+                .ok_or_else(|| EngineError::new("Cargo NativeHost runtime is unavailable"))?,
+        ),
+    };
     owner.check_precompiled(key, mode)?;
     let (module, cache) = memory_cached_wasm_module(
         engine,
@@ -48,22 +60,26 @@ pub(super) fn precompiled_minimal_runtime(
 
 #[cfg(test)]
 mod import_exports_tests;
+#[cfg(feature = "compiler")]
 mod perf_map;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 
+#[cfg(feature = "compiler")]
 /// Raw R and P share one storage owner, budget, pruning and atomic publication
 /// policy. Distinct key domains prevent one artifact kind from aliasing another.
 pub(super) struct RuntimeWasmCache<'a> {
     cache: &'a cache::FunctionCache,
 }
 
+#[cfg(feature = "compiler")]
 impl<'a> RuntimeWasmCache<'a> {
     pub(super) fn new(cache: &'a cache::FunctionCache) -> Self {
         Self { cache }
     }
 }
 
+#[cfg(feature = "compiler")]
 impl RuntimeArtifactCache for RuntimeWasmCache<'_> {
     fn compiler_identity(&self) -> Option<&[u8; 32]> {
         compiler_fingerprint()
@@ -82,6 +98,7 @@ impl RuntimeArtifactCache for RuntimeWasmCache<'_> {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// What the engine carries from an emitted artifact to execution.
 #[derive(Clone, Copy)]
 pub(super) struct WasmProgramRef<'a> {
@@ -94,12 +111,14 @@ pub(super) struct WasmProgramRef<'a> {
     profile_verified: bool,
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone)]
 pub(super) enum ProgramRuntime {
     Raw(Arc<RuntimeArtifact>),
     Cargo(&'static Arc<CargoExecutionRuntime>),
 }
 
+#[cfg(feature = "compiler")]
 impl ProgramRuntime {
     pub(super) fn as_ref(&self) -> ProgramRuntimeRef<'_> {
         match self {
@@ -109,12 +128,14 @@ impl ProgramRuntime {
     }
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy)]
 pub(super) enum ProgramRuntimeRef<'a> {
     Raw(&'a Arc<RuntimeArtifact>),
     Cargo(&'static Arc<CargoExecutionRuntime>),
 }
 
+#[cfg(feature = "compiler")]
 impl<'a> ProgramRuntimeRef<'a> {
     pub(super) fn key(self) -> RuntimeArtifactKey {
         match self {
@@ -140,6 +161,7 @@ impl<'a> ProgramRuntimeRef<'a> {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl<'a> WasmProgramRef<'a> {
     /// A standalone module: no runtime module to link against.
     pub(super) fn standalone(bytes: &'a [u8]) -> Self {
@@ -208,11 +230,13 @@ impl<'a> WasmProgramRef<'a> {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// The runtime reference an [`Artifact`] carries. Equality is by key: the key
 /// fingerprints the compiler build and Intl profile that fix the bytes.
 #[derive(Clone)]
 pub struct LinkedRuntime(pub(super) Arc<RuntimeArtifact>);
 
+#[cfg(feature = "compiler")]
 impl LinkedRuntime {
     pub fn key(&self) -> RuntimeArtifactKey {
         self.0.key()
@@ -223,26 +247,33 @@ impl LinkedRuntime {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl core::fmt::Debug for LinkedRuntime {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple("LinkedRuntime").field(&self.0.key()).finish()
     }
 }
 
+#[cfg(feature = "compiler")]
 impl PartialEq for LinkedRuntime {
     fn eq(&self, other: &Self) -> bool {
         self.0.key() == other.0.key()
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Eq for LinkedRuntime {}
 
 // Program-bytes disk cache entries: a tag, then for linked programs the key of
 // the runtime the program was emitted against, then the program bytes.
+#[cfg(feature = "compiler")]
 const ENTRY_STANDALONE: u8 = 1;
+#[cfg(feature = "compiler")]
 const ENTRY_LINKED: u8 = 2;
+#[cfg(feature = "compiler")]
 const KEY_BYTES: usize = 32;
 
+#[cfg(feature = "compiler")]
 /// Wrap the original buffer without moving the Wasm payload past its cache header.
 #[derive(Clone)]
 pub(super) struct ProgramWasmBytes {
@@ -250,6 +281,7 @@ pub(super) struct ProgramWasmBytes {
     offset: usize,
 }
 
+#[cfg(feature = "compiler")]
 impl ProgramWasmBytes {
     pub(super) fn emitted(bytes: Vec<u8>) -> Self {
         Self {
@@ -266,12 +298,14 @@ impl ProgramWasmBytes {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl AsRef<[u8]> for ProgramWasmBytes {
     fn as_ref(&self) -> &[u8] {
         &self.buffer[self.offset..]
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn encode_cache_entry(program: WasmProgramRef<'_>) -> Vec<u8> {
     let mut entry = Vec::with_capacity(1 + KEY_BYTES + program.bytes.len());
     match program.runtime {
@@ -285,6 +319,7 @@ pub(super) fn encode_cache_entry(program: WasmProgramRef<'_>) -> Vec<u8> {
     entry
 }
 
+#[cfg(feature = "compiler")]
 /// Decodes a standalone entry. A linked entry is a miss here: the caller has no
 /// way to name the runtime it was emitted against.
 pub(crate) fn decode_standalone_cache_entry(entry: &[u8]) -> Option<&[u8]> {
@@ -298,11 +333,13 @@ pub(crate) fn decode_standalone_cache_entry(entry: &[u8]) -> Option<&[u8]> {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn load_standalone_cache_entry(entry: Vec<u8>) -> Option<ProgramWasmBytes> {
     let len = decode_standalone_cache_entry(&entry)?.len();
     Some(ProgramWasmBytes::cached(entry, len))
 }
 
+#[cfg(feature = "compiler")]
 /// Decodes an entry and reattaches the runtime for a linked program. An entry
 /// recorded against a different runtime key than the current one is a miss.
 #[cfg(test)]
@@ -315,6 +352,7 @@ pub(super) fn decode_cache_entry(
         .map(|(bytes, runtime, _)| (bytes, runtime))
 }
 
+#[cfg(feature = "compiler")]
 /// Decodes an entry, reattaches the runtime for a linked program, and returns
 /// its validated foreign-module requirements from the same single Wasm parse.
 pub(super) fn decode_cache_entry_with_foreign(
@@ -367,8 +405,10 @@ pub(super) fn decode_cache_entry_with_foreign(
 
 // Keep two hot profiles, as does the raw-runtime residency cache. Active
 // execution owns its kernel independently of these retained cache references.
+#[cfg(feature = "compiler")]
 const RETAINED_RUNTIME_PROFILES: usize = 2;
 
+#[cfg(feature = "compiler")]
 /// The native mode the runtime alone requires, scanned once while resident.
 fn runtime_native_compilation_mode(runtime: &RuntimeArtifact) -> WasmNativeCompilationMode {
     static MODES: OnceLock<Mutex<VecDeque<(RuntimeArtifactKey, WasmNativeCompilationMode)>>> =
@@ -394,6 +434,7 @@ fn runtime_native_compilation_mode(runtime: &RuntimeArtifact) -> WasmNativeCompi
     mode
 }
 
+#[cfg(feature = "compiler")]
 /// Chooses the execution Engine and ordinary fallback mode for both modules:
 /// the program's own plan, raised to size-optimized when the runtime needs it.
 /// An embedded R image's independent optimization never changes this decision.
@@ -418,6 +459,7 @@ pub(super) fn plan_native_compilation(program: WasmProgramRef<'_>) -> WasmNative
     plan
 }
 
+#[cfg(feature = "compiler")]
 /// Intl kernel of the module that carries the images, shared across runs of the
 /// same runtime so the large module is not re-scanned per run.
 pub(super) fn intl_kernel_for(
@@ -698,8 +740,11 @@ pub(super) struct WasmModules {
     memories: crate::host_memory_imports::HostMemoryImports,
     import_free_host: Option<OnceLock<wasmtime::InstancePre<WasmHostState>>>,
     plan: ProgramImportPlan,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     pub(super) memory_cache_outcome: WasmModuleMemoryCacheOutcome,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     pub(super) matched_runtime_image_cache: WasmRuntimeMatchedImageCacheOutcome,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     pub(super) loading: WasmRuntimeModuleLoading,
 }
 
@@ -761,6 +806,7 @@ impl WasmModules {
         &self.plan.foreign
     }
 
+    #[cfg(any(feature = "compiler", test))]
     pub(super) fn runtime_private_memory_export(&self) -> Option<&wasmtime::ModuleExport> {
         self.plan.runtime_private_memory_export.as_ref()
     }
@@ -789,6 +835,7 @@ impl WasmModules {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// `bypass_retention` overrides `memory_cache_policy` (agent workers never
 /// retain). Both modules share the one bounded in-memory LRU. P admission
 /// preserves its admitted R dependency, bypassing P retention if both cannot fit.
@@ -811,11 +858,13 @@ pub(super) fn compile_modules(
     )
 }
 
+#[cfg(feature = "compiler")]
 pub(super) struct NativeStartupCompile<'a> {
     pub plan: Option<&'a wasmtime::NativeStartupPlan>,
     pub layout: Option<wasmtime::NativeStartupLayout>,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn compile_modules_with_startup(
     engine: &WasmtimeEngine,
     program: WasmProgramRef<'_>,
@@ -893,13 +942,13 @@ pub(super) fn compile_modules_with_startup(
                                 WasmModuleSource::Runtime(runtime) => {
                                     match embedded_runtime::load_native(
                                         engine, runtime, mode, timings,
-                                    ) {
+                                    )? {
                                         Some(module) => Ok(module),
                                         None => compile_wasm_module(engine, bytes),
                                     }
                                 }
                                 WasmModuleSource::CargoRuntime(runtime, _) => {
-                                    match runtime.load_native(engine, mode, timings) {
+                                    match runtime.load_native(engine, mode, timings)? {
                                         Some(module) => Ok(module),
                                         None => compile_wasm_module_with_digest(
                                             engine,
@@ -1021,6 +1070,7 @@ pub(super) fn compile_modules_with_startup(
     Ok(modules)
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// Instantiates the runtime module when present, resolving program imports
 /// against the live runtime instance by precomputed export index without
 /// polluting the caller's linker, then instantiates the program.

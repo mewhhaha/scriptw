@@ -47,3 +47,5 @@ runtime_value_tags! {
     Arguments = ValueKind::Arguments.tag() => Arguments;
     BigInt = ValueKind::BigInt.tag() => BigInt;
 }
+
+pub(crate) const HOST_IMPORT_MODULE: &str = "scriptw_host";

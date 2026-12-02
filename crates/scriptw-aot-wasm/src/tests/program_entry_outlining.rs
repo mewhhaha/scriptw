@@ -143,7 +143,7 @@ fn program_keeps_only_called_host_functions_and_every_compiler_authority_import(
                     ]
                     .iter()
                     .any(|row| row.name() == import.name);
-                    if import.module == crate::module::HOST_IMPORT_MODULE {
+                    if import.module == crate::HOST_IMPORT_MODULE {
                         assert!(
                             authority || called.contains(&function),
                             "unreferenced host function import {} kept",

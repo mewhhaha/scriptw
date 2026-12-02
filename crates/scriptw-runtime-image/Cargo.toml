@@ -7,7 +7,9 @@ license.workspace = true
 publish = false
 
 [features]
-default = []
+default = ["embedded-package"]
+embedded-package = []
+external-native-image = []
 native-host-only = []
 
 [dependencies]
@@ -19,9 +21,9 @@ rustix = { version = "1.1.4", features = ["mm", "param"] }
 [build-dependencies]
 cc = "1.2.59"
 sha2 = "0.10.9"
-scriptw-aot-wasm = { path = "../scriptw-aot-wasm" }
+scriptw-aot-wasm = { path = "../scriptw-aot-wasm", default-features = false, features = ["compiler"] }
 scriptw-intl = { path = "../scriptw-intl" }
-scriptw-ir = { path = "../scriptw-ir" }
+scriptw-ir = { path = "../scriptw-ir", default-features = false, features = ["compiler"] }
 wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "2c02abad4712a5047abc83582bb98e32dc46f53e" }
 
 # Contains audited unsafe code, so it cannot inherit the workspace

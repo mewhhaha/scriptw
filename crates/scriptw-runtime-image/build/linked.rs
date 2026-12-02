@@ -1,7 +1,5 @@
-//! Attest both raw native images for direct linking. The checked producer's
-//! bytes are linked unchanged, so a loaded image is its executable's own
-//! pages. This step hashes exactly the file `objects` links; the engine
-//! compares that digest with the producer's independent native manifest.
+//! Attest the exact raw images produced by the checked native compiler.
+//! The engine compares these digests with the independent native manifests.
 #[path = "../../scriptw-engine/src/embedded_runtime/output.rs"]
 mod output;
 
@@ -10,6 +8,7 @@ use std::path::Path;
 
 pub(super) fn write(out: &Path) {
     let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
+    let external = std::env::var_os("CARGO_FEATURE_EXTERNAL_NATIVE_IMAGE").is_some();
     let prefixes: &[&str] = if native_host_only {
         &["scriptw-runtime"]
     } else {
@@ -27,5 +26,22 @@ pub(super) fn write(out: &Path) {
         };
         output::write(&out.join(format!("{prefix}-native.sha256")), digest)
             .expect("native image digest writes completely");
+        if external && prefix == "scriptw-runtime" {
+            publish_external(out, &raw);
+        }
+    }
+}
+
+fn publish_external(out: &Path, image: &[u8]) {
+    const NAME: &str = "scriptw-runtime.so";
+    output::write(&out.join(NAME), image).expect("external runtime image writes completely");
+    if image.is_empty() {
+        return;
+    }
+    if let Some(directory) = std::env::var_os("SCRIPTW_EXPORT_ASSETS_DIR") {
+        let directory = Path::new(&directory);
+        std::fs::create_dir_all(directory).expect("runtime asset export directory is writable");
+        output::write(&directory.join(NAME), image)
+            .expect("exported runtime image writes completely");
     }
 }

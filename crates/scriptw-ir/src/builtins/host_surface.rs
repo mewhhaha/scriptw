@@ -1,5 +1,5 @@
 use super::{HostBuiltinExposure, HostBuiltinId, HostBuiltinSurface};
-use crate::DynamicSourceIntrinsic;
+use crate::{DynamicSourceIntrinsic, HostSurfacePolicy};
 
 impl HostBuiltinExposure {
     pub(super) const fn realm_scope(self) -> super::HostBuiltinRealmScope {
@@ -9,23 +9,6 @@ impl HostBuiltinExposure {
                 super::HostBuiltinRealmScope::EntryRealmOnly
             }
         }
-    }
-}
-
-/// The host-global surface an IR compilation is authorized to expose.
-///
-/// This is deliberately a closed policy over [`HostBuiltinExposure`], not a
-/// caller-provided list of names. Adding another exposure class therefore
-/// requires an explicit decision for both compilation modes below.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HostSurfacePolicy {
-    Product,
-    Test262,
-}
-
-impl Default for HostSurfacePolicy {
-    fn default() -> Self {
-        Self::Product
     }
 }
 

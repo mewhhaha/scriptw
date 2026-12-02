@@ -1,9 +1,14 @@
 //! Opt-in, declaration-derived host projections. No JavaScript operation is
 //! emitted by these witnesses or by the retained Realm inventory.
+use super::projection as schema;
+#[cfg(feature = "compiler")]
 use super::*;
+use super::{ArrayIndexedStorageMode, FunctionProtocolCode};
+#[cfg(feature = "compiler")]
 use crate::runtime_helpers::{
     HelperParameters, RuntimeHelperId, SnapshotGlobalBuiltinRowParameters,
 };
+#[cfg(feature = "compiler")]
 use crate::{ControlFrameKind, EmitError, FunctionBuilder};
 use scriptw_runtime::rooted_snapshot::{SnapshotIntrinsic, SnapshotWellKnownSymbol};
 
@@ -16,7 +21,8 @@ macro_rules! snapshot_layouts {
             pub const fn witness_export(self) -> &'static str {
                 match self { $(Self::$name => concat!("scriptw_snapshot_type_", stringify!($name)),)+ }
             }
-            fn layout(self) -> GcLayout { match self { $(Self::$name => $target::LAYOUT,)+ } }
+            #[cfg(feature = "compiler")]
+            pub(super) fn encoder_layout(self) -> GcLayout { match self { $(Self::$name => GcLayout::$target,)+ } }
         }
     };
 }
@@ -45,7 +51,8 @@ snapshot_layouts!(PropertyValue => PropertyValue, Stored => StoredValue, String 
 /// The largest key count of any compact shape: literal layouts and the
 /// shapes plain data adds reach by transitions. Array storages may carry
 /// spare slots beyond it; only the shape's keys are properties.
-pub const SNAPSHOT_COMPACT_PROPERTY_LIMIT: u32 = crate::objects::MAX_COMPACT_SHAPE_KEYS as u32;
+pub const SNAPSHOT_COMPACT_PROPERTY_LIMIT: u32 = 64;
+#[cfg(feature = "compiler")]
 const _: () =
     assert!(crate::objects::MAX_COMPACT_DATA_FIELDS as u32 <= SNAPSHOT_COMPACT_PROPERTY_LIMIT);
 
@@ -55,7 +62,7 @@ pub const SNAPSHOT_ENSURE_PROPERTY_STORAGE_EXPORT: &str =
 
 impl GcSnapshotLayout {
     pub const GLOBAL_BUILTIN_ROW_EXPORT: &str = "scriptw_snapshot_global_builtin_row";
-    pub const GLOBAL_BUILTIN_ROW_LIMIT: u32 = crate::objects::MAX_GLOBAL_BUILTIN_ROWS as u32;
+    pub const GLOBAL_BUILTIN_ROW_LIMIT: u32 = 2 * u64::BITS;
 }
 
 pub const SNAPSHOT_ENTRY_REALM_EXPORT: &str = "scriptw_snapshot_entry_realm";
@@ -68,7 +75,7 @@ macro_rules! snapshot_fields {
         pub enum GcSnapshotField { $($name,)+ }
         impl GcSnapshotField {
             pub const fn layout(self) -> GcSnapshotLayout { match self { $(Self::$name => GcSnapshotLayout::$owner,)+ } }
-            pub const fn index(self) -> u32 { match self { $(Self::$name => $schema::$field.ordinal().raw(),)+ } }
+            pub const fn index(self) -> u32 { match self { $(Self::$name => schema::$schema::$field.ordinal(),)+ } }
         }
     };
 }
@@ -132,11 +139,11 @@ pub fn snapshot_array_storage_mode(code: i32) -> Option<ArrayIndexedStorageMode>
         ArrayIndexedStorageMode::PackedValues,
     ]
     .into_iter()
-    .find(|mode| mode.encode() == code)
+    .find(|mode| *mode as i32 == code)
 }
 
 pub fn snapshot_descriptor_flags(word: u32) -> Option<(bool, bool, bool, bool)> {
-    use crate::heap::DescriptorMask;
+    use crate::descriptor_flags::DescriptorMask;
     if word & !DescriptorMask::KIND_AND_ATTRIBUTES.bits() != 0 {
         return None;
     }
@@ -157,7 +164,7 @@ pub fn snapshot_function_protocol(code: i32) -> Option<(scriptw_ir::FunctionExec
 }
 
 pub fn snapshot_intrinsic_index(intrinsic: SnapshotIntrinsic) -> usize {
-    use crate::functions::NonArrayRealmIntrinsicSlot as S;
+    use crate::realm_intrinsic_slot::NonArrayRealmIntrinsicSlot as S;
     use SnapshotIntrinsic::*;
     (match intrinsic {
         ArrayPrototype => S::ARRAY_INDEX,
@@ -206,12 +213,14 @@ pub fn snapshot_symbol_index(symbol: SnapshotWellKnownSymbol) -> usize {
     symbol as usize
 }
 
+#[cfg(feature = "compiler")]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SnapshotRoots {
     entry: GcRootGlobal<RealmRecord>,
     inventory: GcRootGlobal<SnapshotRealmInventory>,
     witnesses: Vec<(GcSnapshotLayout, u32)>,
 }
+#[cfg(feature = "compiler")]
 impl SnapshotRoots {
     pub(super) fn declare(layouts: &GcLayoutRegistry, globals: &mut GlobalLedger) -> Self {
         let entry = GcRootGlobal::declare(layouts, globals);
@@ -220,7 +229,7 @@ impl SnapshotRoots {
             .iter()
             .map(|layout| {
                 let index = globals.len();
-                let reference = layouts.reference(layout.layout(), GcNullability::Nullable);
+                let reference = layouts.reference(layout.encoder_layout(), GcNullability::Nullable);
                 globals.global(
                     GlobalType {
                         val_type: ValType::Ref(reference),
@@ -239,6 +248,7 @@ impl SnapshotRoots {
         }
     }
 }
+#[cfg(feature = "compiler")]
 impl RuntimeSchema {
     pub(crate) fn export_snapshot_roots(
         &self,
@@ -332,6 +342,7 @@ impl RuntimeSchema {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl FunctionBuilder<'_> {
     /// The host validates the extent and charges its budget before observing a
     /// live row. Keep the projected key and descriptor rooted across the ABI.
@@ -380,6 +391,7 @@ impl FunctionBuilder<'_> {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl<T: GcHeapType> GcRootGlobal<T> {
     fn publish_snapshot_record(self, _record: GcStackReference<T>, function: &mut Function) {
         emit_root_set(function, self);

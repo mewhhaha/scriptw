@@ -3,18 +3,19 @@
 //! Safe raw packages retain complete identity, metadata, data and layout
 //! admission. Immutable Cargo execution can defer compiler layout and Intl
 //! catalogues using its producer's bounded receipt.
-//! No native constructor accepts a caller slice/path/cache blob, and no Module
-//! is retained here. Native code is mapped from the running executable only.
+//! No Module is retained here. External native images must match the digest
+//! compiled into the runtime-image crate.
 
 // The producer's environment-selected opener is build-script-only; its
 // bounded opener is tested with the producer's compiler.
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 #[allow(dead_code)]
 #[path = "embedded_runtime/build_cache.rs"]
 mod build_cache;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 #[path = "embedded_runtime/compile.rs"]
 mod build_compile;
+#[cfg(feature = "compiler")]
 mod digests;
 mod execution;
 mod execution_metadata;
@@ -22,13 +23,15 @@ pub(super) use execution::CargoExecutionRuntime;
 mod images;
 mod load;
 mod manifest;
+#[cfg(feature = "compiler")]
 mod matched_capacity;
 mod native_backing;
 use crate::wasmtime_config::{WasmNativeCompilationMode, CONFIGURATION_SCHEMA};
+#[cfg(feature = "compiler")]
 pub(super) use matched_capacity::load as load_capacity_matched_native;
-use scriptw_aot_wasm::{
-    RuntimeArtifact, RuntimeArtifactCache, RuntimeArtifactInputs, RuntimeSourceCompilationProfile,
-};
+use scriptw_aot_wasm::RuntimeSourceCompilationProfile;
+#[cfg(feature = "compiler")]
+use scriptw_aot_wasm::{RuntimeArtifact, RuntimeArtifactCache, RuntimeArtifactInputs};
 use std::sync::OnceLock;
 use wasmtime::{Engine, Module};
 
@@ -42,6 +45,7 @@ fn expected_source() -> &'static [u8; 32] {
     })
 }
 
+#[cfg(feature = "compiler")]
 /// Construct only a lazy raw candidate. Scalar-only programs do not hash/admit
 /// the package or native image and do not resolve any Intl component here.
 pub(super) fn inputs(
@@ -83,16 +87,17 @@ struct EmbeddedNativeRuntime {
 }
 
 impl EmbeddedNativeRuntime {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "compiler"))]
     fn admit(images: Images) -> Option<Self> {
         Self::admit_manifest(images, manifest::Manifest::decode(images.manifest)?)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "compiler"))]
     fn admit_manifest(images: Images, manifest: manifest::Manifest) -> Option<Self> {
         Self::admit_manifest_with_digest(images, manifest, || digests::digest(images.package))
     }
 
+    #[cfg(feature = "compiler")]
     fn admit_runtime(
         images: Images,
         manifest: manifest::Manifest,
@@ -137,6 +142,7 @@ impl EmbeddedNativeRuntime {
         })
     }
 
+    #[cfg(feature = "compiler")]
     fn matches(&self, runtime: &RuntimeArtifact, mode: WasmNativeCompilationMode) -> bool {
         self.images.profile == runtime.source_compilation_profile()
             && self.manifest.modes.execution.contains(mode)
@@ -144,6 +150,7 @@ impl EmbeddedNativeRuntime {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// Called only by the ordinary shared module-cache factory on an R miss or a
 /// bypass. Every caller receives its own Wasmtime mapping; retained mappings
 /// are owned/accounted solely by the existing bounded R/P cache. Its mode key
@@ -153,21 +160,25 @@ pub(super) fn load_native(
     runtime: &RuntimeArtifact,
     mode: WasmNativeCompilationMode,
     timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
-) -> Option<Module> {
+) -> Result<Option<Module>, crate::EngineError> {
     let admission_started = std::time::Instant::now();
     // Unadmitted modes and different raw R keys do not touch the large
     // embedded images. This cheap metadata check can only reject a candidate;
     // the private authority still validates all manifest fields and digests.
     let images = Images::for_profile(runtime.source_compilation_profile());
-    let candidate = manifest::Manifest::decode(images.manifest)?;
+    let Some(candidate) = manifest::Manifest::decode(images.manifest) else {
+        return Ok(None);
+    };
     if !candidate.modes.execution.contains(mode)
         || runtime.key().as_bytes() != &candidate.runtime_key
     {
-        return None;
+        return Ok(None);
     }
-    let admitted = native_bundle(images.profile, || {
+    let Some(admitted) = native_bundle(images.profile, || {
         EmbeddedNativeRuntime::admit_runtime(images, candidate, runtime)
-    })?;
+    }) else {
+        return Ok(None);
+    };
     timings.admission = admission_started.elapsed();
     admitted.load(engine, runtime, mode, timings)
 }
@@ -186,5 +197,5 @@ fn native_bundle(
     .as_ref()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;

@@ -40,6 +40,7 @@
 //! [`NativeErrorKind::as_str`] at the call site, so that `format!("{kind}")`
 //! cannot quietly reintroduce the `&str` domain this type replaces.
 
+#[cfg(feature = "compiler")]
 use crate::StandardBuiltinId;
 
 /// Byte-wise `&str` equality usable in a `const` initializer.
@@ -122,6 +123,7 @@ macro_rules! native_error_kinds {
             /// Total by construction, which is why `infer_expr_throw_info` calls
             /// this instead of writing its own nine-arm match: a tenth kind
             /// cannot be omitted at a call site that does not enumerate.
+            #[cfg(feature = "compiler")]
             #[must_use]
             pub const fn constructor(self) -> StandardBuiltinId {
                 match self {
@@ -134,8 +136,9 @@ macro_rules! native_error_kinds {
             ///
             /// Its consumer is the `all_is_ordered_and_round_trips` const
             /// assertion, which uses the round trip to prove
-            /// [`NativeErrorKind::constructor`] is injective — i.e. that no two
+            /// `NativeErrorKind::constructor` is injective — i.e. that no two
             /// error kinds share a prototype.
+            #[cfg(feature = "compiler")]
             #[must_use]
             pub const fn from_constructor(id: StandardBuiltinId) -> Option<Self> {
                 match id {
@@ -170,10 +173,12 @@ native_error_kinds! {
     SuppressedError => "SuppressedError", SuppressedErrorConstructor;
 }
 
+#[cfg(feature = "compiler")]
 const fn kind_eq(a: NativeErrorKind, b: NativeErrorKind) -> bool {
     a as u8 == b as u8
 }
 
+#[cfg(feature = "compiler")]
 const fn found_is(found: Option<NativeErrorKind>, expected: NativeErrorKind) -> bool {
     match found {
         Some(kind) => kind_eq(kind, expected),
@@ -189,6 +194,7 @@ const fn found_is(found: Option<NativeErrorKind>, expected: NativeErrorKind) -> 
 /// - N6: `from_constructor(k.constructor()) == Some(k)` — the round trip proves
 ///   `constructor` is injective on the domain, i.e. no two error kinds map to
 ///   one intrinsic constructor and therefore share a prototype.
+#[cfg(feature = "compiler")]
 const fn all_is_ordered_and_round_trips() -> bool {
     let all = NativeErrorKind::ALL;
     let mut i = 0;
@@ -230,6 +236,7 @@ const fn spellings_are_distinct() -> bool {
     true
 }
 
+#[cfg(feature = "compiler")]
 const _: () = assert!(
     all_is_ordered_and_round_trips(),
     "NativeErrorKind::ALL must be in declaration order, and as_str/constructor must round-trip through from_str/from_constructor"

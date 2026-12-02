@@ -151,7 +151,7 @@ impl BuildMetadata<'static> {
             return None;
         }
         Some(RuntimeArtifact {
-            key: super::super::RuntimeArtifactKey(self.key),
+            key: super::super::RuntimeArtifactKey::from_bytes(self.key),
             bytes: std::borrow::Cow::Borrowed(&self.package[self.wasm.clone()]),
             wasm_sha256: self.wasm_digest,
             layout: self.layout.clone(),

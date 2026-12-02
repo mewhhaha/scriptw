@@ -1,4 +1,5 @@
 use super::*;
+use crate::ImportAttributeIr;
 use scriptw_front::{parse, ParseOptions, ParsedSource};
 
 fn script_sources(files: &[(&str, &str)], entry: usize) -> ModuleGraphSources {

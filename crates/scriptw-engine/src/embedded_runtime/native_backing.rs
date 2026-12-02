@@ -1,10 +1,5 @@
-//! Mapping source for an admitted Cargo native image: the image's own range
-//! of the running executable. It owns no Module or Engine. Wasmtime owns each
-//! independent private executable mapping of that range, whose clean pages
-//! are the executable's page-cache pages, shared with every other process
-//! running the same file. Nothing is decoded, hashed, copied or written, and
-//! no other file can back native code: no pre-existing, cache-directory or
-//! digest-selected file is ever opened here.
+//! File mapping for the admitted Cargo runtime image. The range is backed
+//! by either the running executable or a digest-verified deployment file.
 use scriptw_runtime_image::{ExecutableImageRange, LinkedNativeImage};
 
 /// Where an admitted embedded native runtime was deserialized from.
@@ -52,12 +47,10 @@ impl NativeBacking {
     ) -> wasmtime::Result<wasmtime::Module> {
         #[cfg(unix)]
         {
-            // SAFETY: caller supplies native authority. The range is the
-            // linked image in the kernel's handle to the running executable,
-            // which the kernel keeps unwritable while it runs; this type
-            // publishes no descriptor. Wasmtime retains its own handle through
-            // Module/Store lifetimes and rejects an offset that is not a
-            // multiple of the host page size.
+            // SAFETY: caller supplies native authority. The linked range is
+            // kernel-protected, and an external range is kept immutable by
+            // the deployment. Wasmtime retains its own descriptor and
+            // verifies page alignment and bounds.
             unsafe {
                 wasmtime::Module::deserialize_open_file_range(
                     engine,

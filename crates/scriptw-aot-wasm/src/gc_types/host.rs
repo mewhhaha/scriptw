@@ -1,133 +1,76 @@
 //! The Engine's consumed projections of the emitted GC schema.
 
-use super::*;
-use crate::{module::StaticSignature, WasmRuntimeValueTag};
+use super::projection as schema;
+use super::projection::{GcLayout, ProjectedField};
+#[cfg(feature = "compiler")]
+use super::{
+    ByteArray, GcLocal, HostResource, HostResourceSchema, I64Local, Nullable, RuntimeSchema,
+};
+#[cfg(feature = "compiler")]
+use crate::module::StaticSignature;
+#[cfg(feature = "compiler")]
+use crate::Function;
+use crate::WasmRuntimeValueTag;
+#[cfg(feature = "compiler")]
+use wasm_encoder::Instruction;
 
-/// Layouts consumed by the structured completion and native compiler boundaries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GcHostLayout {
-    String,
-    CodeUnits,
-    BigInt,
-    BigIntLimbs,
-    ByteArray,
-    ImmutableByteArray,
-    PrivateNameTable,
-    PrivateEnvironment,
-    FunctionObject,
-    DirectEvalExecutionContext,
-    DirectEvalDerivedBindings,
-    BindingCell,
-    PrivateName,
-    StoredValue,
-    Completion,
-    ValueArray,
-    FunctionContext,
-    Environment,
-    ProgramInstance,
-    RealmRecord,
-    ModuleGraph,
+// Host layout names select a concrete row of the shared GC schema.
+macro_rules! host_layouts {
+    ($($kind:ident $layout:ident => $owner:ident, $schema:ident;)+) => {
+        /// Layouts consumed by the structured completion and native compiler boundaries.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum GcHostLayout { $($layout,)+ }
+
+        impl GcHostLayout {
+            pub(super) const fn from_gc_layout(layout: GcLayout) -> Option<Self> {
+                match layout {
+                    $(GcLayout::$owner => Some(Self::$layout),)+
+                    _ => None,
+                }
+            }
+
+            pub const fn field_count(self) -> Option<u32> {
+                match self { $(Self::$layout => host_layouts!(@count $kind $schema),)+ }
+            }
+
+            pub const fn array_mutable(self) -> Option<bool> {
+                match self { $(Self::$layout => host_layouts!(@mutable $kind $schema),)+ }
+            }
+
+            pub const fn array_element(self) -> Option<GcHostStorage> {
+                match self { $(Self::$layout => host_layouts!(@element $kind $schema),)+ }
+            }
+        }
+    };
+    (@count struct $schema:ident) => { Some(schema::$schema::FIELD_COUNT) };
+    (@count array $schema:ident) => { None };
+    (@mutable struct $schema:ident) => { None };
+    (@mutable array $schema:ident) => { Some(schema::$schema::ELEMENT.mutable()) };
+    (@element struct $schema:ident) => { None };
+    (@element array $schema:ident) => { Some(const { schema::$schema::ELEMENT.storage() }) };
 }
-
-impl GcHostLayout {
-    pub const fn field_count(self) -> Option<u32> {
-        match self {
-            Self::String => Some(StringValue::FIELD_COUNT),
-            Self::BigInt => Some(BigIntValue::FIELD_COUNT),
-            Self::StoredValue => Some(StoredValue::FIELD_COUNT),
-            Self::Completion => Some(CompletionRecord::FIELD_COUNT),
-            Self::FunctionContext => Some(FunctionContext::FIELD_COUNT),
-            Self::Environment => Some(Environment::FIELD_COUNT),
-            Self::ProgramInstance => Some(ProgramInstance::FIELD_COUNT),
-            Self::RealmRecord => Some(RealmRecord::FIELD_COUNT),
-            Self::ModuleGraph => Some(ModuleGraph::FIELD_COUNT),
-            Self::PrivateEnvironment => Some(PrivateEnvironment::FIELD_COUNT),
-            Self::FunctionObject => Some(FunctionObject::FIELD_COUNT),
-            Self::DirectEvalExecutionContext => Some(DirectEvalExecutionContext::FIELD_COUNT),
-            Self::DirectEvalDerivedBindings => Some(DirectEvalDerivedBindings::FIELD_COUNT),
-            Self::BindingCell => Some(BindingCell::FIELD_COUNT),
-            Self::PrivateName => Some(PrivateName::FIELD_COUNT),
-
-            Self::CodeUnits
-            | Self::BigIntLimbs
-            | Self::ByteArray
-            | Self::ValueArray
-            | Self::ImmutableByteArray
-            | Self::PrivateNameTable => None,
-        }
-    }
-
-    pub const fn array_mutable(self) -> Option<bool> {
-        match self {
-            Self::CodeUnits => {
-                Some(<<CodeUnitArray as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE)
-            }
-            Self::BigIntLimbs => Some(
-                <<BigIntLimbArray as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE,
-            ),
-            Self::ByteArray => {
-                Some(<<ByteArray as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE)
-            }
-            Self::ImmutableByteArray => Some(
-                <<ImmutableByteArray as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE,
-            ),
-            Self::PrivateNameTable => Some(
-                <<PrivateNameTable as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE,
-            ),
-            Self::ValueArray => {
-                Some(<<ValueArray as GcArrayHeapType>::Mutability as GcFieldMutability>::MUTABLE)
-            }
-            Self::String
-            | Self::BigInt
-            | Self::StoredValue
-            | Self::Completion
-            | Self::FunctionContext
-            | Self::Environment
-            | Self::ProgramInstance
-            | Self::RealmRecord
-            | Self::ModuleGraph
-            | Self::PrivateEnvironment
-            | Self::FunctionObject
-            | Self::DirectEvalExecutionContext
-            | Self::DirectEvalDerivedBindings
-            | Self::BindingCell
-            | Self::PrivateName => None,
-        }
-    }
-
-    pub const fn array_element(self) -> Option<GcHostStorage> {
-        match self {
-            Self::CodeUnits => Some(
-                <<CodeUnitArray as GcArrayHeapType>::Element as HostFieldStorage>::HOST_STORAGE,
-            ),
-            Self::BigIntLimbs => Some(
-                <<BigIntLimbArray as GcArrayHeapType>::Element as HostFieldStorage>::HOST_STORAGE,
-            ),
-            Self::ByteArray => {
-                Some(<<ByteArray as GcArrayHeapType>::Element as HostFieldStorage>::HOST_STORAGE)
-            }
-            Self::ValueArray => Some(reference_array_element::<ValueArray, StoredValue>()),
-            Self::ImmutableByteArray => Some(
-                <<ImmutableByteArray as GcArrayHeapType>::Element as HostFieldStorage>::HOST_STORAGE,
-            ),
-            Self::PrivateNameTable => Some(reference_array_element::<PrivateNameTable, PrivateName>()),
-            Self::String
-            | Self::BigInt
-            | Self::StoredValue
-            | Self::Completion
-            | Self::FunctionContext
-            | Self::Environment
-            | Self::ProgramInstance
-            | Self::RealmRecord
-            | Self::ModuleGraph
-            | Self::PrivateEnvironment
-            | Self::FunctionObject
-            | Self::DirectEvalExecutionContext
-            | Self::DirectEvalDerivedBindings
-            | Self::BindingCell
-            | Self::PrivateName => None,
-        }
-    }
+host_layouts! {
+    struct String => StringValue, StringValueSchema;
+    array CodeUnits => CodeUnitArray, CodeUnitArraySchema;
+    struct BigInt => BigIntValue, BigIntValueSchema;
+    array BigIntLimbs => BigIntLimbArray, BigIntLimbArraySchema;
+    array ByteArray => ByteArray, ByteArraySchema;
+    array ImmutableByteArray => ImmutableByteArray, ImmutableByteArraySchema;
+    array PrivateNameTable => PrivateNameTable, PrivateNameTableSchema;
+    struct PrivateEnvironment => PrivateEnvironment, PrivateEnvironmentSchema;
+    struct FunctionObject => FunctionObject, FunctionObjectSchema;
+    struct DirectEvalExecutionContext => DirectEvalExecutionContext, DirectEvalExecutionContextSchema;
+    struct DirectEvalDerivedBindings => DirectEvalDerivedBindings, DirectEvalDerivedBindingsSchema;
+    struct BindingCell => BindingCell, BindingCellSchema;
+    struct PrivateName => PrivateName, PrivateNameSchema;
+    struct StoredValue => StoredValue, StoredValueSchema;
+    struct Completion => CompletionRecord, CompletionRecordSchema;
+    array ValueArray => ValueArray, ValueArraySchema;
+    struct FunctionContext => FunctionContext, FunctionContextSchema;
+    struct Environment => Environment, EnvironmentSchema;
+    struct ProgramInstance => ProgramInstance, ProgramInstanceSchema;
+    struct RealmRecord => RealmRecord, RealmRecordSchema;
+    struct ModuleGraph => ModuleGraph, ModuleGraphSchema;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,67 +87,6 @@ pub enum GcHostStorage {
         layout: GcHostLayout,
         nullable: bool,
     },
-}
-
-trait HostTarget: GcHeapType {
-    const HOST_LAYOUT: GcHostLayout;
-}
-macro_rules! host_targets {
-    ($($target:ty => $layout:ident),+ $(,)?) => { $(
-        impl HostTarget for $target { const HOST_LAYOUT: GcHostLayout = GcHostLayout::$layout; }
-    )+ };
-}
-host_targets!(StringValue => String, CodeUnitArray => CodeUnits,
-    BigIntValue => BigInt, BigIntLimbArray => BigIntLimbs, ByteArray => ByteArray,
-    StoredValue => StoredValue, CompletionRecord => Completion,
-    ValueArray => ValueArray, FunctionContext => FunctionContext,
-    Environment => Environment, ProgramInstance => ProgramInstance, RealmRecord => RealmRecord,
-    ImmutableByteArray => ImmutableByteArray, PrivateNameTable => PrivateNameTable,
-    PrivateEnvironment => PrivateEnvironment,
-    FunctionObject => FunctionObject,
-    ModuleGraph => ModuleGraph,
-    DirectEvalExecutionContext => DirectEvalExecutionContext,
-    DirectEvalDerivedBindings => DirectEvalDerivedBindings,
-    BindingCell => BindingCell,
-    PrivateName => PrivateName);
-
-const fn reference_array_element<A, T>() -> GcHostStorage
-where
-    A: GcArrayHeapType<Element = GcRef<T>>,
-    T: HostTarget,
-{
-    GcHostStorage::Reference {
-        layout: T::HOST_LAYOUT,
-        nullable: <A::Nullability as GcFieldNullability>::NULLABLE,
-    }
-}
-
-trait HostFieldStorage {
-    const HOST_STORAGE: GcHostStorage;
-}
-impl HostFieldStorage for I32Value {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::I32;
-}
-impl HostFieldStorage for I8Value {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::PackedU8;
-}
-impl HostFieldStorage for I16Value {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::PackedU16;
-}
-impl HostFieldStorage for I64Value {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::I64;
-}
-impl HostFieldStorage for bool {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::I32;
-}
-impl HostFieldStorage for crate::emit::CompletionKind {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::I32;
-}
-impl HostFieldStorage for AsyncGeneratorReturnStage {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::I32;
-}
-impl HostFieldStorage for AnyGcRef {
-    const HOST_STORAGE: GcHostStorage = GcHostStorage::NullableEqRef;
 }
 
 /// Closed field names replace host string lookup and duplicated numeric indices.
@@ -272,119 +154,122 @@ impl GcHostFieldDefinition {
     }
 }
 
-const fn scalar_field<O, V, M, N>(field: &GcField<O, V, M, N>) -> GcHostFieldDefinition
-where
-    O: GcStructHeapType + HostTarget,
-    V: GcFieldValue<O, N> + HostFieldStorage,
-    M: GcFieldMutability,
-    N: GcFieldNullability,
-{
+const fn field_definition(field: ProjectedField) -> GcHostFieldDefinition {
+    let Some(layout) = GcHostLayout::from_gc_layout(field.owner()) else {
+        panic!("GC field owner is outside of the host projection");
+    };
     GcHostFieldDefinition {
-        layout: O::HOST_LAYOUT,
-        index: field.ordinal().raw(),
-        storage: V::HOST_STORAGE,
-        mutable: M::MUTABLE,
+        layout,
+        index: field.ordinal(),
+        storage: field.storage(),
+        mutable: field.mutable(),
     }
 }
-const fn reference_field<O, T, M, N>(field: &GcField<O, GcRef<T>, M, N>) -> GcHostFieldDefinition
-where
-    O: GcStructHeapType + HostTarget,
-    T: HostTarget,
-    M: GcFieldMutability,
-    N: GcFieldNullability,
-{
-    GcHostFieldDefinition {
-        layout: O::HOST_LAYOUT,
-        index: field.ordinal().raw(),
-        storage: GcHostStorage::Reference {
-            layout: T::HOST_LAYOUT,
-            nullable: N::NULLABLE,
-        },
-        mutable: M::MUTABLE,
-    }
-}
-const fn function_field<O, R, M, N>(
-    field: &GcField<O, GcFunctionRef<R>, M, N>,
-) -> GcHostFieldDefinition
-where
-    O: GcStructHeapType + HostTarget,
-    R: GcFunctionRole,
-    M: GcFieldMutability,
-    N: GcFieldNullability,
-{
-    GcHostFieldDefinition {
-        layout: O::HOST_LAYOUT,
-        index: field.ordinal().raw(),
-        storage: GcHostStorage::FunctionReference {
-            nullable: N::NULLABLE,
-        },
-        mutable: M::MUTABLE,
-    }
-}
+
 impl GcHostField {
     pub const fn definition(self) -> GcHostFieldDefinition {
         match self {
-            Self::RealmModules => reference_field(&RealmRecordSchema::MODULES),
-            Self::RealmGlobalEnvironment => reference_field(&RealmRecordSchema::GLOBAL_ENVIRONMENT),
-            Self::ModuleGraphProgram => reference_field(&ModuleGraphSchema::PROGRAM),
+            Self::RealmModules => const { field_definition(schema::RealmRecordSchema::MODULES) },
+            Self::RealmGlobalEnvironment => {
+                const { field_definition(schema::RealmRecordSchema::GLOBAL_ENVIRONMENT) }
+            }
+            Self::ModuleGraphProgram => {
+                const { field_definition(schema::ModuleGraphSchema::PROGRAM) }
+            }
             Self::ContextInstanceElementsInitializer => {
-                function_field(&FunctionContextSchema::INSTANCE_ELEMENTS_INITIALIZER)
+                const { field_definition(schema::FunctionContextSchema::INSTANCE_ELEMENTS_INITIALIZER) }
             }
-            Self::StringCodeUnits => reference_field(&StringValueSchema::CODE_UNITS),
-            Self::StringRawKeyHash => scalar_field(&StringValueSchema::RAW_KEY_HASH),
-            Self::StringEntryHint => scalar_field(&StringValueSchema::ENTRY_HINT),
-            Self::BigIntNegative => scalar_field(&BigIntValueSchema::NEGATIVE),
-            Self::BigIntLimbs => reference_field(&BigIntValueSchema::LIMBS),
-            Self::StoredTag => scalar_field(&StoredValueSchema::TAG),
-            Self::StoredScalar => scalar_field(&StoredValueSchema::SCALAR),
-            Self::StoredReference => scalar_field(&StoredValueSchema::REFERENCE),
-            Self::CompletionKind => scalar_field(&CompletionRecordSchema::KIND),
-            Self::CompletionValue => reference_field(&CompletionRecordSchema::VALUE),
-            Self::CompletionTarget => scalar_field(&CompletionRecordSchema::TARGET),
-            Self::CompletionNext => reference_field(&CompletionRecordSchema::NEXT),
-            Self::CompletionReturnStage => scalar_field(&CompletionRecordSchema::RETURN_STAGE),
-            Self::PrivateEnvironmentParent => reference_field(&PrivateEnvironmentSchema::PARENT),
+            Self::StringCodeUnits => {
+                const { field_definition(schema::StringValueSchema::CODE_UNITS) }
+            }
+            Self::StringRawKeyHash => {
+                const { field_definition(schema::StringValueSchema::RAW_KEY_HASH) }
+            }
+            Self::StringEntryHint => {
+                const { field_definition(schema::StringValueSchema::ENTRY_HINT) }
+            }
+            Self::BigIntNegative => const { field_definition(schema::BigIntValueSchema::NEGATIVE) },
+            Self::BigIntLimbs => const { field_definition(schema::BigIntValueSchema::LIMBS) },
+            Self::StoredTag => const { field_definition(schema::StoredValueSchema::TAG) },
+            Self::StoredScalar => const { field_definition(schema::StoredValueSchema::SCALAR) },
+            Self::StoredReference => {
+                const { field_definition(schema::StoredValueSchema::REFERENCE) }
+            }
+            Self::CompletionKind => {
+                const { field_definition(schema::CompletionRecordSchema::KIND) }
+            }
+            Self::CompletionValue => {
+                const { field_definition(schema::CompletionRecordSchema::VALUE) }
+            }
+            Self::CompletionTarget => {
+                const { field_definition(schema::CompletionRecordSchema::TARGET) }
+            }
+            Self::CompletionNext => {
+                const { field_definition(schema::CompletionRecordSchema::NEXT) }
+            }
+            Self::CompletionReturnStage => {
+                const { field_definition(schema::CompletionRecordSchema::RETURN_STAGE) }
+            }
+            Self::PrivateEnvironmentParent => {
+                const { field_definition(schema::PrivateEnvironmentSchema::PARENT) }
+            }
             Self::PrivateEnvironmentClassScope => {
-                scalar_field(&PrivateEnvironmentSchema::CLASS_SCOPE)
+                const { field_definition(schema::PrivateEnvironmentSchema::CLASS_SCOPE) }
             }
-            Self::PrivateEnvironmentNames => reference_field(&PrivateEnvironmentSchema::NAMES),
-            Self::PrivateNameDescription => reference_field(&PrivateNameSchema::DESCRIPTION),
+            Self::PrivateEnvironmentNames => {
+                const { field_definition(schema::PrivateEnvironmentSchema::NAMES) }
+            }
+            Self::PrivateNameDescription => {
+                const { field_definition(schema::PrivateNameSchema::DESCRIPTION) }
+            }
             Self::DirectEvalClassContext => {
-                reference_field(&DirectEvalExecutionContextSchema::CLASS_CONTEXT)
+                const { field_definition(schema::DirectEvalExecutionContextSchema::CLASS_CONTEXT) }
             }
             Self::DirectEvalHomeObject => {
-                reference_field(&DirectEvalExecutionContextSchema::HOME_OBJECT)
+                const { field_definition(schema::DirectEvalExecutionContextSchema::HOME_OBJECT) }
             }
             Self::DirectEvalDerivedBindings => {
-                reference_field(&DirectEvalExecutionContextSchema::DERIVED_BINDINGS)
+                const { field_definition(schema::DirectEvalExecutionContextSchema::DERIVED_BINDINGS) }
             }
             Self::DirectEvalThisSnapshot => {
-                reference_field(&DirectEvalExecutionContextSchema::THIS_SNAPSHOT)
+                const { field_definition(schema::DirectEvalExecutionContextSchema::THIS_SNAPSHOT) }
             }
             Self::DirectEvalNewTargetSnapshot => {
-                reference_field(&DirectEvalExecutionContextSchema::NEW_TARGET_SNAPSHOT)
+                const { field_definition(schema::DirectEvalExecutionContextSchema::NEW_TARGET_SNAPSHOT) }
             }
-            Self::DerivedThisCell => reference_field(&DirectEvalDerivedBindingsSchema::THIS_CELL),
+            Self::DerivedThisCell => {
+                const { field_definition(schema::DirectEvalDerivedBindingsSchema::THIS_CELL) }
+            }
             Self::DerivedThisStatusCell => {
-                reference_field(&DirectEvalDerivedBindingsSchema::THIS_STATUS_CELL)
+                const { field_definition(schema::DirectEvalDerivedBindingsSchema::THIS_STATUS_CELL) }
             }
             Self::DerivedNewTargetCell => {
-                reference_field(&DirectEvalDerivedBindingsSchema::NEW_TARGET_CELL)
+                const { field_definition(schema::DirectEvalDerivedBindingsSchema::NEW_TARGET_CELL) }
             }
             Self::DerivedActiveFunctionCell => {
-                reference_field(&DirectEvalDerivedBindingsSchema::ACTIVE_FUNCTION_CELL)
+                const { field_definition(schema::DirectEvalDerivedBindingsSchema::ACTIVE_FUNCTION_CELL) }
             }
-            Self::BindingCellTag => scalar_field(&BindingCellSchema::VALUE_TAG),
-            Self::BindingCellScalar => scalar_field(&BindingCellSchema::VALUE_SCALAR),
-            Self::BindingCellReference => scalar_field(&BindingCellSchema::VALUE_REFERENCE),
-            Self::ContextActiveFunction => reference_field(&FunctionContextSchema::ACTIVE_FUNCTION),
-            Self::FunctionObjectContext => reference_field(&FunctionObjectSchema::CONTEXT),
+            Self::BindingCellTag => {
+                const { field_definition(schema::BindingCellSchema::VALUE_TAG) }
+            }
+            Self::BindingCellScalar => {
+                const { field_definition(schema::BindingCellSchema::VALUE_SCALAR) }
+            }
+            Self::BindingCellReference => {
+                const { field_definition(schema::BindingCellSchema::VALUE_REFERENCE) }
+            }
+            Self::ContextActiveFunction => {
+                const { field_definition(schema::FunctionContextSchema::ACTIVE_FUNCTION) }
+            }
+            Self::FunctionObjectContext => {
+                const { field_definition(schema::FunctionObjectSchema::CONTEXT) }
+            }
             Self::FunctionObjectDerivedConstructor => {
-                scalar_field(&FunctionObjectSchema::DERIVED_CONSTRUCTOR)
+                const { field_definition(schema::FunctionObjectSchema::DERIVED_CONSTRUCTOR) }
             }
-            Self::ContextRealm => reference_field(&FunctionContextSchema::REALM),
+            Self::ContextRealm => const { field_definition(schema::FunctionContextSchema::REALM) },
             Self::ContextDefiningProgram => {
-                reference_field(&FunctionContextSchema::DEFINING_PROGRAM)
+                const { field_definition(schema::FunctionContextSchema::DEFINING_PROGRAM) }
             }
         }
     }
@@ -487,10 +372,11 @@ macro_rules! gc_host_imports {
         pub enum GcHostImport { $($import),+ }
         impl GcHostImport {
             pub const ALL: &'static [Self] = &[$(Self::$import),+];
-            pub const fn module(self) -> &'static str { crate::module::HOST_IMPORT_MODULE }
+            pub const fn module(self) -> &'static str { crate::HOST_IMPORT_MODULE }
             pub const fn name(self) -> &'static str {
                 match self { $(Self::$import => $name),+ }
             }
+            #[cfg(feature = "compiler")]
             pub(crate) const fn signature(self) -> StaticSignature {
                 match self { $(Self::$import => StaticSignature::$signature),+ }
             }
@@ -543,14 +429,15 @@ gc_host_imports! {
     CompileGlobalScript => ("compile_global_script", HostCompileGlobalScript),
     CompileDirectEval => ("compile_direct_eval", HostCompileDirectEval),
 }
-
 /// Only declaration assigns a function index, together with its closed import
 /// role. A native call cannot mistake this token for a JavaScript entry.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct DeclaredGcHostImport {
     import: GcHostImport,
     function_index: u32,
 }
+#[cfg(feature = "compiler")]
 impl DeclaredGcHostImport {
     pub(crate) fn emit_call_instruction(self, function: &mut Function) {
         function.instruction(&Instruction::Call(self.function_index));
@@ -579,10 +466,12 @@ impl DeclaredGcHostImport {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) struct GcHostImports {
     declarations: Vec<DeclaredGcHostImport>,
     source_compilation_profile: crate::RuntimeSourceCompilationProfile,
 }
+#[cfg(feature = "compiler")]
 impl GcHostImports {
     pub(crate) const fn empty() -> Self {
         Self {

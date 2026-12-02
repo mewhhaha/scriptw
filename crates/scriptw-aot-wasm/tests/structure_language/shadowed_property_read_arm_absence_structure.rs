@@ -1,7 +1,10 @@
 const OBJECTS_SOURCE: &str = include_str!("../../src/objects.rs");
 const LIB_SOURCE: &str = include_str!("../../src/lib.rs");
 const OPERATIONS_SOURCE: &str = include_str!("../../src/operations.rs");
-const GC_LAYOUTS: &str = include_str!("../../src/gc_types/layouts.rs");
+const GC_LAYOUTS: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const FUNCTIONS_SOURCE: &str = include_str!("../../src/functions.rs");
 const HOST_BUILTINS_SOURCE: &str = include_str!("../../src/builtins/host.rs");
 const READ_HELPER_SOURCE: &str = include_str!("../../src/emit/runtime_operations.rs");

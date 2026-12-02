@@ -1,5 +1,27 @@
-use crate::{ClassFunctionKind, FunctionExecutionKind, FunctionFlavor};
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionFlavor {
+    Ordinary,
+    Arrow,
+}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FunctionExecutionKind {
+    Ordinary,
+    Generator,
+    Async,
+    AsyncGenerator,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassFunctionKind {
+    None,
+    Constructor,
+    Method,
+    Getter,
+    Setter,
+}
+
+#[cfg(feature = "compiler")]
 /// The lexical `super` capability provided by a function owner.
 ///
 /// Arrow owners are deliberately `None`: their capability is selected by
@@ -39,6 +61,7 @@ pub enum FunctionProtocolIr {
 }
 
 impl FunctionProtocolIr {
+    #[cfg(feature = "compiler")]
     #[must_use]
     pub(crate) const fn lexical_super_owner_role(self) -> LexicalSuperOwnerRole {
         match self {

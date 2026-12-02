@@ -5,7 +5,8 @@ use crate::data::RPropertyLayoutSpan;
 use crate::gc_types::*;
 use crate::runtime_helpers::{GlobalBuiltinAppendFindArguments, IntrinsicPropertyFindArguments};
 
-pub(crate) const MAX_GLOBAL_BUILTIN_ROWS: usize = 2 * u64::BITS as usize;
+pub(crate) const MAX_GLOBAL_BUILTIN_ROWS: usize =
+    crate::GcSnapshotLayout::GLOBAL_BUILTIN_ROW_LIMIT as usize;
 
 impl FunctionBuilder<'_> {
     pub(crate) fn emit_alloc_global_builtin_object(

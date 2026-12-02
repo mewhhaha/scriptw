@@ -10,6 +10,7 @@ pub(super) struct Images {
 }
 
 impl Images {
+    #[cfg(feature = "compiler")]
     pub(super) fn metadata_for_profile(profile: RuntimeSourceCompilationProfile) -> &'static [u8] {
         match profile {
             RuntimeSourceCompilationProfile::NativeHost => image::metadata(),

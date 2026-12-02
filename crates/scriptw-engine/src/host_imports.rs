@@ -4,12 +4,14 @@
 use super::*;
 use std::collections::HashSet;
 
+#[cfg(feature = "compiler")]
 struct Template {
     key: WasmModuleMemoryCacheKey,
     additional_names: Box<[Box<str>]>,
     linker: WasmtimeLinker<WasmHostState>,
 }
 
+#[cfg(feature = "compiler")]
 impl Template {
     fn matches<'name>(
         &self,
@@ -27,11 +29,13 @@ impl Template {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// Bounded independently of native module retention: a template contains no
 /// Module or artifact bytes, and can therefore outlive an evicted code image.
 /// Exact Engine ownership is checked even for identical host bytes/configuration.
 const RETAINED_TEMPLATES: usize = 2;
 
+#[cfg(feature = "compiler")]
 #[derive(Default)]
 struct Templates {
     ready: VecDeque<Template>,
@@ -40,6 +44,7 @@ struct Templates {
     seen: [Option<(WasmModuleMemoryCacheKey, wasmtime::EngineWeak)>; RETAINED_TEMPLATES],
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn linker<'module>(
     engine: &WasmtimeEngine,
     module: &'module WasmtimeModule,
@@ -421,7 +426,7 @@ fn register_selected(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
 

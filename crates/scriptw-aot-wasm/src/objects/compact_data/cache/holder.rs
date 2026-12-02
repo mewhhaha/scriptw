@@ -23,6 +23,7 @@ use crate::gc_types::{
     RealmRecord, SetObject, SetObjectSchema, StringValue, StringValueSchema, WeakMapObject,
     WeakMapObjectSchema, WeakSetObject, WeakSetObjectSchema,
 };
+pub(super) use crate::profile::dump_slot::HolderReceiverKind;
 
 /// The layout word of a record that names no intrinsic layout. Layout
 /// addresses are offsets into static data and never negative.
@@ -35,37 +36,6 @@ pub(super) enum RecipeValues {
     Resolve,
     /// Leave it unread, so the read makes no call.
     Decline,
-}
-
-/// How a use proves that the receiver has no own property for the key.
-#[derive(Clone, Copy)]
-pub(super) enum HolderReceiverKind {
-    /// No prototype record.
-    None,
-    /// An object whose named own properties all live in its ordinary header:
-    /// a compact shape that lacks the key, or a dictionary that never held an
-    /// entry. Index keys and "length" never get a record.
-    Object,
-    /// A String primitive: its own keys are indices and "length".
-    String,
-    /// A Number primitive: it has no own keys.
-    Number,
-    /// An object of the same layouts on a dictionary that holds entries: no
-    /// shape proves that it lacks the key, so each use asks the live
-    /// dictionary's key index. The record names only the place.
-    Probed,
-}
-
-impl HolderReceiverKind {
-    pub(super) const fn word(self) -> i32 {
-        match self {
-            Self::None => 0,
-            Self::Object => 1,
-            Self::String => 2,
-            Self::Number => 3,
-            Self::Probed => 4,
-        }
-    }
 }
 
 /// An object examined by its layout alone: a value's reference, or a

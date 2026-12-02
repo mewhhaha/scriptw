@@ -1,15 +1,22 @@
 use super::*;
-use sha2::{Digest, Sha256};
 
 /// The load path trusts three build facts instead of re-deriving them at
 /// every start: the attested digest, the link's alignment and the image's
 /// place in the executable file. Check each against the actual linked bytes.
+#[cfg(any(
+    not(feature = "external-native-image"),
+    not(feature = "native-host-only")
+))]
 #[test]
 fn linked_images_match_their_build_digest_and_map_from_the_executable() {
-    #[allow(unused_mut)]
-    let mut images = vec![native().expect("supported Cargo image")];
-    #[cfg(not(feature = "native-host-only"))]
-    images.push(portable_native().expect("supported Cargo image"));
+    use sha2::{Digest, Sha256};
+
+    let images = [
+        #[cfg(not(feature = "external-native-image"))]
+        native().expect("supported Cargo image"),
+        #[cfg(not(feature = "native-host-only"))]
+        portable_native().expect("supported Cargo image"),
+    ];
     for image in images {
         assert_eq!(
             <[u8; 32]>::from(Sha256::digest(image.bytes())),
@@ -41,11 +48,90 @@ fn linked_images_match_their_build_digest_and_map_from_the_executable() {
             );
         }
     }
-    #[cfg(not(feature = "native-host-only"))]
+    #[cfg(not(any(feature = "native-host-only", feature = "external-native-image")))]
     {
         let (host, portable) = (native().unwrap(), portable_native().unwrap());
         assert_ne!(host.build_digest(), portable.build_digest());
     }
     #[cfg(feature = "native-host-only")]
     assert!(portable_native().is_none());
+}
+
+#[cfg(not(feature = "embedded-package"))]
+#[test]
+fn execution_receipts_remain_available_without_compiler_packages() {
+    assert!(package().is_empty());
+    assert!(portable_package().is_empty());
+    assert!(!execution_metadata().is_empty());
+    assert!(!intl_metadata().is_empty());
+    assert!(!manifest_bytes().is_empty());
+}
+
+#[cfg(all(unix, feature = "external-native-image"))]
+#[test]
+fn external_native_image_requires_digest_and_retains_the_verified_file() {
+    use std::{
+        fs::{self, File, OpenOptions},
+        io::{Read, Seek, SeekFrom, Write},
+        os::unix::fs::MetadataExt,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    struct TestDirectory(PathBuf);
+
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    let out = PathBuf::from(env!("OUT_DIR"));
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory = TestDirectory(out.join(format!(
+        "external-image-test-{}-{timestamp}",
+        std::process::id()
+    )));
+    fs::create_dir(&directory.0).unwrap();
+    let path = directory.0.join("scriptw-runtime.so");
+    let produced = out.join("scriptw-runtime.so");
+
+    configure_external_native_path(path.clone()).unwrap();
+    assert!(try_native().err().unwrap().contains("cannot read"));
+
+    fs::copy(&produced, &path).unwrap();
+    let mut tampered = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let mut original = [0];
+    tampered.read_exact(&mut original).unwrap();
+    tampered.seek(SeekFrom::Start(0)).unwrap();
+    tampered.write_all(&[original[0] ^ 1]).unwrap();
+    drop(tampered);
+    assert!(try_native().err().unwrap().contains("SHA-256 verification"));
+
+    fs::copy(&produced, &path).unwrap();
+    let expected = fs::metadata(&path).unwrap();
+    let image = try_native().unwrap().unwrap();
+    assert!(image.bytes().is_empty());
+    fs::remove_file(&path).unwrap();
+
+    // The verified descriptor survives unlink and repeated access.
+    for image in [image, native().unwrap()] {
+        let range = image.executable_range().unwrap();
+        assert_eq!(range.offset(), 0);
+        assert_eq!(range.length() as u64, expected.len());
+        let mapped_file: File = range.try_clone_file().unwrap();
+        let actual = mapped_file.metadata().unwrap();
+        assert_eq!(
+            (actual.dev(), actual.ino()),
+            (expected.dev(), expected.ino())
+        );
+        assert_eq!(actual.nlink(), 0);
+    }
 }

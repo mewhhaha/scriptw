@@ -63,7 +63,7 @@ fn import_names(bytes: &[u8]) -> Vec<(String, String)> {
 #[test]
 fn removes_only_unused_runtime_and_host_function_imports_and_remaps_everything_else() {
     let mut imports = wasm_encoder::ImportSection::new();
-    let host = crate::module::HOST_IMPORT_MODULE;
+    let host = crate::HOST_IMPORT_MODULE;
     let compiler = crate::gc_types::GcHostImport::CompileDirectEval.name();
     for (module, name) in [
         (crate::RUNTIME_IMPORT_NAMESPACE, "dead"),

@@ -31,6 +31,8 @@
 //! hands the closure over as a [`ModuleGraphSources`]; nothing in this
 //! directory touches the filesystem.
 
+use crate::{ModuleKey, ModuleKindIr, ModuleRecordKey, ModuleRequestKeyIr};
+
 mod admission;
 mod default_export_definition;
 mod dynamic;
@@ -54,7 +56,6 @@ pub use json::{BytesModuleValueIr, JsonModuleValueIr, JsonValue};
 mod link;
 mod link_error;
 mod loaded_sources;
-mod module_key;
 mod module_unit;
 mod namespace;
 mod namespace_definition;
@@ -76,8 +77,7 @@ pub use graph::*;
 pub use import_phase::ImportPhaseIr;
 pub use link::*;
 pub use link_error::ModuleLinkErrorIr;
-pub use loaded_sources::{ModuleGraphSources, ModuleKindIr, ModuleSourceIr};
-pub use module_key::{ModuleKey, ModuleRecordKey, ANONYMOUS_MODULE_KEY};
+pub use loaded_sources::{ModuleGraphSources, ModuleSourceIr};
 pub use module_unit::ModuleUnitIr;
 pub use namespace::*;
 pub(crate) use record::script_dynamic_import_sites;

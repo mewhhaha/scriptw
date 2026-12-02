@@ -1,10 +1,10 @@
 //! The exact policy retained across lower/emission/cache/execution boundaries.
-use super::{
-    CompilationUnit, CompileOptions, HostSurfacePolicy, IntlCompilationProfile,
-    LanguageFeaturePolicy,
-};
+use super::{CompileOptions, HostSurfacePolicy, IntlCompilationProfile, LanguageFeaturePolicy};
 
-#[cfg(test)]
+#[cfg(feature = "compiler")]
+use super::CompilationUnit;
+
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +22,7 @@ impl WasmCompilationPolicy {
             intl_profile: options.intl_profile.clone(),
         }
     }
+    #[cfg(feature = "compiler")]
     pub(crate) fn from_unit(unit: &CompilationUnit) -> Self {
         Self {
             host_surface_policy: unit.host_surface_policy,

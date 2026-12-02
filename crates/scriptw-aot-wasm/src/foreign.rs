@@ -1,14 +1,9 @@
 //! Program-owned synchronous and asynchronous imports and their persisted authority.
-use std::collections::BTreeMap;
-
-use scriptw_ir::foreign::{
-    ForeignFunctionDeclaration, ForeignFunctionId, ForeignFunctionMode, ForeignModuleRegistry,
-    ForeignResultType, ForeignValueType,
-};
-use wasm_encoder::{EntityType, ImportSection, TagKind, TagType};
-
-use crate::function_layout::{ForeignImportFunctionIndex, FunctionIndexLayout};
 use crate::EmitError;
+use scriptw_ir::foreign::{
+    ForeignFunctionDeclaration, ForeignFunctionMode, ForeignModuleRegistry, ForeignResultType,
+    ForeignValueType,
+};
 
 /// Canonical ABI-v2 linked requirements. Empty registries emit no section.
 pub const FOREIGN_MODULES_CUSTOM_SECTION: &str = "scriptw.foreign.v2";
@@ -17,138 +12,13 @@ const _: () = assert!(
     "AOT foreign signatures and persisted metadata must track the declared foreign ABI version"
 );
 
-/// Native import type indices cannot be confused with callable function indices.
-#[derive(Clone, Copy)]
-struct ForeignFunctionTypeIndex(u32);
-
-#[derive(Clone, Copy)]
-struct ForeignErrorTagTypeIndex(u32);
-
-/// Filled only while appending the exact P type declarations.
-#[derive(Default)]
-pub(crate) struct ForeignImportTypes {
-    functions: BTreeMap<ForeignFunctionId, ForeignFunctionTypeIndex>,
-    error_tag: Option<ForeignErrorTagTypeIndex>,
-}
-
-impl ForeignImportTypes {
-    pub(crate) fn register_function(&mut self, id: ForeignFunctionId, index: u32) {
-        assert!(self
-            .functions
-            .insert(id, ForeignFunctionTypeIndex(index))
-            .is_none());
-    }
-
-    pub(crate) fn register_error_tag(&mut self, index: u32) {
-        assert!(self
-            .error_tag
-            .replace(ForeignErrorTagTypeIndex(index))
-            .is_none());
-    }
-}
-
-/// P currently has no other Wasm tags: ordinary JS abrupt completion uses its
-/// existing Completion ABI. This index is minted together with its one import.
-#[derive(Clone, Copy)]
-pub(crate) struct ForeignErrorTagIndex(u32);
-
-impl ForeignErrorTagIndex {
-    pub(crate) fn catch(self, label: u32) -> wasm_encoder::Catch {
-        wasm_encoder::Catch::One { tag: self.0, label }
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct PlannedForeignFunction {
-    pub(crate) index: ForeignImportFunctionIndex,
-    pub(crate) parameters: Vec<ForeignValueType>,
-    pub(crate) result: ForeignResultType,
-    pub(crate) mode: ForeignFunctionMode,
-}
-
-/// Compilation-time declarations only; never Rust callbacks or ambient state.
-#[derive(Default)]
-pub(crate) struct ForeignImportPlan {
-    registry: ForeignModuleRegistry,
-    functions: BTreeMap<ForeignFunctionId, PlannedForeignFunction>,
-    types: ForeignImportTypes,
-    error_tag: Option<ForeignErrorTagIndex>,
-}
-
-impl ForeignImportPlan {
-    pub(crate) fn new(
-        registry: &ForeignModuleRegistry,
-        types: ForeignImportTypes,
-        layout: &FunctionIndexLayout,
-    ) -> Result<Self, EmitError> {
-        let mut functions = BTreeMap::new();
-        for (id, declaration) in registry.functions() {
-            if !types.functions.contains_key(&id) {
-                return Err(foreign_error(
-                    "declared function has no registered Wasm type",
-                ));
-            }
-            functions.insert(
-                id,
-                PlannedForeignFunction {
-                    index: layout.foreign_import_index(id)?,
-                    parameters: declaration.parameters().to_vec(),
-                    result: declaration.result(),
-                    mode: declaration.mode(),
-                },
-            );
-        }
-        if functions.len() != types.functions.len()
-            || registry.error_tag().is_some() != types.error_tag.is_some()
-        {
-            return Err(foreign_error("declaration and type inventories differ"));
-        }
-        let error_tag = registry.error_tag().map(|_| ForeignErrorTagIndex(0));
-        Ok(Self {
-            registry: registry.clone(),
-            functions,
-            types,
-            error_tag,
-        })
-    }
-
-    pub(crate) fn function(
-        &self,
-        id: ForeignFunctionId,
-    ) -> Result<&PlannedForeignFunction, EmitError> {
-        self.functions
-            .get(&id)
-            .ok_or_else(|| foreign_error("wrapper references an undeclared import"))
-    }
-
-    pub(crate) const fn error_tag(&self) -> Option<ForeignErrorTagIndex> {
-        self.error_tag
-    }
-
-    pub(crate) fn emit_imports(&self, imports: &mut ImportSection) {
-        for (id, declaration) in self.registry.functions() {
-            imports.import(
-                declaration.import_module(),
-                declaration.import_name(),
-                EntityType::Function(self.types.functions[&id].0),
-            );
-        }
-        if let Some(tag) = self.registry.error_tag() {
-            imports.import(
-                tag.module(),
-                tag.name(),
-                EntityType::Tag(TagType {
-                    kind: TagKind::Exception,
-                    func_type_idx: self
-                        .types
-                        .error_tag
-                        .expect("planned tag has its registered type")
-                        .0,
-                }),
-            );
-        }
-    }
-}
+#[cfg(feature = "compiler")]
+mod emission;
+#[cfg(feature = "compiler")]
+pub(crate) use emission::{
+    foreign_result_abi_types, foreign_value_abi_type, ForeignImportPlan, ForeignImportTypes,
+    PlannedForeignFunction,
+};
 
 fn foreign_error(message: impl std::fmt::Display) -> EmitError {
     EmitError::unsupported(format!("foreign module ABI: {message}"))
@@ -201,7 +71,7 @@ fn parse_program_module_metadata(
     let mut tags = Vec::new();
     let mut reached_foreign_functions = false;
     let mut profile_admission =
-        require_profile.then(crate::runtime_artifact::SourceCompilationProfileAdmission::default);
+        require_profile.then(crate::source_compilation::SourceCompilationProfileAdmission::default);
     for payload in Parser::new(0).parse_all(bytes) {
         match payload.map_err(foreign_error)? {
             Payload::Version {
@@ -222,7 +92,7 @@ fn parse_program_module_metadata(
                     }
                     match import.ty {
                         TypeRef::Func(index) | TypeRef::FuncExact(index) => {
-                            if import.module != crate::module::HOST_IMPORT_MODULE
+                            if import.module != crate::HOST_IMPORT_MODULE
                                 && import.module != crate::RUNTIME_IMPORT_NAMESPACE
                             {
                                 reached_foreign_functions = true;
@@ -243,7 +113,7 @@ fn parse_program_module_metadata(
                             tag.func_type_idx,
                         )),
                         TypeRef::Memory(_) | TypeRef::Table(_) | TypeRef::Global(_) => {
-                            if import.module != crate::module::HOST_IMPORT_MODULE
+                            if import.module != crate::HOST_IMPORT_MODULE
                                 && import.module != crate::RUNTIME_IMPORT_NAMESPACE
                             {
                                 return Err(foreign_error(
@@ -352,33 +222,19 @@ fn parse_program_module_metadata(
     Ok((profile, registry))
 }
 
-/// One closed mapping drives emitted signatures and persisted admission.
-pub(crate) fn foreign_value_abi_type(value: ForeignValueType) -> crate::gc_types::AbiType {
-    use crate::gc_types::{AbiType, GcLayout, GcNullability};
-    match value {
-        ForeignValueType::Number => AbiType::F64,
-        ForeignValueType::StringUtf16 => {
-            AbiType::Gc(GcLayout::CodeUnitArray, GcNullability::NonNullable)
-        }
-        ForeignValueType::Bytes => AbiType::Gc(GcLayout::ByteArray, GcNullability::NonNullable),
-    }
-}
-
-pub(crate) fn foreign_result_abi_types(
+fn foreign_results<T>(
     result: ForeignResultType,
-) -> impl Iterator<Item = crate::gc_types::AbiType> {
-    let number = foreign_value_abi_type(ForeignValueType::Number);
-    use crate::gc_types::{AbiType, GcNullability};
+    value: impl Fn(ForeignValueType) -> T,
+    resource: impl FnOnce() -> T,
+) -> impl Iterator<Item = T> {
+    use ForeignValueType::{Bytes, Number, StringUtf16};
     match result {
-        ForeignResultType::Number => [Some(number), None],
-        ForeignResultType::NumberPair => [Some(number), Some(number)],
-        ForeignResultType::StringUtf16 => [
-            Some(foreign_value_abi_type(ForeignValueType::StringUtf16)),
-            None,
-        ],
-        ForeignResultType::Bytes => [Some(foreign_value_abi_type(ForeignValueType::Bytes)), None],
+        ForeignResultType::Number => [Some(value(Number)), None],
+        ForeignResultType::NumberPair => [Some(value(Number)), Some(value(Number))],
+        ForeignResultType::StringUtf16 => [Some(value(StringUtf16)), None],
+        ForeignResultType::Bytes => [Some(value(Bytes)), None],
         ForeignResultType::MemoryBuffer | ForeignResultType::SharedBuffer => {
-            [Some(AbiType::ExternRef(GcNullability::NonNullable)), None]
+            [Some(resource()), None]
         }
         ForeignResultType::Void => [None, None],
     }
@@ -390,43 +246,34 @@ fn require_foreign_signature(
     actual: &wasmparser::FuncType,
     declaration: &ForeignFunctionDeclaration,
 ) -> Result<(), EmitError> {
-    use crate::gc_types::{AbiType, RuntimeModuleTypes};
-    // Concrete references must identify the shared canonical schema slot,
-    // rather than any structurally similar array in an unrelated type group.
-    let parser_type = |value: AbiType| match value {
-        AbiType::F64 => wasmparser::ValType::F64,
-        AbiType::ExternRef(nullable) => wasmparser::ValType::Ref(
-            wasmparser::RefType::new(nullable.is_nullable(), wasmparser::HeapType::EXTERN)
-                .expect("abstract externref"),
-        ),
-        AbiType::Gc(layout, nullable) => {
-            let layouts = RuntimeModuleTypes::canonical_layouts();
-            let wasm_encoder::HeapType::Concrete(index) =
-                layouts.reference(layout, nullable).heap_type
-            else {
-                unreachable!("registered GC layouts always have concrete indices")
-            };
-            wasmparser::ValType::Ref(
-                wasmparser::RefType::new(
-                    nullable.is_nullable(),
-                    wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index)),
-                )
-                .expect("the emitted canonical type index fits Wasm"),
+    let parser_type = |value| {
+        let Some(index) = crate::gc_types::canonical_foreign_array_type_index(value) else {
+            return wasmparser::ValType::F64;
+        };
+        wasmparser::ValType::Ref(
+            wasmparser::RefType::new(
+                false,
+                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index)),
             )
-        }
-        AbiType::I32 | AbiType::I64 | AbiType::EqRef => {
-            unreachable!("foreign transfer types have only numeric or canonical array storage")
-        }
+            .expect("the emitted canonical type index fits Wasm"),
+        )
     };
     let mut parameters = declaration
         .parameters()
         .iter()
-        .map(|parameter| parser_type(foreign_value_abi_type(*parameter)))
+        .copied()
+        .map(parser_type)
         .collect::<Vec<_>>();
     let results = match declaration.mode() {
-        ForeignFunctionMode::Synchronous => foreign_result_abi_types(declaration.result())
-            .map(parser_type)
-            .collect::<Vec<_>>(),
+        ForeignFunctionMode::Synchronous => {
+            foreign_results(declaration.result(), parser_type, || {
+                wasmparser::ValType::Ref(
+                    wasmparser::RefType::new(false, wasmparser::HeapType::EXTERN)
+                        .expect("abstract externref"),
+                )
+            })
+            .collect::<Vec<_>>()
+        }
         ForeignFunctionMode::Asynchronous => {
             let resolver = wasmparser::ValType::Ref(
                 wasmparser::RefType::new(
@@ -450,5 +297,5 @@ fn require_foreign_signature(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;

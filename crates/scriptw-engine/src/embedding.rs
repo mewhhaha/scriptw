@@ -22,9 +22,11 @@ mod operations;
 pub use operations::{HttpRequestArguments, HttpRequestEntry};
 mod precompiled;
 mod values;
+mod wasm_program;
 use async_host::ForeignAsyncState;
 pub use async_host::ForeignCompleter;
 pub use foreign_host::{ForeignArguments, ForeignValue};
+#[cfg(feature = "compiler")]
 use layout::NativeLayoutBuild;
 pub use layout::{
     NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
@@ -38,9 +40,9 @@ pub use precompiled::{
 use values::{embedded_error, retained_completion};
 pub use values::{EmbeddedEvaluation, JsCompletion, JsPromiseState, JsValue, JsValueKind};
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod decimal_helper_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
 
 /// Opaque Scriptw host state with one independently owned application value.
@@ -209,6 +211,7 @@ pub struct EmbeddedRuntime {
 }
 
 impl EmbeddedRuntime {
+    #[cfg(feature = "compiler")]
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
     /// resolving source files or installing a Rust foreign-closure registry.
     pub fn compile(engine: &wasmtime::Engine, artifact: &Artifact) -> Result<Self, EngineError> {
@@ -249,9 +252,8 @@ impl EmbeddedRuntime {
     /// # Safety
     ///
     /// `serialized_program` must be the exact unchanged output of
-    /// [`Self::precompile_native_host_program`] produced by this same compiler
+    /// `precompile_native_host_program` produced by this same compiler
     /// build and target architecture.
-    #[cfg(feature = "native-source-compiler")]
     pub unsafe fn from_precompiled_native_host_program(
         engine: &wasmtime::Engine,
         serialized_program: &[u8],
@@ -303,16 +305,22 @@ impl EmbeddedRuntime {
                 WasmRuntimeMatchedImageCacheOutcome::NotAccessed,
                 loading,
             )?;
-            let mut runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
-            runtime.native_source = Some((
-                wasm_runtime_link::ProgramRuntime::Cargo(owner),
-                WasmCompilationPolicy::from_options(&CompileOptions::default()),
-                mode,
-            ));
+            let runtime = Self::from_admitted_modules(engine, modules, foreign, intl);
+            #[cfg(feature = "native-source-compiler")]
+            let runtime = {
+                let mut runtime = runtime;
+                runtime.native_source = Some((
+                    wasm_runtime_link::ProgramRuntime::Cargo(owner),
+                    WasmCompilationPolicy::from_options(&CompileOptions::default()),
+                    mode,
+                ));
+                runtime
+            };
             Ok(runtime)
         })
     }
 
+    #[cfg(feature = "compiler")]
     fn compile_with_profile(
         engine: &wasmtime::Engine,
         artifact: &Artifact,
@@ -508,7 +516,7 @@ impl EmbeddedRuntime {
             native_template_instances: Default::default(),
             monotonic_clock_origin: realm.host_clock().monotonic_instant(),
             realm,
-            output_events: WasmOutputEvents::for_mode(&WasmExecutionMode::Structured),
+            output_events: WasmOutputEvents::capture(),
             intl_kernel: self.intl.clone(),
             can_block: false,
             async_waiters: WasmStoreAsyncWaiters::new(shared.as_ref().map(Arc::clone)),

@@ -1,19 +1,26 @@
 //! Validate immutable compiler data once, before any worker can use it.
 
+#[cfg(feature = "compiler")]
 #[path = "src/data/temporal_east_asian_years/construction.rs"]
 mod construction;
 // The format also defines the emitted calendar model's constants and readers.
+#[cfg(feature = "compiler")]
 #[allow(dead_code)]
 #[path = "src/data/temporal_east_asian_years/format.rs"]
 mod format;
+#[cfg(feature = "compiler")]
 #[path = "src/data/normalization/format.rs"]
 mod normalization_format;
+#[cfg(feature = "compiler")]
 #[path = "src/data/unicode_case_tables/construction.rs"]
 mod unicode_case_construction;
+#[cfg(feature = "compiler")]
 use normalization_format::{NormalizationMapping, NormalizationTables};
+#[cfg(feature = "compiler")]
 #[path = "src/data/normalization/construction.rs"]
 mod normalization_construction;
 
+#[cfg(feature = "compiler")]
 fn main() {
     for input in [
         "build.rs",
@@ -65,3 +72,6 @@ fn main() {
     )
     .expect("write the build's Unicode authority");
 }
+
+#[cfg(not(feature = "compiler"))]
+fn main() {}

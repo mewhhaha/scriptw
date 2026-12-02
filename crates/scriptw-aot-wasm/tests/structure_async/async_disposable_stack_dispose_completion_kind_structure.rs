@@ -1,6 +1,9 @@
 const SOURCE: &str = include_str!("../../src/builtins/async_disposable_stack.rs");
 const DISPOSAL: &str = include_str!("../../src/builtins/async_disposable_stack/disposal.rs");
-const LAYOUTS: &str = include_str!("../../src/gc_types/layouts.rs");
+const LAYOUTS: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const VALUES: &str = include_str!("../../src/gc_types/value.rs");
 
 fn bounded<'a>(source: &'a str, start: &str, end: &str) -> &'a str {

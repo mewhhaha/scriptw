@@ -13,7 +13,7 @@ const EMITTER_FAMILY: &str = concat!(
     include_str!("../../src/emit/module_assembly/metadata.rs"),
 );
 const CODE_SOURCE: &str = include_str!("../../src/emitted_function.rs");
-const GC_SOURCE: &str = include_str!("../../src/gc_types.rs");
+const GC_SOURCE: &str = include_str!("../../src/gc_types/compiler.rs");
 const SNAPSHOT_SOURCE: &str = include_str!("../../src/gc_types/snapshot.rs");
 
 fn bounded<'a>(source: &'a str, start: &str, end: &str) -> &'a str {

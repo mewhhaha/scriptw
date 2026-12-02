@@ -40,6 +40,7 @@ fn take<'a>(bytes: &mut &'a [u8], count: usize) -> Result<&'a [u8], EngineError>
     Ok(value)
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn encode(
     program: &[u8],
     native: &[u8],

@@ -1,11 +1,17 @@
 //! Invocation-owned Linux RSS observations. This is a sampled process maximum,
 //! including native caches and the sampler itself, rather than a Store counter.
+#[cfg(any(feature = "compiler", test))]
 use std::io::Read;
+#[cfg(any(feature = "compiler", test))]
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
+#[cfg(any(feature = "compiler", test))]
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(any(feature = "compiler", test))]
+use std::time::Instant;
 
 pub(super) const SAMPLE_INTERVAL: Duration = Duration::from_millis(10);
+#[cfg(any(feature = "compiler", test))]
 const MAX_STATUS_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +68,7 @@ pub enum WasmProcessMemoryObservation {
     Unavailable(WasmProcessMemoryUnavailable),
 }
 
+#[cfg(any(feature = "compiler", test))]
 enum SamplerState {
     Running {
         stop: Sender<()>,
@@ -71,11 +78,13 @@ enum SamplerState {
     Finished,
 }
 
+#[cfg(any(feature = "compiler", test))]
 /// Every exit, including a product error or unwind, retires the one sampling
 /// thread. The channel wakes it immediately rather than waiting one interval.
 pub(crate) struct ProcessMemorySampler {
     state: SamplerState,
 }
+#[cfg(any(feature = "compiler", test))]
 impl ProcessMemorySampler {
     pub(crate) fn start() -> Self {
         #[cfg(target_os = "linux")]
@@ -162,6 +171,7 @@ impl ProcessMemorySampler {
         }
     }
 }
+#[cfg(any(feature = "compiler", test))]
 impl Drop for ProcessMemorySampler {
     fn drop(&mut self) {
         if !matches!(self.state, SamplerState::Finished) {
@@ -170,6 +180,7 @@ impl Drop for ProcessMemorySampler {
     }
 }
 
+#[cfg(any(feature = "compiler", test))]
 #[cfg(target_os = "linux")]
 fn read_process_rss() -> Result<u64, WasmProcessMemoryUnavailable> {
     let file = std::fs::File::open("/proc/self/status")
@@ -184,6 +195,7 @@ fn read_process_rss() -> Result<u64, WasmProcessMemoryUnavailable> {
     parse_process_rss(&bytes)
 }
 
+#[cfg(any(feature = "compiler", test))]
 fn parse_process_rss(bytes: &[u8]) -> Result<u64, WasmProcessMemoryUnavailable> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| WasmProcessMemoryUnavailable::ProcStatusMalformed)?;

@@ -1,7 +1,10 @@
 use super::{
-    DynamicSourceRuntimeOperation, EngineError, ObservedCompletion, RuntimeSemanticGap,
-    RuntimeSemanticRejection, RuntimeUnavailableCapability, WasmExecutionOutcome,
+    DynamicSourceRuntimeOperation, EngineError, RuntimeSemanticGap, RuntimeSemanticRejection,
+    RuntimeUnavailableCapability,
 };
+#[cfg(feature = "compiler")]
+use super::{ObservedCompletion, WasmExecutionOutcome};
+#[cfg(feature = "compiler")]
 use scriptw_runtime::rooted_snapshot::SnapshotCompletionKind;
 
 /// The execution outcome relevant to conformance classification. Only a direct
@@ -21,11 +24,14 @@ pub enum WasmExecutionFailureKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum EngineExecutionFailure {
-    JavaScriptException { constructor_name: Option<String> },
+    JavaScriptException {
+        constructor_name: Option<String>,
+    },
     IncompleteModuleEvaluation,
     RuntimeSemantics(RuntimeSemanticRejection),
     Trap,
     Timeout,
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     Concurrent(ExecutionFailures),
 }
 
@@ -70,6 +76,7 @@ impl ExecutionFailures {
                         kind = WasmExecutionFailureKind::UnavailableCapability;
                     }
                 }
+                #[cfg(feature = "compiler")]
                 None if matches!(
                     failure
                         .ir_diagnostic()
@@ -102,7 +109,7 @@ impl EngineError {
         error
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "compiler"))]
     pub(super) fn from_runtime_dynamic_source_operation(
         operation: DynamicSourceRuntimeOperation,
     ) -> Self {
@@ -116,6 +123,7 @@ impl EngineError {
         )
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn from_execution_failures(
         first: EngineError,
         additional: Vec<EngineError>,
@@ -271,6 +279,7 @@ impl EngineError {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn finish_wasm_execution(
     root: Result<WasmExecutionOutcome, EngineError>,
     agents: Result<(), EngineError>,
@@ -309,7 +318,7 @@ pub(super) fn finish_wasm_execution(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
     use scriptw_ir::DynamicFunctionKind;

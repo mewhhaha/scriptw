@@ -14,6 +14,7 @@ pub struct WasmProgramNativeCompilationProfile {
     pub serialized_native_bytes: usize,
 }
 
+#[cfg(feature = "compiler")]
 impl Engine {
     /// Measure cold P compilation under a closed diagnostic policy. A new
     /// Engine has neither a module cache nor an incremental compiler cache.
@@ -68,7 +69,7 @@ impl Engine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
 

@@ -15,15 +15,15 @@ use wasmparser::{
     DataKind, ExternalKind, Operator, Parser, Payload, TypeRef, ValidPayload, Validator,
 };
 
-use super::source_compilation::SourceCompilationProfileAdmission;
 use super::{
     CurrentRuntimeLayoutVersion, RuntimeArtifact, RuntimeLayout, RuntimeSourceCompilationProfile,
-    LAYOUT_VERSION, RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION,
+    LAYOUT_VERSION,
 };
 use crate::data::{PoolBoundary, RUNTIME_DATA_SEGMENT_COUNT, RUNTIME_STATIC_SEGMENT_ORDER};
 use crate::heap::STATIC_DATA_OFFSET;
-use crate::module::HOST_IMPORT_MODULE;
+use crate::source_compilation::SourceCompilationProfileAdmission;
 use crate::EmitError;
+use crate::{HOST_IMPORT_MODULE, RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION};
 
 const MAGIC: &[u8; 8] = b"SCRWRT01";
 const DIGEST_BYTES: usize = 32;

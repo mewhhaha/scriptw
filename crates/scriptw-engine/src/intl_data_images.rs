@@ -1,21 +1,25 @@
 //! Admit actual image consumers while an artifact is still inert bytes.
 
+use super::EngineError;
+#[cfg(feature = "compiler")]
 use super::{
-    EngineError, IntlArtifactIdentityError, WASM_HOST_IMPORT_INTL_CALL, WASM_HOST_IMPORT_NAMESPACE,
+    IntlArtifactIdentityError, WASM_HOST_IMPORT_INTL_CALL, WASM_HOST_IMPORT_NAMESPACE,
     WASM_HOST_IMPORT_SYSTEM_TIME_ZONE,
 };
+#[cfg(feature = "compiler")]
 use scriptw_intl::{
     embedded_collator_data_image, embedded_display_names_data_image, embedded_duration_data_image,
     embedded_list_data_image, embedded_locale_data_image, embedded_number_profiles_data_image,
     embedded_relative_time_data_image, embedded_segmenter_data_image, CollatorDataImage,
-    DisplayNamesDataImage, DurationDataImage, EmbeddedIntlProvider, IntlKernel, IntlProvider,
-    ListDataImage, LocaleDataImage, NumberProfilesDataImage, RelativeTimeDataImage,
-    SegmenterDataImage, INTL_COLLATOR_DATA_CUSTOM_SECTION, INTL_DISPLAY_NAMES_DATA_CUSTOM_SECTION,
+    DisplayNamesDataImage, DurationDataImage, IntlProvider, ListDataImage, LocaleDataImage,
+    NumberProfilesDataImage, RelativeTimeDataImage, SegmenterDataImage,
+    INTL_COLLATOR_DATA_CUSTOM_SECTION, INTL_DISPLAY_NAMES_DATA_CUSTOM_SECTION,
     INTL_DURATION_DATA_CUSTOM_SECTION, INTL_LIST_DATA_CUSTOM_SECTION,
     INTL_LOCALE_DATA_CUSTOM_SECTION, INTL_NUMBER_DATA_CUSTOM_SECTION,
     INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION, INTL_SEGMENTER_DATA_CUSTOM_SECTION,
     MAX_INTL_COMPONENT_IMAGE_BYTES,
 };
+#[cfg(feature = "compiler")]
 use scriptw_intl::{
     embedded_date_time_data_image, embedded_named_time_zone_data_image,
     embedded_native_locale_information_data_image, embedded_time_zone_names_data_image,
@@ -24,16 +28,21 @@ use scriptw_intl::{
     INTL_NAMED_TIME_ZONE_DATA_CUSTOM_SECTION, INTL_NATIVE_LOCALE_INFORMATION_CUSTOM_SECTION,
     INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION,
 };
+#[cfg(feature = "compiler")]
 use scriptw_intl::{
     CheckedIntlServiceSelection, IntlDataComponent, SelectedIntlDataBundle,
     INTL_SERVICE_SELECTION_CUSTOM_SECTION,
 };
+use scriptw_intl::{EmbeddedIntlProvider, IntlKernel};
 use std::sync::Arc;
+#[cfg(feature = "compiler")]
 use wasmparser::{Parser, Payload};
 mod deferred;
+#[cfg(feature = "compiler")]
 pub(super) use deferred::for_standalone as deferred_kernel_for_artifact;
 pub(crate) use deferred::WasmIntlKernel;
 
+#[cfg(feature = "compiler")]
 #[derive(Default)]
 struct ComponentSections<'a> {
     locale: Option<&'a [u8]>,
@@ -49,9 +58,11 @@ struct ComponentSections<'a> {
     time_zone_names: Option<&'a [u8]>,
     locale_information: Option<&'a [u8]>,
 }
+#[cfg(feature = "compiler")]
 fn invalid_image() -> EngineError {
     EngineError::from_intl_artifact_identity(IntlArtifactIdentityError::InvalidDataImage)
 }
+#[cfg(feature = "compiler")]
 fn retain_section<'a>(slot: &mut Option<&'a [u8]>, data: &'a [u8]) -> Result<(), EngineError> {
     if slot.replace(data).is_some() {
         return Err(invalid_image());
@@ -59,6 +70,7 @@ fn retain_section<'a>(slot: &mut Option<&'a [u8]>, data: &'a [u8]) -> Result<(),
     Ok(())
 }
 
+#[cfg(feature = "compiler")]
 pub(super) fn kernel_for_artifact(
     bytes: &[u8],
 ) -> Result<Arc<IntlKernel<EmbeddedIntlProvider>>, EngineError> {
@@ -343,9 +355,10 @@ pub(super) fn kernel_for_artifact(
     Ok(kernel)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
+    #[cfg(feature = "compiler")]
     use scriptw_intl::{CustomProfileId, IntlDataProfile, INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION};
 
     fn u32_leb(mut value: u32, output: &mut Vec<u8>) {
@@ -389,6 +402,7 @@ mod tests {
     }
     #[test]
     fn sparse_artifacts_bind_service_identity_and_require_the_exact_real_frames() {
+        #[cfg(feature = "compiler")]
         use scriptw_intl::{
             CustomIntlProfile, IntlCompilationProfile, IntlDataSelection, IntlService,
             IntlServiceSet,

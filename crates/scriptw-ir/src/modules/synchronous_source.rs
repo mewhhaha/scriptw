@@ -1,7 +1,6 @@
 //! Source assembly for the compiler-private module activation protocol.
 
 use super::link::LinkedScriptSource;
-use super::module_key::ANONYMOUS_MODULE_KEY;
 use super::namespace::push_js_string_literal;
 use super::record::{import_meta_binding, rewrite_import_meta, DefaultExportFormIr};
 use super::source::DefaultExportRewrite;

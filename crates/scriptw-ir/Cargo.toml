@@ -5,21 +5,34 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+default = ["compiler"]
+compiler = [
+    "dep:boa_ast",
+    "dep:boa_interner",
+    "dep:boa_parser",
+    "dep:icu_properties",
+    "dep:num-bigint",
+    "dep:num-traits",
+    "dep:scriptw-front",
+    "dep:regress",
+    "dep:ryu-js",
+    "dep:zerotrie",
+]
+
 [dependencies]
-boa_ast = { version = "0.21.1", features = ["annex-b"] }
-boa_interner = "0.21.1"
-icu_properties = "2.0.2"
-num-bigint = "0.4.6"
-num-traits = "0.2.19"
-scriptw-front = { path = "../scriptw-front" }
-regress = "0.10.5"
-ryu-js = "=1.0.2"
+boa_ast = { version = "0.21.1", features = ["annex-b"], optional = true }
+boa_interner = { version = "0.21.1", optional = true }
+boa_parser = { version = "0.21.1", features = ["annex-b"], optional = true }
+icu_properties = { version = "2.0.2", optional = true }
+num-bigint = { version = "0.4.6", optional = true }
+num-traits = { version = "0.2.19", optional = true }
+scriptw-front = { path = "../scriptw-front", optional = true }
+regress = { version = "0.10.5", optional = true }
+ryu-js = { version = "=1.0.2", optional = true }
 serde_json = "1.0"
 # The RegExp property catalog enumerates ICU's alias tries.
-zerotrie = { version = "0.2.5", features = ["alloc"] }
-
-[dev-dependencies]
-boa_parser = { version = "0.21.1", features = ["annex-b"] }
+zerotrie = { version = "0.2.5", features = ["alloc"], optional = true }
 
 [lib]
 path = "src/lib.rs"
@@ -27,11 +40,13 @@ path = "src/lib.rs"
 [[test]]
 name = "scriptw_ir_integration"
 path = "tests/integration.rs"
+required-features = ["compiler"]
 
 # Its own process: a test reads the peak resident set of the whole process.
 [[test]]
 name = "compile_memory"
 path = "tests/compile_memory.rs"
+required-features = ["compiler"]
 
 [lints]
 workspace = true

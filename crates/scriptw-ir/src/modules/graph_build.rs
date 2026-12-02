@@ -1,11 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{IrDiagnostic, UnitLinkerSpelling, MAX_LINKABLE_MODULE_UNIT_ID};
+use crate::{IrDiagnostic, ModuleKey, UnitLinkerSpelling, MAX_LINKABLE_MODULE_UNIT_ID};
 
 use super::graph::ModuleGraphIr;
 use super::link_error::ModuleLinkErrorIr;
 use super::loaded_sources::{ModuleGraphSources, ModuleParse};
-use super::module_key::ModuleKey;
 use super::module_unit::ModuleUnitIr;
 use super::record::{parse_module_record, ModuleUnitId};
 use super::resolved_binding::ResolvedBindingIr;

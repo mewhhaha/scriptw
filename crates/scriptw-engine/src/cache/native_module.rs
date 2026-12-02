@@ -97,6 +97,7 @@ impl NativeModuleCache {
         unsafe { Module::deserialize(engine, bytes) }.ok()
     }
 
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     /// Process-wide `(hits, misses)` of `load_or_compile`.
     pub(crate) fn counters(&self) -> (u64, u64) {
         (

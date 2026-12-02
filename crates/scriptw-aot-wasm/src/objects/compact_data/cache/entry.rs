@@ -43,6 +43,9 @@ use crate::gc_types::{
     PromiseObjectSchema, RealmRecord, ReferenceResultBlock, SetObject, SetObjectSchema,
     WeakMapObject, WeakMapObjectSchema, WeakSetObject, WeakSetObjectSchema,
 };
+pub(super) use crate::profile::dump_slot::{
+    ReceiverLayout, ReceiverStorage, RECEIVER_LAYOUTS, RECEIVER_STORAGES,
+};
 
 /// A compact storage of one of its two sealed layouts.
 pub(super) enum CompactStorage {
@@ -144,38 +147,6 @@ const WALKED_PRIMITIVES: [(WasmRuntimeValueTag, NonArrayRealmIntrinsicSlot); 5] 
     ),
 ];
 
-/// The sealed layouts whose ordinary header holds every named own property a
-/// record can name, in the order the entry tests a receiver that the site's
-/// hint does not place. A record never names an index or "length", which an
-/// Array and a String wrapper own outside the header.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReceiverLayout {
-    Ordinary,
-    Function,
-    Array,
-    PrimitiveBox,
-    Map,
-    WeakMap,
-    Set,
-    WeakSet,
-    Promise,
-}
-
-pub(super) const RECEIVER_LAYOUTS: [ReceiverLayout; 9] = [
-    ReceiverLayout::Ordinary,
-    ReceiverLayout::Function,
-    ReceiverLayout::Array,
-    ReceiverLayout::PrimitiveBox,
-    ReceiverLayout::Map,
-    ReceiverLayout::WeakMap,
-    ReceiverLayout::Set,
-    ReceiverLayout::WeakSet,
-    ReceiverLayout::Promise,
-];
-
-// A site's hint holds the header layout below the storage layout.
-const _: () = assert!(RECEIVER_LAYOUTS.len() <= 1 << ReceiverStorage::HINT_SHIFT);
-
 /// Every word a site's hint can hold is below this; the entry's table
 /// branch has one entry for each.
 const HINT_WORDS: i32 = (RECEIVER_STORAGES.len() as i32) << ReceiverStorage::HINT_SHIFT;
@@ -195,11 +166,6 @@ fn hinted_pairs() -> Vec<(ReceiverLayout, ReceiverStorage)> {
 }
 
 impl ReceiverLayout {
-    /// The word of a site's hint for this layout.
-    pub(super) const fn word(self) -> i32 {
-        self as i32
-    }
-
     /// The word of a site's hint for this layout on `storage`.
     const fn hint_word(self, storage: ReceiverStorage) -> i32 {
         self.word() | storage.word() << ReceiverStorage::HINT_SHIFT
@@ -220,31 +186,7 @@ impl ReceiverLayout {
     }
 }
 
-/// The sealed storage layouts of an ordinary header, in the order the entry
-/// tests a storage that the site's hint does not place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ReceiverStorage {
-    Array,
-    Inline,
-    Dictionary,
-    Intrinsic,
-}
-
-pub(super) const RECEIVER_STORAGES: [ReceiverStorage; 4] = [
-    ReceiverStorage::Array,
-    ReceiverStorage::Inline,
-    ReceiverStorage::Dictionary,
-    ReceiverStorage::Intrinsic,
-];
-
 impl ReceiverStorage {
-    /// A site's hint holds the storage layout above the header layout.
-    pub(super) const HINT_SHIFT: u32 = 4;
-
-    pub(super) const fn word(self) -> i32 {
-        self as i32
-    }
-
     /// Whether a section holds proofs for this storage under `proofs`: no
     /// record names a receiver rule for intrinsic storage.
     const fn has_proofs(self, proofs: Proofs) -> bool {

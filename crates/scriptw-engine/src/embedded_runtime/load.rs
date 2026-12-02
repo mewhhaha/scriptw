@@ -1,6 +1,7 @@
 //! Per-Engine native admission and deserialization of the linked Cargo image.
 use super::native_backing::NativeLoadPath;
 use super::*;
+use crate::EngineError;
 
 impl EmbeddedNativeRuntime {
     /// Pairing admission: the digest the Cargo packaging step attested for
@@ -11,15 +12,16 @@ impl EmbeddedNativeRuntime {
         image.build_digest() == &self.manifest.native_digest
     }
 
+    #[cfg(feature = "compiler")]
     pub(super) fn load(
         &self,
         engine: &Engine,
         runtime: &RuntimeArtifact,
         mode: WasmNativeCompilationMode,
         timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
-    ) -> Option<Module> {
+    ) -> Result<Option<Module>, EngineError> {
         if !self.matches(runtime, mode) {
-            return None;
+            return Ok(None);
         }
         self.load_admitted(engine, mode, timings)
     }
@@ -29,13 +31,24 @@ impl EmbeddedNativeRuntime {
         engine: &Engine,
         mode: WasmNativeCompilationMode,
         timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
-    ) -> Option<Module> {
+    ) -> Result<Option<Module>, EngineError> {
         let image = match self.images.profile {
-            RuntimeSourceCompilationProfile::NativeHost => scriptw_runtime_image::native()?,
-            RuntimeSourceCompilationProfile::Portable => scriptw_runtime_image::portable_native()?,
+            RuntimeSourceCompilationProfile::NativeHost => {
+                scriptw_runtime_image::try_native().map_err(EngineError::new)?
+            }
+            RuntimeSourceCompilationProfile::Portable => scriptw_runtime_image::portable_native(),
         };
+        let Some(image) = image else {
+            return Ok(None);
+        };
+        let bytes = image.bytes();
         if !self.accepts_native(&image) {
-            return None;
+            if bytes.is_empty() {
+                return Err(EngineError::new(
+                    "external native image does not match the Cargo runtime manifest",
+                ));
+            }
+            return Ok(None);
         }
         // Reuse only the proved executable range. Every Engine still creates and
         // admits its own Module; the existing module-cache budget is unchanged.
@@ -54,9 +67,14 @@ impl EmbeddedNativeRuntime {
             match loaded {
                 Ok(module) => {
                     self.trace_hit(backing.bytes(), NativeLoadPath::ExecutableMapping, mode);
-                    return Some(module);
+                    return Ok(Some(module));
                 }
                 Err(error) => {
+                    if bytes.is_empty() {
+                        return Err(EngineError::new(format!(
+                            "external native runtime mapping failed: {error:#}"
+                        )));
+                    }
                     if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
                         eprintln!(
                             "scriptw wasm trace: runtime-native-bundle executable mapping unavailable: {error:#}"
@@ -65,7 +83,11 @@ impl EmbeddedNativeRuntime {
                 }
             }
         }
-        let bytes = image.bytes();
+        if bytes.is_empty() {
+            return Err(EngineError::new(
+                "external native runtime file range is unavailable",
+            ));
+        }
         // SAFETY: bytes are exclusively the immutable linked Cargo output of
         // the checked raw/native runtime producer, paired with the manifest
         // above. Source/target/config/modes/raw key have already matched. No
@@ -87,13 +109,13 @@ impl EmbeddedNativeRuntime {
         match loaded {
             Ok(module) => {
                 self.trace_hit(native_length as u64, NativeLoadPath::Copied, mode);
-                Some(module)
+                Ok(Some(module))
             }
             Err(error) => {
                 if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
                     eprintln!("scriptw wasm trace: runtime-native-bundle incompatible: {error:#}");
                 }
-                None
+                Ok(None)
             }
         }
     }

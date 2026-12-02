@@ -6,6 +6,7 @@
 //! through to the unprofiled code, so a wrong profile costs speed, never
 //! behaviour. The contract is `docs/rust-rewrite/contracts/profile-guided-compilation.md`.
 use super::*;
+#[cfg(feature = "compiler")]
 use scriptw_aot_wasm::{AdmittedProfile, ProfileMode, ProgramKey};
 pub use scriptw_aot_wasm::{ExecutionProfile, ProfileError, ProfileMismatch};
 
@@ -29,6 +30,7 @@ pub enum ExecutionProfileUse {
     Apply(Arc<ExecutionProfile>),
 }
 
+#[cfg(feature = "compiler")]
 impl ExecutionProfileUse {
     /// Frames this choice into a program cache key. The unprofiled build
     /// adds nothing, so its key, which is also the [`ProgramKey`] its
@@ -48,6 +50,7 @@ impl ExecutionProfileUse {
     }
 }
 
+#[cfg(feature = "compiler")]
 /// A compilation's profile use, resolved against its program once the
 /// source is lowered: the only form emission takes.
 #[derive(Clone, Debug, Default)]
@@ -65,6 +68,7 @@ pub(crate) enum ResolvedExecutionProfile {
     },
 }
 
+#[cfg(feature = "compiler")]
 /// Two resolutions are equal when they emit the same program: an admitted
 /// profile is a function of its profile, whose program it was admitted for.
 impl PartialEq for ResolvedExecutionProfile {
@@ -84,8 +88,10 @@ impl PartialEq for ResolvedExecutionProfile {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Eq for ResolvedExecutionProfile {}
 
+#[cfg(feature = "compiler")]
 impl ResolvedExecutionProfile {
     /// Resolves `profile_use` for the program whose unprofiled cache key
     /// `program_key` computes; it is computed only for a profiled build.
@@ -165,6 +171,7 @@ impl ProfileSitesScan {
 }
 
 impl ProfileSites {
+    #[cfg(feature = "compiler")]
     /// Whether `program` was built to collect a profile.
     pub(crate) fn in_program(program: &[u8]) -> Result<bool, EngineError> {
         let mut scan = ProfileSitesScan::default();
@@ -199,7 +206,7 @@ impl ProfileSites {
     }
 }
 
-#[cfg(any(test, feature = "profile-experiments"))]
+#[cfg(all(feature = "compiler", any(test, feature = "profile-experiments")))]
 impl Engine {
     /// Verification only (feature `profile-experiments`): a wrong profile of
     /// `source` compiled with `options`, for checking that a wrong profile

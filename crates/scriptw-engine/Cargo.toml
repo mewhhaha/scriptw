@@ -6,10 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-scriptw-runtime-image = { path = "../scriptw-runtime-image" }
-scriptw-aot-wasm = { path = "../scriptw-aot-wasm" }
-scriptw-front = { path = "../scriptw-front" }
-scriptw-ir = { path = "../scriptw-ir" }
+scriptw-runtime-image = { path = "../scriptw-runtime-image", default-features = false }
+scriptw-aot-wasm = { path = "../scriptw-aot-wasm", default-features = false }
+scriptw-front = { path = "../scriptw-front", optional = true }
+scriptw-ir = { path = "../scriptw-ir", default-features = false }
 scriptw-intl = { path = "../scriptw-intl" }
 scriptw-runtime = { path = "../scriptw-runtime" }
 scriptw-spec-exec = { path = "../scriptw-spec-exec", optional = true }
@@ -33,21 +33,23 @@ rustix = { version = "1.1.4", features = ["fs", "mm", "param", "time"] }
 sha2 = "0.10.9"
 
 [features]
-# Portable embedders may omit runtime source compilation and its callback roots.
-# This does not remove the static Rust compiler APIs or Cranelift dependency.
-default = ["native-source-compiler"]
-native-source-compiler = []
+default = ["compiler", "native-source-compiler"]
+compiler = ["dep:scriptw-front", "scriptw-aot-wasm/compiler", "scriptw-ir/compiler", "scriptw-runtime-image/embedded-package"]
+native-source-compiler = ["compiler"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
+external-native-image = ["scriptw-runtime-image/external-native-image"]
+# Reserved for selecting external Intl data independently of the native image.
+external-intl-data = []
 # Off by default; address-only hooks for excluded precompiled phase diagnostics.
 benchmark-module-images = []
 # Off by default: verification-only hooks of profile-guided compilation
 # (wrong-profile builders). Never enable it for a shipped/product build.
-profile-experiments = []
+profile-experiments = ["compiler"]
 # Off by default: keeps the Boa interpreter (scriptw-spec-exec / boa_engine)
 # out of product and release builds. Only enable for developer-only
 # differential-oracle testing (see AGENTS.md and conformance area T25). Never enable this
 # feature for a shipped/product build.
-spec-exec-oracle = ["dep:scriptw-spec-exec", "scriptw-spec-exec/oracle"]
+spec-exec-oracle = ["compiler", "dep:scriptw-spec-exec", "scriptw-spec-exec/oracle"]
 
 [lib]
 path = "src/lib.rs"
@@ -56,3 +58,93 @@ path = "src/lib.rs"
 # `unsafe_code = "forbid"`; it keeps the workspace `unused_must_use` denial.
 [lints.rust]
 unused_must_use = "deny"
+
+[[test]]
+name = "aot_async_generator_returns"
+path = "tests/aot_async_generator_returns.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_immutable_global_reads"
+path = "tests/aot_immutable_global_reads.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_intrinsic_array_reads"
+path = "tests/aot_intrinsic_array_reads.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_intrinsic_property_layouts"
+path = "tests/aot_intrinsic_property_layouts.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_module_sources"
+path = "tests/aot_module_sources.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_native_program_templates"
+path = "tests/aot_native_program_templates.rs"
+required-features = ["native-source-compiler"]
+
+[[test]]
+name = "aot_private_numeric_facts"
+path = "tests/aot_private_numeric_facts.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_async"
+path = "tests/aot_async/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_builtins"
+path = "tests/aot_builtins/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_gc_entries"
+path = "tests/aot_gc_entries/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_generators"
+path = "tests/aot_generators/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_intl"
+path = "tests/aot_intl/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_language"
+path = "tests/aot_language/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_realm_modules"
+path = "tests/aot_realm_modules/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_regexp"
+path = "tests/aot_regexp/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "aot_temporal"
+path = "tests/aot_temporal/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "runtime_cache"
+path = "tests/runtime_cache/main.rs"
+required-features = ["compiler"]
+
+[[test]]
+name = "structure"
+path = "tests/structure/main.rs"
+required-features = ["compiler"]

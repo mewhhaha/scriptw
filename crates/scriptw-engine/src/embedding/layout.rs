@@ -1,5 +1,6 @@
 //! Compile-time profile data for the native program's file layout.
 use crate::EngineError;
+#[cfg(feature = "compiler")]
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 
@@ -7,6 +8,7 @@ use std::collections::HashSet;
 /// The digest covers the Wasm after any explicitly selected size optimizer.
 pub struct NativeFunctionPlacement {
     wasm_sha256: [u8; 32],
+    #[cfg_attr(not(feature = "compiler"), allow(dead_code))]
     defined_order: Vec<u32>,
     outline: Option<wasmtime::NativeOutlinePlan>,
 }
@@ -67,6 +69,7 @@ pub struct NativeStartupLayoutMap {
     pub layout: wasmtime::NativeStartupLayout,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) struct NativeLayoutBuild<'a> {
     pub placement: Option<&'a NativeFunctionPlacement>,
     pub startup: Option<crate::wasm_runtime_link::NativeStartupCompile<'a>>,
@@ -74,6 +77,7 @@ pub(super) struct NativeLayoutBuild<'a> {
     pub functions: Vec<NativeLayoutFunction>,
 }
 
+#[cfg(feature = "compiler")]
 impl<'a> NativeLayoutBuild<'a> {
     pub(super) fn prepare(
         &mut self,

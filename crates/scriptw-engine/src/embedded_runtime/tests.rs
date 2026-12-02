@@ -279,6 +279,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                     .unwrap();
                 let first = bundle
                 .load(&engine, &runtime, WasmNativeCompilationMode::Fast, &mut Default::default())
+                .unwrap()
                 .expect(
                     "Backtracking-produced R loads into the actual Fast/SinglePass target engine",
                 );
@@ -296,6 +297,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                     WasmNativeCompilationMode::Fast,
                     &mut Default::default(),
                 )
+                .unwrap()
                 .expect("the product factory selects this source profile in Fast mode");
                 assert!(Engine::same(fast_admitted.engine(), &engine));
                 let second = bundle
@@ -305,6 +307,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                         WasmNativeCompilationMode::Fast,
                         &mut Default::default(),
                     )
+                    .unwrap()
                     .expect("a second factory call owns a new native mapping");
                 assert_ne!(
                     first.image_range().start,
@@ -326,6 +329,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                         WasmNativeCompilationMode::SizeOptimized,
                         &mut Default::default(),
                     )
+                    .unwrap()
                     .expect(
                         "the same image loads into the SizeOptimized/SinglePass product Engine",
                     );
@@ -336,6 +340,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                     WasmNativeCompilationMode::SizeOptimized,
                     &mut Default::default(),
                 )
+                .unwrap()
                 .expect("the product entry admits both declared execution modes");
                 assert!(Engine::same(admitted.engine(), &size_engine));
                 let other_profile = match profile {
@@ -356,6 +361,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                         WasmNativeCompilationMode::Fast,
                         &mut Default::default()
                     )
+                    .unwrap()
                     .is_none());
                 let mut foreign_key = EmbeddedNativeRuntime::admit(images).unwrap();
                 foreign_key.manifest.runtime_key[0] ^= 1;
@@ -367,6 +373,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                             WasmNativeCompilationMode::Fast,
                             &mut Default::default()
                         )
+                        .unwrap()
                         .is_none(),
                     "native R cannot attach to another raw runtime key"
                 );
@@ -384,6 +391,7 @@ fn embedded_runtime_matches_target_emission_and_preserves_native_compatibility_c
                             WasmNativeCompilationMode::Fast,
                             &mut Default::default()
                         )
+                        .unwrap()
                         .is_none(),
                     "known-valid native bytes with incompatible tunables are an optimization miss"
                 );

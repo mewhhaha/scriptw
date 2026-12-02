@@ -1,11 +1,10 @@
 use super::*;
 use crate::functions::FunctionNamePrefix;
 use crate::gc_types::{
-    CompletionLocals, GcLocal, GcOperand, GcStackReference, GlobalBuiltinBacking, I32Local,
-    I64Local, Nullable, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyIndex,
-    OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, PropertyDescriptor,
-    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, ProxyObject,
-    ScalarValue, StoredValue, ValueLocals,
+    CompletionLocals, GcLocal, GcOperand, GcStackReference, I32Local, I64Local, Nullable,
+    OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyIndex, OrdinaryPropertyStorage,
+    OrdinaryPropertyStorageSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
+    PropertyEntrySchema, PropertyTable, ProxyObject, ScalarValue, StoredValue, ValueLocals,
 };
 use crate::operations::BigIntNumberPolicy;
 pub(crate) use crate::operations::PropertyKeyLocals;
@@ -34,9 +33,7 @@ mod compact_data;
 mod constructor_record;
 #[cfg(test)]
 pub(crate) use compact_data::dump_slot_for_test;
-pub(crate) use compact_data::{
-    emit_profile_dump, observe_dump_slot, DUMP_SLOT_BYTES, MAX_OBSERVED_RECORDS,
-};
+pub(crate) use compact_data::emit_profile_dump;
 mod define_property;
 mod dense_array_index;
 mod global_builtin_storage;

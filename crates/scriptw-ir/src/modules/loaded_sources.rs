@@ -1,12 +1,12 @@
 use scriptw_front::{ParseGoal, ParsedModule, ParsedScript, ParsedSource, SourceUnit};
 
-use super::module_key::{ModuleKey, ANONYMOUS_MODULE_KEY};
 use super::realm_request::RealmRequestScan;
 use super::record::{
     loading_requests_with_dynamic_imports, module_dynamic_import_sites, scan_graph_requests,
     scan_module_loading_requests, scan_module_requests, scan_script_module_requests,
-    script_dynamic_import_sites, ModuleRequestIr, ModuleRequestKeyIr, ModuleUnitId,
+    script_dynamic_import_sites, ModuleRequestIr, ModuleUnitId,
 };
+use crate::{ModuleKey, ModuleKindIr, ModuleRequestKeyIr, ANONYMOUS_MODULE_KEY};
 
 /// One already-loaded and exactly-once-parsed graph source, plus the key the
 /// host resolved it under.
@@ -21,56 +21,6 @@ pub struct ModuleSourceIr {
     meta_url: String,
     pub(super) parse: ModuleParse,
     pub(super) prepared_script_import_sites: Vec<super::DynamicImportSiteIr>,
-}
-
-/// Record syntax is part of host identity and is never inferred from equal bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum ModuleKindIr {
-    SourceText,
-    Json,
-    Bytes,
-    Text,
-    ModuleSource,
-    Script,
-}
-
-impl ModuleKindIr {
-    pub const fn code(self) -> u8 {
-        match self {
-            Self::SourceText => 0,
-            Self::Json => 1,
-            Self::Script => 2,
-            Self::Bytes => 3,
-            Self::Text => 4,
-            Self::ModuleSource => 5,
-        }
-    }
-    pub fn requested(request: &ModuleRequestKeyIr) -> Self {
-        match request.attributes() {
-            [attribute] if attribute.key == "type" && attribute.value == "json" => Self::Json,
-            [attribute] if attribute.key == "type" && attribute.value == "bytes" => Self::Bytes,
-            [attribute] if attribute.key == "type" && attribute.value == "text" => Self::Text,
-            _ => Self::SourceText,
-        }
-    }
-
-    pub fn matches_request(self, request: &ModuleRequestKeyIr) -> bool {
-        match self {
-            Self::SourceText | Self::ModuleSource => {
-                !request.attributes().iter().any(|attribute| {
-                    attribute.key == "type"
-                        && matches!(attribute.value.as_str(), "json" | "bytes" | "text")
-                })
-            }
-            Self::Json => matches!(request.attributes(), [attribute]
-                if attribute.key == "type" && attribute.value == "json"),
-            Self::Bytes => matches!(request.attributes(), [attribute]
-                if attribute.key == "type" && attribute.value == "bytes"),
-            Self::Text => matches!(request.attributes(), [attribute]
-                if attribute.key == "type" && attribute.value == "text"),
-            Self::Script => false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

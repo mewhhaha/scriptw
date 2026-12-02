@@ -2,6 +2,7 @@
 //!
 //! See `docs/rust-rewrite/contracts/dynamic-source-capability.md`.
 
+#[cfg(feature = "compiler")]
 use crate::names::{
     BUILTIN_FUNCTION_FUNCTION_ID, DYNAMIC_ASYNC_FUNCTION_CONSTRUCTOR_FUNCTION_ID,
     DYNAMIC_ASYNC_GENERATOR_FUNCTION_CONSTRUCTOR_FUNCTION_ID,
@@ -44,12 +45,14 @@ impl DynamicFunctionKind {
 /// Closed dynamic-source intrinsic identities shared by lowering and backend
 /// metadata. Zero-argument Function-family calls have real compiled empty
 /// bodies; textual evaluation without a specialization remains unsupported.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicSourceIntrinsic {
     Function(DynamicFunctionKind),
     RealmEvalScript,
 }
 
+#[cfg(feature = "compiler")]
 impl DynamicSourceIntrinsic {
     pub const ALL: &'static [Self] = &[
         Self::Function(DynamicFunctionKind::Ordinary),
@@ -117,6 +120,7 @@ impl DynamicSourceIntrinsic {
 }
 
 /// A semantic source-evaluation operation, independent of how it was spelled.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicSourceKind {
     DirectEval,
@@ -126,6 +130,7 @@ pub enum DynamicSourceKind {
     Function(DynamicFunctionKind),
 }
 
+#[cfg(feature = "compiler")]
 impl DynamicSourceKind {
     /// Stable family label used by conformance accounting.
     #[must_use]
@@ -159,6 +164,7 @@ impl DynamicSourceKind {
 }
 
 /// The missing compiler capability at the dynamic-source boundary.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DynamicSourceRequirement {
     RuntimeCompilation,
@@ -166,6 +172,7 @@ pub enum DynamicSourceRequirement {
     TargetRealmEnvironment,
 }
 
+#[cfg(feature = "compiler")]
 impl DynamicSourceRequirement {
     #[must_use]
     pub const fn description(self) -> &'static str {
@@ -181,12 +188,14 @@ impl DynamicSourceRequirement {
 ///
 /// The fields are private so callers cannot pair Function construction with a
 /// direct-eval caller environment, or otherwise manufacture a false reason.
+#[cfg(feature = "compiler")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicSourceGap {
     kind: DynamicSourceKind,
     requirement: DynamicSourceRequirement,
 }
 
+#[cfg(feature = "compiler")]
 impl DynamicSourceGap {
     /// Source is not proven until execution and would require a runtime parser.
     #[must_use]
@@ -269,6 +278,7 @@ impl std::error::Error for DynamicSourceRuntimeOperation {}
 mod tests {
     use super::*;
 
+    #[cfg(feature = "compiler")]
     #[test]
     fn dynamic_source_intrinsic_catalog_round_trips_every_identity() {
         for intrinsic in DynamicSourceIntrinsic::ALL.iter().copied() {

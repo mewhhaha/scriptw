@@ -13,7 +13,7 @@
 use crate::{
     code_sink::{IndexOperand, IndexSpace},
     emitted_function::ModuleFunctionTable,
-    module::EmitError,
+    EmitError,
 };
 use std::collections::BTreeSet;
 use wasm_encoder::{
@@ -120,7 +120,7 @@ impl Reencode for References {
 fn removable_function_import(import: &wasmparser::Import<'_>) -> bool {
     match import.module {
         crate::RUNTIME_IMPORT_NAMESPACE => true,
-        crate::module::HOST_IMPORT_MODULE => !crate::gc_types::GcHostImport::SOURCE_COMPILERS
+        crate::HOST_IMPORT_MODULE => !crate::gc_types::GcHostImport::SOURCE_COMPILERS
             .iter()
             .any(|row| row.name() == import.name),
         _ => false,

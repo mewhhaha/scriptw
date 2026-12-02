@@ -22,17 +22,23 @@
 //! read site, its dump slot offset. It names no Wasm index, so the final P
 //! import compaction leaves it unchanged. [`decode`] reads it with the
 //! memory after a run, so the host needs nothing of the emitter but the two.
+use super::dump_slot::{observe_dump_slot, DUMP_SLOT_BYTES};
+#[cfg(feature = "compiler")]
+use super::{encode_body, encode_bytes, encode_site, encode_u32, SiteBody, SiteMap, SiteRef};
 use super::{
-    encode_body, encode_bytes, encode_site, encode_u32, ExecutionProfile, ProfileError,
-    ProfileMismatch, ProgramKey, ReadSiteObservation, Reader, SiteBody, SiteKind, SiteMap,
-    SiteMapBuilder, SiteMapDigest, SiteRef,
+    ExecutionProfile, ProfileError, ProfileMismatch, ProgramKey, ReadSiteObservation, Reader,
+    SiteKind, SiteMapBuilder, SiteMapDigest,
 };
+#[cfg(feature = "compiler")]
 use crate::code_sink::Function;
+#[cfg(feature = "compiler")]
 use crate::gc_types::SiteRecordGlobal;
-use crate::module::EmitError;
-use crate::objects::{observe_dump_slot, DUMP_SLOT_BYTES};
+#[cfg(feature = "compiler")]
+use crate::EmitError;
+#[cfg(feature = "compiler")]
 use std::collections::HashMap;
 use std::num::NonZeroU32;
+#[cfg(feature = "compiler")]
 use wasm_encoder::{Instruction, MemArg};
 
 /// The export name of a Collect-mode P's profile memory.
@@ -46,15 +52,18 @@ pub const PROFILE_SITES_SECTION: &str = "scriptw.profile.sites";
 pub const PROFILE_SITES_SECTION_VERSION: u16 = 1;
 
 const COUNTER_BYTES: u32 = 8;
+#[cfg(feature = "compiler")]
 const PAGE_BYTES: u64 = 65_536;
 
 /// The program and compiler a collected profile belongs to.
+#[cfg(feature = "compiler")]
 #[derive(Clone, Debug)]
 pub(crate) struct CollectionIdentity {
     program: ProgramKey,
     compiler: String,
 }
 
+#[cfg(feature = "compiler")]
 impl CollectionIdentity {
     pub(crate) fn new(program: ProgramKey, compiler: &str) -> Self {
         Self {
@@ -66,9 +75,11 @@ impl CollectionIdentity {
 
 /// The index of the profile memory: after every memory the module imports
 /// or defines for the program.
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ProfileMemory(u32);
 
+#[cfg(feature = "compiler")]
 impl ProfileMemory {
     pub(crate) const fn after(memories: u32) -> Self {
         Self(memories)
@@ -80,12 +91,14 @@ impl ProfileMemory {
 }
 
 /// One i64 execution counter in the profile memory.
+#[cfg(feature = "compiler")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Counter {
     memory: ProfileMemory,
     offset: u32,
 }
 
+#[cfg(feature = "compiler")]
 impl Counter {
     /// Adds one to the counter, leaving the operand stack as it was.
     pub(crate) fn emit_increment(self, f: &mut Function) {
@@ -105,6 +118,7 @@ impl Counter {
 
 /// The counters and read sites of a Collect-mode P, as its bodies are
 /// emitted.
+#[cfg(feature = "compiler")]
 #[derive(Debug)]
 pub(crate) struct Collector {
     identity: CollectionIdentity,
@@ -119,6 +133,7 @@ pub(crate) struct Collector {
 
 /// What module assembly adds to a Collect-mode P once every body is
 /// emitted.
+#[cfg(feature = "compiler")]
 pub(crate) struct CollectedLayout {
     pub(crate) memory: ProfileMemory,
     /// The profile memory's size, in 64 KiB pages.
@@ -131,6 +146,7 @@ pub(crate) struct CollectedLayout {
     pub(crate) section: Vec<u8>,
 }
 
+#[cfg(feature = "compiler")]
 impl Collector {
     pub(crate) fn new(identity: CollectionIdentity, memory: ProfileMemory) -> Self {
         Self {
@@ -349,5 +365,5 @@ pub(super) fn decode(
     Ok(profile)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;

@@ -1,4 +1,5 @@
 //! Native Wasm inlining preserves every emitted JavaScript activation operation.
+#[cfg(any(feature = "compiler", test))]
 use super::*;
 
 /// Closed diagnostic cohort; ordinary Engines retain disabled native inlining.
@@ -47,6 +48,7 @@ impl WasmProfileInlining {
         }
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn configure(self, config: &mut WasmtimeConfig) {
         config.compiler_inlining(match self {
             Self::Disabled => wasmtime::Inlining::No,
@@ -54,6 +56,7 @@ impl WasmProfileInlining {
         });
     }
 
+    #[cfg(any(feature = "compiler", test))]
     pub(crate) fn observe(engine: &WasmtimeEngine) -> Result<Self, EngineError> {
         match engine.get_compiler_inlining() {
             wasmtime::Inlining::No => Ok(Self::Disabled),

@@ -24,9 +24,9 @@
 //! compiled at run time) still share one private memory per Store.
 use crate::emitted_function::ModuleFunctionTable;
 use crate::module::{
-    EmitError, HOST_IMPORT_MODULE, HOST_IMPORT_PRIVATE_MEMORY, HOST_IMPORT_SHARED_MEMORY,
-    STORE_MEMORY_CAP_PAGES,
+    HOST_IMPORT_PRIVATE_MEMORY, HOST_IMPORT_SHARED_MEMORY, STORE_MEMORY_CAP_PAGES,
 };
+use crate::{EmitError, HOST_IMPORT_MODULE};
 use wasm_encoder::reencode::{self, Reencode};
 use wasmparser::{Operator, TypeRef};
 

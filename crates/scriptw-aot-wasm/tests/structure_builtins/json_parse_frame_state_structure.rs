@@ -1,7 +1,10 @@
 const JSON_SOURCE: &str = include_str!("../../src/builtins/json.rs");
 const PARSE_SOURCE: &str = include_str!("../../src/builtins/json/parse.rs");
 const FRAME_SOURCE: &str = include_str!("../../src/builtins/json/parse_frame_state.rs");
-const SCHEMA: &str = include_str!("../../src/gc_types/layouts.rs");
+const SCHEMA: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const VALUE: &str = include_str!("../../src/gc_types/value.rs");
 
 fn compact(source: &str) -> String {

@@ -16,6 +16,7 @@ pub(crate) struct DeferredMinimal {
 }
 
 enum MinimalData {
+    #[cfg(feature = "compiler")]
     Ready(Arc<scriptw_intl::IntlCompilationData>),
     Cargo {
         owner: Arc<crate::embedded_runtime::CargoExecutionRuntime>,
@@ -24,12 +25,14 @@ enum MinimalData {
 impl MinimalData {
     fn identity(&self) -> &scriptw_intl::IntlDataIdentity {
         match self {
+            #[cfg(feature = "compiler")]
             Self::Ready(data) => data.identity(),
             Self::Cargo { owner, .. } => owner.identity(),
         }
     }
     fn get(&self) -> Result<&scriptw_intl::IntlCompilationData, EngineError> {
         match self {
+            #[cfg(feature = "compiler")]
             Self::Ready(data) => Ok(data),
             Self::Cargo { owner } => owner.compilation_data(),
         }
@@ -42,6 +45,7 @@ impl From<Arc<IntlKernel<EmbeddedIntlProvider>>> for WasmIntlKernel {
     }
 }
 impl WasmIntlKernel {
+    #[cfg(feature = "compiler")]
     pub(crate) fn minimal(data: Arc<scriptw_intl::IntlCompilationData>) -> Option<Self> {
         scriptw_intl::IntlDataSelection::from_minimal_compilation_data(Arc::clone(&data))?;
         Some(Self::Minimal(Arc::new(DeferredMinimal {
@@ -96,6 +100,7 @@ impl WasmIntlKernel {
     }
 }
 
+#[cfg(feature = "compiler")]
 pub(crate) fn for_standalone(bytes: &[u8]) -> Result<WasmIntlKernel, EngineError> {
     let mut has_intl = false;
     for payload in Parser::new(0).parse_all(bytes) {
@@ -171,7 +176,7 @@ pub(crate) fn for_standalone(bytes: &[u8]) -> Result<WasmIntlKernel, EngineError
     Ok(super::kernel_for_artifact(bytes)?.into())
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
     use scriptw_intl::number_format::options::LocaleMatcher;

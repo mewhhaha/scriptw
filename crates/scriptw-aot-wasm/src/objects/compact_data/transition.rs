@@ -13,7 +13,7 @@ use super::*;
 /// so a miss at this bound stays comparable to one dictionary insertion. It
 /// matches the plain literal plan bound and admits constructors that assign a
 /// few dozen fields; the next add promotes to a dictionary.
-pub(crate) const MAX_COMPACT_SHAPE_KEYS: i32 = 64;
+pub(crate) const MAX_COMPACT_SHAPE_KEYS: i32 = crate::SNAPSHOT_COMPACT_PROPERTY_LIMIT as i32;
 /// Distinct one-key extensions one shape retains. Every fresh `{}` and `new F`
 /// object shares the empty root, so its fan-out is the number of distinct first
 /// keys. The bound keeps the linear transition scan short; a further new key

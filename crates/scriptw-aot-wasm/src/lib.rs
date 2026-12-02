@@ -1,8 +1,10 @@
+#[cfg(feature = "compiler")]
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::LazyLock,
 };
 
+#[cfg(feature = "compiler")]
 use scriptw_ir::{
     AnnexBFunctionCopyTargetIr, ArithmeticBinaryOp, ArrayDestructuringElementIr,
     ArrayDestructuringPatternIr, BigIntBitwiseOp, BindingMode, BitwiseBinaryOp, BlockIr,
@@ -35,10 +37,12 @@ use scriptw_ir::{
     UINT16_ARRAY_NAME, UINT32_ARRAY_NAME, UINT8_ARRAY_NAME, UINT8_CLAMPED_ARRAY_NAME,
     URI_ERROR_NAME,
 };
+#[cfg(feature = "compiler")]
 use scriptw_ir::{
     FunctionTargetKnowledge, PreparedScript, PreparedScriptKind, PreparedScriptOutcome,
     PreparedScriptUnit,
 };
+#[cfg(feature = "compiler")]
 use scriptw_ir::{SuperPropertyMutationIr, SuperPropertyMutationOperationIr};
 // `Function` is deliberately absent from this list. The name is bound below to
 // `code_sink::Function`, the wrapper that counts real Wasm label depth, and
@@ -47,20 +51,32 @@ use scriptw_ir::{SuperPropertyMutationIr, SuperPropertyMutationOperationIr};
 // Function` signatures and ~77,000 `function.instruction(..)` calls keep their
 // exact text while the branch arithmetic underneath them becomes correct.
 // See `code_sink.rs`.
+#[cfg(feature = "compiler")]
 use wasm_encoder::{BlockType, Ieee64, Instruction, MemArg, ValType};
 
 mod abi;
+#[cfg(feature = "compiler")]
 mod arguments_protocol;
+#[cfg(feature = "compiler")]
 mod backend_operation_evidence;
+#[cfg(feature = "compiler")]
 mod bigint;
+#[cfg(feature = "compiler")]
 mod branch_hints;
+#[cfg(feature = "compiler")]
 mod builtins;
+#[cfg(feature = "compiler")]
 mod call_rows;
+#[cfg(feature = "compiler")]
 mod code_sink;
+#[cfg(feature = "compiler")]
 mod control_flow;
+#[cfg(feature = "compiler")]
 mod data;
 mod embedding_bridge;
+#[cfg(feature = "compiler")]
 mod emission_sites;
+#[cfg(feature = "compiler")]
 mod emit;
 pub use embedding_bridge::{
     EMBEDDING_ASYNC_CONTEXT, EMBEDDING_BYTES, EMBEDDING_BYTES_READ, EMBEDDING_CALL,
@@ -68,13 +84,21 @@ pub use embedding_bridge::{
     EMBEDDING_HTTP_REQUEST, EMBEDDING_HTTP_REQUEST_ADMISSION, EMBEDDING_OWNED_BYTES,
     EMBEDDING_PROMISE, EMBEDDING_READ, EMBEDDING_STRING,
 };
+mod descriptor_flags;
+#[cfg(feature = "compiler")]
 mod emitted_function;
+#[cfg(feature = "compiler")]
 mod environments;
+#[cfg(feature = "compiler")]
 mod expressions;
+#[cfg(feature = "compiler")]
 mod function_entry;
+#[cfg(feature = "compiler")]
 mod function_layout;
+#[cfg(feature = "compiler")]
 mod functions;
 mod gc_types;
+mod realm_intrinsic_slot;
 pub use gc_types::{
     check_gc_main_completion, snapshot_array_storage_mode, snapshot_descriptor_flags,
     snapshot_function_protocol, snapshot_intrinsic_index, snapshot_symbol_index,
@@ -84,18 +108,31 @@ pub use gc_types::{
     SNAPSHOT_ENTRY_REALM_EXPORT, SNAPSHOT_REALMS_EXPORT, SNAPSHOT_RESOLVE_PROPERTY_VALUE_EXPORT,
     SNAPSHOT_SYMBOLS_EXPORT,
 };
+#[cfg(feature = "compiler")]
 mod generator_delegation;
+#[cfg(feature = "compiler")]
 mod generator_reference;
+#[cfg(feature = "compiler")]
 mod heap;
+#[cfg(feature = "compiler")]
 mod intrinsics;
+#[cfg(feature = "compiler")]
 mod module;
-pub use module::{EmitError, WasmArtifact};
+#[cfg(feature = "compiler")]
+pub use module::WasmArtifact;
+mod emit_error;
+pub use emit_error::EmitError;
 mod module_entry_completion;
 pub use module_entry_completion::{WasmModuleEvaluationStatus, MODULE_EVALUATION_STATUS_EXPORT};
+#[cfg(feature = "compiler")]
 mod modules;
+#[cfg(feature = "compiler")]
 mod objects;
+#[cfg(feature = "compiler")]
 mod operations;
+#[cfg(feature = "compiler")]
 mod planning;
+#[cfg(feature = "compiler")]
 mod prepared_script;
 mod profile;
 pub use profile::{
@@ -105,56 +142,87 @@ pub use profile::{
     HOT_READ_EXECUTIONS_PER_REQUEST, PROFILE_DUMP_EXPORT, PROFILE_FORMAT_VERSION,
     PROFILE_MEMORY_EXPORT, PROFILE_SITES_SECTION, PROFILE_SITES_SECTION_VERSION,
 };
+#[cfg(feature = "compiler")]
 mod program_hooks;
 mod promise_rejection_policy;
 mod runtime_abi;
+#[cfg(feature = "compiler")]
 mod runtime_artifact;
+mod runtime_identity;
+#[cfg(feature = "compiler")]
 mod runtime_private_memory;
+mod source_compilation;
+pub use runtime_identity::{
+    runtime_execution_layout_version, RuntimeArtifactKey, RUNTIME_IMPORT_NAMESPACE,
+};
+pub use source_compilation::{
+    RuntimeSourceCompilationProfile, RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION,
+};
 
 /// Program-local execution phase; this never extends the shared runtime layout.
 pub const GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT: &str = "scriptw.global_prelude_phase";
 
+#[cfg(feature = "compiler")]
 pub use runtime_artifact::{
     admit_portable_runtime_package, build_runtime_artifact,
     build_runtime_artifact_with_source_compilation_profile, encode_portable_runtime_package,
     runtime_artifact, runtime_artifact_with_cache, runtime_artifact_with_inputs, RuntimeArtifact,
-    RuntimeArtifactCache, RuntimeArtifactCacheKey, RuntimeArtifactInputs, RuntimeArtifactKey,
-    RuntimeBuildArtifact, RuntimeSourceCompilationProfile, ValidatedRuntimeArtifact,
-    NATIVE_REGEXP_LITERAL_FACTORY_EXPORT, RUNTIME_IMPORT_NAMESPACE,
-    RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION,
+    RuntimeArtifactCache, RuntimeArtifactCacheKey, RuntimeArtifactInputs, RuntimeBuildArtifact,
+    ValidatedRuntimeArtifact, NATIVE_REGEXP_LITERAL_FACTORY_EXPORT,
 };
+#[cfg(feature = "compiler")]
 mod runtime_direct_eval;
+#[cfg(feature = "compiler")]
 mod runtime_function;
+#[cfg(feature = "compiler")]
 mod runtime_global_script;
+#[cfg(feature = "compiler")]
 pub use runtime_direct_eval::{
     emit_runtime_direct_eval, emit_runtime_direct_eval_with_validated_runtime,
     RuntimeDirectEvalArtifact,
 };
+#[cfg(feature = "compiler")]
 pub use runtime_function::{
     emit_runtime_function, emit_runtime_function_with_validated_runtime, RuntimeFunctionArtifact,
 };
+#[cfg(feature = "compiler")]
 pub use runtime_global_script::{
     emit_runtime_global_script, emit_runtime_global_script_with_validated_runtime,
     RuntimeGlobalScriptArtifact,
 };
+#[cfg(feature = "compiler")]
 mod runtime_helpers;
-use abi::*;
+#[cfg(feature = "compiler")]
+use abi::{COMPLETION_KIND_BREAK, COMPLETION_KIND_CONTINUE, COMPLETION_KIND_RETURN};
+use abi::{COMPLETION_KIND_NORMAL, COMPLETION_KIND_THROW};
+#[cfg(feature = "compiler")]
 use arguments_protocol::*;
+#[cfg(feature = "compiler")]
 use bigint::BigIntHelperOp;
+#[cfg(feature = "compiler")]
 use builtins::*;
+#[cfg(feature = "compiler")]
 use code_sink::{ExitSequence, Function, LabelDepth, LocalDeclarations};
+#[cfg(feature = "compiler")]
 use data::*;
+#[cfg(feature = "compiler")]
 pub use emit::emit;
+#[cfg(feature = "compiler")]
 pub use emit::emit_with_intl_profile;
+#[cfg(feature = "compiler")]
 pub use emit::emit_with_promise_rejection_policy;
+#[cfg(feature = "compiler")]
 pub use emit::emit_with_rooted_snapshot;
+#[cfg(feature = "compiler")]
 pub use emit::{
     emit_compact_program_with_runtime_inputs, emit_with_intl_profile_and_runtime_cache,
     emit_with_intl_profile_and_runtime_inputs,
 };
+#[cfg(feature = "compiler")]
 pub use emit::{
     emit_with_rooted_snapshot_and_runtime_cache, emit_with_rooted_snapshot_and_runtime_inputs,
 };
+#[cfg(feature = "compiler")]
 pub(crate) use emit::{
     AccessorThrowRouting, BindingStorage, CompletionKind, ControlFrameKind, ControlTarget,
     FunctionBuilder, LabelTargets, LoopTargets, PropagateCallThrow,
@@ -165,27 +233,41 @@ pub use promise_rejection_policy::PromiseRejectionPolicy;
 // name crate-private types is a `private_interfaces` warning, and flattening
 // them back to `u32` at the boundary would give the two figures the same type
 // again — which is exactly what this module's newtypes exist to prevent.
+#[cfg(feature = "compiler")]
 pub(crate) use emitted_function::{
     emit_size_report_requested, write_size_report_file_if_requested, EmittedFunction,
-    FunctionBodyBudget, FunctionIdentity, ModuleCode,
+    FunctionBodyBudget, ModuleCode,
 };
+#[cfg(feature = "compiler")]
 pub use emitted_function::{EmittedFunctionSummary, FunctionBodySize, FunctionLocalCount};
+#[cfg(feature = "compiler")]
 use function_layout::{FunctionIndexLayout, SourceFunctions};
 mod foreign;
 pub use foreign::{
     foreign_registry_from_module, inspect_linked_program_metadata, FOREIGN_MODULES_CUSTOM_SECTION,
 };
+#[cfg(feature = "compiler")]
 pub(crate) use functions::NonArrayRealmIntrinsicSlot;
+#[cfg(feature = "compiler")]
 use heap::*;
+#[cfg(feature = "compiler")]
 use intrinsics::*;
+#[cfg(feature = "compiler")]
 use module::*;
+#[cfg(feature = "compiler")]
 use modules::module_unit_guard_count;
+#[cfg(feature = "compiler")]
 pub(crate) use operations::ToPrimitiveAbruptRoute;
+#[cfg(feature = "compiler")]
 use planning::*;
+#[cfg(feature = "compiler")]
 use program_hooks::ProvidedHooks;
 pub use runtime_abi::WasmRuntimeValueTag;
+use runtime_abi::HOST_IMPORT_MODULE;
+#[cfg(feature = "compiler")]
 pub(crate) use runtime_helpers::{RuntimeHelperEmission, RuntimeHelperFact, RuntimeHelperId};
 
+#[cfg(feature = "compiler")]
 fn read_static_heap_shape_property(shape: &HeapShape, key: &str) -> Option<ObjectShapeProperty> {
     match shape {
         HeapShape::Object(object) => object.properties.get(key).cloned().or_else(|| {
@@ -203,21 +285,30 @@ fn read_static_heap_shape_property(shape: &HeapShape, key: &str) -> Option<Objec
     }
 }
 
+#[cfg(feature = "compiler")]
 static EMPTY_BLOCK: LazyLock<BlockIr> = LazyLock::new(|| BlockIr {
     statements: Vec::new(),
     result_kind: ValueKind::Undefined,
     lexical_environment: None,
 });
 
+#[cfg(feature = "compiler")]
 #[cfg(test)]
 mod tests;
 
+#[cfg(feature = "compiler")]
 mod native_program_contexts;
+#[cfg(feature = "compiler")]
 mod native_program_template;
+#[cfg(feature = "compiler")]
 mod native_size;
+#[cfg(feature = "compiler")]
 pub use native_size::{optimize_native_program_for_size, NativeSizeOptimizedProgram};
+#[cfg(feature = "compiler")]
 mod program_imports;
+#[cfg(feature = "compiler")]
 mod program_literal_operands;
+#[cfg(feature = "compiler")]
 pub use native_program_template::{
     NativeProgramArrayConstruction, NativeProgramArrayFactory, NativeProgramArrayWidth,
     NativeProgramDataImage, NativeProgramLiteralOperand, NativeProgramPayload,

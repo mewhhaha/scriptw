@@ -19,6 +19,7 @@ impl MemoryWasmModuleCache {
         self.get(key)
     }
 
+    #[cfg(any(feature = "native-source-compiler", test))]
     pub(crate) fn retain_compiled_for_engine(
         &mut self,
         key: WasmModuleMemoryCacheKey,

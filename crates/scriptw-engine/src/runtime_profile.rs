@@ -5,9 +5,11 @@ mod inlining;
 mod native_compilation;
 mod process_memory;
 mod thread_cpu;
+#[cfg(feature = "compiler")]
 pub(crate) use inlining::PINNED_WASMTIME_INLINING_LIMITS;
 pub use inlining::{WasmProfileInlining, WasmProfileInliningLimits};
 pub use native_compilation::WasmProgramNativeCompilationProfile;
+#[cfg(feature = "compiler")]
 pub(super) use process_memory::ProcessMemorySampler;
 pub use process_memory::{
     WasmProcessMemoryObservation, WasmProcessMemorySample, WasmProcessMemoryScope,
@@ -131,6 +133,7 @@ impl WasmProfileNativeMode {
             Self::Speed => "speed",
         }
     }
+    #[cfg(any(feature = "compiler", test))]
     pub(crate) fn internal(self) -> WasmNativeCompilationMode {
         match self {
             Self::Fast => WasmNativeCompilationMode::Fast,
@@ -138,6 +141,7 @@ impl WasmProfileNativeMode {
             Self::Speed => WasmNativeCompilationMode::Speed,
         }
     }
+    #[cfg(any(feature = "compiler", test))]
     pub(crate) fn from_internal(mode: WasmNativeCompilationMode) -> Self {
         match mode {
             WasmNativeCompilationMode::Fast => Self::Fast,
@@ -194,6 +198,7 @@ impl WasmProfileRegisterAllocation {
         }
     }
 
+    #[cfg(any(feature = "compiler", test))]
     pub(crate) fn algorithm(self) -> wasmtime::RegallocAlgorithm {
         match self {
             Self::SinglePass => wasmtime::RegallocAlgorithm::SinglePass,
@@ -248,10 +253,12 @@ impl WasmRuntimeProfileOptions {
         self.native_inlining
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn configure_native_inlining(self, config: &mut WasmtimeConfig) {
         self.native_inlining.configure(config);
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn ordinary(native_mode: WasmNativeCompilationMode) -> Self {
         Self::new(
             WasmProfileNativeMode::from_internal(native_mode),
@@ -260,6 +267,7 @@ impl WasmRuntimeProfileOptions {
         )
     }
 
+    #[cfg(any(feature = "compiler", test))]
     /// Read the executing Engine, independently of the requested cohort. A
     /// configuration outside this diagnostic domain cannot become plausible
     /// policy metadata by copying the request or assuming product defaults.
@@ -349,6 +357,7 @@ pub struct WasmRuntimeProfile {
     pub process_memory: WasmProcessMemoryObservation,
 }
 
+#[cfg(feature = "compiler")]
 pub(super) struct RuntimeObservation {
     pub(super) requested_options: Option<WasmRuntimeProfileOptions>,
     pub(super) actual_native_mode: Option<WasmProfileNativeMode>,
@@ -362,6 +371,7 @@ pub(super) struct RuntimeObservation {
     pub(super) heap: WasmRuntimeHeapObservation,
     pub(super) process_memory: Option<WasmProcessMemoryObservation>,
 }
+#[cfg(feature = "compiler")]
 impl Default for RuntimeObservation {
     fn default() -> Self {
         Self {
@@ -380,6 +390,7 @@ impl Default for RuntimeObservation {
     }
 }
 
+#[cfg(feature = "compiler")]
 impl Engine {
     /// Execute already emitted product Wasm in a fresh Store under the same
     /// policy, imports, native-module cache and timeout as ordinary execution.
@@ -499,7 +510,7 @@ impl Engine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     use super::*;
     #[test]
@@ -666,7 +677,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod native_mode_cohort_tests {
     use super::*;
 
@@ -891,7 +902,7 @@ mod native_mode_cohort_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod engine_observation_tests {
     use super::*;
 

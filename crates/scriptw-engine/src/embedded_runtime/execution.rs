@@ -10,7 +10,9 @@ use std::sync::Arc;
 pub(crate) struct CargoExecutionRuntime {
     native: &'static EmbeddedNativeRuntime,
     receipt: ExecutionReceipt<'static>,
+    #[cfg(feature = "compiler")]
     wasm: &'static [u8],
+    #[cfg(feature = "compiler")]
     largest_code_body_bytes: u64,
     identity: IntlDataIdentity,
     compilation: OnceLock<Result<Arc<IntlCompilationData>, String>>,
@@ -71,18 +73,13 @@ impl CargoExecutionRuntime {
         let intl = scriptw_runtime_image::intl_metadata();
         let manifest = manifest::Manifest::decode(images.manifest)?;
         if receipt.source != *expected_source()
-            || receipt.layout != scriptw_aot_wasm::RuntimeBuildArtifact::execution_layout_version()
+            || receipt.layout != scriptw_aot_wasm::runtime_execution_layout_version()
             || receipt.profile != wire_profile
-            || receipt.package_length != images.package.len() as u64
             || receipt.key != manifest.runtime_key
             || receipt.package_digest != manifest.package_digest
             || largest_code_body_bytes > receipt.wasm_length
             || Sha256::digest(images.manifest).as_slice() != receipt.manifest_digest
             || Sha256::digest(intl).as_slice() != receipt.intl_digest
-            || images
-                .package
-                .get(images.package.len().checked_sub(32)?..)?
-                != receipt.envelope_digest
             || receipt.frames.len() != IntlDataComponent::ALL.len()
             || receipt
                 .frames
@@ -94,12 +91,27 @@ impl CargoExecutionRuntime {
         }
         let wasm_start = usize::try_from(receipt.wasm_start).ok()?;
         let wasm_end = wasm_start.checked_add(usize::try_from(receipt.wasm_length).ok()?)?;
-        let wasm = images.package.get(wasm_start..wasm_end)?;
+        let package_length = usize::try_from(receipt.package_length).ok()?;
+        if wasm_end > package_length {
+            return None;
+        }
+        let _wasm = if images.package.is_empty() {
+            &[]
+        } else {
+            if images.package.len() != package_length
+                || images.package.get(package_length.checked_sub(32)?..)? != receipt.envelope_digest
+            {
+                return None;
+            }
+            images.package.get(wasm_start..wasm_end)?
+        };
         // Check representability/slicing now, without reading component bytes.
         for frame in &receipt.frames {
             let start = usize::try_from(frame.start).ok()?;
             let end = start.checked_add(usize::try_from(frame.length).ok()?)?;
-            images.package.get(start..end)?;
+            if end > package_length {
+                return None;
+            }
         }
         let frame_identities: Vec<_> = receipt
             .frames
@@ -125,7 +137,9 @@ impl CargoExecutionRuntime {
         Some(Self {
             native,
             receipt,
-            wasm,
+            #[cfg(feature = "compiler")]
+            wasm: _wasm,
+            #[cfg(feature = "compiler")]
             largest_code_body_bytes,
             identity,
             compilation: OnceLock::new(),
@@ -140,14 +154,17 @@ impl CargoExecutionRuntime {
         RuntimeArtifactKey::from_bytes(self.receipt.key)
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn bytes(&self) -> &'static [u8] {
         self.wasm
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn wasm_sha256(&self) -> [u8; 32] {
         self.receipt.wasm_digest
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn native_mode(&self) -> WasmNativeCompilationMode {
         if self.largest_code_body_bytes >= crate::SIZE_OPTIMIZED_WASM_MIN_CODE_BODY_BYTES as u64 {
             WasmNativeCompilationMode::SizeOptimized
@@ -168,7 +185,7 @@ impl CargoExecutionRuntime {
     ) -> Result<Module, EngineError> {
         self.check_precompiled(key, mode)?;
         let mut timings = Default::default();
-        self.native.load_admitted(engine, mode, &mut timings).ok_or_else(|| {
+        self.native.load_admitted(engine, mode, &mut timings)?.ok_or_else(|| {
             EngineError::new(format!(
                 "matching Cargo {:?} native runtime is unavailable or incompatible; no compiler fallback",
                 self.profile()
@@ -194,14 +211,15 @@ impl CargoExecutionRuntime {
         Ok(())
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn load_native(
         &self,
         engine: &Engine,
         mode: WasmNativeCompilationMode,
         timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
-    ) -> Option<Module> {
+    ) -> Result<Option<Module>, EngineError> {
         if !self.native.manifest.modes.execution.contains(mode) {
-            return None;
+            return Ok(None);
         }
         self.native.load_admitted(engine, mode, timings)
     }
@@ -220,6 +238,7 @@ impl CargoExecutionRuntime {
             .map_err(|error| EngineError::new(error.clone()))
     }
 
+    #[cfg(feature = "compiler")]
     pub(crate) fn compiler_runtime(&self) -> Result<Arc<RuntimeArtifact>, EngineError> {
         let selection = scriptw_intl::IntlDataSelection::from_minimal_compilation_data(Arc::clone(
             self.compilation_owner()?,
@@ -245,6 +264,19 @@ impl CargoExecutionRuntime {
 
     fn decode_compilation_data(&self) -> Result<Arc<IntlCompilationData>, EngineError> {
         let package = self.native.images.package;
+        if package.is_empty() {
+            // Intl images are independently owned by scriptw-intl. Bind its
+            // Minimal selection to the Cargo receipt before supplying data.
+            let selection =
+                scriptw_intl::IntlDataSelection::new(scriptw_intl::IntlCompilationProfile::Minimal);
+            let data = selection
+                .compilation_data()
+                .map_err(|error| EngineError::new(error.to_string()))?;
+            if data.identity() != self.identity() {
+                return Err(EngineError::new("lazy Cargo Intl identity differs"));
+            }
+            return Ok(Arc::clone(data));
+        }
         let frames = self
             .receipt
             .frames
@@ -279,7 +311,7 @@ impl CargoExecutionRuntime {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler", not(feature = "native-host-only")))]
 mod tests {
     use super::*;
 

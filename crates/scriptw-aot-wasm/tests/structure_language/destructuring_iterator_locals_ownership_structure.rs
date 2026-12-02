@@ -10,7 +10,10 @@ const RESUMABLE_ARRAY_SOURCE: &str =
     include_str!("../../src/control_flow/resumable_array_destructuring.rs");
 const RETAINED_ITERATOR_SOURCE: &str =
     include_str!("../../src/environments/retained_array_iterator.rs");
-const GC_LAYOUT_SOURCE: &str = include_str!("../../src/gc_types/layouts.rs");
+const GC_LAYOUT_SOURCE: &str = concat!(
+    include_str!("../../src/gc_types/layouts.rs"),
+    include_str!("../../src/gc_types/schema.rs"),
+);
 const CONTRACT: &str = include_str!(
     "../../../../docs/rust-rewrite/contracts/destructuring-iterator-locals-ownership.md"
 );

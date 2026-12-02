@@ -54,9 +54,14 @@ pub(super) fn agent_call(
         AgentHostOperation::Start => {
             #[cfg(not(feature = "native-source-compiler"))]
             {
-                Err(wasmtime::Error::msg(
+                #[cfg(not(feature = "compiler"))]
+                return Err(wasmtime::Error::new(
+                    EngineError::source_compilation_disabled(),
+                ));
+                #[cfg(feature = "compiler")]
+                return Err(wasmtime::Error::msg(
                     "agent.start source compilation is unavailable in this build; enable native-source-compiler",
-                ))
+                ));
             }
             #[cfg(feature = "native-source-compiler")]
             {

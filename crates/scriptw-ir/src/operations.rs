@@ -14,7 +14,7 @@
 
 use crate::{
     iterator_obligations::{site_emits, EmissionSite, IteratorObligation},
-    ConformanceOwner, ValueKind,
+    CompletionKindIr, ConformanceOwner, ValueKind,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,46 +153,6 @@ pub enum SpecOperationFamily {
     Completion,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum EcmaLanguageType {
-    Undefined,
-    Null,
-    Boolean,
-    String,
-    Symbol,
-    Number,
-    BigInt,
-    Object,
-}
-
-impl EcmaLanguageType {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Undefined => "Undefined",
-            Self::Null => "Null",
-            Self::Boolean => "Boolean",
-            Self::String => "String",
-            Self::Symbol => "Symbol",
-            Self::Number => "Number",
-            Self::BigInt => "BigInt",
-            Self::Object => "Object",
-        }
-    }
-
-    pub const fn is_primitive(self) -> bool {
-        match self {
-            Self::Undefined
-            | Self::Null
-            | Self::Boolean
-            | Self::String
-            | Self::Symbol
-            | Self::Number
-            | Self::BigInt => true,
-            Self::Object => false,
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Iterator Records (7.4)
 // ---------------------------------------------------------------------------
@@ -319,134 +279,6 @@ macro_rules! completion_abrupt_kinds {
 }
 
 completion_abrupt_kinds! { Throw, Return, Break, Continue }
-
-macro_rules! completion_kinds {
-    ($(
-        $variant:ident => {
-            name: $name:literal,
-            code: $code:literal,
-            carries_value: $carries_value:literal,
-            carries_target: $carries_target:literal,
-        }
-    );+ $(;)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-        pub enum CompletionKindIr {
-            $( $variant, )+
-        }
-
-        impl CompletionKindIr {
-            pub const ALL: &'static [Self] = &[ $( Self::$variant, )+ ];
-
-            pub const fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $name, )+
-                }
-            }
-
-            pub const fn abi_code(self) -> i64 {
-                match self {
-                    $( Self::$variant => $code, )+
-                }
-            }
-
-            pub const fn carries_value(self) -> bool {
-                match self {
-                    $( Self::$variant => $carries_value, )+
-                }
-            }
-
-            pub const fn carries_target(self) -> bool {
-                match self {
-                    $( Self::$variant => $carries_target, )+
-                }
-            }
-        }
-
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub struct CompletionAbiSlot(CompletionKindIr);
-
-        impl CompletionAbiSlot {
-            const fn new(kind: CompletionKindIr) -> Self {
-                Self(kind)
-            }
-
-            pub const fn kind(self) -> CompletionKindIr {
-                self.0
-            }
-
-            pub const fn name(self) -> &'static str {
-                self.0.name()
-            }
-
-            pub const fn code(self) -> i64 {
-                self.0.abi_code()
-            }
-
-            pub const fn carries_value(self) -> bool {
-                self.0.carries_value()
-            }
-
-            pub const fn carries_target(self) -> bool {
-                self.0.carries_target()
-            }
-        }
-
-        pub const COMPLETION_ABI_SLOTS: &[CompletionAbiSlot] = &[
-            $( completion_abi_slot(CompletionKindIr::$variant), )+
-        ];
-
-        pub const fn completion_abi_slot(kind: CompletionKindIr) -> CompletionAbiSlot {
-            CompletionAbiSlot::new(kind)
-        }
-
-        const _: () = {
-            let mut index = 0;
-            while index < CompletionKindIr::ALL.len() {
-                assert!(CompletionKindIr::ALL[index].abi_code() == index as i64);
-                index += 1;
-            }
-        };
-    };
-}
-
-completion_kinds! {
-    Normal => {
-        name: "normal",
-        code: 0,
-        carries_value: true,
-        carries_target: false,
-    };
-    Throw => {
-        name: "throw",
-        code: 1,
-        carries_value: true,
-        carries_target: false,
-    };
-    Return => {
-        name: "return",
-        code: 2,
-        carries_value: true,
-        carries_target: false,
-    };
-    Break => {
-        name: "break",
-        code: 3,
-        carries_value: true,
-        carries_target: true,
-    };
-    Continue => {
-        name: "continue",
-        code: 4,
-        carries_value: true,
-        carries_target: true,
-    };
-    Empty => {
-        name: "empty",
-        code: 5,
-        carries_value: false,
-        carries_target: false,
-    };
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompletionRecordIr<T> {
@@ -2216,10 +2048,6 @@ pub fn find_spec_operation(name: &str) -> Option<&'static SpecOperationCatalogEn
         .find(|entry| entry.name() == name)
 }
 
-pub fn completion_abi_slots() -> &'static [CompletionAbiSlot] {
-    COMPLETION_ABI_SLOTS
-}
-
 /// Ties the catalog's descriptive [`NormalResult`] rows to the codomain types in
 /// [`crate::numeric_conversions`], so the two cannot drift.
 ///
@@ -2255,6 +2083,9 @@ const _: () = {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        completion_abi_slot, completion_abi_slots, EcmaLanguageType, COMPLETION_ABI_SLOTS,
+    };
 
     // `spec_operation_all_is_complete_and_dense` is deleted. It named ledger L1
     // in its failure message but could not detect L1's failure: a 30th variant

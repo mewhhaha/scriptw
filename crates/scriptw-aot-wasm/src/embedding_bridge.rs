@@ -1,10 +1,16 @@
 //! Private typed entries for retained embedding. JavaScript operations reuse
 //! the canonical compiled property, call, Promise and module machinery.
+#[cfg(feature = "compiler")]
 use crate::data::RuntimeErrorMessage;
+#[cfg(feature = "compiler")]
 use crate::emit::{ControlFrameKind, FunctionBuilder};
+#[cfg(feature = "compiler")]
 use crate::gc_types::*;
-use crate::module::EmitError;
+#[cfg(feature = "compiler")]
 use crate::runtime_helpers::*;
+#[cfg(feature = "compiler")]
+use crate::EmitError;
+#[cfg(feature = "compiler")]
 use crate::{PromiseRejectionPolicy, *};
 
 pub const EMBEDDING_EXPORT: &str = "scriptw.embed.export";
@@ -29,8 +35,10 @@ pub const EMBEDDING_CHECKPOINT_QUEUE_HEADS: [&str; 4] = [
     "scriptw.embed.checkpoint.wait_async",
 ];
 
+#[cfg(feature = "compiler")]
 mod http_request;
 
+#[cfg(feature = "compiler")]
 impl FunctionBuilder<'_> {
     /// A returned intrinsic Promise has crossed to a host observer before the
     /// job checkpoint can report rejections. This is intrinsic host adoption:

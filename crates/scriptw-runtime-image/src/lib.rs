@@ -2,13 +2,18 @@
 //!
 //! Every image comes from the current checked raw runtime producer. Engine
 //! independently admits source, target, modes, layout and digests before
-//! deserializing native code. This crate accepts no caller bytes or paths.
+//! deserializing native code. The optional external NativeHost image is
+//! admitted against the SHA-256 digest embedded in the build.
 
 pub mod execution;
 mod metadata;
 pub use metadata::{metadata, portable_metadata};
 mod linked_native;
-pub use linked_native::{native, portable_native, ExecutableImageRange, LinkedNativeImage};
+#[cfg(feature = "external-native-image")]
+pub use linked_native::configure_external_native_path;
+pub use linked_native::{
+    native, portable_native, try_native, ExecutableImageRange, LinkedNativeImage,
+};
 #[cfg(all(target_os = "linux", any(scriptw_runtime_image, test)))]
 mod native_input;
 #[cfg(scriptw_shared_intl_pages)]
@@ -43,12 +48,14 @@ pub fn intl_metadata() -> &'static [u8] {
     &[]
 }
 
+/// The checked NativeHost compiler package, or an empty slice without
+/// the `embedded-package` feature or on an unsupported target.
 #[inline(never)]
 pub fn package() -> &'static [u8] {
-    #[cfg(scriptw_runtime_image)]
+    #[cfg(all(scriptw_runtime_image, feature = "embedded-package"))]
     // SAFETY: the archive owns this immutable array for the process lifetime.
     return unsafe { SCRIPTW_RUNTIME_PACKAGE.as_slice() };
-    #[cfg(not(scriptw_runtime_image))]
+    #[cfg(not(all(scriptw_runtime_image, feature = "embedded-package")))]
     &[]
 }
 
@@ -61,6 +68,7 @@ pub fn manifest_bytes() -> &'static [u8] {
     &[]
 }
 
+/// The checked Portable compiler package, or an empty slice when omitted.
 #[inline(never)]
 pub fn portable_package() -> &'static [u8] {
     #[cfg(scriptw_shared_intl_pages)]
@@ -68,12 +76,17 @@ pub fn portable_package() -> &'static [u8] {
     #[cfg(all(
         scriptw_runtime_image,
         not(feature = "native-host-only"),
+        feature = "embedded-package",
         not(scriptw_shared_intl_pages)
     ))]
     // SAFETY: Cargo's checked producer and target compiler define this exact
     // immutable array in the linked data archive, with no mutable alias.
     return unsafe { &SCRIPTW_RUNTIME_PORTABLE_PACKAGE };
-    #[cfg(not(all(scriptw_runtime_image, not(feature = "native-host-only"))))]
+    #[cfg(not(all(
+        scriptw_runtime_image,
+        not(feature = "native-host-only"),
+        feature = "embedded-package"
+    )))]
     &[]
 }
 

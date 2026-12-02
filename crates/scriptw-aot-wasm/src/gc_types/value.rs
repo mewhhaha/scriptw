@@ -572,57 +572,18 @@ impl<T: GcHeapType> GcLocalSlot<T, Nullable> {
     }
 }
 
-/// The actual protocol wire domain, including all four execution modes of
-/// object/class methods. Allocation and runtime capability checks share it.
-macro_rules! function_protocol_codes {
-    ($($code:ident => $protocol:expr;)+) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        #[repr(i32)]
-        pub(crate) enum FunctionProtocolCode { $($code,)+ }
-        impl FunctionProtocolCode {
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$code),+];
-            pub(crate) const fn encoding(self) -> i32 { self as i32 }
-            pub(crate) const fn protocol(self) -> scriptw_ir::FunctionProtocolIr {
-                match self { $(Self::$code => $protocol),+ }
-            }
-            pub(crate) fn emit_is_constructable(input: I32Local, function: &mut Function) {
-                emit_i32_in(
-                    input,
-                    Self::ALL
-                        .iter()
-                        .filter(|code| code.protocol().is_constructable())
-                        .map(|code| code.encoding()),
-                    function,
-                );
-            }
-        }
-    };
-}
-function_protocol_codes! {
-    OrdinaryCallOnly => scriptw_ir::FunctionProtocolIr::OrdinaryCallOnly;
-    OrdinaryCallAndConstruct => scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct;
-    Arrow => scriptw_ir::FunctionProtocolIr::Arrow;
-    Generator => scriptw_ir::FunctionProtocolIr::Generator;
-    Async => scriptw_ir::FunctionProtocolIr::Async;
-    AsyncArrow => scriptw_ir::FunctionProtocolIr::AsyncArrow;
-    AsyncGenerator => scriptw_ir::FunctionProtocolIr::AsyncGenerator;
-    ModuleActivation => scriptw_ir::FunctionProtocolIr::ModuleActivation;
-    AsyncModuleActivation => scriptw_ir::FunctionProtocolIr::AsyncModuleActivation;
-    ObjectOrdinaryMethod => scriptw_ir::FunctionProtocolIr::ObjectMethod(scriptw_ir::FunctionExecutionKind::Ordinary);
-    ObjectGeneratorMethod => scriptw_ir::FunctionProtocolIr::ObjectMethod(scriptw_ir::FunctionExecutionKind::Generator);
-    ObjectAsyncMethod => scriptw_ir::FunctionProtocolIr::ObjectMethod(scriptw_ir::FunctionExecutionKind::Async);
-    ObjectAsyncGeneratorMethod => scriptw_ir::FunctionProtocolIr::ObjectMethod(scriptw_ir::FunctionExecutionKind::AsyncGenerator);
-    ObjectGetter => scriptw_ir::FunctionProtocolIr::ObjectGetter;
-    ObjectSetter => scriptw_ir::FunctionProtocolIr::ObjectSetter;
-    ClassConstructor => scriptw_ir::FunctionProtocolIr::ClassConstructor;
-    ClassOrdinaryMethod => scriptw_ir::FunctionProtocolIr::ClassMethod(scriptw_ir::FunctionExecutionKind::Ordinary);
-    ClassGeneratorMethod => scriptw_ir::FunctionProtocolIr::ClassMethod(scriptw_ir::FunctionExecutionKind::Generator);
-    ClassAsyncMethod => scriptw_ir::FunctionProtocolIr::ClassMethod(scriptw_ir::FunctionExecutionKind::Async);
-    ClassAsyncGeneratorMethod => scriptw_ir::FunctionProtocolIr::ClassMethod(scriptw_ir::FunctionExecutionKind::AsyncGenerator);
-    ClassGetter => scriptw_ir::FunctionProtocolIr::ClassGetter;
-    ClassSetter => scriptw_ir::FunctionProtocolIr::ClassSetter;
-}
 impl FunctionProtocolCode {
+    pub(crate) fn emit_is_constructable(input: I32Local, function: &mut Function) {
+        emit_i32_in(
+            input,
+            Self::ALL
+                .iter()
+                .filter(|code| code.protocol().is_constructable())
+                .map(|code| code.encoding()),
+            function,
+        );
+    }
+
     pub(crate) const fn from_ir(protocol: scriptw_ir::FunctionProtocolIr) -> Self {
         use scriptw_ir::{FunctionExecutionKind as E, FunctionProtocolIr as P};
         match protocol {
@@ -789,7 +750,11 @@ word_i32_codec!(
 );
 enum_i32_codec!(ProxyCallCapability; ObjectOnly => 0, CallOnly => 1, CallAndConstruct => 2);
 enum_i32_codec!(MapIterationKind; Key => 0, Value => 1, KeyAndValue => 2);
-enum_i32_codec!(ArrayIndexedStorageMode; DenseDescriptors => 0, SparseDescriptors => 1, PackedNumbers => 2, PackedValues => 3);
+impl GcI32Constant for ArrayIndexedStorageMode {
+    fn encode(self) -> i32 {
+        self as i32
+    }
+}
 enum_i32_codec!(SetIterationKind; Value => 0, KeyAndValue => 1);
 enum_i32_codec!(ArrayIterationKind; Key => 0, Value => 1, KeyAndValue => 2);
 enum_i32_codec!(PrivateElementKind; Brand => 0, Field => 1, Method => 2, Accessor => 3);

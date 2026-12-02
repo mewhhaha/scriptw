@@ -16,6 +16,7 @@ pub enum RuntimeSourceCompilationProfile {
 }
 
 impl RuntimeSourceCompilationProfile {
+    #[cfg(feature = "compiler")]
     pub(crate) const fn wire(self) -> u8 {
         match self {
             Self::Portable => 0,
@@ -113,5 +114,5 @@ impl SourceCompilationProfileAdmission {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests;
