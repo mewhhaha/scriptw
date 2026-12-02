@@ -1,7 +1,10 @@
 //! One canonical body receives fixed argument lanes and optional projection inputs.
 
 use super::*;
-use crate::arguments_protocol::{StrictArgumentsProjection, UnobservedStrictArguments};
+use crate::arguments_protocol::{
+    sloppy_reflection_free_local_arguments, StrictArgumentsProjection, UnobservedSloppyArguments,
+    UnobservedStrictArguments,
+};
 use crate::function_layout::LocalArgumentsFunctionIndex;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,20 +63,22 @@ impl LocalArgumentsArity {
 }
 
 /// The unobserved proof permits the small ABI to omit the actual count and
-/// extra values. A projected body always uses the wide ABI so even a call
-/// supplying more actuals than formals can carry six arguments without argv.
+/// extra values. Strict projection and deferred legacy reflection use the wide
+/// ABI to retain the actual count, including arguments beyond the formals.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalArgumentsPlan {
     source: FunctionId,
     parameter_count: usize,
     arity: LocalArgumentsArity,
-    observation: LocalArgumentsObservation,
+    needs_argument_snapshot: bool,
+    binds_sloppy_this: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum LocalArgumentsObservation {
     Unobserved,
     Projected,
+    DeferredLegacy { binds_this: bool },
 }
 
 impl LocalArgumentsObservation {
@@ -94,13 +99,29 @@ impl LocalArgumentsObservation {
         {
             return None;
         }
-        if UnobservedStrictArguments::admit(source).is_some() {
+        if UnobservedStrictArguments::admit(source).is_some()
+            || sloppy_reflection_free_local_arguments(source)
+        {
             Some(Self::Unobserved)
         } else if single_parameter_method {
             None
+        } else if let Some(proof) = UnobservedSloppyArguments::admit(source)
+            .filter(UnobservedSloppyArguments::admits_counted_transport)
+        {
+            Some(Self::DeferredLegacy {
+                binds_this: proof.binds_this(),
+            })
         } else {
             StrictArgumentsProjection::admit_local(source).map(|_| Self::Projected)
         }
+    }
+
+    fn needs_argument_snapshot(self) -> bool {
+        !matches!(self, Self::Unobserved)
+    }
+
+    fn binds_sloppy_this(self) -> bool {
+        matches!(self, Self::DeferredLegacy { binds_this: true })
     }
 }
 
@@ -108,6 +129,108 @@ impl LocalArgumentsObservation {
 mod tests {
     use super::*;
     use scriptw_front::{parse, ParseOptions};
+    use scriptw_ir::BuiltinEntryRoleIr;
+    use std::sync::Arc;
+
+    fn sloppy_function(source: &str) -> FunctionIr {
+        let parsed = parse(source, ParseOptions::script()).unwrap();
+        let lowered = scriptw_ir::lower(&parsed);
+        assert!(lowered.is_wasm_supported(), "{:?}", lowered.diagnostics);
+        lowered
+            .script
+            .unwrap()
+            .functions
+            .into_iter()
+            .find(|function| function.name == "make")
+            .expect("source function make")
+    }
+
+    #[test]
+    fn deferred_legacy_keeps_the_count_and_only_binds_an_observed_receiver() {
+        for (source, binds_this) in [
+            ("function make(row) { return row.value; }", false),
+            ("function make(next, row) { return next(row); }", false),
+            ("function make(row) { return (() => row)(); }", false),
+            (
+                "function make(row) { return function() { return this.value; }; }",
+                false,
+            ),
+            (
+                "function make(fn) { return [fn.caller, fn.arguments]; }",
+                false,
+            ),
+            (
+                r#"
+                function make(request) {
+                    let query;
+                    try { query = JSON.parse(request.body); }
+                    catch (error) { return {status: 400}; }
+                    return {status: 200, body: JSON.stringify(query)};
+                }
+                "#,
+                false,
+            ),
+            ("function make() { return this.value; }", true),
+            ("function make(row) { return () => this.value; }", true),
+            ("function make(a,b,c,d,e,next) { return next(a); }", false),
+            ("function make(a,a,next) { return next(a); }", false),
+        ] {
+            let function = sloppy_function(source);
+            let plan = LocalArgumentsPlan::for_function(&function).expect(source);
+            assert_eq!(plan.arity, LocalArgumentsArity::Wide, "{source}");
+            assert!(plan.needs_argument_snapshot, "{source}");
+            assert!(plan.projects_arguments(), "{source}");
+            assert_eq!(plan.binds_sloppy_this, binds_this, "{source}");
+        }
+    }
+
+    #[test]
+    fn counted_sloppy_transport_declines_unsupported_argument_observation() {
+        for source in [
+            "function make(a,b,c,d,e,f,next) { return next(a); }",
+            "function make(row) { return arguments[0]; }",
+            "function make(row) { return () => arguments[0]; }",
+            "function make(row) { return eval('this'); }",
+            "function make(row) { with (row) { return value; } }",
+            "function make({value}) { return value; }",
+            "function make(row = this) { return row; }",
+        ] {
+            let function = sloppy_function(source);
+            assert!(
+                LocalArgumentsPlan::for_function(&function).is_none(),
+                "{source}"
+            );
+        }
+        let mut function = sloppy_function("function make(row) { return row.value; }");
+        function
+            .owned_env_bindings
+            .iter_mut()
+            .find(|binding| binding.name == "row")
+            .expect("mapped parameter cell")
+            .slot = 254;
+        assert!(LocalArgumentsPlan::for_function(&function).is_none());
+    }
+
+    #[test]
+    fn a_guard_pair_keeps_its_shared_snapshot_and_receiver_contract() {
+        let mut guarded = sloppy_function("function make(row) { return row; }");
+        let mut fallback = sloppy_function("function make(row) { return this.value; }");
+        let guard_source = Arc::new(guarded.clone());
+        fallback.id.push_str("$guard_test_fallback");
+        guarded.builtin_entry = Some(BuiltinEntryRoleIr::Guarded {
+            facts: Vec::new(),
+            fallback: Arc::new(fallback.clone()),
+        });
+        fallback.builtin_entry = Some(BuiltinEntryRoleIr::Fallback {
+            guarded: guard_source,
+        });
+        for body in [&guarded, &fallback] {
+            let plan = LocalArgumentsPlan::for_function(body).expect("paired plan");
+            assert_eq!(plan.arity, LocalArgumentsArity::Wide);
+            assert!(plan.needs_argument_snapshot);
+            assert!(plan.binds_sloppy_this);
+        }
+    }
 
     #[test]
     fn local_transport_keeps_the_existing_observer_proof_and_bounds_formals() {
@@ -289,34 +412,42 @@ impl LocalArgumentsPlan {
         let formal_arity = LocalArgumentsArity::for_actuals(parameter_count)?;
         let observation = LocalArgumentsObservation::admit(source)?;
         // A builtin entry guard tail-calls its fallback with the parameters
-        // it received: both bodies of the pair take one argument layout.
+        // it received. Both bodies take the same layout and receiver contract.
         let partner_observation = match &source.builtin_entry {
-            Some(pair) => LocalArgumentsObservation::admit(pair.partner())?,
+            Some(pair) if pair.partner().strict == source.strict => {
+                LocalArgumentsObservation::admit(pair.partner())?
+            }
+            Some(_) => return None,
             None => observation,
         };
-        let arity =
-            if [observation, partner_observation].contains(&LocalArgumentsObservation::Projected) {
-                if formal_arity == LocalArgumentsArity::Extended {
-                    return None;
-                }
-                LocalArgumentsArity::Wide
-            } else {
-                // Preserve the existing admission decisions for shorter bodies.
-                if parameter_count == 6 {
-                    return None;
-                }
-                formal_arity
-            };
+        let needs_argument_snapshot =
+            observation.needs_argument_snapshot() || partner_observation.needs_argument_snapshot();
+        let arity = if needs_argument_snapshot {
+            if formal_arity == LocalArgumentsArity::Extended {
+                return None;
+            }
+            LocalArgumentsArity::Wide
+        } else {
+            // Preserve the existing admission decisions for shorter bodies.
+            if parameter_count == 6 {
+                return None;
+            }
+            formal_arity
+        };
         Some(Self {
             source: source.id.clone(),
             parameter_count,
             arity,
-            observation,
+            needs_argument_snapshot,
+            binds_sloppy_this: observation.binds_sloppy_this()
+                || partner_observation.binds_sloppy_this(),
         })
     }
 
+    /// Inline planners that cannot preserve a projected or deferred argument
+    /// snapshot must keep the original source entry.
     pub(crate) fn projects_arguments(&self) -> bool {
-        self.observation == LocalArgumentsObservation::Projected
+        self.needs_argument_snapshot
     }
 }
 
@@ -614,9 +745,16 @@ impl PlannedLocalArgumentsEntry {
         self.arity().slot_count()
     }
 
-    pub(super) fn projects_arguments(&self) -> bool {
+    pub(super) fn needs_argument_snapshot(&self) -> bool {
         match &self.owner {
-            LocalArgumentsOwner::Source { proof, .. } => proof.projects_arguments(),
+            LocalArgumentsOwner::Source { proof, .. } => proof.needs_argument_snapshot,
+            LocalArgumentsOwner::Native(_) => false,
+        }
+    }
+
+    pub(crate) fn binds_sloppy_this(&self) -> bool {
+        match &self.owner {
+            LocalArgumentsOwner::Source { proof, .. } => proof.binds_sloppy_this,
             LocalArgumentsOwner::Native(_) => false,
         }
     }

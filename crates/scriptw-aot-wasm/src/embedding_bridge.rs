@@ -83,7 +83,7 @@ impl FunctionBuilder<'_> {
             // Notifications and elapsed waitAsync deadlines do not enqueue a
             // Promise job themselves. Poll even when the job queue is empty;
             // the blocking drain would wait indefinitely on an infinite wait.
-            self.emit_poll_atomics_wait_async_timeouts(function)?;
+            self.emit_checkpoint_waiter_poll(function)?;
         }
         self.emit_drain_promise_jobs(function)?;
         if self
@@ -219,8 +219,7 @@ impl FunctionBuilder<'_> {
                 &mut function,
             )?;
         }
-        self.emit_report_unhandled_rejection(policy, &mut function)?;
-        self.emit_capture_final_throw_constructor_name(&mut function)?;
+        self.emit_program_checkpoint_diagnostics(policy, &mut function)?;
         self.completion().emit(&mut function);
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);

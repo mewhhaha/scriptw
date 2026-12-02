@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **107**. Portable bundles and native images built under an
+The runtime ABI is **108**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -223,7 +223,11 @@ ABI 104 combines the worker helper layout with native Wasm memory views and
 shared backing identity checks. ABI 105 adds a separate extended unboxed
 argument entry for source functions. ABI 106 adds two inline Symbol data slots
 to ordinary property storage. ABI 107 appends the packed HTTP embedding call
-and admission helpers. `LAYOUT_VERSION` in
+and admission helpers. ABI 108 refreshes shared R with hoisted Array callback dispatch, guarded packed
+`Array.prototype.slice` bulk copying, single-pass short-input URI percent
+decoding, shared R `ProgramWaiterPoll` and `ProgramCheckpointDiagnostics`
+helpers (moved out of P), and inline 0–2 argument lanes on
+`DeferredLegacyArguments` for sloppy `LocalArguments` entries. `LAYOUT_VERSION` in
 `crates/scriptw-aot-wasm/src/runtime_artifact.rs` records each step.
 
 ### Locals and GC roots

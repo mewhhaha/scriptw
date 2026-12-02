@@ -1,5 +1,6 @@
 use super::*;
 use crate::function_layout::ProgramInitializeIndex;
+mod checkpoint;
 mod empty_strict;
 mod global_declarations;
 mod program_initialize;
@@ -147,7 +148,7 @@ impl<'a> FunctionBuilder<'a> {
             self.bind_captured_bindings(&mut function);
         }
         // Everything above only binds this activation's own roots.
-        if let Some(guard) = self.builtin_entry_guard.take() {
+        if let Some(BuiltinGuardRegion::Entry(guard)) = self.builtin_entry_guard.take() {
             self.emit_builtin_entry_guard(guard, &mut function)?;
         }
         self.emit_enter_source_activation(&mut function)?;
@@ -471,8 +472,7 @@ impl<'a> FunctionBuilder<'a> {
                     unreachable!("only the main export reports unhandled rejections")
                 }
             };
-            self.emit_report_unhandled_rejection(promise_rejection_policy, &mut function)?;
-            self.emit_capture_final_throw_constructor_name(&mut function)?;
+            self.emit_program_checkpoint_diagnostics(promise_rejection_policy, &mut function)?;
         }
         self.pop_scope();
 

@@ -277,9 +277,7 @@ impl FunctionBuilder<'_> {
             LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
         };
 
-        if self.functions.property_access
-            != crate::planning::ProgramPropertyAccess::SharedOutsideLoops
-            || !matches!(continuation, CallContinuation::Continue)
+        if !self.compact_source_operations() || !matches!(continuation, CallContinuation::Continue)
         {
             return Ok(false);
         }

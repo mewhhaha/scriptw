@@ -329,6 +329,104 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
     }
 
+    /// Vector calls already own their argument list. A narrow local call
+    /// stores its exact actuals inline until the first observation. Restore
+    /// the vector here, where the existing mapped materializer can consume
+    /// it before returning to JavaScript.
+    fn emit_restore_deferred_legacy_argv(
+        &mut self,
+        recipe: &GcLocal<DeferredLegacyArguments>,
+        f: &mut Function,
+    ) {
+        use DeferredLegacyArgumentsSchema as Recipe;
+
+        let s = self.runtime_schema();
+        s.field(Recipe::ARGUMENTS)
+            .read(recipe, s, f)
+            .reference()
+            .is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        let argc = s.reserve_i32_local(f);
+        s.field(Recipe::ARGC).read(recipe, s, f).store(argc, f);
+        argc.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32GtU);
+        self.open_frame(ControlFrameKind::If, f);
+        // Only a narrow local call can publish a pending recipe with no argv.
+        f.instruction(&Instruction::Unreachable);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        let vector = s
+            .reserve_gc_local::<ValueArray, Nullable>(f)
+            .initialize_null(s, f);
+        argc.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        vector.replace(s.empty_value_array(f).nullable(), f);
+        f.instruction(&Instruction::Else);
+        let value = s.reserve_value_local(f);
+        s.field(Recipe::ARG0_TAG)
+            .read(recipe, s, f)
+            .store(value.tag(), f);
+        s.field(Recipe::ARG0_SCALAR)
+            .read(recipe, s, f)
+            .store_i64(value.scalar(), f);
+        s.field(Recipe::ARG0_REF)
+            .read(recipe, s, f)
+            .store_eq(value.reference(), f);
+        let first = s
+            .reserve_gc_local(f)
+            .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
+        let array = s.array_type::<ValueArray>();
+        argc.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        vector.replace(
+            array.fixed([GcOperand::reference(&first, s)], f).nullable(),
+            f,
+        );
+        f.instruction(&Instruction::Else);
+        s.field(Recipe::ARG1_TAG)
+            .read(recipe, s, f)
+            .store(value.tag(), f);
+        s.field(Recipe::ARG1_SCALAR)
+            .read(recipe, s, f)
+            .store_i64(value.scalar(), f);
+        s.field(Recipe::ARG1_REF)
+            .read(recipe, s, f)
+            .store_eq(value.reference(), f);
+        let second = s
+            .reserve_gc_local(f)
+            .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
+        vector.replace(
+            array
+                .fixed(
+                    [
+                        GcOperand::reference(&first, s),
+                        GcOperand::reference(&second, s),
+                    ],
+                    f,
+                )
+                .nullable(),
+            f,
+        );
+        second.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        first.clear(f);
+        value.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.field(Recipe::ARGUMENTS)
+            .write(recipe, GcOperand::reference(&vector, s), s, f);
+        vector.clear(f);
+        s.release_i32_local(argc, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
     pub(crate) fn compile_property_value_resolve_helper(&mut self) -> Result<Function, EmitError> {
         let mut f = self.begin_helper_body(RuntimeHelperId::PropertyValueResolve);
         let parameters = self
@@ -365,6 +463,7 @@ impl FunctionBuilder<'_> {
             );
         cached.load(s, &mut f).is_null(&mut f);
         self.open_frame(ControlFrameKind::If, &mut f);
+        self.emit_restore_deferred_legacy_argv(&recipe, &mut f);
         let arguments = s.reserve_gc_local(&mut f).initialize(
             self.emit_materialize_deferred_legacy_arguments(&recipe, &mut f)?,
             &mut f,
@@ -402,6 +501,13 @@ impl FunctionBuilder<'_> {
             s,
             &mut f,
         );
+        for field in [
+            DeferredLegacyArgumentsSchema::ARG0_REF,
+            DeferredLegacyArgumentsSchema::ARG1_REF,
+        ] {
+            s.field(field)
+                .write(&recipe, GcOperand::null_eq(), s, &mut f);
+        }
         cached.replace(stored.load(s, &mut f).nullable(), &mut f);
         stored.clear(&mut f);
         value.clear(&mut f);
@@ -774,3 +880,155 @@ impl FunctionBuilder<'_> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod legacy_arguments_tests {
+    use super::*;
+    use wasmparser::{AbstractHeapType, HeapType, KnownCustom, Name, Operator, Parser, Payload};
+
+    #[test]
+    fn resolver_rebuilds_exact_nonempty_vectors_and_releases_inline_roots() {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(|| {
+                let source = scriptw_front::parse(
+                    "function read(x) { return x.value; } read({ value: 1 });",
+                    scriptw_front::ParseOptions::script(),
+                )
+                .unwrap();
+                let artifact = crate::emit_with_rooted_snapshot(
+                    &scriptw_ir::lower(&source),
+                    crate::PromiseRejectionPolicy::Ignore,
+                    &scriptw_intl::IntlCompilationProfile::Minimal,
+                )
+                .unwrap();
+                let bytes = artifact.runtime().expect("legacy resolver is in R").bytes();
+                wasmparser::Validator::new_with_features(
+                    crate::runtime_artifact::program_validation_features(),
+                )
+                .validate_all(bytes)
+                .expect("resolver validates with both argv representations");
+                let runtime =
+                    RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
+                        crate::RuntimeSourceCompilationProfile::Portable,
+                    ))
+                    .finalize_globals(GlobalLedger::new(), false, 0);
+                let schema = runtime.globals().schema();
+                let recipe_type = type_index::<DeferredLegacyArguments>(schema);
+                let vector_type = type_index::<ValueArray>(schema);
+                let operators = resolver_body(bytes);
+                let materialized_field = operators
+                    .iter()
+                    .find_map(|op| match op {
+                        Operator::StructGet {
+                            struct_type_index,
+                            field_index,
+                        } if *struct_type_index == recipe_type => Some(*field_index),
+                        _ => None,
+                    })
+                    .expect("resolver reads the materialized value before reconstructing");
+                let publication = operators
+                    .iter()
+                    .position(|op| {
+                        matches!(op, Operator::StructSet {
+                        struct_type_index,
+                        field_index,
+                    } if *struct_type_index == recipe_type && *field_index == materialized_field)
+                    })
+                    .expect("resolver publishes the materialized value");
+                let vector_sizes = operators[..publication]
+                    .iter()
+                    .filter_map(|op| match op {
+                        Operator::ArrayNewFixed {
+                            array_type_index,
+                            array_size,
+                        } if *array_type_index == vector_type => Some(*array_size),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    vector_sizes,
+                    [1, 2],
+                    "only nonempty inline actuals allocate exact vectors"
+                );
+                let released_fields = operators[publication + 1..]
+                    .windows(2)
+                    .filter_map(|pair| match pair {
+                        [Operator::RefNull {
+                            hty:
+                                HeapType::Abstract {
+                                    shared: false,
+                                    ty: AbstractHeapType::Eq,
+                                },
+                        }, Operator::StructSet {
+                            struct_type_index,
+                            field_index,
+                        }] if *struct_type_index == recipe_type => Some(*field_index),
+                        _ => None,
+                    })
+                    .collect::<std::collections::BTreeSet<_>>();
+                assert_eq!(
+                    released_fields.len(),
+                    2,
+                    "both stored reference lanes are cleared on the token"
+                );
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
+        let wasm_encoder::HeapType::Concrete(index) = schema
+            .reference_type::<T>(GcNullability::NonNullable)
+            .heap_type
+        else {
+            panic!("GC layouts use concrete types");
+        };
+        index
+    }
+
+    fn resolver_body(bytes: &[u8]) -> Vec<Operator<'_>> {
+        let mut imports = 0;
+        let mut resolver = None;
+        for payload in Parser::new(0).parse_all(bytes) {
+            match payload.unwrap() {
+                Payload::ImportSection(reader) => {
+                    imports += reader
+                        .into_imports()
+                        .filter(|import| {
+                            matches!(
+                                import.as_ref().unwrap().ty,
+                                wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                            )
+                        })
+                        .count();
+                }
+                Payload::CustomSection(section) => {
+                    if let KnownCustom::Name(subsections) = section.as_known() {
+                        for subsection in subsections {
+                            if let Name::Function(names) = subsection.unwrap() {
+                                resolver = names
+                                    .into_iter()
+                                    .map(Result::unwrap)
+                                    .find(|name| name.name == "helper::property_value_resolve")
+                                    .map(|name| name.index as usize)
+                                    .or(resolver);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let body = Parser::new(0)
+            .parse_all(bytes)
+            .filter_map(|payload| match payload.unwrap() {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            })
+            .nth(resolver.expect("R names the shared resolver") - imports)
+            .unwrap();
+        crate::tests::emitted_operators(&body)
+    }
+}

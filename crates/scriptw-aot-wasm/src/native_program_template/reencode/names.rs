@@ -10,16 +10,17 @@ pub(super) fn subsection(
             for row in reader {
                 let row = row?;
                 if let Some(index) = encoder.plan.function(row.index) {
-                    if encoder.plan.contexts.is_some()
+                    let reusable_defined = encoder.plan.contexts.is_some()
                         && encoder.plan.reusable
-                        && row.index >= encoder.plan.imported_functions
-                        && row.name.starts_with("js::")
-                    {
-                        // One stateless native body can serve different source
-                        // owners. Its backtrace symbol must not name whichever
-                        // source happened to populate the cache first. JS names
-                        // and toString source still come from the actual P.
+                        && row.index >= encoder.plan.imported_functions;
+                    if reusable_defined && row.name.starts_with("js::") {
+                        // Stateless native bodies must not name one cached source owner.
                         map.append(index, &format!("js::native_function_{index}"));
+                    } else if reusable_defined && row.name.starts_with("js-arguments-adapter::") {
+                        map.append(
+                            index,
+                            &format!("js-arguments-adapter::native_function_{index}"),
+                        );
                     } else {
                         map.append(index, row.name);
                     }

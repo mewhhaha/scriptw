@@ -12,6 +12,10 @@ use crate::gc_types::{
 };
 
 mod property;
+mod receiver;
+mod recipe;
+#[cfg(test)]
+mod tests;
 use property::ReflectionProperty;
 
 struct LegacyReflection {
@@ -97,6 +101,13 @@ impl FunctionBuilder<'_> {
             crate::function_layout::SourceBodyOwner::Runtime => true,
             crate::function_layout::SourceBodyOwner::Program => false,
         };
+        if self
+            .planned_entry()
+            .and_then(|entry| entry.local_arguments())
+            .is_some_and(|entry| entry.binds_sloppy_this())
+        {
+            self.emit_bind_local_sloppy_receiver(function)?;
+        }
         let depth = schema.enter_source_activation_depth(function, |function| {
             if runtime_owned {
                 let overflow = schema.reserve_completion(function);
@@ -127,9 +138,11 @@ impl FunctionBuilder<'_> {
         let previous_function = schema
             .reserve_gc_local::<FunctionObject, Nullable>(function)
             .initialize(schema.load_active_source_function(function), function);
-        let reflection = if self.current_function_meta().is_some_and(|meta| {
-            !meta.strict && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
-        }) {
+        let reflection = if (runtime_owned
+            || !self.function_arguments_protocol.omits_legacy_reflection())
+            && self.current_function_meta().is_some_and(|meta| {
+                !meta.strict && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
+            }) {
             let caller_state = schema
                 .reserve_gc_local::<LegacyReflectionPropertyState, Nullable>(function)
                 .initialize(
@@ -257,30 +270,17 @@ impl FunctionBuilder<'_> {
         else {
             return;
         };
-        let schema = self.runtime_schema();
-        let entry = self
-            .body_entry_locals()
-            .expect("deferred legacy arguments require body-entry roles");
-        let callable = schema.reserve_gc_local(function).initialize(
-            entry
-                .function_object()
-                .expect("deferred legacy arguments require an actual callable")
-                .load(schema, function),
-            function,
-        );
-        let arguments = schema
-            .reserve_gc_local(function)
-            .initialize(entry.arguments().load(schema, function), function);
         reflection.arguments.publish_deferred_arguments(
-            &callable,
-            &arguments,
-            self.current_environment(),
-            plan,
-            schema,
+            recipe::DeferredRecipe {
+                entry: self
+                    .body_entry_locals()
+                    .expect("deferred legacy arguments own body-entry roles"),
+                environment: self.current_environment(),
+                plan,
+            },
+            self.runtime_schema(),
             function,
         );
-        arguments.clear(function);
-        callable.clear(function);
     }
 
     /// This emits restoration, without releasing the compile-time owner: a

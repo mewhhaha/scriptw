@@ -718,6 +718,9 @@ impl LoopProof<'_, '_> {
             ExprIr::Identifier(name) if self.builder.private_local_binding(name).is_none() => {
                 NumberExpression::Captured(self.captured.as_mut()?.number(self.builder, value)?)
             }
+            ExprIr::EnvironmentIdentifier(_) => {
+                NumberExpression::Captured(self.captured.as_mut()?.number(self.builder, value)?)
+            }
             ExprIr::Identifier(name) => NumberExpression::Binding(self.binding(name, false)?),
             ExprIr::UnaryPlus { expr } => return self.expression(expr, depth),
             ExprIr::UnaryMinusNumeric { expr } => {

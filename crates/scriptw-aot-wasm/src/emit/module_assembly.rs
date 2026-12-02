@@ -1639,6 +1639,8 @@ fn emit_script_module_with_factory(
             AsyncGeneratorYieldReactions, compile_async_generator_yield_reactions_helper;
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;
             AsyncGeneratorAwaitReturnReactions, compile_async_generator_await_return_reactions_helper;
+            ProgramWaiterPoll, compile_program_waiter_poll;
+            ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
             EmbeddingCall, compile_embedding_call;
             EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;
             EmbeddingHttpRequest, compile_embedding_http_request;
@@ -2351,7 +2353,10 @@ fn emit_script_module_with_factory(
         ModuleKind::Standalone(_) | ModuleKind::Runtime(_) => bytes,
     };
     // The hints follow compaction, so they name offsets of the final bodies.
-    let bytes = function_table.with_branch_hints(bytes)?;
+    let bytes = match kind {
+        ModuleKind::Program(_) => bytes, // P compaction has already bound the live hints.
+        _ => function_table.with_branch_hints(bytes)?,
+    };
     let mut attribution = Vec::new();
     let function_sizes = metadata::append_function_attribution(&mut attribution, &function_table);
     debug_dump.splice(attribution_position..attribution_position, attribution);

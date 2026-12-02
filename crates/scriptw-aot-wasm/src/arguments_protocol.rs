@@ -9,8 +9,10 @@ pub(crate) use strict_projection::{ArgumentsProjectionRead, StrictArgumentsProje
 
 mod unobservable_leaf;
 mod unobserved_strict;
-pub(crate) use unobservable_leaf::UserFunctionActivationPlan;
-pub(crate) use unobserved_strict::UnobservedStrictArguments;
+pub(crate) use unobservable_leaf::{
+    sloppy_reflection_free_local_arguments, UserFunctionActivationPlan,
+};
+pub(crate) use unobserved_strict::{UnobservedSloppyArguments, UnobservedStrictArguments};
 
 /// Whether this invocation needs a materialized arguments object, and the only legal
 /// construction protocol when it does.
@@ -194,6 +196,15 @@ impl FunctionArgumentsProtocol {
                 None
             }
         }
+    }
+
+    /// Queried at source activation entry, before parameter binding consumes
+    /// the same admission that discarded the arguments object and its cells.
+    pub(crate) fn omits_legacy_reflection(&self) -> bool {
+        matches!(
+            self.0,
+            FunctionArgumentsState::Pending(FunctionArgumentsKind::UnobservableLeaf)
+        )
     }
 
     pub(crate) const fn present(&self) -> Option<()> {

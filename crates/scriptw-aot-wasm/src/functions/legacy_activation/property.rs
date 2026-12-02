@@ -1,11 +1,11 @@
 //! An activation may write only its original, still-mutable legacy property.
 
+use super::recipe::DeferredRecipe;
 use super::*;
-use crate::arguments_protocol::DeferredLegacyArgumentsPlan;
 use crate::gc_types::{
-    DeferredLegacyArguments, Environment, FunctionObject, GcOperand,
-    LegacyReflectionPropertyStateSchema, NonNullable, PropertyDescriptor, PropertyDescriptorSchema,
-    PropertyEntrySchema, PropertyValue, RuntimeSchema, StoredValue, ValueArray, ValueLocals,
+    GcOperand, LegacyReflectionPropertyStateSchema, NonNullable, PropertyDescriptor,
+    PropertyDescriptorSchema, PropertyEntrySchema, PropertyValue, RuntimeSchema, StoredValue,
+    ValueLocals,
 };
 use crate::heap::DescriptorMask;
 
@@ -17,12 +17,7 @@ use crate::heap::DescriptorMask;
 enum Written<'a> {
     Stored(&'a GcLocal<PropertyValue, Nullable>),
     Fresh(&'a ValueLocals),
-    DeferredLegacy {
-        callable: &'a GcLocal<FunctionObject>,
-        arguments: &'a GcLocal<ValueArray>,
-        environment: &'a GcLocal<Environment, Nullable>,
-        plan: DeferredLegacyArgumentsPlan,
-    },
+    DeferredLegacy(DeferredRecipe<'a>),
 }
 
 /// The state names the property's entry record, so no write looks the key
@@ -184,28 +179,9 @@ impl ReflectionProperty {
                     .upcast::<PropertyValue>(),
                 function,
             ),
-            Written::DeferredLegacy {
-                callable,
-                arguments,
-                environment,
-                plan,
-            } => schema.reserve_gc_local(function).initialize(
-                schema
-                    .struct_type::<DeferredLegacyArguments>()
-                    .construct(
-                        (
-                            GcOperand::nullable_reference(callable, schema),
-                            GcOperand::nullable_reference(arguments, schema),
-                            GcOperand::reference(environment, schema),
-                            GcOperand::i64(plan.packed_slots()),
-                            GcOperand::i32(plan.param_count()),
-                            GcOperand::null(schema),
-                        ),
-                        function,
-                    )
-                    .upcast::<PropertyValue>(),
-                function,
-            ),
+            Written::DeferredLegacy(recipe) => schema
+                .reserve_gc_local(function)
+                .initialize(recipe.emit(schema, function), function),
         };
         schema.field(PropertyDescriptorSchema::VALUE).write(
             &descriptor,
@@ -255,23 +231,11 @@ impl ReflectionProperty {
 
     pub(super) fn publish_deferred_arguments(
         &self,
-        callable: &GcLocal<FunctionObject>,
-        arguments: &GcLocal<ValueArray>,
-        environment: &GcLocal<Environment, Nullable>,
-        plan: DeferredLegacyArgumentsPlan,
+        recipe: DeferredRecipe<'_>,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        self.write(
-            Written::DeferredLegacy {
-                callable,
-                arguments,
-                environment,
-                plan,
-            },
-            schema,
-            function,
-        );
+        self.write(Written::DeferredLegacy(recipe), schema, function);
     }
 
     pub(super) fn restore(&self, schema: &RuntimeSchema, function: &mut Function) {

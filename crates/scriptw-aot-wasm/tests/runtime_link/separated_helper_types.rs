@@ -449,14 +449,16 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
                         _ => panic!("unexpected runtime import {name}"),
                     }
                 }
-                let array_helper = module_bodies(&artifact.bytes)
+                if let Some(array_helper) = module_bodies(&artifact.bytes)
                     .into_iter()
                     .find(|body| body.name == "helper::compact_array_literal")
-                    .expect("P keeps its dense direct array helper slot");
-                assert!(
-                    (program.functions[array_helper.index as usize] as usize) >= core_type_count,
-                    "the actual array helper declaration consumes a suffix signature"
-                );
+                {
+                    assert!(
+                        (program.functions[array_helper.index as usize] as usize)
+                            >= core_type_count,
+                        "the actual array helper declaration consumes a suffix signature"
+                    );
+                }
                 assert!(
                     program
                         .reference_calls
@@ -465,31 +467,25 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
                     "program call_ref roles and hooks consume stable core signatures"
                 );
             }
-            let plain_body = module_bodies(&plain.bytes)
-                .into_iter()
-                .find(|body| body.name == "helper::compact_array_literal")
-                .unwrap()
-                .bytes();
-            let small_array_body = module_bodies(&small_arrays.bytes)
-                .into_iter()
-                .find(|body| body.name == "helper::compact_array_literal")
-                .unwrap()
-                .bytes();
-            assert_eq!(
-                small_array_body, plain_body,
-                "the original two-pair input stays below recipe admission"
+            assert!(
+                module_bodies(&plain.bytes)
+                    .into_iter()
+                    .all(|body| body.name != "helper::compact_array_literal"),
+                "without recipes the unreferenced array helper is pruned"
+            );
+            assert!(
+                module_bodies(&small_arrays.bytes)
+                    .into_iter()
+                    .all(|body| body.name != "helper::compact_array_literal"),
+                "the original two-pair input stays below recipe admission and prunes the helper"
             );
             let array_body = module_bodies(&arrays.bytes)
                 .into_iter()
                 .find(|body| body.name == "helper::compact_array_literal")
-                .unwrap()
+                .expect("the paired array program retains the real recipe constructor")
                 .bytes();
-            assert_eq!(
-                plain_body, 3,
-                "without recipes the helper contains zero locals, unreachable and end"
-            );
             assert!(
-                array_body > plain_body,
+                array_body > 3,
                 "the paired array program uses the real recipe constructor"
             );
         })

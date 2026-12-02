@@ -2764,35 +2764,43 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
 
         let split_result = schema.reserve_value_local(function);
-        for (index, stage) in stages.iter().enumerate() {
-            self.emit_original_split(&stage.split, &receiver, &split_result, function)?;
-            let last = index + 1 == stages.len();
-            self.push_scope();
-            let (_, join_id) =
-                self.retain_expression_operand(stage.binding, &split_result, function);
-            let joined =
-                if last && matches!(continuation, crate::functions::CallContinuation::Return) {
-                    self.emit_indirect_call(
-                        stage.callee,
-                        Some(stage.this_arg),
-                        stage.args,
-                        None,
-                        None,
-                        continuation,
-                        output,
-                        function,
-                    )
-                } else {
-                    self.compile_expr_to_value(
-                        stage.body,
-                        if last { output } else { &receiver },
-                        function,
-                    )
-                };
-            self.pop_scope();
-            self.release_local_binding(join_id, function);
-            joined?;
-        }
+        let previous = self
+            .builtin_entry_guard
+            .replace(crate::emit::BuiltinGuardRegion::Miss);
+        let emitted = (|| -> Result<(), EmitError> {
+            for (index, stage) in stages.iter().enumerate() {
+                self.emit_original_split(&stage.split, &receiver, &split_result, function)?;
+                let last = index + 1 == stages.len();
+                self.push_scope();
+                let (_, join_id) =
+                    self.retain_expression_operand(stage.binding, &split_result, function);
+                let joined =
+                    if last && matches!(continuation, crate::functions::CallContinuation::Return) {
+                        self.emit_indirect_call(
+                            stage.callee,
+                            Some(stage.this_arg),
+                            stage.args,
+                            None,
+                            None,
+                            continuation,
+                            output,
+                            function,
+                        )
+                    } else {
+                        self.compile_expr_to_value(
+                            stage.body,
+                            if last { output } else { &receiver },
+                            function,
+                        )
+                    };
+                self.pop_scope();
+                self.release_local_binding(join_id, function);
+                joined?;
+            }
+            Ok(())
+        })();
+        self.builtin_entry_guard = previous;
+        emitted?;
         split_result.clear(function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);

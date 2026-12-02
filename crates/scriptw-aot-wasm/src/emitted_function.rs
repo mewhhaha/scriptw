@@ -633,28 +633,61 @@ impl ModuleFunctionTable {
         &self.index_operands
     }
 
-    /// Import compaction preserves every body and its locals but may shorten
-    /// index operands. Bind attribution and branch hints to the final body
-    /// sizes and indices; `removed` gives per body, in code-section order,
-    /// the offset of each operand that became shorter and by how much.
+    /// Compaction drops unreachable bodies and may shorten index operands in
+    /// surviving ones. Bind attribution and branch hints to the final surviving
+    /// body sizes and indices.
     pub(crate) fn rebind_compacted(
         &mut self,
+        live_bodies: &[bool],
         body_sizes: &[usize],
         removed: &[Vec<(u32, u32)>],
         mut remap: impl FnMut(u32) -> Result<u32, EmitError>,
     ) -> Result<(), EmitError> {
-        if body_sizes.len() != self.records.len() || removed.len() != self.records.len() {
+        if live_bodies.len() != self.records.len() {
             return Err(EmitError::unsupported(
-                "compiler function attribution: compaction changed the body count",
+                "compiler function attribution: reachability mask does not match body count",
             ));
         }
-        for (record, size) in self.records.iter_mut().zip(body_sizes) {
+        let mut ordinals = Vec::with_capacity(live_bodies.len());
+        let mut next = 0u32;
+        for &live in live_bodies {
+            if live {
+                ordinals.push(Some(next));
+                next += 1;
+            } else {
+                ordinals.push(None);
+            }
+        }
+        if body_sizes.len() != next as usize || removed.len() != next as usize {
+            return Err(EmitError::unsupported(
+                "compiler function attribution: compaction changed the surviving body count",
+            ));
+        }
+        let mut kept = Vec::with_capacity(next as usize);
+        let mut surviving = 0usize;
+        for (mut record, &live) in std::mem::take(&mut self.records)
+            .into_iter()
+            .zip(live_bodies)
+        {
+            if !live {
+                continue;
+            }
             record.wasm_index = remap(record.wasm_index)?;
-            record.body_bytes = FunctionBodySize(u32::try_from(*size).unwrap_or(u32::MAX));
+            record.body_bytes =
+                FunctionBodySize(u32::try_from(body_sizes[surviving]).unwrap_or(u32::MAX));
+            surviving += 1;
+            kept.push(record);
         }
-        for sites in &mut self.branch_hints {
-            sites.compact(removed[sites.body() as usize].iter().copied());
+        self.records = kept;
+        let mut kept_hints = Vec::with_capacity(self.branch_hints.len());
+        for mut sites in std::mem::take(&mut self.branch_hints) {
+            if let Some(Some(new_body)) = ordinals.get(sites.body() as usize).copied() {
+                sites.remap_body(new_body);
+                sites.compact(removed[new_body as usize].iter().copied());
+                kept_hints.push(sites);
+            }
         }
+        self.branch_hints = kept_hints;
         Ok(())
     }
 

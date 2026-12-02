@@ -9,6 +9,7 @@ use crate::gc_types::{
 };
 use scriptw_ir::{ArrayAccumulationElementIr, ArrayAccumulationIr, ArrayAccumulationTargetIr};
 
+mod callback_call;
 mod callback_iteration;
 mod copy_within;
 mod find_via_predicate;
@@ -17,6 +18,7 @@ mod from_storage;
 mod literal;
 mod numeric_sort;
 mod packed_join;
+mod slice;
 mod sort;
 mod string_buffer;
 use callback_iteration::ArrayCallbackIterationKind;
@@ -1224,12 +1226,24 @@ impl FunctionBuilder<'_> {
         handled.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let argv = self.emit_pre_evaluated_arg_vector(arguments, f);
-        self.emit_function_or_proxy_call_with_argv(callback, this_arg, &argv, pending, f)?;
-        argv.clear(f);
+        self.emit_array_callback_vector_call(callback, this_arg, arguments, pending, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.runtime_schema().release_i32_local(handled, f);
+        Ok(())
+    }
+
+    fn emit_array_callback_vector_call(
+        &mut self,
+        callback: &ValueLocals,
+        this_arg: &ValueLocals,
+        arguments: &[&ValueLocals],
+        pending: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let argv = self.emit_pre_evaluated_arg_vector(arguments, f);
+        self.emit_function_or_proxy_call_with_argv(callback, this_arg, &argv, pending, f)?;
+        argv.clear(f);
         Ok(())
     }
 
@@ -1289,14 +1303,12 @@ impl FunctionBuilder<'_> {
     /// as NewTarget reads the constructor's non-configurable "prototype" and
     /// is ArrayCreate(len, %Array.prototype%) for a length that is a uint32.
     /// A greater length keeps the general path and its RangeError.
-    fn emit_array_default_species_create(
+    fn emit_array_default_species_proof(
         &mut self,
         source: &ValueLocals,
         length: I64Local,
-        target: &ValueLocals,
         default_species: Option<I32Local>,
-        pending: &CompletionLocals,
-        exit: crate::emit::ControlTarget,
+        create_default: crate::emit::ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         use crate::gc_types::{
@@ -1411,12 +1423,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         s.release_i32_local(absent, f);
         self.emit_branch_if_to_target(general, f);
-        self.emit_array_native_create(length, target, f)?;
         if let Some(flag) = default_species {
             flag.set_constant(1, f);
         }
-        pending.set_normal(target, f);
-        self.emit_branch_to_target(exit, f);
         key.clear(f);
         for owner in owners.into_iter().rev() {
             owner.clear(f);
@@ -1427,6 +1436,7 @@ impl FunctionBuilder<'_> {
         realm.clear(f);
         header.clear(f);
         array.clear(f);
+        self.emit_branch_to_target(create_default, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Ok(())
@@ -1462,15 +1472,10 @@ impl FunctionBuilder<'_> {
         let is_array = s.reserve_i32_local(f);
         constructor.set_undefined(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_array_default_species_create(
-            source,
-            length,
-            target,
-            default_species,
-            &pending,
-            exit,
-            f,
-        )?;
+        // The intrinsic proof and the observable species lookup both use
+        // the same ArrayCreate body when they select the default.
+        let create_default = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_array_default_species_proof(source, length, default_species, create_default, f)?;
         self.emit_is_array_i32(source, is_array, &pending, f)?;
         self.emit_array_native_propagate(&pending, f);
         is_array.load(f);
@@ -1542,9 +1547,7 @@ impl FunctionBuilder<'_> {
             WasmRuntimeValueTag::Undefined as i32,
         ));
         f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_array_native_create(length, target, f)?;
-        f.instruction(&Instruction::Else);
+        self.emit_branch_if_to_target(create_default, f);
         self.emit_is_constructor_i32(&constructor, f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -1569,8 +1572,11 @@ impl FunctionBuilder<'_> {
         argv.clear(f);
         self.emit_array_native_propagate(&pending, f);
         target.copy_from(pending.value(), f);
-        self.pop_control(ControlFrameKind::If);
+        pending.set_normal(target, f);
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        self.emit_array_native_create(length, target, f)?;
         pending.set_normal(target, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -2392,6 +2398,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(0));
         output.store(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_packed_array_slice(
+            &receiver,
+            &target,
+            index,
+            end,
+            count,
+            default_species,
+            finished,
+            f,
+        );
         let next = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
         end.load(f);
@@ -2669,6 +2685,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_builtin_arg_to_value(1, &this_arg, f);
+        let prepared = self.emit_prepare_array_callback(&callback, f);
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);
@@ -2696,14 +2713,14 @@ impl FunctionBuilder<'_> {
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &number, f);
-        self.emit_array_callback_call_from_values(
-            &callback,
+        self.emit_prepared_array_callback_call(
+            &prepared,
             &this_arg,
             &[&element, &number, &receiver],
             &pending,
             f,
         )?;
-        self.emit_array_native_propagate(&pending, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_increment_local(index, 1, f);
@@ -2717,6 +2734,7 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(present, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        prepared.clear(s, f);
         pending.clear(f);
         number.clear(f);
         element.clear(f);
@@ -2815,6 +2833,7 @@ impl FunctionBuilder<'_> {
         self.emit_builtin_arg_is_present_i32(1, f);
         initialized.store(f);
         self.emit_builtin_arg_to_value(1, &accumulator, f);
+        let prepared = self.emit_prepare_array_callback(&callback, f);
         match direction {
             ArrayReduceDirection::LeftToRight => f.instruction(&Instruction::I64Const(0)),
             ArrayReduceDirection::RightToLeft => {
@@ -2860,14 +2879,14 @@ impl FunctionBuilder<'_> {
         initialized.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &number, f);
-        self.emit_array_callback_call_from_values(
-            &callback,
+        self.emit_prepared_array_callback_call(
+            &prepared,
             &undefined,
             &[&accumulator, &element, &number, &receiver],
             &pending,
             f,
         )?;
-        self.emit_array_native_propagate(&pending, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
         accumulator.copy_from(pending.value(), f);
         f.instruction(&Instruction::Else);
         accumulator.copy_from(&element, f);
@@ -2919,6 +2938,7 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(present, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        prepared.clear(s, f);
         pending.clear(f);
         undefined.clear(f);
         number.clear(f);

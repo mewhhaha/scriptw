@@ -230,7 +230,11 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 105 adds a separate extended unboxed argument entry for source functions.
 // ABI 106 adds two inline Symbol data slots to ordinary property storage.
 // ABI 107 appends the packed HTTP embedding call and admission helpers.
-const LAYOUT_VERSION: u32 = 107;
+// ABI 108 refreshes shared R with hoisted Array callback dispatch, guarded
+// packed Array.prototype.slice copying, single-pass short URI decoding, shared
+// R ProgramWaiterPoll and ProgramCheckpointDiagnostics helpers, and inline
+// 0..=2 argument lanes on DeferredLegacyArguments.
+const LAYOUT_VERSION: u32 = 108;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

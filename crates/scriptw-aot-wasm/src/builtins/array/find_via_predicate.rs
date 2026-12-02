@@ -196,6 +196,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_builtin_arg_to_value(1, &this_arg, f);
+        let prepared = self.emit_prepare_array_callback(&predicate, f);
         match kind.projection() {
             FindProjection::Value => answer.set_undefined(f),
             FindProjection::Index => answer.set_scalar(
@@ -261,14 +262,14 @@ impl FunctionBuilder<'_> {
             element.copy_from(pending.value(), f);
         }
         self.emit_array_native_number(index, &index_value, f);
-        self.emit_array_callback_call_from_values(
-            &predicate,
+        self.emit_prepared_array_callback_call(
+            &prepared,
             &this_arg,
             &[&element, &index_value, &receiver],
             &pending,
             f,
         )?;
-        self.emit_array_native_propagate(&pending, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
         self.compile_truthy_tagged_i32(pending.value(), f)?;
         self.open_frame(ControlFrameKind::If, f);
         match kind.projection() {
@@ -296,6 +297,7 @@ impl FunctionBuilder<'_> {
         }
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        prepared.clear(s, f);
         pending.clear(f);
         answer.clear(f);
         index_value.clear(f);

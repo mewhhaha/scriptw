@@ -43,14 +43,15 @@ impl<'a> FunctionBuilder<'a> {
             RuntimeHelperId::ValueToString => self.outline_value_to_string = false,
             RuntimeHelperId::ValueToNumber => self.outline_value_to_number = false,
             RuntimeHelperId::ValueToNumeric => self.outline_value_to_numeric = false,
-            // Embedding entries take explicit Realm/program operands without callable context.
+            // Embedding and P-local helpers take explicit Realm/program operands.
             RuntimeHelperId::EmbeddingExport
             | RuntimeHelperId::EmbeddingCall
             | RuntimeHelperId::EmbeddingHttpRequestAdmission
             | RuntimeHelperId::EmbeddingHttpRequest
             | RuntimeHelperId::EmbeddingRead
             | RuntimeHelperId::EmbeddingCheckpoint
-            // A source body's outlined depth rejection: no inline facade.
+            | RuntimeHelperId::ProgramWaiterPoll
+            | RuntimeHelperId::ProgramCheckpointDiagnostics
             | RuntimeHelperId::SourceDepthOverflow
             | RuntimeHelperId::EmbeddingString
             | RuntimeHelperId::EmbeddingBytes
@@ -59,11 +60,7 @@ impl<'a> FunctionBuilder<'a> {
             | RuntimeHelperId::EmbeddingPromise
             | RuntimeHelperId::EmbeddingCancel
             | RuntimeHelperId::EmbeddingAsyncContext => {}
-            // These storage kernels have no inline facade to disable. The
-            // cached read and write parameter owners bind their caller's
-            // ProgramInstance and Environment before the body; allocation
-            // takes the source prototype explicitly, and descriptor/storage
-            // kernels are pure.
+            // Storage kernels have no inline facade; cached ops bind caller state.
             RuntimeHelperId::OrdinaryPropertyStorageEnsure
             | RuntimeHelperId::OrdinaryOwnDescriptor
             | RuntimeHelperId::ArrayPrototypeDataRead

@@ -256,7 +256,6 @@ fn with_private_exports(bytes: &[u8], module_root: u32) -> Vec<u8> {
     for (export, helper) in [
         ("test_module_evaluate", "helper::module_evaluate"),
         ("test_module_execute", "helper::module_execute"),
-        ("test_module_ready", "helper::module_ready"),
         ("test_module_initialize", "helper::module_initialize"),
     ] {
         let index = *names
@@ -675,7 +674,6 @@ impl ModuleFixture {
         let execute = instance
             .get_func(&mut store, "test_module_execute")
             .unwrap();
-        let ready = instance.get_func(&mut store, "test_module_ready").unwrap();
         let graph = reference_field(&mut store, record, record_field::GRAPH);
         let WasmtimeVal::AnyRef(Some(modules)) = graph.field(&mut store, 0).unwrap() else {
             panic!("ModuleGraph owns its registry")
@@ -695,7 +693,6 @@ impl ModuleFixture {
             record,
             evaluate,
             execute,
-            ready,
             drain,
             linker,
         }
@@ -706,7 +703,6 @@ struct PrivateModule {
     record: Rooted<StructRef>,
     evaluate: wasmtime::Func,
     execute: wasmtime::Func,
-    ready: wasmtime::Func,
     drain: wasmtime::Func,
     linker: WasmtimeLinker<ModuleStore>,
 }
@@ -801,14 +797,12 @@ fn invalid_private_module_modes_and_lifecycle_words_trap_before_source_entry() {
         ] {
             let mut runtime = fixture.instantiate();
             runtime.write(runtime.record, field, 99);
-            let result = if execute {
-                call_completion(&mut runtime.store, runtime.execute, runtime.record).map(|_| ())
+            let target = if execute {
+                runtime.execute
             } else {
-                let arguments = record_arguments(&mut runtime.store, runtime.record);
-                runtime
-                    .ready
-                    .call(&mut runtime.store, &arguments, &mut [WasmtimeVal::I32(0)])
+                runtime.evaluate
             };
+            let result = call_completion(&mut runtime.store, target, runtime.record).map(|_| ());
             assert!(result.unwrap_err().downcast_ref::<WasmtimeTrap>().is_some());
             assert_eq!(runtime.store.data().reentrant_calls, 0);
         }
@@ -1133,24 +1127,9 @@ fn graphless_scripts_have_only_unreachable_module_slots_and_no_edges_to_them() {
                 .iter()
                 .filter_map(|(&index, name)| name.starts_with("helper::module_").then_some(index))
                 .collect();
-            assert_eq!(
-                helpers
-                    .iter()
-                    .map(|index| names[index].as_str())
-                    .collect::<BTreeSet<_>>(),
-                [
-                    "helper::module_initialize",
-                    "helper::module_evaluate",
-                    "helper::module_ready",
-                    "helper::module_gather",
-                    "helper::module_execute",
-                    "helper::module_fulfilled",
-                    "helper::module_rejected",
-                    "helper::module_deferred_import",
-                    "helper::module_body_reaction"
-                ]
-                .into_iter()
-                .collect()
+            assert!(
+                helpers.is_empty(),
+                "graphless scripts prune all unreferenced module helper slots: {helpers:?}"
             );
             let mut imported = 0;
             let mut defined = 0;
@@ -1198,9 +1177,8 @@ fn graphless_scripts_have_only_unreachable_module_slots_and_no_edges_to_them() {
                 }
             }
             assert_eq!(
-                total_module_bytes,
-                helpers.len() * 3,
-                "one three-byte reserved body per exact program module role"
+                total_module_bytes, 0,
+                "graphless scripts emit zero module helper bytes"
             );
             // Array intrinsic installation also roots Array.fromAsync and its
             // Promise dependencies. Graph isolation is the absence of module edges,
@@ -1227,12 +1205,10 @@ fn synchronous_module_graph_roots_real_evaluation_bodies_and_private_generator_r
             [
                 "helper::module_initialize",
                 "helper::module_evaluate",
-                "helper::module_ready",
                 "helper::module_gather",
                 "helper::module_execute",
                 "helper::module_fulfilled",
                 "helper::module_rejected",
-                "helper::module_deferred_import",
                 "helper::module_body_reaction"
             ]
             .into_iter()

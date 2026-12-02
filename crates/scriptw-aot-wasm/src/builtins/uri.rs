@@ -2,6 +2,8 @@
 use super::super::*;
 use crate::gc_types::*;
 
+mod decode;
+
 // The scope is private to the complete native family. Both directions consume
 // it exhaustively; there is no public raw codec or string-payload adapter.
 enum UriCodecKind {
@@ -9,10 +11,13 @@ enum UriCodecKind {
     Component,
 }
 enum UriBuiltin {
+    Transform(UriTransform),
+    Decode(UriCodecKind),
+}
+enum UriTransform {
     Escape,
     Unescape,
     Encode(UriCodecKind),
-    Decode(UriCodecKind),
 }
 
 /// Count and fill traverse the same immutable input. The first pass validates
@@ -79,33 +84,6 @@ impl UriSink<'_> {
     fn octet(&self, octet: I64Local, s: &RuntimeSchema, f: &mut Function) {
         self.literal("%", s, f);
         self.hex(octet, 2, s, f);
-    }
-    fn scalar(&self, scalar: I64Local, s: &RuntimeSchema, f: &mut Function) {
-        let unit = s.reserve_i64_local(f);
-        scalar.load(f);
-        f.instruction(&Instruction::I64Const(0xffff));
-        f.instruction(&Instruction::I64LeU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.unit(scalar, s, f);
-        f.instruction(&Instruction::Else);
-        scalar.load(f);
-        f.instruction(&Instruction::I64Const(0x10000));
-        f.instruction(&Instruction::I64Sub);
-        f.instruction(&Instruction::I64Const(10));
-        f.instruction(&Instruction::I64ShrU);
-        f.instruction(&Instruction::I64Const(0xd800));
-        f.instruction(&Instruction::I64Add);
-        unit.store(f);
-        self.unit(unit, s, f);
-        scalar.load(f);
-        f.instruction(&Instruction::I64Const(0x3ff));
-        f.instruction(&Instruction::I64And);
-        f.instruction(&Instruction::I64Const(0xdc00));
-        f.instruction(&Instruction::I64Add);
-        unit.store(f);
-        self.unit(unit, s, f);
-        f.instruction(&Instruction::End);
-        s.release_i64_local(unit, f);
     }
 }
 
@@ -178,83 +156,32 @@ impl FunctionBuilder<'_> {
         }
     }
     fn emit_uri_hex_digit(&self, unit: I64Local, digit: I64Local, f: &mut Function) {
-        f.instruction(&Instruction::I64Const(-1));
+        unit.load(f);
+        f.instruction(&Instruction::I64Const(i64::from(b'0')));
+        f.instruction(&Instruction::I64Sub);
         digit.store(f);
-        for (lo, hi, bias) in [(48, 57, 48), (65, 70, 55), (97, 102, 87)] {
-            unit.load(f);
-            f.instruction(&Instruction::I64Const(lo));
-            f.instruction(&Instruction::I64GeU);
-            unit.load(f);
-            f.instruction(&Instruction::I64Const(hi));
-            f.instruction(&Instruction::I64LeU);
-            f.instruction(&Instruction::I32And);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            unit.load(f);
-            f.instruction(&Instruction::I64Const(bias));
-            f.instruction(&Instruction::I64Sub);
-            digit.store(f);
-            f.instruction(&Instruction::End);
-        }
-    }
-    fn emit_uri_parse_octet(
-        &mut self,
-        units: &GcLocal<CodeUnitArray>,
-        length: I64Local,
-        index: I64Local,
-        octet: I64Local,
-        output: &CompletionLocals,
-        exit: ControlTarget,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        let s = self.runtime_schema();
-        let next = s.reserve_i64_local(f);
-        let unit = s.reserve_i64_local(f);
-        let first = s.reserve_i64_local(f);
-        let last = s.reserve_i64_local(f);
-        index.load(f);
-        f.instruction(&Instruction::I64Const(3));
-        f.instruction(&Instruction::I64Add);
-        length.load(f);
+        digit.load(f);
+        f.instruction(&Instruction::I64Const(9));
         f.instruction(&Instruction::I64GtU);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_CONTAINS_AN_INCOMPLETE_PERCENT_ESCAPE,
-            output,
-            exit,
-            f,
-        )?;
-        for (delta, digit) in [(1, first), (2, last)] {
-            index.load(f);
-            f.instruction(&Instruction::I64Const(delta));
-            f.instruction(&Instruction::I64Add);
-            next.store(f);
-            self.emit_uri_unit(units, next, unit, f);
-            self.emit_uri_hex_digit(unit, digit, f);
-        }
-        first.load(f);
-        f.instruction(&Instruction::I64Const(0));
-        f.instruction(&Instruction::I64LtS);
-        last.load(f);
-        f.instruction(&Instruction::I64Const(0));
-        f.instruction(&Instruction::I64LtS);
-        f.instruction(&Instruction::I32Or);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_PERCENT_ESCAPE_CONTAINS_A_NON_HEX_DIGIT,
-            output,
-            exit,
-            f,
-        )?;
-        first.load(f);
-        f.instruction(&Instruction::I64Const(4));
-        f.instruction(&Instruction::I64Shl);
-        last.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        // After folding the ASCII case bit, only A–F and a–f map into a–f.
+        unit.load(f);
+        f.instruction(&Instruction::I64Const(0x20));
         f.instruction(&Instruction::I64Or);
-        octet.store(f);
-        for local in [last, first, unit, next] {
-            s.release_i64_local(local, f);
-        }
-        Ok(())
+        f.instruction(&Instruction::I64Const(i64::from(b'a')));
+        f.instruction(&Instruction::I64Sub);
+        digit.store(f);
+        digit.load(f);
+        f.instruction(&Instruction::I64Const(10));
+        f.instruction(&Instruction::I64Add);
+        f.instruction(&Instruction::I64Const(-1));
+        digit.load(f);
+        f.instruction(&Instruction::I64Const(5));
+        f.instruction(&Instruction::I64LeU);
+        f.instruction(&Instruction::Select);
+        digit.store(f);
+        f.instruction(&Instruction::End);
     }
-
     fn emit_uri_encode_units(
         &mut self,
         kind: &UriCodecKind,
@@ -398,178 +325,6 @@ impl FunctionBuilder<'_> {
         }
     }
 
-    fn emit_uri_decode_units(
-        &mut self,
-        kind: &UriCodecKind,
-        units: &GcLocal<CodeUnitArray>,
-        length: I64Local,
-        index: I64Local,
-        unit: I64Local,
-        sink: &UriSink<'_>,
-        output: &CompletionLocals,
-        exit: ControlTarget,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        let s = self.runtime_schema();
-        let first = s.reserve_i64_local(f);
-        let cp = s.reserve_i64_local(f);
-        let width = s.reserve_i64_local(f);
-        let minimum = s.reserve_i64_local(f);
-        let part = s.reserve_i64_local(f);
-        let j = s.reserve_i64_local(f);
-        let raw_index = s.reserve_i64_local(f);
-        unit.load(f);
-        f.instruction(&Instruction::I64Const(37));
-        f.instruction(&Instruction::I64Eq);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_uri_parse_octet(units, length, index, first, output, exit, f)?;
-        first.load(f);
-        f.instruction(&Instruction::I64Const(0x80));
-        f.instruction(&Instruction::I64LtU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        match kind {
-            UriCodecKind::Uri => {
-                self.emit_uri_membership(first, b";/?:@&=+$,#", false, f);
-                f.instruction(&Instruction::If(BlockType::Empty));
-                for delta in 0..3 {
-                    index.load(f);
-                    f.instruction(&Instruction::I64Const(delta));
-                    f.instruction(&Instruction::I64Add);
-                    raw_index.store(f);
-                    self.emit_uri_unit(units, raw_index, part, f);
-                    sink.unit(part, s, f);
-                }
-                f.instruction(&Instruction::Else);
-                sink.unit(first, s, f);
-                f.instruction(&Instruction::End);
-            }
-            UriCodecKind::Component => sink.unit(first, s, f),
-        }
-        self.emit_increment_local(index, 3, f);
-        f.instruction(&Instruction::Else);
-        f.instruction(&Instruction::I64Const(0));
-        width.store(f);
-        for (lo, hi, n, mask, min) in [
-            (0xc2, 0xdf, 2, 0x1f, 0x80),
-            (0xe0, 0xef, 3, 0x0f, 0x800),
-            (0xf0, 0xf4, 4, 0x07, 0x10000),
-        ] {
-            first.load(f);
-            f.instruction(&Instruction::I64Const(lo));
-            f.instruction(&Instruction::I64GeU);
-            first.load(f);
-            f.instruction(&Instruction::I64Const(hi));
-            f.instruction(&Instruction::I64LeU);
-            f.instruction(&Instruction::I32And);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            f.instruction(&Instruction::I64Const(n));
-            width.store(f);
-            f.instruction(&Instruction::I64Const(min));
-            minimum.store(f);
-            first.load(f);
-            f.instruction(&Instruction::I64Const(mask));
-            f.instruction(&Instruction::I64And);
-            cp.store(f);
-            f.instruction(&Instruction::End);
-        }
-        width.load(f);
-        f.instruction(&Instruction::I64Eqz);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_PERCENT_ENCODING_STARTS_WITH_AN_INVALID_UTF_8_BYTE,
-            output,
-            exit,
-            f,
-        )?;
-        self.emit_increment_local(index, 3, f);
-        f.instruction(&Instruction::I64Const(1));
-        j.store(f);
-        let complete = self.open_frame(ControlFrameKind::Block, f);
-        let continuation = self.open_frame(ControlFrameKind::Loop, f);
-        j.load(f);
-        width.load(f);
-        f.instruction(&Instruction::I64GeU);
-        self.emit_branch_if_to_target(complete, f);
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I64GeU);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_CONTAINS_AN_INCOMPLETE_PERCENT_ESCAPE,
-            output,
-            exit,
-            f,
-        )?;
-        self.emit_uri_unit(units, index, part, f);
-        part.load(f);
-        f.instruction(&Instruction::I64Const(37));
-        f.instruction(&Instruction::I64Ne);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_UTF_8_CONTINUATION_BYTE_IS_NOT_PERCENT_ESCAPED,
-            output,
-            exit,
-            f,
-        )?;
-        self.emit_uri_parse_octet(units, length, index, part, output, exit, f)?;
-        part.load(f);
-        f.instruction(&Instruction::I64Const(0x80));
-        f.instruction(&Instruction::I64LtU);
-        part.load(f);
-        f.instruction(&Instruction::I64Const(0xbf));
-        f.instruction(&Instruction::I64GtU);
-        f.instruction(&Instruction::I32Or);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_PERCENT_ENCODING_CONTAINS_AN_INVALID_UTF_8_CONTINUATION_BYTE,
-            output,
-            exit,
-            f,
-        )?;
-        cp.load(f);
-        f.instruction(&Instruction::I64Const(6));
-        f.instruction(&Instruction::I64Shl);
-        part.load(f);
-        f.instruction(&Instruction::I64Const(0x3f));
-        f.instruction(&Instruction::I64And);
-        f.instruction(&Instruction::I64Or);
-        cp.store(f);
-        self.emit_increment_local(index, 3, f);
-        self.emit_increment_local(j, 1, f);
-        self.emit_branch_to_target(continuation, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        cp.load(f);
-        minimum.load(f);
-        f.instruction(&Instruction::I64LtU);
-        cp.load(f);
-        f.instruction(&Instruction::I64Const(0x10ffff));
-        f.instruction(&Instruction::I64GtU);
-        f.instruction(&Instruction::I32Or);
-        cp.load(f);
-        f.instruction(&Instruction::I64Const(0xd800));
-        f.instruction(&Instruction::I64GeU);
-        cp.load(f);
-        f.instruction(&Instruction::I64Const(0xdfff));
-        f.instruction(&Instruction::I64LeU);
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Or);
-        self.emit_uri_error_if(
-            RuntimeErrorMessage::URI_PERCENT_ENCODING_IS_NOT_A_SHORTEST_FORM_UNICODE_SCALAR,
-            output,
-            exit,
-            f,
-        )?;
-        sink.scalar(cp, s, f);
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::Else);
-        sink.unit(unit, s, f);
-        self.emit_increment_local(index, 1, f);
-        f.instruction(&Instruction::End);
-        for local in [raw_index, j, part, minimum, width, cp, first] {
-            s.release_i64_local(local, f);
-        }
-        Ok(())
-    }
-
     fn emit_uri_annexb_unescape_units(
         &mut self,
         units: &GcLocal<CodeUnitArray>,
@@ -690,7 +445,7 @@ impl FunctionBuilder<'_> {
 
     fn emit_uri_traverse(
         &mut self,
-        builtin: &UriBuiltin,
+        builtin: &UriTransform,
         units: &GcLocal<CodeUnitArray>,
         length: I64Local,
         sink: &UriSink<'_>,
@@ -711,7 +466,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(finished, f);
         self.emit_uri_unit(units, index, unit, f);
         match builtin {
-            UriBuiltin::Escape => {
+            UriTransform::Escape => {
                 self.emit_uri_membership(unit, b"@*+-./", true, f);
                 f.instruction(&Instruction::If(BlockType::Empty));
                 sink.unit(unit, s, f);
@@ -729,14 +484,11 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 self.emit_increment_local(index, 1, f);
             }
-            UriBuiltin::Unescape => {
+            UriTransform::Unescape => {
                 self.emit_uri_annexb_unescape_units(units, length, index, unit, sink, f)
             }
-            UriBuiltin::Encode(kind) => {
+            UriTransform::Encode(kind) => {
                 self.emit_uri_encode_units(kind, units, length, index, unit, sink, output, exit, f)?
-            }
-            UriBuiltin::Decode(kind) => {
-                self.emit_uri_decode_units(kind, units, length, index, unit, sink, output, exit, f)?
             }
         }
         self.emit_branch_to_target(traversal, f);
@@ -779,49 +531,49 @@ impl FunctionBuilder<'_> {
         s.array_type::<CodeUnitArray>().length(&units, s, f);
         f.instruction(&Instruction::I64ExtendI32U);
         length.store(f);
-        // Decode transforms only '%' escape sequences and can throw only on
-        // them; a '%'-free string returns the original immutable StringValue.
-        if matches!(builtin, UriBuiltin::Decode(_)) {
-            let start = s.reserve_i32_local(f);
-            let end = s.reserve_i32_local(f);
-            let percent = s.reserve_i32_local(f);
-            start.set_constant(0, f);
-            length.load(f);
-            f.instruction(&Instruction::I32WrapI64);
-            end.store(f);
-            percent.set_constant(0x25, f);
-            s.call_helper(
-                crate::runtime_helpers::CodeUnitFindArguments::new(&units, start, end, percent),
-                self.runtime_helper_base()?,
-                f,
-            )
-            .store(start, f);
-            start.load(f);
-            end.load(f);
-            f.instruction(&Instruction::I32GeU);
-            self.open_frame(ControlFrameKind::If, f);
-            output.value().set_reference(&input, s, f);
-            output.set_kind(CompletionKind::Normal, f);
-            self.emit_branch_to_target(exit, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            s.release_i32_local(percent, f);
-            s.release_i32_local(end, f);
-            s.release_i32_local(start, f);
+        match builtin {
+            UriBuiltin::Transform(transform) => {
+                self.emit_uri_transform(&transform, &units, length, &output, exit, f)?;
+            }
+            UriBuiltin::Decode(kind) => {
+                self.emit_uri_decode(kind, &input, &units, length, &output, exit, f)?;
+            }
         }
+        s.release_i64_local(length, f);
+        units.clear(f);
+        input.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.completion().copy_from(&output, f);
+        output.clear(f);
+        pending.clear(f);
+        argument.clear(f);
+        Ok(())
+    }
+
+    fn emit_uri_transform(
+        &mut self,
+        builtin: &UriTransform,
+        units: &GcLocal<CodeUnitArray>,
+        length: I64Local,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         let count = s.reserve_i64_local(f);
         let extent = s.reserve_i32_local(f);
         f.instruction(&Instruction::I64Const(0));
         count.store(f);
         self.emit_uri_traverse(
-            &builtin,
-            &units,
+            builtin,
+            units,
             length,
             &UriSink {
                 position: count,
                 construction: None,
             },
-            &output,
+            output,
             exit,
             f,
         )?;
@@ -831,7 +583,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_throw_current_function_realm_range_error(
             RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
-            &output,
+            output,
             f,
         )?;
         self.emit_branch_to_target(exit, f);
@@ -844,14 +596,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(0));
         count.store(f);
         self.emit_uri_traverse(
-            &builtin,
-            &units,
+            builtin,
+            units,
             length,
             &UriSink {
                 position: count,
                 construction: Some(&construction),
             },
-            &output,
+            output,
             exit,
             f,
         )?;
@@ -863,31 +615,29 @@ impl FunctionBuilder<'_> {
         result.clear(f);
         s.release_i32_local(extent, f);
         s.release_i64_local(count, f);
-        s.release_i64_local(length, f);
-        units.clear(f);
-        input.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        self.completion().copy_from(&output, f);
-        output.clear(f);
-        pending.clear(f);
-        argument.clear(f);
         Ok(())
     }
+
     pub(super) fn emit_escape_builtin(&mut self, f: &mut Function) -> Result<(), EmitError> {
-        self.emit_uri_builtin(UriBuiltin::Escape, f)
+        self.emit_uri_builtin(UriBuiltin::Transform(UriTransform::Escape), f)
     }
     pub(super) fn emit_unescape_builtin(&mut self, f: &mut Function) -> Result<(), EmitError> {
-        self.emit_uri_builtin(UriBuiltin::Unescape, f)
+        self.emit_uri_builtin(UriBuiltin::Transform(UriTransform::Unescape), f)
     }
     pub(super) fn emit_encode_uri_builtin(&mut self, f: &mut Function) -> Result<(), EmitError> {
-        self.emit_uri_builtin(UriBuiltin::Encode(UriCodecKind::Uri), f)
+        self.emit_uri_builtin(
+            UriBuiltin::Transform(UriTransform::Encode(UriCodecKind::Uri)),
+            f,
+        )
     }
     pub(super) fn emit_encode_uri_component_builtin(
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_uri_builtin(UriBuiltin::Encode(UriCodecKind::Component), f)
+        self.emit_uri_builtin(
+            UriBuiltin::Transform(UriTransform::Encode(UriCodecKind::Component)),
+            f,
+        )
     }
     pub(super) fn emit_decode_uri_builtin(&mut self, f: &mut Function) -> Result<(), EmitError> {
         self.emit_uri_builtin(UriBuiltin::Decode(UriCodecKind::Uri), f)

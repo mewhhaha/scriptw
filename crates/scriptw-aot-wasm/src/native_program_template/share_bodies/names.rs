@@ -13,6 +13,11 @@ pub(super) fn subsection(
                     let index = encoder.function_index(row.index)?;
                     if row.name.starts_with("js::") {
                         map.append(index, &format!("js::native_function_{index}"));
+                    } else if row.name.starts_with("js-arguments-adapter::") {
+                        map.append(
+                            index,
+                            &format!("js-arguments-adapter::native_function_{index}"),
+                        );
                     } else {
                         map.append(index, row.name);
                     }

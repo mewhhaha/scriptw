@@ -933,6 +933,14 @@ gc_layout_registry! {
             MAPPED_PACKED: I64Value, Immutable, NonNullable;
             MAPPED_COUNT: I32Value, Immutable, NonNullable;
             MATERIALIZED: GcRef<StoredValue>, Mutable, Nullable;
+            // A null vector on a fresh token selects these original lanes.
+            ARGC: I32Value, Immutable, NonNullable;
+            ARG0_TAG: I32Value, Immutable, NonNullable;
+            ARG0_SCALAR: I64Value, Immutable, NonNullable;
+            ARG0_REF: AnyGcRef, Mutable, Nullable;
+            ARG1_TAG: I32Value, Immutable, NonNullable;
+            ARG1_SCALAR: I64Value, Immutable, NonNullable;
+            ARG1_REF: AnyGcRef, Mutable, Nullable;
         }
         struct OrdinaryObject: JavaScriptObject => OrdinaryObjectSchema {
             PROTOTYPE: GcRef<JavaScriptObject>, Mutable, Nullable;

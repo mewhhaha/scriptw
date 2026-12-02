@@ -604,7 +604,7 @@ impl FunctionBuilder<'_> {
         // WaitAsync and timers share the monotonic clock. Do not let a later
         // timer postpone an earlier waiter or its cancellation microtasks.
         if self.functions.agent_call_import_function_index().is_some() {
-            self.emit_poll_atomics_wait_async_timeouts(f)?;
+            self.emit_checkpoint_waiter_poll(f)?;
             self.emit_drain_promise_jobs(f)?;
         }
         f.instruction(&Instruction::Call(clock));

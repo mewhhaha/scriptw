@@ -8,6 +8,8 @@ use scriptw_ir::{
     ClassElementExecutionKind, ExprIr, ObjectPropertyIr, OwnedEnvBindingIr, TypedExpr, ValueKind,
 };
 
+mod closed_sloppy;
+
 /// The builder consumes the source, arguments protocol and storage selection
 /// from one plan, so arguments elision cannot leave a mapped cell dependency.
 #[must_use = "a validated activation plan must be consumed by its source builder"]
@@ -64,6 +66,14 @@ struct UnobservableLeafActivation<'a> {
     function: &'a FunctionIr,
 }
 
+/// The typed entry can receive the raw receiver and drop excess actuals only
+/// when the same body proof drops both this and legacy arguments observers.
+pub(crate) fn sloppy_reflection_free_local_arguments(function: &FunctionIr) -> bool {
+    !function.strict
+        && function.protocol == FunctionProtocolIr::OrdinaryCallAndConstruct
+        && UnobservableLeafActivation::admit(function).is_some()
+}
+
 impl<'a> UnobservableLeafActivation<'a> {
     fn admit(function: &'a FunctionIr) -> Option<Self> {
         if function.protocol.flavor() != FunctionFlavor::Ordinary
@@ -90,6 +100,14 @@ impl<'a> UnobservableLeafActivation<'a> {
             return None;
         }
         let proof = Self { function };
+        if !function.strict
+            && function.protocol == FunctionProtocolIr::OrdinaryCallAndConstruct
+            && !function.captures_lexical_this
+            && !function.uses_super
+            && closed_sloppy::admits(function)
+        {
+            return Some(proof);
+        }
         let mut statements = function.body.statements.as_slice();
         // Directive prologues and empty statements cannot run an observer.
         // All nonempty admitted bodies still use normal body compilation.
@@ -238,6 +256,121 @@ mod tests {
                 assert!(arguments.take_for_binding().is_err());
             });
         }
+    }
+
+    #[test]
+    fn closed_sloppy_script_bodies_share_storage_reflection_and_transport_admission() {
+        for source in [
+            "function make(status, value) { var headers = {type: 'json'}; if (status === 404) return null; return {status, headers, value}; }",
+            "function make(value, other, value) { value = other; return {value}; }",
+            "function make(value) { for (var count = 0; count < 3; count++) { if (value === null) break; } return {count}; }",
+            "function make(value) { if (value === null) throw value; return {value}; }",
+            "function make(value) { var result = 1; if (value) result = 2; else result = 3; return -result; }",
+        ] {
+            with_function(source, |function| {
+                let (_, mut arguments, storage) =
+                    UserFunctionActivationPlan::for_function(function)
+                        .unwrap()
+                        .into_parts();
+                assert!(arguments.omits_legacy_reflection(), "{source}");
+                assert!(storage.is_empty(), "{source}");
+                assert!(crate::function_entry::LocalArgumentsPlan::for_function(function).is_some());
+                assert!(matches!(
+                    arguments.take_for_binding().unwrap().into_action(),
+                    ArgumentsBindingAction::None,
+                ));
+            });
+        }
+    }
+
+    #[test]
+    fn sloppy_entries_retain_observable_receiver_and_reflection() {
+        for source in [
+            "function make(value) { return this; }",
+            "function make(value) { return () => this; }",
+            "function make(value) { return () => value; }",
+            "function make(value) { return make.caller; }",
+            "function make(value) { return make.arguments; }",
+            "function make(value) { return Reflect.getOwnPropertyDescriptor(make, 'caller'); }",
+            "function make(value) { return arguments[0]; }",
+            "function make(value) { return ({get key() { return make.arguments; }}).key; }",
+            "function make(value) { value.key = 1; return 0; }",
+            "function make(value) { return new Proxy(value, {}).key; }",
+            "function make(value) { print(value); return 0; }",
+            "function helper(value) { return value; } function make(value) { return helper(value); }",
+            "function make(value) { return eval('this'); }",
+            "function make(value) { with (value) { return key; } }",
+            "function make(value) { var cursor = 0; while (cursor < 3) cursor = value; return 0; }",
+            "function make(value) { var item = 0; if (value) item = value; return -item; }",
+            "function make(value) { return JSON.stringify(value); }",
+        ] {
+            with_function(source, |function| {
+                let (_, arguments, storage) = UserFunctionActivationPlan::for_function(function)
+                    .unwrap()
+                    .into_parts();
+                assert!(!arguments.omits_legacy_reflection(), "{source}");
+                assert_eq!(storage, function.owned_env_bindings.as_slice(), "{source}");
+            });
+        }
+    }
+
+    #[test]
+    fn closed_sloppy_program_bodies_omit_legacy_state_reads() {
+        use crate::gc_types::{GcNullability, GlobalLedger, LegacyReflectionPropertyState};
+        use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
+
+        let parsed = parse(
+            "function closed(value) { if (value) return {value}; return null; }
+             function observable(value) { return observable.arguments; }
+             print(closed(7), observable(8));",
+            ParseOptions::script(),
+        )
+        .unwrap();
+        let artifact = crate::emit(&scriptw_ir::lower(&parsed)).expect("Script emits");
+        Validator::new_with_features(
+            WasmFeatures::default()
+                | WasmFeatures::THREADS
+                | WasmFeatures::FUNCTION_REFERENCES
+                | WasmFeatures::GC
+                | WasmFeatures::EXCEPTIONS,
+        )
+        .validate_all(&artifact.bytes)
+        .expect("typed and vector entries validate");
+
+        let registered =
+            crate::gc_types::RuntimeModuleTypes::register(crate::tests::standalone_kind())
+                .finalize_globals(GlobalLedger::new(), false, 0);
+        let wasm_encoder::HeapType::Concrete(reflection_type) = registered
+            .globals()
+            .schema()
+            .reference_type::<LegacyReflectionPropertyState>(GcNullability::NonNullable)
+            .heap_type
+        else {
+            panic!("reflection state must have a concrete Wasm type");
+        };
+        let bodies = Parser::new(0)
+            .parse_all(&artifact.bytes)
+            .filter_map(|payload| match payload.expect("P decodes") {
+                Payload::CodeSectionEntry(body) => Some(body),
+                _ => None,
+            });
+        let mut seen = [false; 2];
+        for (summary, body) in artifact.function_sizes.iter().zip(bodies) {
+            let expected = if summary.name.starts_with("js::closed#") {
+                false
+            } else if summary.name.starts_with("js::observable#") {
+                true
+            } else {
+                continue;
+            };
+            let accesses_state = crate::tests::emitted_operators(&body).iter().any(|op| {
+                matches!(op, Operator::StructGet { struct_type_index, .. }
+                    if *struct_type_index == reflection_type)
+            });
+            assert_eq!(accesses_state, expected, "{}", summary.name);
+            seen[usize::from(expected)] = true;
+        }
+        assert_eq!(seen, [true, true]);
     }
 
     #[test]

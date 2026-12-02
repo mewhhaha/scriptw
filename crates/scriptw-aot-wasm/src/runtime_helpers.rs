@@ -1397,6 +1397,8 @@ runtime_helper_domain! {
     LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
     EmbeddingHttpRequestAdmission / EmbeddingHttpRequestAdmissionArguments / EmbeddingHttpRequestAdmissionParameters / "embedding_http_request_admission" { callee:Value,entry_realm:(Ref RealmRecord NonNullable),entry_program:(Ref ProgramInstance NonNullable) } => I32;
     EmbeddingHttpRequest / EmbeddingHttpRequestArguments / EmbeddingHttpRequestParameters / "embedding_http_request" { callee:(Ref FunctionObject NonNullable),request_id:(Ref StringValue NonNullable),url:(Ref StringValue NonNullable),input_request_id:(Ref StringValue Nullable),headers:(Ref StringValue Nullable),handles:I64,limits:I64,options:I32,now_bits:I64,perf_bits:I64 } => Completion;
+    ProgramWaiterPoll / ProgramWaiterPollArguments / ProgramWaiterPollParameters / "program_waiter_poll" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
+    ProgramCheckpointDiagnostics / ProgramCheckpointDiagnosticsArguments / ProgramCheckpointDiagnosticsParameters / "program_checkpoint_diagnostics" { pending:Completion,policy:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1420,6 +1422,7 @@ impl RuntimeHelperId {
     pub(crate) const fn owner(self) -> HelperOwner {
         match self {
             Self::EmbeddingExport | Self::EmbeddingCheckpoint => HelperOwner::Program,
+            Self::ProgramWaiterPoll | Self::ProgramCheckpointDiagnostics => HelperOwner::Runtime,
             // Every source body's rejected entry tail-calls this one P body;
             // it never enters R's index space or type section.
             Self::SourceDepthOverflow => HelperOwner::Program,
@@ -1636,6 +1639,8 @@ impl RuntimeHelperId {
         match self {
             Self::EmbeddingExport
             | Self::EmbeddingCheckpoint
+            | Self::ProgramWaiterPoll
+            | Self::ProgramCheckpointDiagnostics
             | Self::SourceDepthOverflow
             | Self::EmbeddingCall
             | Self::EmbeddingHttpRequestAdmission

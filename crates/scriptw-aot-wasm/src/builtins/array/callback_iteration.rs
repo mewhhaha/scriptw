@@ -71,6 +71,7 @@ impl FunctionBuilder<'_> {
                 )?,
             ArrayCallbackIterationKind::Every | ArrayCallbackIterationKind::Some => {}
         }
+        let prepared = self.emit_prepare_array_callback(&callback, f);
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -84,14 +85,14 @@ impl FunctionBuilder<'_> {
         present.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_array_native_number(index, &index_value, f);
-        self.emit_array_callback_call_from_values(
-            &callback,
+        self.emit_prepared_array_callback_call(
+            &prepared,
             &this_arg,
             &[&element, &index_value, &receiver],
             &pending,
             f,
         )?;
-        self.emit_array_native_propagate(&pending, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
         match kind {
             ArrayCallbackIterationKind::Map => {
                 element.copy_from(pending.value(), f);
@@ -191,6 +192,7 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(target_index, f);
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
+        prepared.clear(s, f);
         pending.clear(f);
         answer.clear(f);
         target.clear(f);

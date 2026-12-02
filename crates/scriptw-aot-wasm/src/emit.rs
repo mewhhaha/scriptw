@@ -338,6 +338,12 @@ impl ProgramSiteId {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum BuiltinGuardRegion<'a> {
+    Entry(crate::functions::BuiltinEntryGuard<'a>),
+    Miss,
+}
+
 pub(crate) struct FunctionBuilder<'a> {
     schema: &'a RuntimeSchema,
     owned_body: Option<Function>,
@@ -383,8 +389,8 @@ pub(crate) struct FunctionBuilder<'a> {
     pub(crate) function_flavor: FunctionFlavor,
     pub(crate) function_arguments_protocol: FunctionArgumentsProtocol,
     pub(crate) numeric_body: Option<crate::functions::NumericBodyPlan>,
-    /// The facts this source body's entry proves before its first effect.
-    pub(crate) builtin_entry_guard: Option<crate::functions::BuiltinEntryGuard<'a>>,
+    /// The guard awaiting entry, or a guard-miss region currently being emitted.
+    pub(crate) builtin_entry_guard: Option<BuiltinGuardRegion<'a>>,
     pub(crate) strict_arguments_projection:
         Option<crate::arguments_protocol::StrictArgumentsProjection>,
     pub(crate) projected_arguments: Option<crate::environments::ProjectedArgumentsLocals>,
@@ -2009,7 +2015,8 @@ impl<'a> FunctionBuilder<'a> {
         builder.body_chunk_plan = body_chunk_plan;
         builder.compares_string_lengths_inline = true;
         builder.numeric_body = crate::functions::NumericBodyPlan::admit(function);
-        builder.builtin_entry_guard = crate::functions::BuiltinEntryGuard::admit(function);
+        builder.builtin_entry_guard =
+            crate::functions::BuiltinEntryGuard::admit(function).map(BuiltinGuardRegion::Entry);
         builder.binding_cell_proof_owner = Some(function.binding_cell_proof_owner().to_owned());
         builder.strict_arguments_projection =
             crate::arguments_protocol::StrictArgumentsProjection::admit(function);
@@ -2360,6 +2367,23 @@ impl<'a> FunctionBuilder<'a> {
             compares_string_lengths_inline: false,
             object_write_strict_flag_local: None,
         }
+    }
+
+    pub(crate) fn compact_source_operations(&self) -> bool {
+        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+            return true;
+        }
+        // A builtin fallback (including its split chunks) runs on its partner's cell proofs.
+        let miss = self.binding_cell_proof_owner != self.function_id
+            || matches!(self.builtin_entry_guard, Some(BuiltinGuardRegion::Miss));
+        miss && self.uses_heap
+            && (self.is_main()
+                || self.body_chunk.is_some()
+                || matches!(self.module_state, FunctionModuleState::PreparedScript(_, _))
+                || self
+                    .planned_entry()
+                    .and_then(|entry| entry.source_body_owner())
+                    == Some(crate::function_layout::SourceBodyOwner::Program))
     }
 
     pub(crate) fn emitted_local_count(&self) -> u32 {

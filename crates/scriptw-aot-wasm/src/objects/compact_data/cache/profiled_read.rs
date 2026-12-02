@@ -429,10 +429,16 @@ mod tests {
     // The fixture's loop writes inline to all three compact array backings.
     // Match the backing element types from Wasm rather than freezing type IDs.
     fn loop_inline_write_counts(artifact: &WasmArtifact) -> [usize; 3] {
+        inline_write_counts(artifact, |name| name.starts_with("js::loop#"))
+    }
+
+    fn inline_write_counts(artifact: &WasmArtifact, select: impl Fn(&str) -> bool) -> [usize; 3] {
         use wasmparser::{
-            CompositeInnerType, Operator, Parser, Payload, RefType, StorageType, ValType,
+            CompositeInnerType, HeapType, Operator, Parser, Payload, RefType, StorageType,
+            UnpackedIndex, ValType,
         };
 
+        let mut types = Vec::new();
         let mut array_lanes = Vec::new();
         let mut functions = artifact.function_sizes.iter();
         let mut writes = [0; 3];
@@ -440,22 +446,51 @@ mod tests {
             match payload.unwrap() {
                 Payload::TypeSection(section) => {
                     for group in section {
-                        array_lanes.extend(group.unwrap().into_types().map(|ty| {
-                            let CompositeInnerType::Array(array) = ty.composite_type.inner else {
-                                return None;
-                            };
-                            match array.0.element_type {
-                                StorageType::I8 => Some(0),
-                                StorageType::Val(ValType::I64) => Some(1),
-                                StorageType::Val(ValType::Ref(RefType::EQREF)) => Some(2),
-                                _ => None,
+                        types.extend(
+                            group
+                                .unwrap()
+                                .into_types()
+                                .map(|ty| ty.composite_type.inner),
+                        );
+                    }
+                    let elem = |idx: u32| match types.get(idx as usize) {
+                        Some(CompositeInnerType::Array(array)) => Some(array.0.element_type),
+                        _ => None,
+                    };
+                    let field_type = |f: &wasmparser::FieldType| match f.element_type {
+                        StorageType::Val(ValType::Ref(r)) => match r.heap_type() {
+                            HeapType::Concrete(UnpackedIndex::Module(idx)) => Some(idx),
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    array_lanes = vec![None; types.len()];
+                    for inner in &types {
+                        if let CompositeInnerType::Struct(st) = inner {
+                            if st.fields.len() == 4 {
+                                if let (Some(t), Some(s), Some(r)) = (
+                                    field_type(&st.fields[1]),
+                                    field_type(&st.fields[2]),
+                                    field_type(&st.fields[3]),
+                                ) {
+                                    if elem(t) == Some(StorageType::I8)
+                                        && elem(s) == Some(StorageType::Val(ValType::I64))
+                                        && elem(r)
+                                            == Some(StorageType::Val(ValType::Ref(RefType::EQREF)))
+                                    {
+                                        array_lanes[t as usize] = Some(0);
+                                        array_lanes[s as usize] = Some(1);
+                                        array_lanes[r as usize] = Some(2);
+                                        break;
+                                    }
+                                }
                             }
-                        }));
+                        }
                     }
                 }
                 Payload::CodeSectionEntry(body) => {
                     let function = functions.next().unwrap();
-                    if function.name.starts_with("js::loop#") {
+                    if select(&function.name) {
                         for operator in body.get_operators_reader().unwrap() {
                             if let Operator::ArraySet { array_type_index } = operator.unwrap() {
                                 if let Some(lane) = array_lanes[array_type_index as usize] {
@@ -469,6 +504,95 @@ mod tests {
             }
         }
         writes
+    }
+
+    #[test]
+    fn guarded_static_writes_keep_inline_probes_only_in_the_hot_body() {
+        use wasmparser::{KnownCustom, Name, Operator, Parser, Payload, TypeRef};
+
+        let artifact = emit_program(
+            "function probe(o, n) {
+                 do { o.x = 2; o.y += 1; } while (--n > 0);
+                 return Math.imul(2, 3) + 1;
+             } probe(globalThis.input, 2);",
+            ProfileMode::None,
+            false,
+        );
+        let probe = |name: &str| name.starts_with("js::probe#");
+        let fallback = |name: &str| name.ends_with("$builtin-fallback");
+        assert_eq!(
+            inline_write_counts(&artifact, |name| probe(name) && fallback(name)),
+            [0; 3]
+        );
+        assert!(
+            inline_write_counts(&artifact, |name| probe(name) && !fallback(name))
+                .iter()
+                .all(|count| *count >= 2)
+        );
+
+        // R exports physical functions as f<index>. Resolve both write helpers
+        // through their R names and P's actual compacted import indices.
+        let mut helpers = std::collections::BTreeMap::new();
+        for payload in Parser::new(0).parse_all(artifact.runtime().unwrap().bytes()) {
+            if let Payload::CustomSection(custom) = payload.unwrap() {
+                if let KnownCustom::Name(names) = custom.as_known() {
+                    for subsection in names {
+                        if let Name::Function(map) = subsection.unwrap() {
+                            for name in map {
+                                let name = name.unwrap();
+                                if matches!(
+                                    name.name,
+                                    "helper::cached_property_write" | "helper::ordinary_set"
+                                ) {
+                                    helpers.insert(format!("f{}", name.index), name.name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(helpers.len(), 2);
+        let mut imports = Vec::new();
+        let mut functions = artifact.function_sizes.iter();
+        let mut seen = [false; 2];
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            match payload.unwrap() {
+                Payload::ImportSection(section) => {
+                    for import in section.into_imports() {
+                        let import = import.unwrap();
+                        if matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) {
+                            imports.push((import.module, import.name));
+                        }
+                    }
+                }
+                Payload::CodeSectionEntry(body) => {
+                    let name = &functions.next().unwrap().name;
+                    if !probe(name) {
+                        continue;
+                    }
+                    let cold = fallback(name);
+                    seen[usize::from(cold)] = true;
+                    let mut writes = [0; 2];
+                    for op in body.get_operators_reader().unwrap() {
+                        if let Operator::Call { function_index } = op.unwrap() {
+                            if let Some(&(crate::RUNTIME_IMPORT_NAMESPACE, name)) =
+                                imports.get(function_index as usize)
+                            {
+                                match helpers.get(name).copied() {
+                                    Some("helper::cached_property_write") => writes[0] += 1,
+                                    Some("helper::ordinary_set") => writes[1] += 1,
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                    assert_eq!(writes, if cold { [0, 2] } else { [2, 0] }, "{name}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [true; 2]);
     }
 
     fn expected(kind: ReadSpecialisation) -> Vec<ProofStep> {
@@ -635,11 +759,24 @@ mod tests {
                 read_sites
             );
         }
+        let surviving_functions: std::collections::HashSet<&str> = normal_loop
+            .function_sizes
+            .iter()
+            .filter_map(|summary| summary.name.split_once('#').map(|(_, id)| id))
+            .collect();
         let write_sites = normal_loop
             .site_map()
             .sites()
             .iter()
-            .filter(|site| site.kind() == crate::profile::SiteKind::PropertyWrite)
+            .filter(|site| {
+                site.kind() == crate::profile::SiteKind::PropertyWrite
+                    && match site.body() {
+                        crate::profile::SiteBody::Source(id) => {
+                            surviving_functions.contains(id.as_str())
+                        }
+                        crate::profile::SiteBody::Main => true,
+                    }
+            })
             .count();
         assert!(write_sites > 0);
         assert_eq!(loop_inline_write_counts(&normal_loop), [write_sites; 3]);

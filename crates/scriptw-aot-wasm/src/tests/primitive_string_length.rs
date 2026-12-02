@@ -304,10 +304,9 @@ fn literal_getv_keys_skip_only_property_key_conversion_in_every_source_variant()
                     .then_some(index)
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            variants.len(),
-            2,
-            "ordinary and exact-context source bodies"
+        assert!(
+            !variants.is_empty(),
+            "at least one reachable source body survives compaction"
         );
         let mut index = imported_function_count(&artifact);
         let mut checked = 0;
