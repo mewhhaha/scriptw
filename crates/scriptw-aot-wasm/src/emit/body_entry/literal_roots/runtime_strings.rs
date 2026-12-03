@@ -174,6 +174,7 @@ impl FunctionBuilder<'_> {
             ),
             function_body,
         );
+        schema.initialize_legacy_activation_stack(function_body);
         schema.publish_pooled_strings(&table, function_body);
         table.clear(function_body);
         length.set_constant(scriptw_ir::WellKnownSymbol::ALL.len() as i32, function_body);

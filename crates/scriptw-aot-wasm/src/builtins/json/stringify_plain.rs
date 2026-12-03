@@ -16,6 +16,7 @@ use super::*;
 use crate::objects::{ChainAnswer, ChainKey};
 use crate::runtime_helpers::{JsonStringifyPlainValueArguments, JsonStringifyPlainValueParameters};
 
+mod compact_root;
 mod traversal;
 
 impl FunctionBuilder<'_> {
@@ -576,7 +577,7 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_json_compact_root_or_branch(
         &mut self,
         value: &ValueLocals,
-        accumulator: &GcLocal<StringAccumulator>,
+        result: &ValueLocals,
         general: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -617,12 +618,22 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(general, f);
 
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let growable = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_exact_compact_root(&storage, &keys, count, result, growable, general, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let accumulator = s
+            .reserve_gc_local(f)
+            .initialize(StringAccumulatorCursor::allocate(s, 32, f), f);
+
         // Growth updates the backing, but only close publishes the cursor length.
         // On any decline (including speculative overflow) the general path starts
         // at the original empty prefix and observes getters and errors in order.
         let overflow_label = self.local_branch_label(general);
-        let output = StringAccumulatorCursor::open(accumulator, s, f);
-        output.push_literal(accumulator, "{", overflow_label, s, f);
+        let output = StringAccumulatorCursor::open(&accumulator, s, f);
+        output.push_literal(&accumulator, "{", overflow_label, s, f);
         let member = s.reserve_value_local(f);
         let index = s.reserve_i32_local(f);
         let emitted = s.reserve_i32_local(f);
@@ -658,7 +669,7 @@ impl FunctionBuilder<'_> {
             f,
         );
         self.emit_json_quote_into_cursor(
-            accumulator,
+            &accumulator,
             &output,
             &key,
             Some(emitted),
@@ -671,13 +682,13 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_serialize_primitive_into_cursor(
             &member,
-            accumulator,
+            &accumulator,
             &output,
             overflow_label,
             f,
         )?;
         f.instruction(&Instruction::Else);
-        self.emit_json_root_leaf_array_or_branch(&member, accumulator, &output, general, f)?;
+        self.emit_json_root_leaf_array_or_branch(&member, &accumulator, &output, general, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         emitted.set_constant(1, f);
@@ -690,11 +701,19 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        output.push_literal(accumulator, "}", overflow_label, s, f);
-        output.close(accumulator, s, f);
+        output.push_literal(&accumulator, "}", overflow_label, s, f);
+        output.close(&accumulator, s, f);
         member.clear(f);
         s.release_i32_local(index, f);
         s.release_i32_local(emitted, f);
+        let text = s
+            .reserve_gc_local(f)
+            .initialize(StringAccumulatorCursor::publish(&accumulator, s, f), f);
+        result.set_reference(&text, s, f);
+        text.clear(f);
+        accumulator.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         keys.clear(f);
         storage.clear(f);
         s.release_i32_local(count, f);

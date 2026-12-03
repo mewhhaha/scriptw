@@ -426,6 +426,12 @@ impl<Owner: GcStructHeapType> GcStructType<Owner> {
     }
 }
 
+impl GcStructType<LegacyActivationFrame> {
+    pub(super) fn emit_new_empty_frame(self, function: &mut Function) {
+        function.instruction(&Instruction::StructNewDefault(self.type_index.raw()));
+    }
+}
+
 /// Declaration-generated field identity bound to its registered owner.
 pub(crate) struct GcFieldAccessor<Owner, V, M, N>
 where
@@ -922,11 +928,12 @@ gc_layout_registry! {
             REALM: GcRef<RealmRecord>, Immutable, NonNullable;
             CONSTRUCTOR: crate::heap::BinaryDataConstructor, Immutable, NonNullable;
         }
-        // Lazy sloppy-function legacy `.arguments` token: avoids eagerly
-        // constructing a full mapped ArgumentsObject on every call when the
-        // body never observes `arguments`, while materializing and caching the
-        // exact mapped ArgumentsObject on first observation or freeze.
+        // Cold arguments materialization inputs. A nonzero REFLECTION_KIND
+        // instead denotes a live descriptor for CALLABLE, resolved against
+        // the source activation stack. Both forms must bypass descriptor
+        // writeback in the shared property-value reader.
         struct DeferredLegacyArguments: PropertyValue => DeferredLegacyArgumentsSchema {
+            REFLECTION_KIND: I32Value, Immutable, NonNullable;
             CALLABLE: GcRef<FunctionObject>, Mutable, Nullable;
             ARGUMENTS: GcRef<ValueArray>, Mutable, Nullable;
             ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
@@ -941,6 +948,40 @@ gc_layout_registry! {
             ARG1_TAG: I32Value, Immutable, NonNullable;
             ARG1_SCALAR: I64Value, Immutable, NonNullable;
             ARG1_REF: AnyGcRef, Mutable, Nullable;
+        }
+        // One reusable GC frame per admitted source depth. No frame or
+        // argument wrapper is allocated by reflection during source entry.
+        struct LegacyActivationFrame => LegacyActivationFrameSchema {
+            CALLEE: GcRef<FunctionObject>, Mutable, Nullable;
+            CALLER: GcRef<FunctionObject>, Mutable, Nullable;
+            MATERIALIZED: GcRef<ArgumentsObject>, Mutable, Nullable;
+            VECTOR: GcRef<ValueArray>, Mutable, Nullable;
+            ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
+            MAPPED_PACKED: I64Value, Mutable, NonNullable;
+            MAPPED_COUNT: I32Value, Mutable, NonNullable;
+            HAS_RECIPE: bool, Mutable, NonNullable;
+            ARGC: I32Value, Mutable, NonNullable;
+            ARG0_TAG: I32Value, Mutable, NonNullable;
+            ARG0_SCALAR: I64Value, Mutable, NonNullable;
+            ARG0_REF: AnyGcRef, Mutable, Nullable;
+            ARG1_TAG: I32Value, Mutable, NonNullable;
+            ARG1_SCALAR: I64Value, Mutable, NonNullable;
+            ARG1_REF: AnyGcRef, Mutable, Nullable;
+            ARG2_TAG: I32Value, Mutable, NonNullable;
+            ARG2_SCALAR: I64Value, Mutable, NonNullable;
+            ARG2_REF: AnyGcRef, Mutable, Nullable;
+            ARG3_TAG: I32Value, Mutable, NonNullable;
+            ARG3_SCALAR: I64Value, Mutable, NonNullable;
+            ARG3_REF: AnyGcRef, Mutable, Nullable;
+            ARG4_TAG: I32Value, Mutable, NonNullable;
+            ARG4_SCALAR: I64Value, Mutable, NonNullable;
+            ARG4_REF: AnyGcRef, Mutable, Nullable;
+            ARG5_TAG: I32Value, Mutable, NonNullable;
+            ARG5_SCALAR: I64Value, Mutable, NonNullable;
+            ARG5_REF: AnyGcRef, Mutable, Nullable;
+        }
+        array LegacyActivationStack => LegacyActivationStackSchema {
+            ELEMENT: GcRef<LegacyActivationFrame>, Mutable, Nullable;
         }
         struct OrdinaryObject: JavaScriptObject => OrdinaryObjectSchema {
             PROTOTYPE: GcRef<JavaScriptObject>, Mutable, Nullable;
@@ -1231,19 +1272,11 @@ gc_layout_registry! {
             LEGACY_CALLER: GcRef<LegacyReflectionPropertyState>, Mutable, Nullable;
             LEGACY_ARGUMENTS: GcRef<LegacyReflectionPropertyState>, Mutable, Nullable;
         }
-        // Only the original optional legacy data properties own publication.
-        // ENTRY is the property's dictionary entry record and DESCRIPTOR the
-        // descriptor publication installed in it. A property keeps its one
-        // entry record for life and a dictionary header keeps its dictionary,
-        // so ENTRY.DESCRIPTOR answers a fresh own lookup: compaction moves
-        // the record, a replacement changes its descriptor, and deletion
-        // swaps in one that no property owns. The last StoredValue is a
-        // mutation token, not a JavaScript value proof; a successful user
-        // definition rebuilds it. Retiring all three edges is permanent.
+        // A callable owns its original marker identity for each optional
+        // legacy data property. Definition snapshots the marker if its
+        // value is retained. The state owns no descriptor or JS snapshot.
         struct LegacyReflectionPropertyState => LegacyReflectionPropertyStateSchema {
-            ENTRY: GcRef<PropertyEntry>, Mutable, Nullable;
-            DESCRIPTOR: GcRef<PropertyDescriptor>, Mutable, Nullable;
-            EXPECTED_VALUE: GcRef<PropertyValue>, Mutable, Nullable;
+            MARKER: GcRef<PropertyValue>, Immutable, NonNullable;
         }
         // One physical P instance's code/data owner. These references are never
         // published through the shared runtime's mutable program globals.

@@ -532,6 +532,7 @@ impl FunctionBuilder<'_> {
         let accumulator_opt = s
             .reserve_gc_local::<StringAccumulator, Nullable>(f)
             .initialize_null(s, f);
+        let completed = self.open_frame(ControlFrameKind::Block, f);
         // Fast path when both `replacer` and `space` are `undefined`: skip
         // callable, property-list, gap, wrapper-holder and plain-context checks.
         replacer.tag().load(f);
@@ -546,17 +547,15 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
+        let general_root = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_compact_root_or_branch(&value, &output, general_root, f)?;
+        self.emit_branch_to_target(completed, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let accumulator = s
             .reserve_gc_local(f)
             .initialize(StringAccumulatorCursor::allocate(s, 32, f), f);
         accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
-        let root_done = self.open_frame(ControlFrameKind::Block, f);
-        let general_root = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_json_compact_root_or_branch(&value, &accumulator, general_root, f)?;
-        appended.set_scalar(ScalarValue::Boolean(true), f);
-        self.emit_branch_to_target(root_done, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         let empty = self.emit_json_string("", f)?;
         key.set_reference(&empty, s, f);
         let context = self.emit_json_default_stringify_context(&realm, &empty, &accumulator, f);
@@ -572,8 +571,6 @@ impl FunctionBuilder<'_> {
         )?;
         context.clear(f);
         empty.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         accumulator.clear(f);
         f.instruction(&Instruction::Else);
         let holder = s.reserve_value_local(f);
@@ -747,6 +744,8 @@ impl FunctionBuilder<'_> {
         text.clear(f);
         accumulator.clear(f);
         self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.completion().set_normal(&output, f);
         accumulator_opt.clear(f);

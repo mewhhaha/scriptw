@@ -338,6 +338,28 @@ impl FunctionBuilder<'_> {
             }
         }
 
+        // A retained legacy value becomes ordinary data when both
+        // configurable and writable become false. Explicit replacements
+        // already contain an ordinary value, and a compatible change that
+        // leaves the property live must keep the original marker.
+        configurable.load(function);
+        writable.load(function);
+        function.instruction(&Instruction::I32Or);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_is_legacy_reflection_value(&value, function);
+        self.open_frame(ControlFrameKind::If, function);
+        let stored = schema.call_helper(
+            crate::runtime_helpers::PropertyValueResolveArguments::new(&value),
+            self.runtime_helper_base()?,
+            function,
+        );
+        value.replace(schema.helper_reference_on_stack(stored).upcast(), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         accessor.load(function);
         self.open_frame(ControlFrameKind::If, function);
         let output = output_slot.initialize(

@@ -1461,7 +1461,7 @@ fn emit_script_module_with_factory(
             IntrinsicAccessorPublish, compile_intrinsic_accessor_publish_helper;
             GlobalBuiltinAppendFind, compile_global_builtin_append_find_helper;
             SnapshotGlobalBuiltinRow, compile_snapshot_global_builtin_row_helper;
-            PropertyValueResolve, compile_property_value_resolve_helper;
+            PropertyValueResolve, compile_property_value_resolve_with_legacy_helper;
             ArgumentListAppend, compile_argument_list_append_helper;
             CachedPropertyRead, compile_cached_property_read_helper;
             SharedStaticPropertyRead, compile_shared_static_property_read_helper;

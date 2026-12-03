@@ -201,24 +201,25 @@ pub(super) const JSON_OBJECT_FIELDS: i32 = 4;
 pub(super) const JSON_OBJECT_FRAME_STRIDE: i32 = 8;
 const JSON_OBJECT_SCRATCH_CAPACITY: i32 = JSON_OBJECT_FRAME_STRIDE * 4;
 
+mod window;
+use window::RootFields;
+
 pub(super) struct JsonParseObjectScratch {
     pub(super) top: I32Local,
     pub(super) previous_shape: GcLocal<CompactDataShape, Nullable>,
     /// Exact sequence of transitions matched while reading the innermost object.
     pub(super) prefix_shape: GcLocal<CompactDataShape, Nullable>,
+    root: RootFields,
     tags: GcLocal<CompactTagArray, Nullable>,
     scalars: GcLocal<CompactScalarArray, Nullable>,
     references: GcLocal<CompactReferenceArray, Nullable>,
 }
 
-/// A window at the top of the scratch stack. It holds [values, keys] in the
-/// reference backing, keeping all references rooted across nested parsing.
-pub(super) struct JsonParseObjectWindow {
+/// Base zero uses Wasm locals. Nested windows share the three lazy backings.
+pub(super) struct JsonParseObjectWindow<'a> {
     base: I32Local,
     pub(super) count: I32Local,
-    tags: GcLocal<CompactTagArray>,
-    scalars: GcLocal<CompactScalarArray>,
-    references: GcLocal<CompactReferenceArray>,
+    scratch: &'a JsonParseObjectScratch,
 }
 
 impl JsonParseObjectScratch {
@@ -262,6 +263,7 @@ impl JsonParseObjectScratch {
         top.set_constant(0, f);
         Self {
             top,
+            root: RootFields::open(s, f),
             previous_shape: s.reserve_gc_local(f).initialize_null(s, f),
             prefix_shape: s.reserve_gc_local(f).initialize_null(s, f),
             tags: s.reserve_gc_local(f).initialize_null(s, f),
@@ -300,7 +302,11 @@ impl JsonParseObjectScratch {
     }
 
     pub(super) fn emit_allocate_if_needed(&self, s: &RuntimeSchema, f: &mut Function) {
+        self.top.load(f);
+        f.instruction(&Instruction::I32Const(JSON_OBJECT_FRAME_STRIDE));
+        f.instruction(&Instruction::I32GtU);
         self.references.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::If(BlockType::Empty));
         let capacity = s.reserve_i32_local(f);
         capacity.set_constant(JSON_OBJECT_SCRATCH_CAPACITY, f);
@@ -331,7 +337,7 @@ impl JsonParseObjectScratch {
         index: I64Local,
         s: &RuntimeSchema,
         f: &mut Function,
-    ) -> JsonParseObjectWindow {
+    ) -> JsonParseObjectWindow<'_> {
         let base = s.reserve_i32_local(f);
         let count = s.reserve_i32_local(f);
         index.load(f);
@@ -347,26 +353,20 @@ impl JsonParseObjectScratch {
         JsonParseObjectWindow {
             base,
             count,
-            tags: s
-                .reserve_gc_local(f)
-                .initialize(self.tags.load(s, f).require_non_null(f), f),
-            scalars: s
-                .reserve_gc_local(f)
-                .initialize(self.scalars.load(s, f).require_non_null(f), f),
-            references: s
-                .reserve_gc_local(f)
-                .initialize(self.references.load(s, f).require_non_null(f), f),
+            scratch: self,
         }
     }
 
     pub(super) fn release(
         &self,
-        window: JsonParseObjectWindow,
+        window: JsonParseObjectWindow<'_>,
         s: &RuntimeSchema,
         f: &mut Function,
     ) {
         window.base.load(f);
         self.top.store(f);
+        window.base.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
         let at = s.reserve_i32_local(f);
         // Clear both halves, so sibling frames and later array elements
         // do not retain the keys or values from a popped window.
@@ -376,7 +376,7 @@ impl JsonParseObjectScratch {
             f.instruction(&Instruction::I32Add);
             at.store(f);
             s.array_type::<CompactReferenceArray>().write(
-                &window.references,
+                &self.references,
                 at,
                 GcOperand::null_eq(),
                 s,
@@ -384,117 +384,20 @@ impl JsonParseObjectScratch {
             );
         }
         s.release_i32_local(at, f);
-        window.references.clear(f);
-        window.scalars.clear(f);
-        window.tags.clear(f);
+        f.instruction(&Instruction::Else);
+        self.root.reset(s, f);
+        f.instruction(&Instruction::End);
         s.release_i32_local(window.count, f);
         s.release_i32_local(window.base, f);
     }
 
     pub(super) fn close(self, s: &RuntimeSchema, f: &mut Function) {
+        self.root.close(f);
         self.prefix_shape.clear(f);
         self.previous_shape.clear(f);
         self.references.clear(f);
         self.scalars.clear(f);
         self.tags.clear(f);
         s.release_i32_local(self.top, f);
-    }
-}
-
-impl JsonParseObjectWindow {
-    fn slot(&self, ordinal: I32Local, key: bool, s: &RuntimeSchema, f: &mut Function) -> I32Local {
-        let slot = s.reserve_i32_local(f);
-        self.base.load(f);
-        ordinal.load(f);
-        f.instruction(&Instruction::I32Add);
-        if key {
-            f.instruction(&Instruction::I32Const(JSON_OBJECT_FIELDS));
-            f.instruction(&Instruction::I32Add);
-        }
-        slot.store(f);
-        slot
-    }
-
-    pub(super) fn append(
-        &self,
-        key: &GcLocal<StringValue>,
-        value: &ValueLocals,
-        s: &RuntimeSchema,
-        f: &mut Function,
-    ) {
-        let slot = self.slot(self.count, false, s, f);
-        s.array_type::<CompactTagArray>().write(
-            &self.tags,
-            slot,
-            GcOperand::i32_local(value.tag()),
-            s,
-            f,
-        );
-        s.array_type::<CompactScalarArray>().write(
-            &self.scalars,
-            slot,
-            GcOperand::i64_local(value.scalar()),
-            s,
-            f,
-        );
-        s.array_type::<CompactReferenceArray>().write(
-            &self.references,
-            slot,
-            GcOperand::eq_reference(value.reference()),
-            s,
-            f,
-        );
-        s.release_i32_local(slot, f);
-        let slot = self.slot(self.count, true, s, f);
-        let name = s.reserve_value_local(f);
-        name.set_reference(key, s, f);
-        s.array_type::<CompactReferenceArray>().write(
-            &self.references,
-            slot,
-            GcOperand::eq_reference(name.reference()),
-            s,
-            f,
-        );
-        name.clear(f);
-        s.release_i32_local(slot, f);
-    }
-
-    pub(super) fn key(
-        &self,
-        ordinal: I32Local,
-        s: &RuntimeSchema,
-        f: &mut Function,
-    ) -> GcLocal<StringValue> {
-        let slot = self.slot(ordinal, true, s, f);
-        let value = s.reserve_value_local(f);
-        s.array_type::<CompactReferenceArray>()
-            .read(&self.references, slot, s, f)
-            .store_eq(value.reference(), f);
-        let key = s
-            .reserve_gc_local(f)
-            .initialize(value.cast_reference::<StringValue>(s, f), f);
-        value.clear(f);
-        s.release_i32_local(slot, f);
-        key
-    }
-
-    pub(super) fn read(
-        &self,
-        ordinal: I32Local,
-        value: &ValueLocals,
-        s: &RuntimeSchema,
-        f: &mut Function,
-    ) {
-        let slot = self.slot(ordinal, false, s, f);
-        s.array_type::<CompactTagArray>()
-            .read(&self.tags, slot, s, f)
-            .store(value.tag(), f);
-        s.array_type::<CompactScalarArray>()
-            .read(&self.scalars, slot, s, f)
-            .store_i64(value.scalar(), f);
-        s.array_type::<CompactReferenceArray>()
-            .read(&self.references, slot, s, f)
-            .store_eq(value.reference(), f);
-        s.release_i32_local(slot, f);
     }
 }

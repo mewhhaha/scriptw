@@ -58,8 +58,7 @@ fn cold_indices_resolve_to_errors_reflection_and_guard_misses() {
     assert_defined_indices(&cold, &bodies);
     for (name, expected) in [
         ("helper::runtime_error_for_throw", true),
-        ("helper::legacy_reflection_publish_caller", true),
-        ("helper::legacy_reflection_restore", true),
+        ("helper::legacy_reflection_resolve", true),
         ("helper::object_read", false),
         ("helper::object_write", false),
         ("helper::map_get_guarded", false),

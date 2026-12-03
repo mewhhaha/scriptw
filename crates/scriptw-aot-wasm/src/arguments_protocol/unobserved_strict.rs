@@ -82,8 +82,8 @@ impl<'a> UnobservedStrictArguments<'a> {
 /// Sloppy ordinary functions whose own body cannot observe `arguments` (no
 /// source `arguments` read, no direct eval, no child capturing `arguments`).
 /// Only legacy `fn.arguments` reflection can observe their ArgumentsObject, so
-/// they publish a lightweight `DeferredLegacyArguments` token and materialize
-/// the mapped ArgumentsObject lazily on first reflection read.
+/// they preserve the exact arguments and parameter cells in their activation
+/// slot and materialize the mapped ArgumentsObject on first reflection read.
 pub(crate) struct UnobservedSloppyArguments<'a>(&'a FunctionIr);
 
 impl<'a> UnobservedSloppyArguments<'a> {

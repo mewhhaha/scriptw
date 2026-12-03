@@ -19,6 +19,7 @@ const MAX_ACTIVE_SOURCE_BODIES: i32 = 128;
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SourceActivationDepthGlobal {
     index: u32,
+    legacy_stack: u32,
 }
 
 impl SourceActivationDepthGlobal {
@@ -37,7 +38,28 @@ impl SourceActivationDepthGlobal {
             },
             &ConstExpr::i32_const(0),
         );
-        Self { index }
+        let legacy_stack = globals.len();
+        // This declaration precedes type-dependent roots. The runtime
+        // bootstrap publishes the exact typed array once.
+        let reference = RefType {
+            nullable: true,
+            heap_type: HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Array,
+            },
+        };
+        globals.global(
+            GlobalType {
+                val_type: ValType::Ref(reference),
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::ref_null(reference.heap_type),
+        );
+        Self {
+            index,
+            legacy_stack,
+        }
     }
 
     fn enter<E>(
@@ -105,6 +127,19 @@ pub(crate) struct SourceActivationDepth {
 }
 
 impl SourceActivationDepth {
+    pub(crate) fn legacy_frame(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<LegacyActivationFrame> {
+        let stack = schema.load_legacy_activation_stack(function);
+        let GcStackReference { .. } = stack;
+        function.instruction(&Instruction::LocalGet(self.previous));
+        let array = schema.array_type::<LegacyActivationStack>();
+        function.instruction(&Instruction::ArrayGet(array.type_index().raw()));
+        GcStackReference::<LegacyActivationFrame, Nullable>::new().require_non_null(function)
+    }
+
     pub(crate) fn restore(&self, function: &mut Function) {
         function.instruction(&Instruction::LocalGet(self.previous));
         function.instruction(&Instruction::GlobalSet(self.global));
@@ -118,6 +153,53 @@ impl SourceActivationDepth {
 }
 
 impl RuntimeSchema {
+    pub(crate) fn initialize_legacy_activation_stack(&self, function: &mut Function) {
+        let index = self.reserve_i32_local(function);
+        index.set_constant(MAX_ACTIVE_SOURCE_BODIES, function);
+        let array = self.array_type::<LegacyActivationStack>();
+        let stack = self.reserve_gc_local(function).initialize(
+            array.filled(GcOperand::null(self), index, function),
+            function,
+        );
+        function.instruction(&Instruction::Loop(BlockType::Empty));
+        index.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Sub);
+        index.store(function);
+        stack.load(self, function);
+        index.load(function);
+        self.struct_type::<LegacyActivationFrame>()
+            .emit_new_empty_frame(function);
+        function.instruction(&Instruction::ArraySet(array.type_index().raw()));
+        index.load(function);
+        function.instruction(&Instruction::BrIf(0));
+        function.instruction(&Instruction::End);
+        stack.load(self, function);
+        function.instruction(&Instruction::GlobalSet(
+            self.source_activation_depth.legacy_stack,
+        ));
+        stack.clear(function);
+        self.release_i32_local(index, function);
+    }
+
+    pub(crate) fn load_legacy_activation_stack(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<LegacyActivationStack> {
+        function.instruction(&Instruction::GlobalGet(
+            self.source_activation_depth.legacy_stack,
+        ));
+        function.instruction(&Instruction::RefCastNonNull(
+            self.reference_type::<LegacyActivationStack>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
+    }
+
+    pub(crate) fn load_source_activation_depth(&self, function: &mut Function) {
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.index));
+    }
+
     /// A closed region may represent several source entries without publishing
     /// intermediate activations. Decline before effects unless all would fit.
     pub(crate) fn emit_source_activation_admission_test_for_depth(

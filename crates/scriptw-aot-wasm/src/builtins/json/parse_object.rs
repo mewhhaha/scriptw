@@ -76,7 +76,7 @@ impl FunctionBuilder<'_> {
     fn emit_json_private_object_shape(
         &mut self,
         scratch: &JsonParseObjectScratch,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
     ) -> GcLocal<CompactDataShape, Nullable> {
         let s = self.runtime_schema();
@@ -260,7 +260,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         container: &ValueLocals,
         shape: &GcLocal<CompactDataShape>,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -434,7 +434,7 @@ impl FunctionBuilder<'_> {
     fn emit_json_replay_private_object(
         &mut self,
         container: &ValueLocals,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();

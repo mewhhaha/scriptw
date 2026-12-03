@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **117**. Portable bundles and native images built under an
+The runtime ABI is **118**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,10 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 118 shares a preallocated legacy reflection activation stack between R
+and P. Legacy function property values resolve from the active stack on
+observation, with mapped arguments materialized on demand.
 
 ABI 117 adds a shared guard for one-argument `String.prototype.endsWith`
 calls. The helper uses the native single-code-unit path after confirming the

@@ -230,10 +230,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::PooledStringResolve
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString
-            | RuntimeHelperId::LegacyReflectionDescriptor
-            | RuntimeHelperId::LegacyReflectionPublishCaller
-            | RuntimeHelperId::LegacyReflectionRestore
-            | RuntimeHelperId::DeferredLegacyWidePack
+            | RuntimeHelperId::LegacyReflectionResolve
             | RuntimeHelperId::ActivationEnvironment2
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree

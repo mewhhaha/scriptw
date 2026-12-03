@@ -142,10 +142,35 @@ fn only_known_paths_replace_a_header_storage() {
                 "compile_ordinary_property_storage_ensure_helper",
                 "write"
             ),
-            // A compact storage is replaced by a compact storage one key longer.
+            // A compact storage is replaced by a compact storage one key longer
+            // (inline or array-backed).
             (
                 "objects/compact_data/transition.rs",
                 "emit_compact_storage_extend",
+                "write"
+            ),
+            (
+                "objects/compact_data/transition.rs",
+                "emit_compact_storage_extend",
+                "write"
+            ),
+            // Empty compact storage on a fresh object receives inline Symbol storage,
+            // or inline Symbol storage promotes to a fresh dictionary.
+            (
+                "objects/compact_data/symbols.rs",
+                "emit_first_inline_symbol",
+                "write"
+            ),
+            (
+                "objects/compact_data/symbols.rs",
+                "emit_promote_inline_symbols",
+                "write"
+            ),
+            // Empty compact storage on a fresh constructor receiver receives its
+            // initial compact record layout.
+            (
+                "objects/constructor_record.rs",
+                "try_compile_constructor_record_body",
                 "write"
             ),
             // Intrinsic rows become a dictionary.
@@ -397,7 +422,10 @@ fn only_insertion_compaction_and_deletion_write_a_property_table() {
                 assert!(
                     matches!(
                         source.path.as_str(),
-                        "gc_types/layouts.rs" | "gc_types/value.rs" | "gc_types/compact_shapes.rs"
+                        "gc_types/layouts.rs"
+                            | "gc_types/value.rs"
+                            | "gc_types/compact_shapes.rs"
+                            | "gc_types/source_activation_depth.rs"
                     ),
                     "raw {instruction} in {}",
                     source.path
@@ -431,6 +459,11 @@ fn entry_records_are_inserted_only_after_a_proof_of_absence_or_into_a_fresh_tabl
         (
             "objects/compact_data.rs",
             "compile_ordinary_property_storage_ensure_helper",
+        ),
+        // Inline Symbol rows move into a fresh dictionary: their keys are distinct.
+        (
+            "objects/compact_data/symbols.rs",
+            "emit_promote_inline_symbol",
         ),
         // Intrinsic rows move into a fresh dictionary: their keys are distinct.
         (
@@ -550,7 +583,8 @@ fn entry_records_are_constructed_only_by_insertion_or_first_use_of_a_builtin_row
 }
 
 #[test]
-fn legacy_activations_read_the_published_entry_record_without_a_lookup() {
+fn legacy_activations_record_depth_slots_and_publish_live_markers_without_lookup() {
+    let activation = include_str!("../../src/functions/legacy_activation.rs");
     let property = include_str!("../../src/functions/legacy_activation/property.rs");
     let publication =
         include_str!("../../src/functions/function_object_allocation/metadata_publication.rs");
@@ -558,16 +592,19 @@ fn legacy_activations_read_the_published_entry_record_without_a_lookup() {
         "OrdinaryPropertyFind",
         "emit_ordinary_property_entry",
         "emit_ordinary_own_descriptor_reference",
-        "call_helper",
+        "LegacyReflectionPublishCaller",
+        "LegacyReflectionDescriptor",
+        "LegacyReflectionRestore",
     ] {
         assert!(
-            !property.contains(forbidden),
-            "an activation's legacy write performs no lookup: {forbidden}"
+            !activation.contains(forbidden),
+            "an activation's legacy entry/exit performs no lookup or eager publish helper call: {forbidden}"
         );
     }
     for needle in [
-        ".field(LegacyReflectionPropertyStateSchema::ENTRY)",
-        ".field(PropertyEntrySchema::DESCRIPTOR)",
+        "emit_legacy_reflection_marker",
+        "LegacyReflectionResolve",
+        "LegacyActivationStack",
     ] {
         assert!(property.contains(needle), "missing {needle}");
     }
@@ -577,11 +614,10 @@ fn legacy_activations_read_the_published_entry_record_without_a_lookup() {
         .1;
     let mut rest = legacy;
     for needle in [
-        "self.emit_define_function_runtime_metadata_property(",
-        "self.emit_ordinary_property_entry(&object, &key, function)?",
-        ".field(PropertyEntrySchema::DESCRIPTOR)",
-        "GcOperand::nullable_reference(&entry, schema)",
-        "GcOperand::nullable_reference(&descriptor, schema)",
+        "self.emit_legacy_reflection_marker(",
+        "self.emit_ordinary_append_property_entry(&object, &key, &descriptor, function)?",
+        "LegacyReflectionPropertyState",
+        "GcOperand::nullable_reference(&state, schema)",
     ] {
         rest = rest
             .split_once(needle)

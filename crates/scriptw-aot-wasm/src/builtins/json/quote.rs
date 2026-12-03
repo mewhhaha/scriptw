@@ -542,7 +542,7 @@ impl FunctionBuilder<'_> {
         }
     }
 
-    fn emit_json_quote_stop_latin1(
+    pub(super) fn emit_json_quote_stop_latin1(
         &mut self,
         unit: I32Local,
         stop: ControlTarget,

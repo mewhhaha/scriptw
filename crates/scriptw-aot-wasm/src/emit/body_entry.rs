@@ -46,6 +46,15 @@ impl<'a> FunctionBuilder<'a> {
         self.take_owned_body()
     }
 
+    pub(super) fn compile_property_value_resolve_with_legacy_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.take_owned_body();
+        self.emit_legacy_reflection_resolver_prefix(&mut function)?;
+        self.owned_body = Some(function);
+        self.compile_property_value_resolve_helper()
+    }
+
     // The indexed element read compiler lives beside its private kernel in objects.rs
     // so only the fallback arm and helper body can inline that operation.
 

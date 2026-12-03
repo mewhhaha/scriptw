@@ -1399,10 +1399,7 @@ runtime_helper_domain! {
     ValueToString / ValueToStringArguments / ValueToStringParameters / "value_to_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumeric / ValueToNumericArguments / ValueToNumericParameters / "value_to_numeric" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    LegacyReflectionDescriptor / LegacyReflectionDescriptorArguments / LegacyReflectionDescriptorParameters / "legacy_reflection_descriptor" { state:(Ref LegacyReflectionPropertyState NonNullable) } => (Ref PropertyDescriptor Nullable);
-    LegacyReflectionPublishCaller / LegacyReflectionPublishCallerArguments / LegacyReflectionPublishCallerParameters / "legacy_reflection_publish_caller" { state:(Ref LegacyReflectionPropertyState NonNullable),previous:(Ref FunctionObject Nullable) } => (Ref PropertyValue Nullable);
-    LegacyReflectionRestore / LegacyReflectionRestoreArguments / LegacyReflectionRestoreParameters / "legacy_reflection_restore" { arguments_state:(Ref LegacyReflectionPropertyState Nullable),arguments_value:(Ref PropertyValue Nullable),caller_state:(Ref LegacyReflectionPropertyState Nullable),caller_value:(Ref PropertyValue Nullable) } => Void;
-    DeferredLegacyWidePack / DeferredLegacyWidePackArguments / DeferredLegacyWidePackParameters / "deferred_legacy_wide_pack" { count:I32,first:Value,second:Value,third:Value,fourth:Value,fifth:Value,sixth:Value } => (Ref ValueArray NonNullable);
+    LegacyReflectionResolve / LegacyReflectionResolveArguments / LegacyReflectionResolveParameters / "legacy_reflection_resolve" { value:(Ref DeferredLegacyArguments NonNullable) } => (Ref StoredValue NonNullable);
     ActivationEnvironment2 / ActivationEnvironment2Arguments / ActivationEnvironment2Parameters / "activation_environment_2" { parent:(Ref Environment Nullable) } => (Ref Environment NonNullable);
     CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectGetPrototypeOf / ObjectGetPrototypeOfArguments / ObjectGetPrototypeOfParameters / "object_get_prototype_of" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1685,10 +1682,7 @@ impl RuntimeHelperId {
             Self::ValueToString => HelperOwner::Runtime,
             Self::ValueToNumber => HelperOwner::Runtime,
             Self::ValueToNumeric => HelperOwner::Runtime,
-            Self::LegacyReflectionDescriptor => HelperOwner::Runtime,
-            Self::LegacyReflectionPublishCaller => HelperOwner::Runtime,
-            Self::LegacyReflectionRestore => HelperOwner::Runtime,
-            Self::DeferredLegacyWidePack => HelperOwner::Runtime,
+            Self::LegacyReflectionResolve => HelperOwner::Runtime,
             Self::ActivationEnvironment2 => HelperOwner::Runtime,
             Self::CoerciveAdd => HelperOwner::Runtime,
             Self::LexicalBindingUninitialized => HelperOwner::Runtime,
@@ -1928,10 +1922,7 @@ impl RuntimeHelperId {
             Self::ValueToString => true,
             Self::ValueToNumber => true,
             Self::ValueToNumeric => true,
-            Self::LegacyReflectionDescriptor => true,
-            Self::LegacyReflectionPublishCaller => true,
-            Self::LegacyReflectionRestore => true,
-            Self::DeferredLegacyWidePack => true,
+            Self::LegacyReflectionResolve => true,
             Self::ActivationEnvironment2 => true,
             Self::CoerciveAdd => true,
             Self::LexicalBindingUninitialized => true,
