@@ -246,7 +246,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 113 adds guarded Map, Object.hasOwn and Number predicate calls.
 // ABI 114 moves array iterator guards and ordinary main function setup into R.
 // ABI 116 returns the declarative name table in R's global read site record.
-const LAYOUT_VERSION: u32 = 116;
+// ABI 117 adds the guarded one-argument String.prototype.endsWith entry.
+const LAYOUT_VERSION: u32 = 117;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

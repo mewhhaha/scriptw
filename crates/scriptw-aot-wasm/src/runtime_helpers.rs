@@ -1157,6 +1157,7 @@ macro_rules! runtime_helper_domain {
                     | Self::JsonParseGuarded1
                     | Self::StringCoerceGuarded1
                     | Self::StringGuardedIndexOf1
+                    | Self::StringGuardedEndsWith1
                     | Self::MapGetGuarded
                     | Self::NumberIsIntegerGuarded1
                     | Self::NumberIsFiniteGuarded1
@@ -1546,6 +1547,7 @@ runtime_helper_domain! {
     ObjectHasOwnGuarded2 / ObjectHasOwnGuarded2Arguments / ObjectHasOwnGuarded2Parameters / "object_has_own_guarded2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1803,6 +1805,7 @@ impl RuntimeHelperId {
             | Self::NumberIsIntegerGuarded1
             | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
+            | Self::StringGuardedEndsWith1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0
@@ -2044,6 +2047,7 @@ impl RuntimeHelperId {
             | Self::NumberIsIntegerGuarded1
             | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
+            | Self::StringGuardedEndsWith1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0

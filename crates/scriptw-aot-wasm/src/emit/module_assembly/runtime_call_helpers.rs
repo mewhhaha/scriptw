@@ -56,6 +56,7 @@ pub(super) fn compile(
         NumberIsFiniteGuarded1, compile_number_is_finite_guarded1_helper;
         ArrayGuardedPush1, compile_array_guarded_push1_helper;
         StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
+        StringGuardedEndsWith1, compile_string_guarded_ends_with1_helper;
         StringGuardedSlice1, compile_string_guarded_slice1_helper;
         StringGuardedSlice2, compile_string_guarded_slice2_helper;
         StringGuardedTrim0, compile_string_guarded_trim0_helper;

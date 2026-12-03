@@ -315,9 +315,13 @@ impl FunctionBuilder<'_> {
                     ),
                     function,
                 );
-                let live_realm = self.load_current_realm(function);
-                self.emit_change_call_realm(&live_realm, &caller_realm, function);
-                live_realm.clear(function);
+                if planned.meta.strict {
+                    let live_realm = self.load_current_realm(function);
+                    self.emit_change_call_realm(&live_realm, &caller_realm, function);
+                    live_realm.clear(function);
+                } else {
+                    self.emit_change_call_realm(&realm, &caller_realm, function);
+                }
             }
             SiteCallRoute::Return => {
                 // The P owner and Realm survive lexical unwind. Operand work

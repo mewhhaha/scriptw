@@ -605,6 +605,10 @@ function repeatedRead(record, count, callback) {
                 !calls(computed, cache) && calls(computed, canonical_get),
                 "computed GetV retains the complete canonical operation for guarded misses"
             );
+            assert!(
+                calls(computed, fallback),
+                "an object and computed String key share the raw-key Get kernel"
+            );
             let (key_conversion, _) = runtime.named("helper::value_to_property_key");
             assert!(!calls(unresolved, program.imported_runtime_function(&runtime, key_conversion)),
                 "a compiler-owned primitive static key needs no general property-key conversion");

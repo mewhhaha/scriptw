@@ -568,7 +568,8 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// Small scalar-only roots can finish without a context or active path.
+    /// Compact roots with primitive fields or short packed primitive arrays
+    /// can finish without a context or active path.
     /// Every member read here is from proved compact data storage, so an
     /// opaque member can discard the speculative output and enter the
     /// shared traversal before the root has made any observable reads.
@@ -576,11 +577,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         value: &ValueLocals,
         accumulator: &GcLocal<StringAccumulator>,
-        realm: &GcLocal<RealmRecord>,
         general: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        const SCALAR_ROOT_MAX_MEMBERS: i32 = 4;
+        const COMPACT_ROOT_MAX_MEMBERS: i32 = 6;
         let s = self.runtime_schema();
         let header = s.reserve_gc_local(f).initialize(
             value.sealed_reference_or_branch::<OrdinaryObject>(
@@ -613,19 +613,15 @@ impl FunctionBuilder<'_> {
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         count.store(f);
         count.load(f);
-        f.instruction(&Instruction::I32Const(SCALAR_ROOT_MAX_MEMBERS));
+        f.instruction(&Instruction::I32Const(COMPACT_ROOT_MAX_MEMBERS));
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(general, f);
 
-        let complete = s.reserve_i32_local(f);
-        let cursor_ok = self.open_frame(ControlFrameKind::Block, f);
-        let overflow = self.open_frame(ControlFrameKind::Block, f);
-        self.rarely_taken(overflow, f);
-        let overflow_label = self.local_branch_label(overflow);
+        // Growth updates the backing, but only close publishes the cursor length.
+        // On any decline (including speculative overflow) the general path starts
+        // at the original empty prefix and observes getters and errors in order.
+        let overflow_label = self.local_branch_label(general);
         let output = StringAccumulatorCursor::open(accumulator, s, f);
-        let mark = s.reserve_i32_local(f);
-        output.length().load(f);
-        mark.store(f);
         output.push_literal(accumulator, "{", overflow_label, s, f);
         let member = s.reserve_value_local(f);
         let index = s.reserve_i32_local(f);
@@ -646,9 +642,15 @@ impl FunctionBuilder<'_> {
         self.emit_json_tag_test(&member, WasmRuntimeValueTag::Symbol, f);
         f.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(omit, f);
+
+        let primitive = s.reserve_i32_local(f);
         self.emit_json_serializable_primitive_i32(&member, f);
+        primitive.store(f);
+        primitive.load(f);
+        self.emit_json_tag_test(&member, WasmRuntimeValueTag::Array, f);
+        f.instruction(&Instruction::I32Or);
         f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(finished, f);
+        self.emit_branch_if_to_target(general, f);
         let key = s.reserve_gc_local(f).initialize(
             s.array_type::<CompactShapeKeys>()
                 .read(&keys, index, s, f)
@@ -664,6 +666,9 @@ impl FunctionBuilder<'_> {
             f,
         );
         key.clear(f);
+        primitive.load(f);
+        s.release_i32_local(primitive, f);
+        self.open_frame(ControlFrameKind::If, f);
         self.emit_json_serialize_primitive_into_cursor(
             &member,
             accumulator,
@@ -671,6 +676,10 @@ impl FunctionBuilder<'_> {
             overflow_label,
             f,
         )?;
+        f.instruction(&Instruction::Else);
+        self.emit_json_root_leaf_array_or_branch(&member, accumulator, &output, general, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         emitted.set_constant(1, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -681,35 +690,14 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        index.load(f);
-        count.load(f);
-        f.instruction(&Instruction::I32Eq);
-        complete.store(f);
-        complete.load(f);
-        self.open_frame(ControlFrameKind::If, f);
         output.push_literal(accumulator, "}", overflow_label, s, f);
-        f.instruction(&Instruction::Else);
-        output.truncate(mark, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
         output.close(accumulator, s, f);
         member.clear(f);
-        for local in [mark, index, emitted] {
-            s.release_i32_local(local, f);
-        }
-        self.emit_branch_to_target(cursor_ok, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        self.emit_json_string_length_overflow_error(realm, f)?;
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        s.release_i32_local(index, f);
+        s.release_i32_local(emitted, f);
         keys.clear(f);
         storage.clear(f);
         s.release_i32_local(count, f);
-        complete.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(general, f);
-        s.release_i32_local(complete, f);
         Ok(())
     }
 

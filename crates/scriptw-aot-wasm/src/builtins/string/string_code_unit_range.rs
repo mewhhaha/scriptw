@@ -47,7 +47,7 @@ impl FunctionBuilder<'_> {
             .reference();
         s.array_type::<CodeUnitArray>().length_top(units, f);
         length.store(f);
-        self.emit_integral_slice_bound(start, length, from, miss, f);
+        self.emit_numeric_slice_bound(start, length, from, miss, f);
         length.load(f);
         to.store(f);
         if let Some(end) = end {
@@ -55,7 +55,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
             f.instruction(&Instruction::I32Ne);
             self.open_frame(ControlFrameKind::If, f);
-            self.emit_integral_slice_bound(end, length, to, miss, f);
+            self.emit_numeric_slice_bound(end, length, to, miss, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
@@ -66,7 +66,7 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    fn emit_integral_slice_bound(
+    fn emit_numeric_slice_bound(
         &mut self,
         value: &ValueLocals,
         length: I32Local,
@@ -74,32 +74,16 @@ impl FunctionBuilder<'_> {
         miss: ControlTarget,
         f: &mut Function,
     ) {
-        let s = self.runtime_schema();
         value.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
-        let number = s.reserve_f64_local(f);
+        // ToIntegerOrInfinity truncates toward zero and maps NaN to zero.
+        // Saturating before clamping is equivalent for every String length.
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        number.store(f);
-        number.load(f);
-        f.instruction(&Instruction::F64Trunc);
-        number.load(f);
-        f.instruction(&Instruction::F64Ne);
-        number.load(f);
-        f.instruction(&Instruction::F64Abs);
-        f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
-        f.instruction(&Instruction::F64Eq);
-        f.instruction(&Instruction::I32Or);
-        self.emit_branch_if_to_target(miss, f);
-
-        // The entire String length domain fits in i32. Saturation preserves
-        // exactly which end is selected by a larger integral argument.
-        number.load(f);
         f.instruction(&Instruction::I32TruncSatF64S);
         bound.store(f);
-        s.release_f64_local(number, f);
         bound.load(f);
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32LtS);

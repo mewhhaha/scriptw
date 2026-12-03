@@ -1,9 +1,13 @@
 //! Fixed-arity primitive String calls keep their guards and saved-operand
 //! dispatch in R. P only saves the evaluated operands and consumes the result.
 use super::*;
-use crate::gc_types::{GcI32Constant, ProgramInstanceLocals, StringValue, ValueLocals};
+use crate::gc_types::{
+    CodeUnitArray, GcI32Constant, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema,
+    ValueLocals,
+};
 use crate::runtime_helpers::{
     HelperParameters, LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
+    StringGuardedEndsWith1Arguments, StringGuardedEndsWith1Parameters,
     StringGuardedIndexOf1Arguments, StringGuardedIndexOf1Parameters, StringGuardedSlice1Arguments,
     StringGuardedSlice1Parameters, StringGuardedSlice2Arguments, StringGuardedSlice2Parameters,
     StringGuardedToLowerCase0Arguments, StringGuardedToLowerCase0Parameters,
@@ -12,6 +16,7 @@ use crate::runtime_helpers::{
 
 pub(super) enum GuardedStringCall {
     IndexOf1,
+    EndsWith1,
     Slice1,
     Slice2,
     Trim0,
@@ -28,6 +33,7 @@ impl GuardedStringCall {
             0 if matches(StringPrototypeTrim, "trim") => Some(Self::Trim0),
             0 if matches(StringPrototypeToLowerCase, "toLowerCase") => Some(Self::ToLowerCase0),
             1 if matches(StringPrototypeIndexOf, "indexOf") => Some(Self::IndexOf1),
+            1 if matches(StringPrototypeEndsWith, "endsWith") => Some(Self::EndsWith1),
             1 if matches(StringPrototypeSlice, "slice") => Some(Self::Slice1),
             2 if matches(StringPrototypeSlice, "slice") => Some(Self::Slice2),
             _ => None,
@@ -88,6 +94,7 @@ impl GuardedStringCall {
         }
         match (self, saved.as_slice()) {
             (Self::IndexOf1, [first]) => call!(StringGuardedIndexOf1Arguments, first),
+            (Self::EndsWith1, [first]) => call!(StringGuardedEndsWith1Arguments, first),
             (Self::Slice1, [first]) => call!(StringGuardedSlice1Arguments, first),
             (Self::Slice2, [first, second]) => call!(StringGuardedSlice2Arguments, first, second),
             (Self::Trim0, []) => call!(StringGuardedTrim0Arguments),
@@ -105,7 +112,7 @@ impl GuardedStringCall {
     }
 }
 
-/// All five signatures use the same primitive admission, actual native-code
+/// The helpers share primitive admission, the actual native-code
 /// and defining-Realm guard, and exact-arity fallback with the saved operands.
 macro_rules! guarded_string_helper {
     ($compile:ident, $parameters:ident, $builtin:ident,
@@ -211,6 +218,78 @@ guarded_string_helper!(
     emit_latin1_to_lower_case [],
     p
 );
+
+guarded_string_helper!(
+    compile_string_guarded_ends_with1_helper,
+    StringGuardedEndsWith1Parameters,
+    StringPrototypeEndsWith,
+    LocalCall1Arguments[first],
+    emit_guarded_string_ends_with_unit[&p.first],
+    p
+);
+
+impl FunctionBuilder<'_> {
+    /// A primitive String search value cannot be a RegExp or invoke coercion.
+    /// With no endPosition, a single UTF-16 code unit needs only the last lane.
+    fn emit_guarded_string_ends_with_unit(
+        &mut self,
+        string: &crate::gc_types::GcLocal<StringValue>,
+        search: &ValueLocals,
+        result: &crate::gc_types::CompletionLocals,
+        miss: crate::emit::ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let needle = s.reserve_non_null_gc_local(f).initialize(
+            search.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(miss), f),
+            f,
+        );
+        let needle_units = s.reserve_non_null_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&needle, s, f)
+                .reference(),
+            f,
+        );
+        needle.clear(f);
+        let units = s.array_type::<CodeUnitArray>();
+        units.length(&needle_units, s, f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let text = s.reserve_non_null_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(string, s, f)
+                .reference(),
+            f,
+        );
+        let end = s.reserve_i32_local(f);
+        units.length(&text, s, f);
+        end.store(f);
+        end.load(f);
+        f.instruction(&Instruction::If(BlockType::Result(
+            wasm_encoder::ValType::I32,
+        )));
+        end.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        end.store(f);
+        units.read(&text, end, s, f);
+        units.read(&needle_units, GcIndex::Constant(0), s, f);
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::Else);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::End);
+        let found = s.reserve_i32_local(f);
+        found.store(f);
+        result.value().set_boolean(found, f);
+        result.set_normal(result.value(), f);
+        s.release_i32_local(found, f);
+        s.release_i32_local(end, f);
+        text.clear(f);
+        needle_units.clear(f);
+        Ok(())
+    }
+}
 
 #[cfg(test)]
 mod tests;

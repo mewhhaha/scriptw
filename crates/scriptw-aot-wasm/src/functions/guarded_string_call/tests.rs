@@ -8,6 +8,7 @@ use crate::{emit_with_intl_profile, PromiseRejectionPolicy, RUNTIME_IMPORT_NAMES
 
 const CALLS: &str = r#"
 function pushOne(a, item) { const result = a.push(item()); return result; }
+function endsOne(s, search) { const result = s.endsWith(search); return result; }
 function indexOne(s, search) { const result = s.indexOf(search); return result; }
 function sliceOne(s, from) { const result = s.slice(from); return result; }
 function sliceTwo(s, from, to) { const result = s.slice(from, to); return result; }
@@ -60,6 +61,16 @@ expect(indexOne("a=b", ""), 0);
 expect(indexOne("a=b", "=b"), 1);
 expect(indexOne(["="], "="), 0);
 expect(indexOne("a=b", {toString() { return "="; }}), 1);
+expect(endsOne("a/", "/"), true);
+expect(endsOne("", "/"), false);
+expect(endsOne("a", ""), true);
+expect(endsOne("a😀", "😀"), true);
+expect(endsOne("a😀", "\ude00"), true);
+expect(endsOne("a/", {toString() { return "/"; }}), true);
+const originalEndsWith = String.prototype.endsWith;
+String.prototype.endsWith = function(suffix) { return this.length + suffix; };
+expect(endsOne("a/", 3), 5);
+String.prototype.endsWith = originalEndsWith;
 expect(sliceOne("abcd", -3), "bcd");
 expect(sliceOne("abcd", -1e20), "abcd");
 expect(sliceOne("abcd", 1.9), "bcd");
@@ -192,6 +203,7 @@ fn guarded_fixed_calls_keep_native_guards_and_fallback_in_runtime() {
             for (source, helper, fallback) in [
                 ("pushOne", "array_guarded_push1", "local_call_1"),
                 ("indexOne", "string_guarded_index_of1", "local_call_1"),
+                ("endsOne", "string_guarded_ends_with1", "local_call_1"),
                 ("sliceOne", "string_guarded_slice1", "local_call_1"),
                 ("sliceTwo", "string_guarded_slice2", "local_call_2"),
                 ("trimZero", "string_guarded_trim0", "local_call_0"),

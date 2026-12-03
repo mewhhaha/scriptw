@@ -107,7 +107,7 @@ fn assert_direct_function_header(body: &[Operator<'_>], function: u32, object: u
 }
 
 #[test]
-fn function_data_probe_admits_current_headers_in_r_and_computed_p_without_changing_fallbacks() {
+fn function_data_probe_admits_current_headers_in_shared_runtime_reads() {
     std::thread::Builder::new()
         .name("function-data-probe".into())
         .stack_size(64 * 1024 * 1024)
@@ -179,6 +179,12 @@ export function computed(fn, key, extra) { return fn[key]; }
             );
             let imported_cache = program.imported_runtime_function(&runtime, cache);
             let imported_get = program.imported_runtime_function(&runtime, get);
+            let (raw_read, raw_body) = runtime.named("helper::dynamic_property_read");
+            let imported_raw_read = program.imported_runtime_function(&runtime, raw_read);
+            assert!(
+                calls(raw_body, get),
+                "raw-key misses retain the same canonical function-header lookup"
+            );
             assert_eq!(
                 program.function_type(imported_cache),
                 runtime.function_type(cache)
@@ -199,7 +205,11 @@ export function computed(fn, key, extra) { return fn[key]; }
                     if name == "literal" {
                         assert!(calls(body, imported_cache));
                     } else {
-                        assert_direct_function_header(body, function, object);
+                        assert!(
+                            !body.iter().any(|op| is_test(op, function) || is_cast_branch(op, function)),
+                            "computed reads share runtime admission instead of expanding a function probe"
+                        );
+                        assert!(calls(body, imported_raw_read));
                         assert!(!calls(body, imported_cache));
                         assert!(
                             calls(body, imported_get),

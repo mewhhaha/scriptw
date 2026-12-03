@@ -338,7 +338,10 @@ impl FunctionBuilder<'_> {
             LocalArgumentsArity::Narrow => self
                 .emit_entered_local_argument_call::<LocalArgumentsCallable>(
                     &target,
-                    LocalCallEntry::Planned(planned),
+                    LocalCallEntry::Planned {
+                        entry: planned,
+                        strict: meta.strict,
+                    },
                     continuation,
                     result,
                     function,
@@ -346,7 +349,10 @@ impl FunctionBuilder<'_> {
             LocalArgumentsArity::Wide => self
                 .emit_entered_local_argument_call::<WideLocalArgumentsCallable>(
                     &target,
-                    LocalCallEntry::Planned(planned),
+                    LocalCallEntry::Planned {
+                        entry: planned,
+                        strict: meta.strict,
+                    },
                     continuation,
                     result,
                     function,
@@ -354,7 +360,10 @@ impl FunctionBuilder<'_> {
             LocalArgumentsArity::Extended => self
                 .emit_entered_local_argument_call::<ExtendedLocalArgumentsCallable>(
                     &target,
-                    LocalCallEntry::Planned(planned),
+                    LocalCallEntry::Planned {
+                        entry: planned,
+                        strict: meta.strict,
+                    },
                     continuation,
                     result,
                     function,
@@ -703,7 +712,7 @@ impl FunctionBuilder<'_> {
                 );
                 result.store_call(
                     match entry {
-                        LocalCallEntry::Planned(planned) => {
+                        LocalCallEntry::Planned { entry: planned, .. } => {
                             inputs.emit_planned_call(target.callable, planned, schema, function)
                         }
                         LocalCallEntry::Published(published) => {
@@ -712,11 +721,16 @@ impl FunctionBuilder<'_> {
                     },
                     function,
                 );
-                // A strict body can return through a proper tail call in
-                // another Realm, even when its own entry needed no switch.
-                let live_realm = self.load_current_realm(function);
-                self.emit_change_call_realm(&live_realm, &caller_realm, function);
-                live_realm.clear(function);
+                // Only a strict source body can return through a proper tail
+                // call in a different Realm. A guarded sloppy body leaves its
+                // defining Realm installed on both normal and abrupt exits.
+                if matches!(entry, LocalCallEntry::Planned { strict: false, .. }) {
+                    self.emit_change_call_realm(&realm, &caller_realm, function);
+                } else {
+                    let live_realm = self.load_current_realm(function);
+                    self.emit_change_call_realm(&live_realm, &caller_realm, function);
+                    live_realm.clear(function);
+                }
             }
             CallContinuation::Return => {
                 // The frame-local program owner survives lexical unwind.
@@ -730,7 +744,7 @@ impl FunctionBuilder<'_> {
                     self.current_program(),
                 );
                 match entry {
-                    LocalCallEntry::Planned(planned) => {
+                    LocalCallEntry::Planned { entry: planned, .. } => {
                         inputs.emit_planned_return_call(target.callable, planned, schema, function)
                     }
                     LocalCallEntry::Published(published) => {
@@ -777,7 +791,10 @@ enum LocalCallSuccess {
 
 enum LocalCallEntry<'a, R: LocalArgumentsCallableRole> {
     /// Proven by the actual code's source identity and defining program.
-    Planned(&'a PlannedLocalArgumentsEntry),
+    Planned {
+        entry: &'a PlannedLocalArgumentsEntry,
+        strict: bool,
+    },
     /// Read from the actual code record and checked non-null.
     Published(&'a FunctionLocal<R>),
 }

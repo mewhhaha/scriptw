@@ -204,6 +204,8 @@ const JSON_OBJECT_SCRATCH_CAPACITY: i32 = JSON_OBJECT_FRAME_STRIDE * 4;
 pub(super) struct JsonParseObjectScratch {
     pub(super) top: I32Local,
     pub(super) previous_shape: GcLocal<CompactDataShape, Nullable>,
+    /// Exact sequence of transitions matched while reading the innermost object.
+    pub(super) prefix_shape: GcLocal<CompactDataShape, Nullable>,
     tags: GcLocal<CompactTagArray, Nullable>,
     scalars: GcLocal<CompactScalarArray, Nullable>,
     references: GcLocal<CompactReferenceArray, Nullable>,
@@ -261,6 +263,7 @@ impl JsonParseObjectScratch {
         Self {
             top,
             previous_shape: s.reserve_gc_local(f).initialize_null(s, f),
+            prefix_shape: s.reserve_gc_local(f).initialize_null(s, f),
             tags: s.reserve_gc_local(f).initialize_null(s, f),
             scalars: s.reserve_gc_local(f).initialize_null(s, f),
             references: s.reserve_gc_local(f).initialize_null(s, f),
@@ -273,6 +276,9 @@ impl JsonParseObjectScratch {
         s: &RuntimeSchema,
         f: &mut Function,
     ) {
+        // Nested objects supersede the parent prefix. On return its buffered
+        // keys still suffice to resolve the full shape.
+        self.prefix_shape.set_null(s, f);
         let index = s.reserve_i64_local(f);
         self.top.load(f);
         f.instruction(&Instruction::I32Const(JSON_OBJECT_SCRATCH_CAPACITY));
@@ -293,14 +299,9 @@ impl JsonParseObjectScratch {
         s.release_i64_local(index, f);
     }
 
-    pub(super) fn emit_allocate_if_needed(
-        &self,
-        builder: &mut FunctionBuilder<'_>,
-        f: &mut Function,
-    ) {
-        let s = builder.runtime_schema();
+    pub(super) fn emit_allocate_if_needed(&self, s: &RuntimeSchema, f: &mut Function) {
         self.references.load(s, f).is_null(f);
-        builder.open_frame(ControlFrameKind::If, f);
+        f.instruction(&Instruction::If(BlockType::Empty));
         let capacity = s.reserve_i32_local(f);
         capacity.set_constant(JSON_OBJECT_SCRATCH_CAPACITY, f);
         self.tags.replace(
@@ -322,7 +323,6 @@ impl JsonParseObjectScratch {
             f,
         );
         s.release_i32_local(capacity, f);
-        builder.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
     }
 
@@ -392,6 +392,7 @@ impl JsonParseObjectScratch {
     }
 
     pub(super) fn close(self, s: &RuntimeSchema, f: &mut Function) {
+        self.prefix_shape.clear(f);
         self.previous_shape.clear(f);
         self.references.clear(f);
         self.scalars.clear(f);

@@ -84,6 +84,13 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(s, f);
         let resolved = self.open_frame(ControlFrameKind::Block, f);
+        scratch.prefix_shape.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        result.replace(scratch.prefix_shape.load(s, f), f);
+        self.emit_branch_to_target(resolved, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         let transition_lookup = self.open_frame(ControlFrameKind::Block, f);
         scratch.previous_shape.load(s, f).is_null(f);
         self.emit_branch_if_to_target(transition_lookup, f);
@@ -338,7 +345,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(0));
         f.instruction(&Instruction::I64LtS);
         self.emit_branch_if_to_target(existing, f);
-        scratch.emit_allocate_if_needed(self, f);
+        scratch.emit_allocate_if_needed(s, f);
         let window = scratch.window(index, s, f);
         window.count.load(f);
         f.instruction(&Instruction::I32Const(JSON_OBJECT_FIELDS));
@@ -419,6 +426,7 @@ impl FunctionBuilder<'_> {
         scratch.release(window, s, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        scratch.prefix_shape.set_null(s, f);
         s.release_i64_local(index, f);
         Ok(())
     }

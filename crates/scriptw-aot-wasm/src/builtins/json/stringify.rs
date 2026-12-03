@@ -548,11 +548,11 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let accumulator = s
             .reserve_gc_local(f)
-            .initialize(StringAccumulatorCursor::allocate(s, 128, f), f);
+            .initialize(StringAccumulatorCursor::allocate(s, 32, f), f);
         accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
         let root_done = self.open_frame(ControlFrameKind::Block, f);
         let general_root = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_json_compact_root_or_branch(&value, &accumulator, &realm, general_root, f)?;
+        self.emit_json_compact_root_or_branch(&value, &accumulator, general_root, f)?;
         appended.set_scalar(ScalarValue::Boolean(true), f);
         self.emit_branch_to_target(root_done, f);
         self.pop_control(ControlFrameKind::Block);

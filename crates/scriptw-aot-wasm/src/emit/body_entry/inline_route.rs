@@ -125,6 +125,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::NumberIsFiniteGuarded1
             | RuntimeHelperId::ArrayGuardedPush1
             | RuntimeHelperId::StringGuardedIndexOf1
+            | RuntimeHelperId::StringGuardedEndsWith1
             | RuntimeHelperId::StringGuardedSlice1
             | RuntimeHelperId::StringGuardedSlice2
             | RuntimeHelperId::StringGuardedTrim0

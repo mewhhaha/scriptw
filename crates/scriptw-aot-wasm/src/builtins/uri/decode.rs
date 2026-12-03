@@ -170,6 +170,29 @@ impl FunctionBuilder<'_> {
 
         let capacity = s.reserve_i32_local(f);
         extent.load(f);
+        if !matches!(mode, DecodeMode::Uri) {
+            // A complete component escape consumes at least three input units
+            // and produces at most one per octet. Reserve two fewer units so
+            // a single ASCII escape publishes its backing without a copy.
+            // Keep the full capacity for a late malformed '%' or a form '+'
+            // prefix, since those can be copied right up to the input end.
+            extent.load(f);
+            first_change.load(f);
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(3));
+            f.instruction(&Instruction::I32GeU);
+            if matches!(mode, DecodeMode::FormComponent) {
+                let _ = s
+                    .array_type::<CodeUnitArray>()
+                    .read(units, first_change, s, f);
+                f.instruction(&Instruction::I32Const(i32::from(b'%')));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::I32And);
+            }
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Sub);
+        }
         zero.load(f);
         extent.load(f);
         f.instruction(&Instruction::I32Const(SHORT_URI_DECODE_UNITS));
