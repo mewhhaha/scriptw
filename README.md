@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.8).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.9).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -42,7 +42,7 @@ cargo build --locked --release -p scriptw-run --bin scriptw-run
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
 For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
-Add `--policy size` to use the shared ECMAScript runtime for generic property access paths.
+Add `--policy size` to use the shared ECMAScript runtime for generic property access paths and optimize native code for size (`OptLevel::SpeedAndSize`).
 With an execution profile, the size policy also moves first-use cache setup for property reads that never ran during training into the shared runtime. [Profile-guided lowering results](docs/rust-rewrite/benchmarks.md#profile-guided-lowering)
 Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code. [Typed-value and register allocation results](docs/rust-rewrite/benchmarks.md#typed-values-and-native-register-allocation)
 On x86-64, `--native-layout-map` exports function locations for profiling, and `--native-layout` applies a first-use order during precompilation. [Native layout profiles](docs/rust-rewrite/benchmarks.md#native-layout-profiles)
@@ -129,7 +129,7 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
 - **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Runtime ABI 115.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Runtime ABI 116.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 - **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
 
 [Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)
