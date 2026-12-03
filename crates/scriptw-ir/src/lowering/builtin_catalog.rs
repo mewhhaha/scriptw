@@ -8,6 +8,8 @@ use std::sync::OnceLock;
 
 static PRODUCT_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
 static TEST262_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
+static DORMANT_PRODUCT_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
+static DORMANT_TEST262_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
 static FUNCTION_SIGNATURES: OnceLock<BTreeMap<FunctionId, FunctionSignature>> = OnceLock::new();
 
 fn global_property_baseline(
@@ -35,6 +37,43 @@ pub(super) fn builtin_global(
 
 pub(super) fn global_properties(policy: HostSurfacePolicy) -> GlobalProperties {
     GlobalProperties::new(global_property_baseline(policy))
+}
+
+pub(super) fn forget_dormant_builtin_facts(
+    properties: &mut GlobalProperties,
+    policy: HostSurfacePolicy,
+) {
+    let fresh = global_property_baseline(policy);
+    let cache = match policy {
+        HostSurfacePolicy::Product => &DORMANT_PRODUCT_GLOBALS,
+        HostSurfacePolicy::Test262 => &DORMANT_TEST262_GLOBALS,
+    };
+    let dormant = cache.get_or_init(|| {
+        fresh
+            .iter()
+            .map(|(name, property)| {
+                let info = widen_dormant_global(name, property).unwrap_or_else(|| property.clone());
+                debug_assert!(ScriptLowerer::value_info_joins_to_itself(&info.value_info));
+                (name.clone(), info)
+            })
+            .collect()
+    });
+    properties.map_onto_baseline(fresh, dormant, widen_dormant_global);
+}
+
+fn widen_dormant_global(name: &str, property: &GlobalPropertyInfo) -> Option<GlobalPropertyInfo> {
+    if !matches!(
+        property.source,
+        GlobalPropertySource::Builtin | GlobalPropertySource::HostBuiltin
+    ) || !ScriptLowerer::global_property_is_writable_name(name)
+    {
+        return None;
+    }
+    let mut widened = property.without_heap_shape();
+    widened.value_info.widen_for_possible_replacement();
+    widened.proven_present &= !widened.configurable;
+    widened.source = GlobalPropertySource::Merged;
+    Some(widened)
 }
 
 fn function_signature_baseline() -> &'static BTreeMap<FunctionId, FunctionSignature> {

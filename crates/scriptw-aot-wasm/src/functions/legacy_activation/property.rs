@@ -1,63 +1,98 @@
 //! An activation may write only its original, still-mutable legacy property.
 
-use super::recipe::DeferredRecipe;
 use super::*;
-use crate::gc_types::{
-    GcOperand, LegacyReflectionPropertyStateSchema, NonNullable, PropertyDescriptor,
-    PropertyDescriptorSchema, PropertyEntrySchema, PropertyValue, RuntimeSchema, StoredValue,
-    ValueLocals,
-};
+use crate::gc_types::{LegacyReflectionPropertyStateSchema, PropertyEntrySchema};
 use crate::heap::DescriptorMask;
+use crate::runtime_helpers::{
+    HelperParameters, LegacyReflectionDescriptorParameters, RuntimeHelperId,
+};
 
-/// What an activation writes: the value captured at entry, restored at exit,
-/// a value boxed only on the arm that stores it, or a deferred arguments
-/// recipe materialized only on reflection observation, so an unobserved
-/// property costs no allocation.
-#[derive(Clone, Copy)]
-enum Written<'a> {
-    Stored(&'a GcLocal<PropertyValue, Nullable>),
-    Fresh(&'a ValueLocals),
-    DeferredLegacy(DeferredRecipe<'a>),
-}
-
-/// The state names the property's entry record, so no write looks the key
-/// up: see `LegacyReflectionPropertyState` and the active legacy function
-/// reflection contract.
 pub(super) struct ReflectionProperty {
-    state: GcLocal<LegacyReflectionPropertyState, Nullable>,
-    previous_value: GcLocal<PropertyValue, Nullable>,
+    pub(super) state: GcLocal<LegacyReflectionPropertyState, Nullable>,
+    pub(super) previous_value: GcLocal<PropertyValue, Nullable>,
 }
 
 impl ReflectionProperty {
     pub(super) fn capture(
-        builder: &FunctionBuilder<'_>,
         state: GcLocal<LegacyReflectionPropertyState, Nullable>,
+        schema: &RuntimeSchema,
         function: &mut Function,
+        capture: impl FnOnce(
+            &GcLocal<LegacyReflectionPropertyState>,
+            &mut Function,
+        ) -> GcStackReference<PropertyValue, Nullable>,
     ) -> Self {
-        let schema = builder.runtime_schema();
         let previous_value = schema
-            .reserve_gc_local::<PropertyValue, Nullable>(function)
+            .reserve_gc_local(function)
             .initialize_null(schema, function);
-        state.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let record = schema.reserve_gc_local(function).initialize(
-            state.load(schema, function).require_non_null(function),
-            function,
-        );
-        previous_value.replace(
-            schema
-                .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
-                .read(&record, schema, function)
-                .reference(),
-            function,
-        );
-        record.clear(function);
-        function.instruction(&Instruction::End);
-        Self {
+        let property = Self {
             state,
             previous_value,
-        }
+        };
+        property.when_present(schema, function, |state, f| {
+            property.previous_value.replace(capture(state, f), f);
+        });
+        property
+    }
+
+    pub(super) fn when_present(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        emit: impl FnOnce(&GcLocal<LegacyReflectionPropertyState>, &mut Function),
+    ) {
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let state = schema.reserve_gc_local(function).initialize(
+            self.state
+                .non_null_or_branch(function.label_depth(), function),
+            function,
+        );
+        emit(&state, function);
+        state.clear(function);
+        function.instruction(&Instruction::End);
+    }
+
+    pub(super) fn expected_value(
+        state: &GcLocal<LegacyReflectionPropertyState>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<PropertyValue, Nullable> {
+        schema
+            .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
+            .read(state, schema, function)
+            .reference()
+    }
+
+    pub(super) fn write_live(
+        state: &GcLocal<LegacyReflectionPropertyState>,
+        descriptor: &GcLocal<PropertyDescriptor>,
+        value: GcStackReference<PropertyValue>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let stored = schema
+            .reserve_gc_local(function)
+            .initialize(value, function);
+        schema.field(PropertyDescriptorSchema::VALUE).write(
+            descriptor,
+            GcOperand::reference(&stored, schema),
+            schema,
+            function,
+        );
+        schema
+            .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
+            .write(
+                state,
+                GcOperand::nullable_reference(&stored, schema),
+                schema,
+                function,
+            );
+        stored.clear(function);
+    }
+
+    pub(super) fn clear(self, function: &mut Function) {
+        self.previous_value.clear(function);
+        self.state.clear(function);
     }
 
     // The descriptor the property's entry record holds now: what a fresh own
@@ -90,20 +125,20 @@ impl ReflectionProperty {
         descriptor
     }
 
-    fn write(&self, value: Written<'_>, schema: &RuntimeSchema, function: &mut Function) {
-        self.state.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let state = schema.reserve_gc_local(function).initialize(
-            self.state.load(schema, function).require_non_null(function),
-            function,
-        );
+    /// Every R path uses the same ownership test. Execute the live operation
+    /// inside the guard to avoid another Wasm call on publication and restore.
+    pub(super) fn with_owned_descriptor(
+        state: &GcLocal<LegacyReflectionPropertyState>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        emit: impl FnOnce(&GcLocal<PropertyDescriptor>, &mut Function),
+    ) {
         let owned = schema
             .reserve_gc_local::<PropertyDescriptor, Nullable>(function)
             .initialize(
                 schema
                     .field(LegacyReflectionPropertyStateSchema::DESCRIPTOR)
-                    .read(&state, schema, function)
+                    .read(state, schema, function)
                     .reference(),
                 function,
             );
@@ -114,13 +149,13 @@ impl ReflectionProperty {
             owned.load(schema, function).require_non_null(function),
             function,
         );
-        let current = Self::current_descriptor(&state, schema, function);
+        let current = ReflectionProperty::current_descriptor(state, schema, function);
         let expected = schema
             .reserve_gc_local::<PropertyValue, Nullable>(function)
             .initialize(
                 schema
                     .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
-                    .read(&state, schema, function)
+                    .read(state, schema, function)
                     .reference(),
                 function,
             );
@@ -165,85 +200,54 @@ impl ReflectionProperty {
         schema.release_i32_local(flags, function);
         actual.clear(function);
         function.instruction(&Instruction::If(BlockType::Empty));
-        // A live original owner captured a non-null prior token; publication
-        // also supplies a non-null token. Retired owners cannot reach this arm.
-        let stored: GcLocal<PropertyValue> = match value {
-            Written::Stored(value) => schema.reserve_gc_local(function).initialize(
-                value.load(schema, function).require_non_null(function),
-                function,
-            ),
-            Written::Fresh(value) => schema.reserve_gc_local(function).initialize(
-                schema
-                    .struct_type::<StoredValue>()
-                    .from_value(value, function)
-                    .upcast::<PropertyValue>(),
-                function,
-            ),
-            Written::DeferredLegacy(recipe) => schema
-                .reserve_gc_local(function)
-                .initialize(recipe.emit(schema, function), function),
-        };
-        schema.field(PropertyDescriptorSchema::VALUE).write(
-            &descriptor,
-            GcOperand::reference(&stored, schema),
-            schema,
-            function,
-        );
-        schema
-            .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
-            .write(
-                &state,
-                GcOperand::nullable_reference(&stored, schema),
-                schema,
-                function,
-            );
-        stored.clear(function);
+        emit(&descriptor, function);
         function.instruction(&Instruction::Else);
         // A user definition, deletion or freeze owns the observed value now.
         // Do not revive it at a later entry, and release the old active roots.
         schema
             .field(LegacyReflectionPropertyStateSchema::ENTRY)
-            .write(&state, GcOperand::null(schema), schema, function);
+            .write(state, GcOperand::null(schema), schema, function);
         schema
             .field(LegacyReflectionPropertyStateSchema::DESCRIPTOR)
-            .write(&state, GcOperand::null(schema), schema, function);
+            .write(state, GcOperand::null(schema), schema, function);
         schema
             .field(LegacyReflectionPropertyStateSchema::EXPECTED_VALUE)
-            .write(&state, GcOperand::null(schema), schema, function);
+            .write(state, GcOperand::null(schema), schema, function);
         function.instruction(&Instruction::End);
         expected.clear(function);
         current.clear(function);
         descriptor.clear(function);
         function.instruction(&Instruction::End);
         owned.clear(function);
-        state.clear(function);
+    }
+}
+
+impl FunctionBuilder<'_> {
+    /// A user replacement, deletion or freeze permanently retires the original
+    /// descriptor. Neither inspection nor retirement can invoke JavaScript.
+    pub(crate) fn compile_legacy_reflection_descriptor_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::LegacyReflectionDescriptor);
+        let function = &mut f;
+        let p = self.helper_parameters::<LegacyReflectionDescriptorParameters>(function);
+        let state = &p.state;
+        let schema = self.runtime_schema();
+        let live = schema
+            .reserve_gc_local::<PropertyDescriptor, Nullable>(function)
+            .initialize_null(schema, function);
+        ReflectionProperty::with_owned_descriptor(
+            state,
+            schema,
+            function,
+            |descriptor, function| {
+                live.replace(descriptor.load(schema, function).nullable(), function);
+            },
+        );
+        live.load(schema, function);
+        live.clear(function);
+        p.release(function);
         function.instruction(&Instruction::End);
-    }
-
-    pub(super) fn publish(
-        &self,
-        value: &ValueLocals,
-        schema: &RuntimeSchema,
-        function: &mut Function,
-    ) {
-        self.write(Written::Fresh(value), schema, function);
-    }
-
-    pub(super) fn publish_deferred_arguments(
-        &self,
-        recipe: DeferredRecipe<'_>,
-        schema: &RuntimeSchema,
-        function: &mut Function,
-    ) {
-        self.write(Written::DeferredLegacy(recipe), schema, function);
-    }
-
-    pub(super) fn restore(&self, schema: &RuntimeSchema, function: &mut Function) {
-        self.write(Written::Stored(&self.previous_value), schema, function);
-    }
-
-    pub(super) fn clear(self, function: &mut Function) {
-        self.previous_value.clear(function);
-        self.state.clear(function);
+        Ok(self.finish_function(f))
     }
 }

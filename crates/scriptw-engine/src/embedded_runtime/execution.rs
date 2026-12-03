@@ -168,7 +168,7 @@ impl CargoExecutionRuntime {
     ) -> Result<Module, EngineError> {
         self.check_precompiled(key, mode)?;
         let mut timings = Default::default();
-        self.native.load_admitted(engine, mode, &mut timings).ok_or_else(|| {
+        self.native.load_admitted::<true>(engine, mode, &mut timings).ok_or_else(|| {
             EngineError::new(format!(
                 "matching Cargo {:?} native runtime is unavailable or incompatible; no compiler fallback",
                 self.profile()
@@ -203,7 +203,7 @@ impl CargoExecutionRuntime {
         if !self.native.manifest.modes.execution.contains(mode) {
             return None;
         }
-        self.native.load_admitted(engine, mode, timings)
+        self.native.load_admitted::<false>(engine, mode, timings)
     }
 
     pub(crate) fn compilation_data(&self) -> Result<&IntlCompilationData, EngineError> {

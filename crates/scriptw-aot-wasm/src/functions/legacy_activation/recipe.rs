@@ -7,6 +7,10 @@ use crate::gc_types::{
     DeferredLegacyArguments, Environment, GcIndex, GcOperand, GcStackReference, PropertyValue,
     RuntimeSchema, StoredValue, ValueArray, ValueLocals,
 };
+use crate::runtime_helpers::{
+    DeferredLegacyWidePackArguments, DeferredLegacyWidePackParameters, HelperParameters,
+    RuntimeHelperFunctionBase, RuntimeHelperId,
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct DeferredRecipe<'a> {
@@ -18,6 +22,7 @@ pub(super) struct DeferredRecipe<'a> {
 impl DeferredRecipe<'_> {
     pub(super) fn emit(
         self,
+        base: RuntimeHelperFunctionBase,
         schema: &RuntimeSchema,
         f: &mut Function,
     ) -> GcStackReference<PropertyValue> {
@@ -38,45 +43,23 @@ impl DeferredRecipe<'_> {
                 f.instruction(&Instruction::I32And);
                 f.instruction(&Instruction::If(BlockType::Empty));
                 f.rarely_reached();
-                let array = schema.array_type::<ValueArray>();
-                let undefined = schema
-                    .reserve_gc_local(f)
-                    .initialize(schema.stored_undefined(f), f);
-                let packed = schema.reserve_gc_local(f).initialize(
-                    array.filled(GcOperand::reference(&undefined, schema), count, f),
+                let [first, second, third, fourth, fifth, sixth] = lanes else {
+                    unreachable!("only the wide entry carries counted argument lanes");
+                };
+                let packed = schema.call_helper(
+                    DeferredLegacyWidePackArguments::new(
+                        count, first, second, third, fourth, fifth, sixth,
+                    ),
+                    base,
                     f,
                 );
-                undefined.clear(f);
-                for (index, lane) in lanes.iter().enumerate() {
-                    if index >= 3 {
-                        count.load(f);
-                        f.instruction(&Instruction::I32Const(index as i32));
-                        f.instruction(&Instruction::I32GtU);
-                        f.instruction(&Instruction::If(BlockType::Empty));
-                    }
-                    let stored = schema
-                        .reserve_gc_local(f)
-                        .initialize(schema.struct_type::<StoredValue>().from_value(lane, f), f);
-                    array.write(
-                        &packed,
-                        GcIndex::Constant(index as u32),
-                        GcOperand::reference(&stored, schema),
-                        schema,
-                        f,
-                    );
-                    stored.clear(f);
-                    if index >= 3 {
-                        f.instruction(&Instruction::End);
-                    }
-                }
-                vector.replace(packed.load(schema, f).nullable(), f);
-                packed.clear(f);
+                vector.replace(schema.helper_reference_on_stack(packed).nullable(), f);
                 f.instruction(&Instruction::End);
                 (
                     vector,
                     GcOperand::i32_local(count),
-                    Some(&lanes[0]),
-                    Some(&lanes[1]),
+                    Some(first),
+                    Some(second),
                 )
             } else {
                 (
@@ -122,5 +105,63 @@ impl DeferredRecipe<'_> {
         );
         vector.clear(f);
         result.upcast::<PropertyValue>()
+    }
+}
+
+impl FunctionBuilder<'_> {
+    /// A local call with three to six actuals needs a vector only when the
+    /// active reflection property accepts this recipe and no original argv exists.
+    pub(crate) fn compile_deferred_legacy_wide_pack_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::DeferredLegacyWidePack);
+        let inputs = self.helper_parameters::<DeferredLegacyWidePackParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let count = inputs.count;
+        let array = schema.array_type::<ValueArray>();
+        let undefined = schema
+            .reserve_gc_local(&mut f)
+            .initialize(schema.stored_undefined(&mut f), &mut f);
+        let packed = schema.reserve_gc_local(&mut f).initialize(
+            array.filled(GcOperand::reference(&undefined, schema), count, &mut f),
+            &mut f,
+        );
+        undefined.clear(&mut f);
+        let lanes = [
+            &inputs.first,
+            &inputs.second,
+            &inputs.third,
+            &inputs.fourth,
+            &inputs.fifth,
+            &inputs.sixth,
+        ];
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let done = f.label_depth();
+        for (index, lane) in lanes.into_iter().enumerate() {
+            if index >= 3 {
+                count.load(&mut f);
+                f.instruction(&Instruction::I32Const(index as i32));
+                f.instruction(&Instruction::I32Eq);
+                f.branch_if_to_label(done);
+            }
+            let stored = schema.reserve_gc_local(&mut f).initialize(
+                schema.struct_type::<StoredValue>().from_value(lane, &mut f),
+                &mut f,
+            );
+            array.write(
+                &packed,
+                GcIndex::Constant(index as u32),
+                GcOperand::reference(&stored, schema),
+                schema,
+                &mut f,
+            );
+            stored.clear(&mut f);
+        }
+        f.instruction(&Instruction::End);
+        packed.load(schema, &mut f);
+        packed.clear(&mut f);
+        inputs.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
     }
 }

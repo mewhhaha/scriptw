@@ -45,6 +45,44 @@ fn unchanged_global_branch_recipes_are_idempotent_and_remain_borrowed() {
 }
 
 #[test]
+fn dormant_catalog_preserves_overrides_and_absent_globals() {
+    let policy = HostSurfacePolicy::Test262;
+    let mut properties = global_properties(policy);
+    let fresh = properties.clone();
+    properties.remove(MATH_NAME);
+    let mut replacement = fresh.get(JSON_NAME).unwrap().clone();
+    replacement.source = GlobalPropertySource::GlobalWrite;
+    properties.insert(JSON_NAME.to_owned(), replacement.clone());
+
+    forget_dormant_builtin_facts(&mut properties, policy);
+    assert!(properties.get(MATH_NAME).is_none());
+    assert_eq!(properties.get(JSON_NAME), Some(&replacement));
+    assert_eq!(properties.get("Infinity"), fresh.get("Infinity"));
+    let array = properties.get(ARRAY_NAME).unwrap();
+    assert!(!array.proven_present);
+    assert_eq!(
+        array.value_info.function_targets,
+        FunctionTargetKnowledge::Open(
+            fresh
+                .get(ARRAY_NAME)
+                .unwrap()
+                .value_info
+                .function_targets
+                .exact_targets()
+                .unwrap()
+                .clone()
+        )
+    );
+    assert_eq!(
+        properties
+            .changed_keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [JSON_NAME, MATH_NAME]
+    );
+}
+
+#[test]
 fn global_branch_join_retains_shadowing_tombstones_and_intersection_presence() {
     with_lowerer(HostSurfacePolicy::Product, |lowerer| {
         let mut left = global_properties(HostSurfacePolicy::Product);

@@ -1753,7 +1753,7 @@ pub(crate) struct ScriptLowerer<'a> {
     direct_lexical_scopes: Vec<bool>,
     var_bindings: VarBindings,
     function_signatures: FunctionSignatures,
-    visible_function_names: BTreeMap<String, FunctionId>,
+    visible_function_names: SharedFact<BTreeMap<String, FunctionId>>,
     diagnostics: Vec<IrDiagnostic>,
     diagnostics_by_message: HashMap<String, Vec<usize>>,
     synced_diagnostics_len: usize,
@@ -2360,7 +2360,7 @@ impl<'a> ScriptLowerer<'a> {
             direct_lexical_scopes: vec![false],
             var_bindings: VarBindings::default(),
             function_signatures: FunctionSignatures::default(),
-            visible_function_names: BTreeMap::new(),
+            visible_function_names: SharedFact::default(),
             diagnostics: Vec::new(),
             diagnostics_by_message: HashMap::new(),
             synced_diagnostics_len: 0,
@@ -5868,30 +5868,10 @@ impl<'a> ScriptLowerer<'a> {
     /// `undefined`, `NaN` and `Infinity` are neither writable nor
     /// configurable and keep their facts.
     fn forget_dormant_builtin_facts(&mut self) {
-        let names = self
-            .global_properties
-            .iter()
-            .filter(|(name, property)| {
-                matches!(
-                    property.source,
-                    GlobalPropertySource::Builtin | GlobalPropertySource::HostBuiltin
-                ) && Self::global_property_is_writable_name(name)
-            })
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        for name in names {
-            let widened = match self.global_properties.get(&name) {
-                Some(property) => {
-                    let mut widened = property.without_heap_shape();
-                    widened.value_info.widen_for_possible_replacement();
-                    widened.proven_present = widened.proven_present && !widened.configurable;
-                    widened.source = GlobalPropertySource::Merged;
-                    widened
-                }
-                None => continue,
-            };
-            self.global_properties.insert(name, widened);
-        }
+        builtin_catalog::forget_dormant_builtin_facts(
+            &mut self.global_properties,
+            self.host_surface_policy,
+        );
     }
 
     fn global_property_is_proven_present(&self, name: &str) -> bool {
@@ -16104,11 +16084,13 @@ impl<'a> ScriptLowerer<'a> {
     fn capture_parameter_value_info(&self, owner_id: &str, name: &str) -> Option<ValueInfo> {
         let plan = self.analysis.function_plans.get(owner_id)?;
         let signature = self.function_signature_for_current_flow(owner_id)?;
-        let mut positional_index = 0usize;
-        for parameter in plan.parameters.as_ref() {
+        for (positional_index, parameter) in plan.parameters.as_ref().iter().enumerate() {
             if let Binding::Identifier(identifier) = parameter.variable().binding() {
-                let parameter_name = self.interner.resolve_expect(identifier.sym()).to_string();
-                if parameter_name == name {
+                let parameter_name = self.interner.resolve_expect(identifier.sym());
+                if parameter_name
+                    .utf8()
+                    .map_or_else(|| parameter_name.to_string() == name, |text| text == name)
+                {
                     let signature_param = signature.params.get(positional_index)?;
                     return Some(ValueInfo {
                         kind: signature_param.possible_kinds.as_value_kind(),
@@ -16118,7 +16100,6 @@ impl<'a> ScriptLowerer<'a> {
                     });
                 }
             }
-            positional_index += 1;
         }
         None
     }
@@ -16737,14 +16718,10 @@ impl<'a> ScriptLowerer<'a> {
                     heap_shape: binding.heap_shape.clone(),
                     function_targets: binding.function_targets.clone(),
                 };
-                let inferred_info = self.infer_owner_var_binding_info(SCRIPT_OWNER_ID, name);
-                let info = match inferred_info {
-                    Some(inferred)
-                        if binding_info.kind == ValueKind::Undefined
-                            || binding_info.kind == ValueKind::Dynamic =>
-                    {
-                        inferred
-                    }
+                let info = match binding_info.kind {
+                    ValueKind::Undefined | ValueKind::Dynamic => self
+                        .infer_owner_var_binding_info(SCRIPT_OWNER_ID, name)
+                        .unwrap_or(binding_info),
                     _ => binding_info,
                 };
                 let info = match self.known_nested_script_global_value_infos.get(name) {

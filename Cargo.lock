@@ -2325,6 +2325,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scriptw-run"
+version = "0.1.0"
+dependencies = [
+ "scriptw-engine",
+ "wtime-aot-host",
+]
+
+[[package]]
 name = "scriptw-runtime"
 version = "0.1.0"
 dependencies = [

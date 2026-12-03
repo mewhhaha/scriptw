@@ -25,6 +25,11 @@ pub(super) fn compile(
     }
 
     register!(
+        LegacyReflectionDescriptor, compile_legacy_reflection_descriptor_helper;
+        LegacyReflectionPublishCaller, compile_legacy_reflection_publish_caller_helper;
+        LegacyReflectionRestore, compile_legacy_reflection_restore_helper;
+        DeferredLegacyWidePack, compile_deferred_legacy_wide_pack_helper;
+        ActivationEnvironment2, compile_activation_environment_2_helper;
         ProgramLiteralsInitialize, compile_program_literals_initialize_helper;
         MainFunctionAllocate, compile_main_function_allocate_helper;
         ForOfArrayAcquire, compile_for_of_array_acquire_helper;

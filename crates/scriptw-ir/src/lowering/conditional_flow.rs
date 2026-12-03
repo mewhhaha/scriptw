@@ -816,6 +816,36 @@ impl GlobalProperties {
         self.version
     }
 
+    /// Apply a row-wise transformation whose result on the original builtin
+    /// catalog is already available. Only overrides need the same work again.
+    pub(super) fn map_onto_baseline(
+        &mut self,
+        original: &'static BTreeMap<String, GlobalPropertyInfo>,
+        mapped: &'static BTreeMap<String, GlobalPropertyInfo>,
+        transform: impl Fn(&str, &GlobalPropertyInfo) -> Option<GlobalPropertyInfo>,
+    ) {
+        let changed_keys = if self
+            .baseline
+            .is_some_and(|base| std::ptr::eq(base, original))
+        {
+            self.changed_keys().collect::<Vec<_>>()
+        } else {
+            // A join can materialize all rows when its inputs have different
+            // baselines. Include mapped keys so absent facts stay absent.
+            self.keys().chain(mapped.keys()).collect()
+        };
+        let mut result = Self::new(mapped);
+        for name in changed_keys {
+            let current = self.get(name);
+            let transformed = current.and_then(|property| transform(name, property));
+            let value = transformed.as_ref().or(current);
+            if mapped.get(name) != value {
+                result.set_effective(name.clone(), value.cloned());
+            }
+        }
+        *self = result;
+    }
+
     pub(super) fn same_baseline(&self, other: &Self) -> bool {
         match (self.baseline, other.baseline) {
             (Some(left), Some(right)) => std::ptr::eq(left, right),

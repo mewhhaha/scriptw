@@ -2092,10 +2092,10 @@ impl<'a> FunctionBuilder<'a> {
                 self.compile_string_from_char_code_to_value(code, output, function)?
             }
             ExprIr::CoerciveAdd { lhs, rhs } => {
-                self.compile_coercive_add_to_locals(lhs, rhs, output, function)?
+                return self.compile_add_expression(lhs, rhs, output, function);
             }
             ExprIr::StringConcat { lhs, rhs } => {
-                self.compile_string_concat_payload(lhs, rhs, output, function)?
+                return self.compile_string_concat_payload(lhs, rhs, output, function);
             }
             ExprIr::CompareNumber { op, lhs, rhs } => {
                 let result = schema.reserve_i32_local(function);

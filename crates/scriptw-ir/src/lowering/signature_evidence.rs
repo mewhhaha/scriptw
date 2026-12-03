@@ -817,13 +817,11 @@ impl ScriptLowerer<'_> {
     }
 
     fn merge_signature_propagation(&mut self, propagated: FunctionSignatures) {
-        let function_ids = self.analysis.function_order.clone();
-        for function_id in function_ids {
-            let Some(propagated_signature) = propagated.get(&function_id) else {
+        for function_id in &self.analysis.function_order {
+            let Some(propagated_signature) = propagated.get(function_id) else {
                 continue;
             };
-            let Some(current_signature) = self.function_signatures.get(&function_id).cloned()
-            else {
+            let Some(current_signature) = self.function_signatures.get(function_id) else {
                 continue;
             };
 
@@ -840,11 +838,11 @@ impl ScriptLowerer<'_> {
                 current_signature.this_info.clone()
             };
             let (merged_return, merged_return_shape) =
-                self.merge_signature_return_observations(&current_signature, propagated_signature);
+                self.merge_signature_return_observations(current_signature, propagated_signature);
             let merged_source_call_flow_effects =
                 current_signature.merged_source_call_flow_effects(propagated_signature);
 
-            if let Some(signature) = self.function_signatures.get_mut(&function_id) {
+            if let Some(signature) = self.function_signatures.get_mut(function_id) {
                 for (current_param, propagated_param) in signature
                     .params
                     .iter_mut()

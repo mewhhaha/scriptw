@@ -61,9 +61,16 @@ impl<'a> BindingRecipes<'a> {
         let mut seen = BTreeSet::new();
         for variable in variables {
             if let Binding::Identifier(identifier) = variable.binding() {
-                let name = interner.resolve_expect(identifier.sym()).to_string();
-                if seen.insert(name.clone()) {
-                    self.push(name, BindingInferenceRecipe::Initializer(variable.init()));
+                let name = interner.resolve_expect(identifier.sym());
+                let spelling = name.utf8().map_or_else(
+                    || std::borrow::Cow::Owned(name.to_string()),
+                    std::borrow::Cow::Borrowed,
+                );
+                if variables.len() == 1 || seen.insert(spelling.clone()) {
+                    self.push(
+                        spelling.into_owned(),
+                        BindingInferenceRecipe::Initializer(variable.init()),
+                    );
                 }
             }
         }
