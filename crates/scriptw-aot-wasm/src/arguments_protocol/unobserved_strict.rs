@@ -307,6 +307,28 @@ impl BodyWalk {
                     && self.block(try_block)
                     && self.block(catch_block)
             }
+            StatementIr::TryFinally {
+                try_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+            } => self.block(try_block) && self.block(finally_block),
+            StatementIr::TryCatchFinally {
+                try_block,
+                catch_name,
+                catch_source_name,
+                catch_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+                ..
+            } => {
+                unobserved_name(catch_name)
+                    && unobserved_name(catch_source_name)
+                    && self.block(try_block)
+                    && self.block(catch_block)
+                    && self.block(finally_block)
+            }
             StatementIr::Switch {
                 discriminant,
                 lexical_declarations,
@@ -613,6 +635,55 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_finally_keeps_the_same_argument_observer_proof() {
+        for (body, admitted) in [
+            ("try { return read(); } finally { log.push(tail); }", true),
+            (
+                "try { return read(); } catch (error) { log.push(error); }
+                 finally { log.push(tail); }",
+                true,
+            ),
+            (
+                "try { return arguments[7]; } finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } catch (error) { log.push(arguments[7]); }
+                 finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } catch ({ value = arguments[7] }) { log.push(value); }
+                 finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } finally { log.push(() => arguments[7]); }",
+                false,
+            ),
+            (
+                "try { return read(); } finally { eval('arguments[7]'); }",
+                false,
+            ),
+        ] {
+            let source =
+                format!("export function make(read, log, a, b, c, d, e, tail) {{ {body} }}");
+            with_module(&source, |function| {
+                assert_eq!(
+                    UnobservedStrictArguments::admit(function).is_some(),
+                    admitted,
+                    "{body}"
+                );
+                assert_eq!(
+                    crate::function_entry::LocalArgumentsPlan::for_function(function).is_some(),
+                    admitted,
+                    "{body}"
+                );
+            });
+        }
+    }
+
+    #[test]
     fn child_callables_that_cannot_name_the_binding_keep_the_omission() {
         // A child that names no `arguments` and holds no direct eval
         // captures only the bindings it reads.
@@ -823,8 +894,10 @@ mod tests {
             "try { return eval('arguments[0]'); } catch (error) { return error; }",
             "try { return row[key]; } catch (error) { return () => arguments[0]; }",
             "for (var name in row) return () => arguments.length + value;",
+            "try { return arguments[0]; } finally { row[key] = value; }",
+            "try { return row; } finally { row[key] = arguments[0]; }",
             // These opaque regions still have no admitted complete child walk.
-            "try { return row; } finally { row[key] = value; }",
+            "for (var name of row) value += name; return value;",
         ] {
             let source =
                 format!("export function make(row, key, value, unused, extra) {{ {body} }}");
