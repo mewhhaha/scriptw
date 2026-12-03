@@ -105,6 +105,7 @@ fn native_input_sections<'a>(
                     continue;
                 }
                 crate::branch_hints::SECTION_NAME
+                | crate::cold_functions::SECTION_NAME
                 | crate::native_program_contexts::SECTION_NAME
                 | crate::program_literal_operands::SECTION_NAME => {
                     if module.is_none() {

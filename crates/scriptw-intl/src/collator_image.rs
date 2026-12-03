@@ -25,8 +25,8 @@ macro_rules! envelope_markers {
     };
 }
 crate::collator_markers::for_each!(envelope_markers);
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/collator-data.blob"));
-const PINNED_LOCALES: &[u8] = include_bytes!("../data/collator-icu-2/locale-inventory.json");
+static PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/collator-data.blob"));
+static PINNED_LOCALES: &[u8] = include_bytes!("../data/collator-icu-2/locale-inventory.json");
 const MAGIC: &[u8; 8] = b"LCLI0001";
 const EXTENT_BYTES: usize = std::mem::size_of::<u64>();
 const FRAMING_BYTES: usize = MAGIC.len() + 2 * EXTENT_BYTES;

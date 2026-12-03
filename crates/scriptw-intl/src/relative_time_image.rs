@@ -13,7 +13,7 @@ pub(crate) mod projection;
 pub const INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION: &str = "scriptw.intl-relative-time.v1";
 // A genuine Scriptw-native schema descriptor, rather than an ICU marker.
 pub(crate) const RELATIVE_TIME_IMAGE_MARKERS: &[&str] = &["scriptw/relative-time/profiles/v1"];
-const PINNED_PROFILE: &[u8] = include_bytes!("relative_time_format/generated/profile.json");
+static PINNED_PROFILE: &[u8] = include_bytes!("relative_time_format/generated/profile.json");
 
 struct AdmittedRelativeTimeData {
     envelope: DataImageEnvelope,

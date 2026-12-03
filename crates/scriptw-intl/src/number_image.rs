@@ -14,8 +14,8 @@ pub const INTL_NUMBER_DATA_CUSTOM_SECTION: &str = "scriptw.intl-number-profiles.
 // This is one genuine Scriptw-native schema descriptor, not an ICU data marker.
 pub(crate) const NUMBER_IMAGE_MARKERS: &[&str] = &["scriptw/number/profiles/v2"];
 const MAGIC: &[u8; 8] = b"LNPI0001";
-const PINNED_DESCRIPTOR: &[u8] = include_bytes!("../data/number-cldr-47/payload-manifest.json");
-const PINNED_BINARY: &[u8] = include_bytes!("../data/number-cldr-47/profiles.bin");
+static PINNED_DESCRIPTOR: &[u8] = include_bytes!("../data/number-cldr-47/payload-manifest.json");
+static PINNED_BINARY: &[u8] = include_bytes!("../data/number-cldr-47/profiles.bin");
 
 pub(crate) mod projection;
 

@@ -22,8 +22,9 @@ pub(crate) const DATETIME_IMAGE_MARKERS: &[&str] = &[
     "scriptw/datetime/profiles/v2",
 ];
 const PAYLOAD_MAGIC: &[u8; 8] = b"LDTI0001";
-const PINNED_NATIVE: &[u8] = include_bytes!("provider/datetime/generated/profile.json");
-pub(crate) const PINNED_CALENDAR: &[u8] =
+// Each included payload has a single owner across codegen units.
+static PINNED_NATIVE: &[u8] = include_bytes!("provider/datetime/generated/profile.json");
+pub(crate) static PINNED_CALENDAR: &[u8] =
     include_bytes!(concat!(env!("OUT_DIR"), "/calendar-data.blob"));
 
 struct AdmittedDateTimeData {

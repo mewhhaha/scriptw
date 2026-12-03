@@ -34,6 +34,7 @@ fn projection_retains_deployment_authority_and_discards_body_coordinates() {
         crate::program_literal_operands::SECTION_NAME,
         crate::native_program_contexts::SECTION_NAME,
         crate::branch_hints::SECTION_NAME,
+        crate::cold_functions::SECTION_NAME,
         "name",
     ] {
         sections.push((name, &[9]));

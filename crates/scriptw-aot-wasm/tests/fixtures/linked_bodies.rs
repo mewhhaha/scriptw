@@ -26,6 +26,10 @@ impl EncodedBody<'_> {
         self.body.range().len()
     }
 
+    pub fn operators(&self) -> Vec<Operator<'_>> {
+        emitted_operators(&self.body)
+    }
+
     /// Direct callees, including tail calls.
     pub fn calls(&self) -> BTreeSet<u32> {
         self.body

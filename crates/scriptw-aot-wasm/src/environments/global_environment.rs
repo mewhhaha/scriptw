@@ -163,6 +163,22 @@ impl FunctionBuilder<'_> {
     ) -> GcLocal<RealmRecord> {
         assert!(self.has_source_execution_environment());
         let schema = self.runtime_schema();
+        // The callable context carries its immutable defining Realm, including
+        // when invoked across Realms. Main and prepared scripts instead obtain
+        // theirs from the source environment.
+        if let Some(context) = self
+            .body_entry_locals()
+            .and_then(|entry| entry.function_context())
+        {
+            let realm = schema
+                .field(crate::gc_types::FunctionContextSchema::REALM)
+                .read(context, schema, function)
+                .reference();
+            return schema
+                .reserve_gc_local(function)
+                .initialize(realm, function);
+        }
+
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
             schema.reference_type::<RealmRecord>(crate::gc_types::GcNullability::NonNullable),
         ))));
@@ -185,7 +201,10 @@ impl FunctionBuilder<'_> {
             .initialize(realm, function)
     }
 
-    fn emit_execution_realm_to_local(&mut self, function: &mut Function) -> GcLocal<RealmRecord> {
+    pub(crate) fn emit_execution_realm_to_local(
+        &mut self,
+        function: &mut Function,
+    ) -> GcLocal<RealmRecord> {
         if self.has_source_execution_environment() {
             self.emit_source_execution_realm_to_local(function)
         } else {

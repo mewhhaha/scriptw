@@ -590,17 +590,25 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let captured = s
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
-            .initialize_null(s, f);
-        self.emit_json_plain_to_json_absent_or_branch(&header, &captured, general, f)?;
-        let storage = s.reserve_gc_local(f).initialize(
-            captured.non_null_or_branch(self.local_branch_label(general), f),
+        // A declined root has produced no output. Leave other prototypes and
+        // layouts to the general plain path, which already walks their chains.
+        let prototype = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&header, s, f)
+                .reference(),
             f,
         );
-        captured.clear(f);
+        self.emit_unchanged_object_prototype_or_branch(&prototype, general, f);
+        prototype.clear(f);
+        let (storage, shape) = self.emit_json_ordered_compact_storage(&header, general, f);
         header.clear(f);
-        let keys = self.emit_compact_shape_keys(&storage, f);
+        let keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&shape, s, f)
+                .reference(),
+            f,
+        );
+        shape.clear(f);
         let count = s.reserve_i32_local(f);
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         count.store(f);

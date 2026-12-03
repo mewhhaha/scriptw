@@ -343,7 +343,7 @@ fn frame_end(body: &[Operator<'_>], start: usize) -> usize {
     panic!("encoded control frame is balanced");
 }
 
-fn concrete_reference_type(value: ValType) -> u32 {
+pub(super) fn concrete_reference_type(value: ValType) -> u32 {
     let ValType::Ref(reference) = value else {
         panic!("the actual helper/storage edge is a GC reference");
     };

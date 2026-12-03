@@ -92,7 +92,7 @@ mod region_preference;
 mod time_zone_names;
 mod time_zone_snapshot;
 pub(crate) use datetime::{DateTimeProvider, PreparedDateTimeProvider};
-pub(crate) use keyword_aliases::KeywordAliasData;
+pub(crate) use keyword_aliases::{KeywordAliasData, PINNED_KEYWORDS};
 pub(crate) use language_domain::LikelySubtags;
 pub(crate) use language_domain::LocaleCanonicalizationData;
 pub(crate) use named_time_zones::CertifiedNamedGapBoundary;

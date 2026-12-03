@@ -10,7 +10,8 @@ use icu_locale::Locale;
 #[cfg(test)]
 mod generated;
 pub(super) const PROVIDER_DATA_SHA256: [u8; 32] = include!("keyword_aliases/identity.rs");
-const PINNED_KEYWORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/keyword-data.json"));
+pub(crate) static PINNED_KEYWORDS: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/keyword-data.json"));
 
 #[cfg(test)]
 struct UnicodeKeywordAliases {

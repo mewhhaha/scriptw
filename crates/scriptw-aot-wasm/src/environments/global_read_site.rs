@@ -14,7 +14,9 @@
 //!   is the immutable stored undefined (a null reference).
 //!
 //! A matching record can answer when no global declarative name shadows
-//! the property. A speculative snapshot requires a data descriptor. At
+//! the property. R checks for that binding when making the record. New
+//! declarative bindings replace the name table, so its identity preserves
+//! the proof. A speculative snapshot requires a data descriptor. At
 //! the source GetValue, P can also call a live ordinary JavaScript getter
 //! with the binding object as receiver. Every miss precedes any callback.
 //!
@@ -40,10 +42,11 @@ use crate::gc_types::{
     FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
     GlobalAbsenceWitnessSchema, GlobalBuiltinBacking, GlobalBuiltinBackingSchema,
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject,
-    LocalArgumentsCallable, ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema,
-    OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, PropertyDescriptor,
-    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, PropertyValue,
-    RealmRecord, RealmRecordSchema, SiteRecordGlobal, StoredValueSchema,
+    LocalArgumentsCallable, NamedBinding, NamedBindingTable, ObjectPropertyStorage, OrdinaryObject,
+    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
+    PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
+    PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema, SiteRecordGlobal,
+    StoredValueSchema,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -58,7 +61,7 @@ const GLOBAL_READ_RECORD_REMAKES: i32 = 8;
 /// Record's declarative names, any of which could shadow the property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlobalDeclarativeNames {
-    /// Nothing: the record answers only while there is none.
+    /// The record must prove no declarative binding shadows the read.
     Unknown,
     /// The caller proved that none of them is the name read.
     ProvedOther,
@@ -289,11 +292,15 @@ impl FunctionBuilder<'_> {
         match names {
             GlobalDeclarativeNames::Unknown => {
                 let _ = schema
+                    .field(GlobalReadSiteRecordSchema::NAMES)
+                    .read(record, schema, function)
+                    .reference();
+                let _ = schema
                     .struct_type::<Environment>()
                     .field(EnvironmentSchema::NAMED_BINDINGS)
                     .read(global, schema, function)
-                    .reference()
-                    .is_null(function);
+                    .reference();
+                function.instruction(&Instruction::RefEq);
                 function.instruction(&Instruction::I32Eqz);
                 function.instruction(&Instruction::I32Or);
             }
@@ -756,6 +763,15 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let declined = self.open_frame(ControlFrameKind::Block, f);
         let label = self.local_branch_label(declined);
+        // A lexical binding shadows the object even during its TDZ.
+        let shadow = s
+            .reserve_gc_local::<NamedBinding, Nullable>(f)
+            .initialize_null(s, f);
+        self.emit_find_own_named_binding(&p.global_environment, &p.name, &shadow, f);
+        shadow.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(declined, f);
+        shadow.clear(f);
         let realm = s.reserve_gc_local::<RealmRecord, Nullable>(f).initialize(
             s.struct_type::<Environment>()
                 .field(EnvironmentSchema::DEFINING_REALM)
@@ -836,16 +852,27 @@ impl FunctionBuilder<'_> {
         entry.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
+        let names = s
+            .reserve_gc_local::<NamedBindingTable, Nullable>(f)
+            .initialize(
+                s.struct_type::<Environment>()
+                    .field(EnvironmentSchema::NAMED_BINDINGS)
+                    .read(&p.global_environment, s, f)
+                    .reference(),
+                f,
+            );
         let _ = s.struct_type::<GlobalReadSiteRecord>().construct(
             (
                 GcOperand::reference(&p.global_environment, s),
                 GcOperand::reference(&entry, s),
                 GcOperand::null(s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::reference(&names, s),
             ),
             f,
         );
         f.instruction(&Instruction::Return);
+        names.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         entry.clear(f);
@@ -923,6 +950,7 @@ impl FunctionBuilder<'_> {
                 GcOperand::null(s),
                 GcOperand::reference(&witness, s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::null(s),
             ),
             f,
         );
@@ -945,6 +973,7 @@ impl FunctionBuilder<'_> {
                 GcOperand::null(s),
                 GcOperand::null(s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::null(s),
             ),
             f,
         );

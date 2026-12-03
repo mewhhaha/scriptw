@@ -23,11 +23,12 @@ const MARKERS: [&str; 4] = [
     "scriptw/locale/week/profiles/v1",
 ];
 const MAGIC: &[u8; 8] = b"LLNI0001";
-const CALENDARS: &[u8] = include_bytes!("../data/locale-calendars-cldr-47/profile.json");
-const HOUR_CYCLES: &[u8] = include_bytes!("../data/locale-hour-cycles-cldr-47/profile.json");
-const TEXT: &[u8] = include_bytes!("../data/locale-text-cldr-47/profile.json");
-const WEEK: &[u8] = include_bytes!("../data/locale-week-cldr-47/profile.json");
-const TABLES: [&[u8]; 4] = [CALENDARS, HOUR_CYCLES, TEXT, WEEK];
+static TABLES: [&[u8]; 4] = [
+    include_bytes!("../data/locale-calendars-cldr-47/profile.json"),
+    include_bytes!("../data/locale-hour-cycles-cldr-47/profile.json"),
+    include_bytes!("../data/locale-text-cldr-47/profile.json"),
+    include_bytes!("../data/locale-week-cldr-47/profile.json"),
+];
 
 fn native_payload() -> Result<Vec<u8>, IntlDataImageError> {
     let size = TABLES.iter().try_fold(8usize, |size, table| {

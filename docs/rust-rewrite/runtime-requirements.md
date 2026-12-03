@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **115**. Portable bundles and native images built under an
+The runtime ABI is **116**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,10 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 116 extends the result of the global read record helper with the global
+environment’s declarative name table. R checks for a shadowing binding at
+refill. P can use the live global object property while the table is the same.
 
 ABI 115 moves legacy reflection ownership checks, caller publication, restoration
 and wide argument packing into R. It also shares two-cell activation environment

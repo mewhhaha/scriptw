@@ -24,7 +24,7 @@ const MARKERS: [&str; 7] = [
     "segmenter/dictionary/auto/v1",
     "segmenter/lstm/auto/v1",
 ];
-const PINNED_PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/segmenter-data.blob"));
+static PINNED_PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/segmenter-data.blob"));
 
 mod projection;
 pub(crate) use projection::SegmenterCatalogue;

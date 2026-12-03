@@ -815,9 +815,35 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
+        let (storage, shape) = self.emit_json_ordered_compact_storage(&header, decline, f);
+        let keys = s
+            .field(CompactDataShapeSchema::KEYS)
+            .read(&shape, s, f)
+            .reference();
+        s.array_type::<CompactShapeKeys>().length_top(keys, f);
+        snapshot.extent.store(f);
+        snapshot.storage.replace(storage.load(s, f).nullable(), f);
+        snapshot.shape.replace(shape.load(s, f).nullable(), f);
+        snapshot.array_values.set_null(s, f);
+        shape.clear(f);
+        storage.clear(f);
+        header.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
+    /// The object's own properties have their enumeration order in the shape
+    /// and cannot invoke user code. The caller separately proves its prototype.
+    pub(super) fn emit_json_ordered_compact_storage(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) -> (GcLocal<CompactDataStorage>, GcLocal<CompactDataShape>) {
+        let s = self.runtime_schema();
         let properties = s.reserve_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
+                .read(header, s, f)
                 .reference(),
             f,
         );
@@ -847,21 +873,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
-        let keys = s
-            .field(CompactDataShapeSchema::KEYS)
-            .read(&shape, s, f)
-            .reference();
-        s.array_type::<CompactShapeKeys>().length_top(keys, f);
-        snapshot.extent.store(f);
-        snapshot.storage.replace(storage.load(s, f).nullable(), f);
-        snapshot.shape.replace(shape.load(s, f).nullable(), f);
-        snapshot.array_values.set_null(s, f);
-        shape.clear(f);
-        storage.clear(f);
         properties.clear(f);
-        header.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        (storage, shape)
     }
 
     fn emit_json_compact_storage_or_branch(

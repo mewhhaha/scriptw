@@ -57,6 +57,7 @@ mod branch_hints;
 mod builtins;
 mod call_rows;
 mod code_sink;
+mod cold_functions;
 mod control_flow;
 mod data;
 mod embedding_bridge;

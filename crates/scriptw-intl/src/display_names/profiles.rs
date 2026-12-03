@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 #[path = "profile_identity.rs"]
 mod identity;
 pub use identity::DISPLAY_NAMES_DATA_SHA256;
-pub const DISPLAY_NAMES_PROFILE: &[u8] = include_bytes!("profile.json");
+pub static DISPLAY_NAMES_PROFILE: &[u8] = include_bytes!("profile.json");
 const CLDR_COMMIT: &str = "2ef784e3a4168bc2a43cd1b5b9839b6636f5899c";
 const LOCALES: &[&str] = &[
     "ar",

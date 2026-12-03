@@ -1,7 +1,7 @@
 //! ICU Locale transforms and fallback consume one admitted immutable image.
 
 use crate::image::{DataImageComponent, DataImageEnvelope};
-use crate::provider::KeywordAliasData;
+use crate::provider::{KeywordAliasData, PINNED_KEYWORDS};
 use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile};
 use icu_locale::provider::LocaleAliasesV1;
 use icu_locale::{LocaleCanonicalizer, LocaleExpander, LocaleFallbacker};
@@ -19,8 +19,7 @@ const MARKERS: [&str; 6] = [
     "locale/likely/subtags/script/region/v1",
     "locale/parents/v1",
 ];
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/locale-data.blob"));
-const PINNED_KEYWORDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/keyword-data.json"));
+static PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/locale-data.blob"));
 const MAGIC: &[u8; 8] = b"LLTI0001";
 
 fn selected_payload() -> Result<Vec<u8>, IntlDataImageError> {

@@ -16,7 +16,7 @@ pub(crate) mod projection;
 
 pub(crate) const LIST_IMAGE_MARKERS: &[&str] = &["list/and/v1", "list/or/v1", "list/unit/v1"];
 pub const INTL_LIST_DATA_CUSTOM_SECTION: &str = "scriptw.intl-list-data.v1";
-const PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/list-data.blob"));
+static PINNED_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/list-data.blob"));
 
 struct ListImageInner {
     envelope: DataImageEnvelope,

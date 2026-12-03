@@ -8,7 +8,7 @@ pub(crate) mod projection;
 
 pub const INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION: &str = "scriptw.intl-time-zone-names-data.v1";
 pub(crate) const TIME_ZONE_NAMES_IMAGE_MARKERS: &[&str] = &["scriptw/time-zone/names/cldr47/v1"];
-const PINNED_PAYLOAD: &[u8] = include_bytes!("../data/zone-names-cldr-47/native-profile.json");
+static PINNED_PAYLOAD: &[u8] = include_bytes!("../data/zone-names-cldr-47/native-profile.json");
 
 struct AdmittedTimeZoneNamesData {
     envelope: DataImageEnvelope,

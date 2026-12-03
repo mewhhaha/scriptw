@@ -2648,13 +2648,15 @@ gc_layout_registry! {
         // entry's own descriptor says whether it still answers. A record
         // without an entry has a null ENVIRONMENT, and an ABSENCE when the
         // name was provably nowhere on the global object's chain. REMAKES
-        // counts the records the site made before this one. See
+        // counts the records the site made before this one. An own entry
+        // carries the declarative NAMES table that had no shadowing binding. See
         // `environments/global_read_site.rs`.
         struct GlobalReadSiteRecord => GlobalReadSiteRecordSchema {
             ENVIRONMENT: GcRef<Environment>, Immutable, Nullable;
             ENTRY: GcRef<PropertyEntry>, Immutable, Nullable;
             ABSENCE: GcRef<GlobalAbsenceWitness>, Immutable, Nullable;
             REMAKES: I32Value, Immutable, NonNullable;
+            NAMES: GcRef<NamedBindingTable>, Immutable, Nullable;
         }
         // What proved a name absent from a Global Environment Record's
         // object record: the global object HEADER's dictionary held no entry

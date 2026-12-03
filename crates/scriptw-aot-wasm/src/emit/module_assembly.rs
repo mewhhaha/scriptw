@@ -2296,10 +2296,11 @@ fn emit_script_module_with_factory(
         ModuleKind::Runtime(_) => bytes,
     };
     // The hints follow compaction, so they name offsets of the final bodies.
-    let bytes = match kind {
+    let mut bytes = match kind {
         ModuleKind::Program(_) => bytes, // P compaction has already bound the live hints.
         _ => function_table.with_branch_hints(bytes)?,
     };
+    crate::cold_functions::append(&mut bytes, &function_table);
     let mut attribution = Vec::new();
     let function_sizes = metadata::append_function_attribution(&mut attribution, &function_table);
     debug_dump.splice(attribution_position..attribution_position, attribution);

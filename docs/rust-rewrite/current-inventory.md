@@ -228,12 +228,14 @@ accepts `--case <file.js>`.
   imported + defined memories against `max_memories_per_module(1)`. Upstream
   host support is needed for snapshots of Stores with exclusively-owned shared
   memory and for reporting null GC field access as `NullReference`.
-- Standalone `scriptw-run` (`portable-native-only`) omits both raw packages and
-  skips NativeHost emission and native compilation. Its stripped x86-64 release
-  binary is ~72.1 MB, including 41,164,491 bytes matching duplicated host Intl
-  data files (`profile.json`, `profiles.bin`, `segmenter-data.blob`). Sharing
-  or deduplicating host Intl provider assets while preserving the Minimal Intl
-  identity is the next large runner size win. Owner: engine/Intl packaging.
+- Standalone `scriptw-run` (`portable-native-only`) omits both raw packages,
+  skips NativeHost emission and native compilation, and deduplicates all nine
+  host Intl blobs (`9 → 0` duplicate host copies, Minimal Intl digest
+  unchanged). Its stripped x86-64 release binary is ~53.2 MB (`.rodata`
+  ~45.1 MB, including `SCRIPTW_RUNTIME_PORTABLE_NATIVE` at ~22.5 MB and
+  ~22 MB of single-copy host Intl provider assets). Further runner size work
+  requires compacting or lazily loading host Intl provider data while
+  preserving the Minimal Intl identity. Owner: engine/Intl packaging.
 - Reduce the current Fast gaps on `args-unused.js` and `frame-compact.js`. Measure remaining full Number conversions, classify rows during projection, preserve original payloads, and branch once to integer or existing Number loops. Carry conditional domains through call slots and exact Add/Sub bounds; retain fractions, negative zero, nonfinite values, overflow and fallback. Owner: scalar-call planning.
 - Test amortizing `frame-compact.js` projection across its closed outer loop. Recount projection allocations and own-data probes on the current source, then prove intervening effects cannot invalidate rows before hoisting. Owner: scalar-call planning.
 - Reduce cross-block value transport or establish a stronger spill-home compaction hypothesis. The isolated block-local prototype reduces current Fast `vn`/`ft` fixed frames 213,856→200,864 B / 85,664→81,696 B, but request medians move only −0.35% / −0.97% (sync/async). Keep the fork outside the product. The anonymous static census lacks named-function/module and dynamic-frequency attribution; precompiled Backtracking R is outside it. Preserve CFG lifetimes, explicit GC roots, debug locations, argument slots, alignment and move order. [Evidence](react-architecture-current.json). Owner: compiler backend/spill homes.

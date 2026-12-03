@@ -15,7 +15,7 @@ pub(crate) use projection::DurationCatalogue;
 pub const INTL_DURATION_DATA_CUSTOM_SECTION: &str = "scriptw.intl-duration-data.v1";
 // This describes the actual native JSON schema, rather than an ICU marker.
 const MARKERS: &[&str] = &["scriptw/duration/profiles/v1"];
-const PINNED_PAYLOAD: &[u8] = include_bytes!("duration_format/generated/profile.json");
+static PINNED_PAYLOAD: &[u8] = include_bytes!("duration_format/generated/profile.json");
 
 struct AdmittedDurationData {
     envelope: DataImageEnvelope,

@@ -3834,6 +3834,19 @@ impl<T: GcHeapType, N: GcFieldNullability> GcFieldRead<GcRef<T>, N> {
     }
 }
 impl GcFieldRead<AnyGcRef, Nullable> {
+    pub(crate) fn cast_reference<T: JavaScriptReference>(
+        self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<T> {
+        function.instruction(&Instruction::RefCastNonNull(
+            schema
+                .reference_type::<T>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
+    }
+
     pub(crate) fn store_eq(self, destination: &EqRefLocal, function: &mut Function) {
         function.instruction(&Instruction::LocalSet(destination.index));
     }
