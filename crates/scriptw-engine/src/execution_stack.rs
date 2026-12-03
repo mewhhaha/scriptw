@@ -1,8 +1,10 @@
 //! Synchronous caller-thread guarded execution stacks for the bounded Engine entry stack.
 //!
-//! Idle `GuardedStack`s are cached per OS thread up to a small process-wide cap
-//! (`MAX_CACHED_EXECUTION_STACKS`) so repeated callers avoid OS thread spawns
-//! without unbounded virtual stack retention across large caller thread pools.
+//! Idle `GuardedStack`s are cached per OS thread up to a process-wide cap
+//! (`max_cached_execution_stacks()`, scaled to available CPU parallelism) so
+//! multi-isolate worker threads reuse their stacks with zero global atomic
+//! contention or `mmap`/`munmap` churn while still bounding virtual address
+//! retention across large ephemeral caller thread pools.
 //! Reentrant Engine entry retains the existing scoped 64 MiB thread path so
 //! nested calls receive an independent guarded stack.
 
@@ -10,10 +12,18 @@ use super::{EngineWorkerStackGuard, ENGINE_WORKER_STACK_ACTIVE, ENGINE_WORKER_ST
 use std::{
     cell::RefCell,
     panic::{self, AssertUnwindSafe},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
 };
 
-const MAX_CACHED_EXECUTION_STACKS: usize = 2;
+fn max_cached_execution_stacks() -> usize {
+    static CAP: OnceLock<usize> = OnceLock::new();
+    *CAP.get_or_init(|| {
+        std::thread::available_parallelism().map_or(16, |n| n.get().saturating_mul(2).clamp(16, 64))
+    })
+}
 
 /// Reserve frame headroom for the stack-switch trampoline and entry wrapper so
 /// the callee inside `run_on_execution_stack` always receives at least the full
@@ -132,27 +142,45 @@ mod native_stack {
 use native_stack::{switch_and_call, GuardedStack};
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
-struct CachedExecutionStack(Option<GuardedStack>);
+struct CachedExecutionStack {
+    stack: Option<GuardedStack>,
+    slot_reserved: bool,
+}
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl CachedExecutionStack {
-    fn into_inner(mut self) -> GuardedStack {
-        // The Drop impl decrements the process-wide cached count when this
-        // wrapper leaves TLS, either when taken for execution or on thread exit.
-        self.0.take().expect("cached GuardedStack present")
+    const fn empty() -> Self {
+        Self {
+            stack: None,
+            slot_reserved: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.stack.take();
+        if self.slot_reserved {
+            self.slot_reserved = false;
+            CACHED_EXECUTION_STACK_COUNT.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 impl Drop for CachedExecutionStack {
     fn drop(&mut self) {
-        CACHED_EXECUTION_STACK_COUNT.fetch_sub(1, Ordering::AcqRel);
+        self.stack.take();
+        if self.slot_reserved {
+            self.slot_reserved = false;
+            CACHED_EXECUTION_STACK_COUNT.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 }
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 thread_local! {
-    static EXECUTION_STACK: RefCell<Option<CachedExecutionStack>> = const { RefCell::new(None) };
+    static EXECUTION_STACK: RefCell<CachedExecutionStack> =
+        const { RefCell::new(CachedExecutionStack::empty()) };
 }
 
 #[cfg(test)]
@@ -180,8 +208,8 @@ impl Drop for ActiveStackTopGuard {
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn take_execution_stack() -> GuardedStack {
-    if let Some(cached) = EXECUTION_STACK.with(|slot| slot.borrow_mut().take()) {
-        return cached.into_inner();
+    if let Some(stack) = EXECUTION_STACK.with(|slot| slot.borrow_mut().stack.take()) {
+        return stack;
     }
     GuardedStack::new(ENGINE_WORKER_STACK_SIZE + FIBER_FRAME_HEADROOM)
         .unwrap_or_else(|error| panic!("scriptw execution stack allocation failed: {error}"))
@@ -189,27 +217,32 @@ fn take_execution_stack() -> GuardedStack {
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn try_reserve_cached_slot() -> bool {
+    let cap = max_cached_execution_stacks();
     CACHED_EXECUTION_STACK_COUNT
         .fetch_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-            (count < MAX_CACHED_EXECUTION_STACKS).then_some(count + 1)
+            (count < cap).then_some(count + 1)
         })
         .is_ok()
 }
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 fn cache_execution_stack(stack: GuardedStack) {
-    if !try_reserve_cached_slot() {
-        drop(stack);
-        return;
-    }
-    let cached = CachedExecutionStack(Some(stack));
-    EXECUTION_STACK.with(|slot| {
-        let previous = slot.replace(Some(cached));
+    let uncached = EXECUTION_STACK.with(|slot| {
+        let mut cached = slot.borrow_mut();
+        if !cached.slot_reserved {
+            if !try_reserve_cached_slot() {
+                return Some(stack);
+            }
+            cached.slot_reserved = true;
+        }
+        let previous = cached.stack.replace(stack);
         assert!(
             previous.is_none(),
             "execution stack cache occupied during call"
         );
+        None
     });
+    drop(uncached);
 }
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -312,26 +345,14 @@ mod tests {
             assert!(ENGINE_WORKER_STACK_ACTIVE.get());
             thread::current().id()
         });
-        let first_stack = EXECUTION_STACK.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .and_then(|cached| cached.0.as_ref())
-                .unwrap()
-                .top()
-        });
+        let first_stack = EXECUTION_STACK.with(|slot| slot.borrow().stack.as_ref().unwrap().top());
         let second = run_on_execution_stack(|| thread::current().id());
-        let second_stack = EXECUTION_STACK.with(|slot| {
-            slot.borrow()
-                .as_ref()
-                .and_then(|cached| cached.0.as_ref())
-                .unwrap()
-                .top()
-        });
+        let second_stack = EXECUTION_STACK.with(|slot| slot.borrow().stack.as_ref().unwrap().top());
         assert_eq!(first, caller);
         assert_eq!(second, caller);
         assert_eq!(first_stack, second_stack);
         assert!(!ENGINE_WORKER_STACK_ACTIVE.get());
-        EXECUTION_STACK.with(|slot| slot.borrow_mut().take());
+        EXECUTION_STACK.with(|slot| slot.borrow_mut().clear());
     }
 
     #[test]
@@ -385,9 +406,9 @@ mod tests {
         });
         assert!(panic.is_err());
         assert!(!ENGINE_WORKER_STACK_ACTIVE.get());
-        assert!(EXECUTION_STACK.with(|slot| slot.borrow().is_some()));
+        assert!(EXECUTION_STACK.with(|slot| slot.borrow().stack.is_some()));
         assert_eq!(run_on_execution_stack(|| 29), 29);
-        EXECUTION_STACK.with(|slot| slot.borrow_mut().take());
+        EXECUTION_STACK.with(|slot| slot.borrow_mut().clear());
     }
 
     #[test]
@@ -424,8 +445,8 @@ mod tests {
             run_on_execution_stack(|| safe.call(&mut store, ())).unwrap(),
             29
         );
-        assert!(EXECUTION_STACK.with(|slot| slot.borrow().is_some()));
-        EXECUTION_STACK.with(|slot| slot.borrow_mut().take());
+        assert!(EXECUTION_STACK.with(|slot| slot.borrow().stack.is_some()));
+        EXECUTION_STACK.with(|slot| slot.borrow_mut().clear());
     }
 
     #[test]
@@ -455,8 +476,9 @@ mod tests {
     #[test]
     fn idle_fiber_stack_cache_is_bounded_across_caller_threads() {
         let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        EXECUTION_STACK.with(|slot| slot.borrow_mut().take());
-        let workers = 6;
+        EXECUTION_STACK.with(|slot| slot.borrow_mut().clear());
+        let cap = max_cached_execution_stacks();
+        let workers = cap + 4;
         for _wave in 0..2 {
             let done = std::sync::Arc::new(std::sync::Barrier::new(workers + 1));
             let release = std::sync::Arc::new(std::sync::Barrier::new(workers + 1));
@@ -469,7 +491,7 @@ mod tests {
                 handles.push(thread::spawn(move || {
                     let value = run_on_execution_stack(|| 7);
                     assert_eq!(value, 7);
-                    if EXECUTION_STACK.with(|slot| slot.borrow().is_some()) {
+                    if EXECUTION_STACK.with(|slot| slot.borrow().stack.is_some()) {
                         occupied.fetch_add(1, Ordering::AcqRel);
                     }
                     done.wait();
@@ -479,16 +501,45 @@ mod tests {
             done.wait();
             let tls_cached = occupied.load(Ordering::Acquire);
             assert!(
-                tls_cached >= 1 && tls_cached <= MAX_CACHED_EXECUTION_STACKS,
-                "wave retained {tls_cached} TLS execution stacks (expected 1..={MAX_CACHED_EXECUTION_STACKS})"
+                tls_cached >= 1 && tls_cached <= cap,
+                "wave retained {tls_cached} TLS execution stacks (expected 1..={cap})"
             );
-            assert!(
-                CACHED_EXECUTION_STACK_COUNT.load(Ordering::Acquire) <= MAX_CACHED_EXECUTION_STACKS
-            );
+            assert!(CACHED_EXECUTION_STACK_COUNT.load(Ordering::Acquire) <= cap);
             release.wait();
             for handle in handles {
                 handle.join().unwrap();
             }
         }
+    }
+
+    #[test]
+    fn multi_isolate_concurrent_threads_reuse_stacks_without_reallocating() {
+        let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        EXECUTION_STACK.with(|slot| slot.borrow_mut().clear());
+        let workers = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let barrier = barrier.clone();
+            handles.push(thread::spawn(move || {
+                let mut tops = [None; 3];
+                for slot in &mut tops {
+                    *slot = run_on_execution_stack(|| {
+                        let top = ACTIVE_EXECUTION_STACK_TOP.with(|s| s.get());
+                        barrier.wait();
+                        top
+                    });
+                }
+                assert!(tops[0].is_some());
+                assert_eq!(tops[0], tops[1]);
+                assert_eq!(tops[1], tops[2]);
+                tops[0].unwrap()
+            }));
+        }
+        let mut unique_tops = std::collections::HashSet::new();
+        for handle in handles {
+            assert!(unique_tops.insert(handle.join().unwrap()));
+        }
+        assert_eq!(unique_tops.len(), workers);
     }
 }
