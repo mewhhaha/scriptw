@@ -9,8 +9,9 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub(super) fn write(out: &Path) {
-    let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
-    let prefixes: &[&str] = if native_host_only {
+    let prefixes: &[&str] = if super::selection::PORTABLE_NATIVE_ONLY {
+        &["scriptw-runtime-portable"]
+    } else if cfg!(feature = "native-host-only") {
         &["scriptw-runtime"]
     } else {
         &["scriptw-runtime", "scriptw-runtime-portable"]
@@ -28,4 +29,18 @@ pub(super) fn write(out: &Path) {
         output::write(&out.join(format!("{prefix}-native.sha256")), digest)
             .expect("native image digest writes completely");
     }
+}
+
+/// Retain the checked package's actual framing facts when its bytes are omitted.
+/// Unsupported targets expose no bindings and publish an empty package.
+pub(crate) fn write_portable_package_evidence(out: &Path, package: &[u8]) {
+    if package.is_empty() {
+        return;
+    }
+    let footer = package
+        .last_chunk::<32>()
+        .expect("checked package has a digest footer");
+    let evidence = format!("({}, {footer:?})", package.len());
+    output::write(&out.join("package_framing.rs"), evidence)
+        .expect("checked Portable package framing writes completely");
 }

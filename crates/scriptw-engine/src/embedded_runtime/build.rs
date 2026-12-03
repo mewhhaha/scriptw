@@ -25,7 +25,9 @@ pub(crate) fn write_bundle(
     endian: &str,
 ) {
     let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
-    let profiles: &[RuntimeSourceCompilationProfile] = if native_host_only {
+    let profiles: &[RuntimeSourceCompilationProfile] = if crate::selection::PORTABLE_NATIVE_ONLY {
+        &[RuntimeSourceCompilationProfile::Portable]
+    } else if native_host_only {
         &[RuntimeSourceCompilationProfile::NativeHost]
     } else {
         &[
@@ -56,7 +58,6 @@ pub(crate) fn write_bundle(
                 );
                 println!("build runtime native dependency identity: {native_identity}");
                 let started = std::time::Instant::now();
-                // Optimize immutable R once; ordinary P compilation retains Fast.
                 let mut config = base_config(
                     manifest::COMPILATION_MODES.runtime,
                     WasmBacktraceDetails::Disable,
@@ -69,7 +70,6 @@ pub(crate) fn write_bundle(
                     .target(target)
                     .expect("supported target has a native compiler");
                 config.parallel_compilation(false);
-                // Native caches warm compilation independently of the package's source identity.
                 let function_cache = crate::cache::FunctionCache::new(
                     crate::cache::function_cache_directory(),
                     crate::cache::function_cache_limit_bytes(),

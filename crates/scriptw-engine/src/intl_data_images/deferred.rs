@@ -16,6 +16,7 @@ pub(crate) struct DeferredMinimal {
 }
 
 enum MinimalData {
+    Identity(scriptw_intl::IntlDataIdentity),
     Ready(Arc<scriptw_intl::IntlCompilationData>),
     Cargo {
         owner: Arc<crate::embedded_runtime::CargoExecutionRuntime>,
@@ -24,14 +25,16 @@ enum MinimalData {
 impl MinimalData {
     fn identity(&self) -> &scriptw_intl::IntlDataIdentity {
         match self {
+            Self::Identity(identity) => identity,
             Self::Ready(data) => data.identity(),
             Self::Cargo { owner, .. } => owner.identity(),
         }
     }
-    fn get(&self) -> Result<&scriptw_intl::IntlCompilationData, EngineError> {
+    fn get(&self) -> Result<Option<&scriptw_intl::IntlCompilationData>, EngineError> {
         match self {
-            Self::Ready(data) => Ok(data),
-            Self::Cargo { owner } => owner.compilation_data(),
+            Self::Identity(_) => Ok(None),
+            Self::Ready(data) => Ok(Some(data)),
+            Self::Cargo { owner } => owner.compilation_data().map(Some),
         }
     }
 }
@@ -48,6 +51,14 @@ impl WasmIntlKernel {
             data: MinimalData::Ready(data),
             resolved: OnceLock::new(),
         })))
+    }
+    /// Native-only images carry the producer's admitted identity. Resolve the
+    /// matching embedded provider on the first Intl host call.
+    pub(crate) fn cargo_identity(identity: scriptw_intl::IntlDataIdentity) -> Self {
+        Self::Minimal(Arc::new(DeferredMinimal {
+            data: MinimalData::Identity(identity),
+            resolved: OnceLock::new(),
+        }))
     }
     pub(crate) fn cargo_minimal(
         owner: Arc<crate::embedded_runtime::CargoExecutionRuntime>,
@@ -68,7 +79,7 @@ impl WasmIntlKernel {
         &self,
     ) -> Result<Option<&scriptw_intl::IntlCompilationData>, EngineError> {
         match self {
-            Self::Minimal(kernel) => kernel.data.get().map(Some),
+            Self::Minimal(kernel) => kernel.data.get(),
             Self::Absent | Self::Ready(_) => Ok(None),
         }
     }

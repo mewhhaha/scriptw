@@ -1443,7 +1443,7 @@ pub(crate) fn is_ecmascript_whitespace(ch: char) -> bool {
     )
 }
 
-type ExactHelperContextId = String;
+type ExactHelperContextId = std::rc::Rc<str>;
 type ExactCallbackContextKey = (FunctionId, ExactHelperContextId);
 type DirectCallContextKey = (FunctionId, ExactHelperContextId);
 
@@ -2582,6 +2582,7 @@ impl<'a> ScriptLowerer<'a> {
                     items,
                     self.analysis.script_root_functions.as_slice(),
                     prepass_scope,
+                    None,
                 );
             }
             None => {
@@ -6012,9 +6013,8 @@ impl<'a> ScriptLowerer<'a> {
     /// caller-flow invalidation. Keep the two in step: each condition below
     /// is one write of that function already holding its value.
     fn possible_global_property_value_info_is_invalidated(&self, name: &str) -> bool {
-        // The written row, unknown apart from its known targets, already
-        // owned so that writing it would not first copy a baseline row.
-        let Some(property) = self.global_properties.owned_change(name) else {
+        // A shared unknown-effect row already describes the same write.
+        let Some(property) = self.global_properties.get(name) else {
             return false;
         };
         let info = &property.value_info;
@@ -6342,14 +6342,41 @@ impl<'a> ScriptLowerer<'a> {
         }
     }
 
-    /// `visit_live_heap_shape_roots` with a visitor that discards every
-    /// shape. Global property facts are rebuilt without their shapes rather
-    /// than copied from the catalog or a shared row and then cleared.
+    /// Discard shapes without invalidating the other flow facts.
     fn discard_live_heap_shape_roots(&mut self) {
         self.global_properties.discard_heap_shapes();
         self.var_bindings.discard_heap_shapes();
-        // Neither global properties nor var bindings have any shape left.
         self.visit_heap_shape_roots(false, false, &DiscardHeapShapeFacts);
+    }
+
+    /// Apply the global part of an unknown effect. Builtin rows can share
+    /// the precomputed transaction. Script `var` bindings must still combine
+    /// both target sets and record the result in the nested global summary.
+    fn invalidate_unknown_global_facts(&mut self) {
+        if !builtin_catalog::invalidate_builtin_properties(
+            &mut self.global_properties,
+            self.host_surface_policy,
+            &mut self.invalidated_static_binding_names,
+        ) {
+            self.global_properties.discard_heap_shapes();
+            self.invalidate_all_possible_global_property_value_infos();
+            self.global_properties.forget_configurable_presence();
+            return;
+        }
+        self.record_caller_flow_invalidation();
+        let script_globals = self
+            .var_bindings
+            .iter()
+            .filter(|(name, binding)| {
+                binding.is_script_global && Self::global_property_is_writable_name(name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        for name in script_globals {
+            self.invalidate_possible_global_property_value_info(&name);
+        }
+        self.all_writable_globals_invalidated_cache =
+            Some((self.writable_global_invalidation_versions(), true));
     }
 
     fn invalidate_unknown_user_code_effects(&mut self) {
@@ -6397,10 +6424,9 @@ impl<'a> ScriptLowerer<'a> {
                 binding.function_targets.widen_for_possible_replacement();
             },
         );
-        self.discard_live_heap_shape_roots();
-
-        self.invalidate_all_possible_global_property_value_infos();
-        self.global_properties.forget_configurable_presence();
+        self.var_bindings.discard_heap_shapes();
+        self.visit_heap_shape_roots(false, false, &DiscardHeapShapeFacts);
+        self.invalidate_unknown_global_facts();
         if self.nested_script_global_value_infos.values().any(|info| {
             info.kind != ValueKind::Dynamic
                 || info.possible_kinds != KindSet::all_runtime_tags()
@@ -9465,7 +9491,11 @@ impl<'a> ScriptLowerer<'a> {
 
         let callsite_return_info =
             if self.is_prepass || self.analysis.function_plans.contains_key(function_id) {
-                self.propagate_direct_call_context(function_id, &canonical_arg_infos)
+                self.propagate_direct_call_context(
+                    function_id,
+                    &canonical_arg_infos,
+                    &helper_context_id,
+                )
             } else {
                 None
             };
@@ -9648,7 +9678,11 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     fn canonical_exact_context_function_info(&self, mut info: ValueInfo) -> ValueInfo {
-        if info.kind != ValueKind::Function {
+        if info.kind != ValueKind::Function
+            || (self.exact_context_callback_specializations.is_empty()
+                && self.exact_context_function_specializations.is_empty()
+                && !info.function_targets.proves_closed_local_call())
+        {
             return info;
         }
         info.function_targets = info
@@ -9665,7 +9699,11 @@ impl<'a> ScriptLowerer<'a> {
         let Some(helper_context_id) = helper_context_id else {
             return info;
         };
-        if info.kind != ValueKind::Function {
+        if info.kind != ValueKind::Function
+            || (self.exact_context_callback_specializations.is_empty()
+                && self.exact_context_function_specializations.is_empty()
+                && !info.function_targets.proves_closed_local_call())
+        {
             return info;
         }
         info.function_targets = info.function_targets.map_known_targets(|function_id| {

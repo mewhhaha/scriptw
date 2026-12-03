@@ -82,6 +82,21 @@ impl<T: Clone> DerefMut for SharedFact<T> {
 }
 
 impl<T: Ord + Clone> SharedFact<BTreeSet<T>> {
+    pub(super) fn union_assign(&mut self, other: &Self) {
+        if self.ptr_eq(other) || other.is_empty() {
+            return;
+        }
+        if self.is_empty() {
+            *self = other.clone();
+            return;
+        }
+        for item in other.iter() {
+            if !self.contains(item) {
+                self.insert(item.clone());
+            }
+        }
+    }
+
     pub(super) fn insert(&mut self, value: T) -> bool {
         if self.inner.contains(&value) {
             return false;
@@ -844,6 +859,10 @@ impl GlobalProperties {
             }
         }
         *self = result;
+    }
+
+    pub(super) fn shares_base(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.base, &other.base)
     }
 
     pub(super) fn same_baseline(&self, other: &Self) -> bool {

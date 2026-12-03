@@ -284,14 +284,13 @@ impl SourceCandidates {
     /// the same shared list is a fixed point: it is sorted and distinct, its
     /// non-supplemental values fit the budget, and every supplemental value in
     /// it was admitted against the same non-supplemental values.
+    pub(super) fn merge_leaves_unchanged(&self, observed: &Self) -> bool {
+        self.bounded && std::sync::Arc::ptr_eq(&self.values, &observed.values)
+    }
+
     pub(super) fn merged(previous: Option<Self>, observed: Self) -> Self {
         match previous {
-            Some(previous)
-                if previous.bounded
-                    && std::sync::Arc::ptr_eq(&previous.values, &observed.values) =>
-            {
-                previous
-            }
+            Some(previous) if previous.merge_leaves_unchanged(&observed) => previous,
             previous => Self::bounded(
                 previous
                     .map(Self::into_values)
@@ -1173,9 +1172,17 @@ impl ScriptLowerer<'_> {
         observations: BTreeMap<(FunctionId, usize), impl Into<SourceCandidates>>,
     ) {
         for (key, candidates) in observations {
+            let candidates = candidates.into();
+            if self
+                .function_source_parameter_candidates
+                .get(&key)
+                .is_some_and(|previous| previous.merge_leaves_unchanged(&candidates))
+            {
+                continue;
+            }
             let previous = self.function_source_parameter_candidates.remove(&key);
             self.function_source_parameter_candidates
-                .insert(key, SourceCandidates::merged(previous, candidates.into()));
+                .insert(key, SourceCandidates::merged(previous, candidates));
         }
     }
 

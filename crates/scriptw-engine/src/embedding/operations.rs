@@ -1,5 +1,7 @@
 //! Operations execute compiler-emitted bridges using the owning Realm/program.
 use super::async_host::ForeignAsyncSettlement;
+mod concrete_function;
+use concrete_function::{check_bridge, CompletionFunc};
 mod http_request;
 pub use http_request::{HttpRequestArguments, HttpRequestEntry};
 
@@ -12,7 +14,7 @@ use scriptw_aot_wasm::{
 };
 use wasmtime::{
     ArrayRef, ArrayRefPre, ArrayType, EqRef, Func, Global, OwnedRooted, Rooted, StorageType,
-    StructRef, StructRefPre, TypedFunc, Val,
+    StructRef, StructRefPre, Val,
 };
 
 /// A JavaScript call argument supplied by the host. Strings and byte slices
@@ -44,23 +46,23 @@ pub(super) struct Bridges {
 }
 
 struct StringBridge {
-    function: TypedFunc<(Rooted<ArrayRef>,), GcMainCompletion>,
+    function: CompletionFunc,
     array: ArrayRefPre,
 }
 
 enum BytesBridge {
     Owned {
-        function: TypedFunc<(Rooted<ArrayRef>, i32, Rooted<EqRef>), GcMainCompletion>,
+        function: CompletionFunc,
         array: ArrayRefPre,
     },
     Copies {
-        function: TypedFunc<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>,
+        function: CompletionFunc,
         array: ArrayRefPre,
     },
 }
 
 struct CheckpointBridge {
-    function: TypedFunc<(Rooted<EqRef>, Rooted<EqRef>), GcMainCompletion>,
+    function: CompletionFunc,
 }
 
 /// `scriptw.embed.call`'s exact parameters: callee and receiver as
@@ -79,10 +81,9 @@ type CallParameters = (
     Rooted<EqRef>,
 );
 
-/// The call bridge, typed once so a call neither checks a `Val` slice
-/// against the bridge's `FuncType` nor allocates parameter/result vectors.
+/// The call bridge retains its canonical guest array and element allocators.
 struct CallBridge {
-    function: TypedFunc<CallParameters, GcMainCompletion>,
+    function: CompletionFunc,
     arguments: ArrayRefPre,
     stored: StructRefPre,
     /// One empty argument array allocated on the first zero-argument call.
@@ -163,8 +164,7 @@ impl CallBridge {
             .as_concrete_struct()
             .cloned()
             .ok_or_else(|| EngineError::new("embedding argument is not a StoredValue"))?;
-        let function = function
-            .typed::<CallParameters, GcMainCompletion>(&*store)
+        let function = CompletionFunc::new::<CallParameters>(&*store, function)
             .map_err(|error| EngineError::new(format!("embedding call signature: {error:#}")))?;
         Ok(CallBridge {
             function,
@@ -460,8 +460,7 @@ impl EmbeddedInstance {
             .ok_or_else(|| {
                 EngineError::new("embedding string factory has no canonical array parameter")
             })?;
-        let typed = factory
-            .typed::<(Rooted<ArrayRef>,), GcMainCompletion>(&*store)
+        let typed = CompletionFunc::new::<(Rooted<ArrayRef>,)>(&*store, factory)
             .map_err(|error| EngineError::new(format!("embedding string signature: {error:#}")))?;
         let bridge = StringBridge {
             function: typed,
@@ -495,18 +494,18 @@ impl EmbeddedInstance {
             })?;
         let array = ArrayRefPre::new(&mut *store, ty);
         let bridge = if owned {
-            let function = factory
-                .typed::<(Rooted<ArrayRef>, i32, Rooted<EqRef>), GcMainCompletion>(&*store)
-                .map_err(|error| {
-                    EngineError::new(format!("embedding bytes signature: {error:#}"))
-                })?;
+            let function =
+                CompletionFunc::new::<(Rooted<ArrayRef>, i32, Rooted<EqRef>)>(&*store, factory)
+                    .map_err(|error| {
+                        EngineError::new(format!("embedding bytes signature: {error:#}"))
+                    })?;
             BytesBridge::Owned { function, array }
         } else {
-            let function = factory
-                .typed::<(Rooted<ArrayRef>, Rooted<EqRef>), GcMainCompletion>(&*store)
-                .map_err(|error| {
-                    EngineError::new(format!("embedding bytes signature: {error:#}"))
-                })?;
+            let function =
+                CompletionFunc::new::<(Rooted<ArrayRef>, Rooted<EqRef>)>(&*store, factory)
+                    .map_err(|error| {
+                        EngineError::new(format!("embedding bytes signature: {error:#}"))
+                    })?;
             BytesBridge::Copies { function, array }
         };
         Ok(self.bridges.bytes.get_or_init(|| bridge))
@@ -521,7 +520,7 @@ impl EmbeddedInstance {
         u32::try_from(units.len()).map_err(|e| EngineError::new(e.to_string()))?;
         let array = ArrayRef::new_from_i16_slice(&mut *store, &bridge.array, units)
             .map_err(embedded_error)?;
-        match bridge.function.call(&mut *store, (array,)) {
+        match bridge.function.call(&mut *store, &[array.into()]) {
             Ok(completion) => Ok(completion),
             Err(error) => {
                 if let Some(state) = store.as_context_mut().data_mut().embedding.as_mut() {
@@ -549,12 +548,15 @@ impl EmbeddedInstance {
                 // One host copy into the new ArrayBuffer's final backing.
                 let backing = ArrayRef::new_from_i8_slice_padded(&mut *store, array, bytes)
                     .map_err(embedded_error)?;
-                function.call(&mut *store, (backing, length as i32, realm))
+                function.call(
+                    &mut *store,
+                    &[backing.into(), Val::I32(length as i32), realm.into()],
+                )
             }
             BytesBridge::Copies { function, array } => {
                 let copy = ArrayRef::new_from_i8_slice(&mut *store, array, bytes)
                     .map_err(embedded_error)?;
-                function.call(&mut *store, (copy, realm))
+                function.call(&mut *store, &[copy.into(), realm.into()])
             }
         };
         match completion {
@@ -877,18 +879,18 @@ impl EmbeddedInstance {
         let (realm, environment, program) = self.context(store)?;
         let completion = bridge.function.call(
             &mut *store,
-            (
-                callee_tag,
-                callee_scalar,
-                callee,
-                this_tag,
-                this_scalar,
-                this,
-                args,
-                realm,
-                environment,
-                program,
-            ),
+            &[
+                Val::I32(callee_tag),
+                Val::I64(callee_scalar),
+                Val::AnyRef(callee.map(|r| r.to_anyref())),
+                Val::I32(this_tag),
+                Val::I64(this_scalar),
+                Val::AnyRef(this.map(|r| r.to_anyref())),
+                args.into(),
+                realm.into(),
+                Val::AnyRef(environment.map(|r| r.to_anyref())),
+                program.into(),
+            ],
         );
         retained_call_completion(store, completion)
     }
@@ -1100,17 +1102,22 @@ impl EmbeddedInstance {
                 Some(bridge) => bridge,
                 None => {
                     let function = self.function(&mut roots, "scriptw.embed.checkpoint", true)?;
-                    let typed = function
-                        .typed::<(Rooted<EqRef>, Rooted<EqRef>), GcMainCompletion>(&roots)
-                        .map_err(|error| {
-                            EngineError::new(format!("embedding checkpoint signature: {error:#}"))
-                        })?;
+                    let typed =
+                        CompletionFunc::new::<(Rooted<EqRef>, Rooted<EqRef>)>(&roots, function)
+                            .map_err(|error| {
+                                EngineError::new(format!(
+                                    "embedding checkpoint signature: {error:#}"
+                                ))
+                            })?;
                     self.bridges
                         .checkpoint
                         .get_or_init(|| CheckpointBridge { function: typed })
                 }
             };
-            let completion = match checkpoint.function.call(&mut roots, (realm, program)) {
+            let completion = match checkpoint
+                .function
+                .call(&mut roots, &[realm.into(), program.into()])
+            {
                 Ok(completion) => completion,
                 Err(error) => {
                     if let Some(state) = roots.as_context_mut().data_mut().embedding.as_mut() {

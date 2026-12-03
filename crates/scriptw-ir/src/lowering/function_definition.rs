@@ -686,11 +686,16 @@ impl<'a> ScriptLowerer<'a> {
             FunctionLoweringPurpose::Emit => None,
         };
         let lowered_body = match inference_list {
-            Some(items) => LoweredFunctionBody::Inferred(lowerer.infer_root_statement_items(
-                items,
-                function.root_functions.as_slice(),
-                body_scope,
-            )),
+            Some(items) => {
+                let mut summary = super::function_inference::InferenceBodySummary::new();
+                lowerer.infer_root_statement_items(
+                    items,
+                    function.root_functions.as_slice(),
+                    body_scope,
+                    Some(&mut summary),
+                );
+                LoweredFunctionBody::Inferred(summary)
+            }
             None => LoweredFunctionBody::Complete(lowerer.lower_root_statement_items(
                 function.body.statements(),
                 function.root_functions.as_slice(),

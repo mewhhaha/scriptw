@@ -92,29 +92,33 @@ impl<V: 'static> CatalogOverlay<V> {
         });
     }
 
-    /// The keys `select` picks for a whole-catalog `edit`, in key order. Once
-    /// `edit` was applied to every selected entry, only entries mutated since
-    /// can be selected again: the edit leaves `select` false on the entry,
-    /// and both read only that entry.
-    fn selected_keys(
+    /// Visit selected entries in key order. After the whole-catalog edit,
+    /// only entries mutated since can satisfy the predicate again.
+    fn visit_selected(
         &self,
         edit: IdempotentEdit,
         mut select: impl FnMut(&String, &V) -> bool,
-    ) -> Vec<String> {
+        mut visit: impl FnMut(&String, &V),
+    ) {
         match self.settled_edit(edit) {
             Some(SettledEdit {
                 keys: SettledKeys::All,
                 touched,
                 ..
-            }) => touched
-                .iter()
-                .filter(|key| self.get(key).is_some_and(|value| select(key, value)))
-                .cloned()
-                .collect(),
-            _ => self
-                .iter()
-                .filter_map(|(key, value)| select(key, value).then(|| key.clone()))
-                .collect(),
+            }) => {
+                for key in touched {
+                    if let Some(value) = self.get(key).filter(|value| select(key, value)) {
+                        visit(key, value);
+                    }
+                }
+            }
+            _ => {
+                for (key, value) in self {
+                    if select(key, value) {
+                        visit(key, value);
+                    }
+                }
+            }
         }
     }
 
@@ -128,17 +132,13 @@ impl<V: 'static> CatalogOverlay<V> {
         select: impl FnMut(&String, &V) -> bool,
         mut replace: impl FnMut(&String, &V) -> V,
     ) {
-        let replacements = self
-            .selected_keys(edit, select)
-            .into_iter()
-            .map(|key| {
-                let value = replace(
-                    &key,
-                    self.get(&key).expect("selected catalog entry must exist"),
-                );
-                (key, value)
-            })
-            .collect::<Vec<_>>();
+        let mut replacements = Vec::new();
+        self.visit_selected(edit, select, |key, value| {
+            replacements.push((key.clone(), replace(key, value)));
+        });
+        // The edit settles these entries again. Track these writes only for
+        // other settled edits.
+        self.settled.retain(|settled| settled.edit != edit);
         for (key, value) in replacements {
             self.insert(key, value);
         }
@@ -303,7 +303,10 @@ impl<V: Clone + 'static> CatalogOverlay<V> {
         select: impl FnMut(&String, &V) -> bool,
         mut edit: impl FnMut(&String, &mut V),
     ) {
-        for key in self.selected_keys(edit_kind, select) {
+        let mut keys = Vec::new();
+        self.visit_selected(edit_kind, select, |key, _| keys.push(key.clone()));
+        self.settled.retain(|settled| settled.edit != edit_kind);
+        for key in keys {
             edit(
                 &key,
                 self.get_mut(&key)

@@ -51,13 +51,17 @@ fn run_image(path: &Path) -> Output {
     run(&[path.as_os_str()])
 }
 
-#[test]
-fn runs_trusted_images_and_preserves_output_on_uncaught_throw() {
-    let fixtures = Fixtures::new();
+fn compiler_engine() -> wasmtime::Engine {
     let jobs = configure_compilation_jobs(1).unwrap();
     let mut config = wasmtime::Config::new();
     configure_wasm_runtime(&mut config, NativeCompilationPolicy::Fast, jobs);
-    let engine = wasmtime::Engine::new(&config).unwrap();
+    wasmtime::Engine::new(&config).unwrap()
+}
+
+#[test]
+fn runs_trusted_images_and_preserves_output_on_uncaught_throw() {
+    let fixtures = Fixtures::new();
+    let engine = compiler_engine();
 
     let path = fixtures.precompile(&engine, "empty.swep", "");
     let output = run_image(&path);
@@ -92,6 +96,34 @@ fn runs_trusted_images_and_preserves_output_on_uncaught_throw() {
     assert_eq!(
         output.stderr,
         b"uncaught throw: wasm-aot completion: string(test failure)\n"
+    );
+}
+
+#[test]
+fn runs_linked_intl_with_the_admitted_provider() {
+    let fixtures = Fixtures::new();
+    let image = fixtures.precompile(
+        &compiler_engine(),
+        "intl.swep",
+        "print(Intl.getCanonicalLocales('EN-us')[0]); 42;",
+    );
+    let output = run_image(&image);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        b"en-US\nrun outcome: RunOutcome { backend_used: WasmAot, note: \"wasm-aot completion: number(42)\" }\n"
+    );
+
+    // In debug builds ICU4X logs the full provider's two optional segmenter
+    // probes. A build with raw packages can use its dedicated locale provider.
+    let optional_segmenter_probes = concat!(
+        "ICU4X data error: Missing data for identifier (marker: SegmenterBreakWordOverrideV1, request: fi)\n",
+        "ICU4X data error: Missing data for identifier (marker: SegmenterBreakWordOverrideV1, request: sv)\n",
+    );
+    assert!(
+        output.stderr.is_empty()
+            || (cfg!(debug_assertions) && output.stderr == optional_segmenter_probes.as_bytes()),
+        "{output:?}"
     );
 }
 

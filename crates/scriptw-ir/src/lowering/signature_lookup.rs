@@ -35,11 +35,11 @@ impl ScriptLowerer<'_> {
                 .or_else(|| self.exact_context_callback_observations.get(context_key));
         }
         // Tuple ordering groups every context for this function contiguously.
-        // Empty String is the least context ID, so the range retains exactly
+        // The empty string is the least context ID, so the range retains exactly
         // the old equality filter without scanning unrelated function owners.
         let mut function_observations = self
             .exact_context_function_observations
-            .range((function_id.clone(), String::new())..)
+            .range((function_id.clone(), ExactHelperContextId::default())..)
             .take_while(|((observed_function_id, _), _)| observed_function_id == function_id)
             .map(|(_, signature)| signature);
         if let (Some(exact), None) = (function_observations.next(), function_observations.next()) {
@@ -51,7 +51,7 @@ impl ScriptLowerer<'_> {
         }
         let mut callback_observations = self
             .exact_context_callback_observations
-            .range((function_id.clone(), String::new())..)
+            .range((function_id.clone(), ExactHelperContextId::default())..)
             .take_while(|((callback_id, _), _)| callback_id == function_id)
             .map(|(_, signature)| signature);
         if let (Some(exact), None) = (callback_observations.next(), callback_observations.next()) {

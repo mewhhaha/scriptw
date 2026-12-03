@@ -6,10 +6,9 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-# Linked .swep images require the exact Portable runtime. The native-host-only
-# feature removes it entirely, including the native image needed at execution.
-scriptw-engine = { path = "../scriptw-engine", default-features = false }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "9897cb1d224de1634165e84a91ee5d5cacdf2053" }
+# The runner loads Portable native code and its Cargo execution receipt.
+scriptw-engine = { path = "../scriptw-engine", default-features = false, features = ["portable-native-only"] }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "8029f2709ddd5147192408ba9284604725ed889d" }
 
 # The file loader has a native-code and immutable-file trust boundary.
 [lints.rust]

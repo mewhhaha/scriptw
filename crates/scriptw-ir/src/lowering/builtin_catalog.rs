@@ -11,6 +11,14 @@ static TEST262_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLoc
 static DORMANT_PRODUCT_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
 static DORMANT_TEST262_GLOBALS: OnceLock<BTreeMap<String, GlobalPropertyInfo>> = OnceLock::new();
 static FUNCTION_SIGNATURES: OnceLock<BTreeMap<FunctionId, FunctionSignature>> = OnceLock::new();
+static INVALIDATED_PRODUCT_GLOBALS: OnceLock<InvalidatedCatalog> = OnceLock::new();
+static INVALIDATED_TEST262_GLOBALS: OnceLock<InvalidatedCatalog> = OnceLock::new();
+
+struct InvalidatedCatalog {
+    fresh: GlobalProperties,
+    dormant: OnceLock<GlobalProperties>,
+    writable_names: SharedFact<BTreeSet<String>>,
+}
 
 fn global_property_baseline(
     policy: HostSurfacePolicy,
@@ -43,13 +51,22 @@ pub(super) fn forget_dormant_builtin_facts(
     properties: &mut GlobalProperties,
     policy: HostSurfacePolicy,
 ) {
-    let fresh = global_property_baseline(policy);
+    properties.map_onto_baseline(
+        global_property_baseline(policy),
+        dormant_global_property_baseline(policy),
+        widen_dormant_global,
+    );
+}
+
+fn dormant_global_property_baseline(
+    policy: HostSurfacePolicy,
+) -> &'static BTreeMap<String, GlobalPropertyInfo> {
     let cache = match policy {
         HostSurfacePolicy::Product => &DORMANT_PRODUCT_GLOBALS,
         HostSurfacePolicy::Test262 => &DORMANT_TEST262_GLOBALS,
     };
-    let dormant = cache.get_or_init(|| {
-        fresh
+    cache.get_or_init(|| {
+        global_property_baseline(policy)
             .iter()
             .map(|(name, property)| {
                 let info = widen_dormant_global(name, property).unwrap_or_else(|| property.clone());
@@ -57,8 +74,7 @@ pub(super) fn forget_dormant_builtin_facts(
                 (name.clone(), info)
             })
             .collect()
-    });
-    properties.map_onto_baseline(fresh, dormant, widen_dormant_global);
+    })
 }
 
 fn widen_dormant_global(name: &str, property: &GlobalPropertyInfo) -> Option<GlobalPropertyInfo> {
@@ -74,6 +90,98 @@ fn widen_dormant_global(name: &str, property: &GlobalPropertyInfo) -> Option<Glo
     widened.proven_present &= !widened.configurable;
     widened.source = GlobalPropertySource::Merged;
     Some(widened)
+}
+
+/// Shares the bulk unknown-effect edits on builtin rows. Keep the original
+/// recipe identity so a join with the pre-effect state still uses sparse joins.
+/// The caller invalidates script variable facts and their side effects.
+pub(super) fn invalidate_builtin_properties(
+    properties: &mut GlobalProperties,
+    policy: HostSurfacePolicy,
+    invalidated_names: &mut SharedFact<BTreeSet<String>>,
+) -> bool {
+    let cache = match policy {
+        HostSurfacePolicy::Product => &INVALIDATED_PRODUCT_GLOBALS,
+        HostSurfacePolicy::Test262 => &INVALIDATED_TEST262_GLOBALS,
+    };
+    let catalog = cache.get_or_init(|| {
+        let baseline = global_property_baseline(policy);
+        InvalidatedCatalog {
+            fresh: invalidated_global_properties(baseline),
+            dormant: OnceLock::new(),
+            writable_names: SharedFact::new(
+                baseline
+                    .keys()
+                    .filter(|name| ScriptLowerer::global_property_is_writable_name(name))
+                    .cloned()
+                    .collect(),
+            ),
+        }
+    });
+    let prepared = if properties.same_baseline(&catalog.fresh) {
+        &catalog.fresh
+    } else {
+        let dormant = catalog.dormant.get_or_init(|| {
+            invalidated_global_properties(dormant_global_property_baseline(policy))
+        });
+        if !properties.same_baseline(dormant) {
+            return false;
+        }
+        dormant
+    };
+    if properties.shares_base(prepared) {
+        return false;
+    }
+
+    let mut result = prepared.clone();
+    let mut additional_names = Vec::new();
+    for name in properties.changed_keys() {
+        let current = properties.get(name);
+        let writable = ScriptLowerer::global_property_is_writable_name(name);
+        if writable && current.is_none() && catalog.writable_names.contains(name) {
+            // An absent builtin must not enter the invalidated-name set.
+            return false;
+        }
+        if writable && current.is_some() && !catalog.writable_names.contains(name) {
+            additional_names.push(name.clone());
+        }
+        if current == prepared.get(name) {
+            continue;
+        }
+        let value = current.map(|property| invalidated_global_property(name, property));
+        if value.as_ref() != prepared.get(name) {
+            result.set_effective(name.clone(), value);
+        }
+    }
+    invalidated_names.union_assign(&catalog.writable_names);
+    invalidated_names.extend(additional_names);
+    *properties = result;
+    true
+}
+
+fn invalidated_global_properties(
+    baseline: &'static BTreeMap<String, GlobalPropertyInfo>,
+) -> GlobalProperties {
+    let mut result = GlobalProperties::new(baseline);
+    for (name, property) in baseline {
+        let replacement = invalidated_global_property(name, property);
+        if &replacement != property {
+            result.set_effective(name.clone(), Some(replacement));
+        }
+    }
+    result.discard_heap_shapes();
+    result.forget_configurable_presence();
+    result
+}
+
+fn invalidated_global_property(name: &str, property: &GlobalPropertyInfo) -> GlobalPropertyInfo {
+    let mut result = property.without_heap_shape();
+    if ScriptLowerer::global_property_is_writable_name(name) {
+        result.value_info.widen_for_possible_replacement();
+        result.source = GlobalPropertySource::Merged;
+    }
+    result.proven_present &= !result.configurable;
+    result
 }
 
 fn function_signature_baseline() -> &'static BTreeMap<FunctionId, FunctionSignature> {
@@ -586,3 +694,5 @@ mod tests;
 
 #[cfg(test)]
 mod flow_tests;
+#[cfg(test)]
+mod unknown_effect_tests;

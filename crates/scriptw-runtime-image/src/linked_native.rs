@@ -62,7 +62,7 @@ impl LinkedNativeImage {
 /// The NativeHost image this build linked, raw and page-aligned.
 #[inline(never)]
 pub fn native() -> Option<LinkedNativeImage> {
-    #[cfg(scriptw_runtime_image)]
+    #[cfg(scriptw_host_image)]
     // SAFETY: Cargo's checked producer, its packaging step and the target
     // compiler define these exact immutable statics, with no mutable alias.
     return Some(unsafe {
@@ -71,7 +71,7 @@ pub fn native() -> Option<LinkedNativeImage> {
             build_digest: &super::SCRIPTW_RUNTIME_NATIVE_DIGEST,
         }
     });
-    #[cfg(not(scriptw_runtime_image))]
+    #[cfg(not(scriptw_host_image))]
     None
 }
 

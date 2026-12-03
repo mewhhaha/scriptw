@@ -281,7 +281,8 @@ impl ScriptLowerer<'_> {
     pub(super) fn propagate_direct_call_context(
         &mut self,
         function_id: &FunctionId,
-        args: &[ValueInfo],
+        canonical_args: &[ValueInfo],
+        helper_context_id: &ExactHelperContextId,
     ) -> Option<ValueInfo> {
         if !self.analysis.function_plans.contains_key(function_id) {
             return None;
@@ -295,8 +296,14 @@ impl ScriptLowerer<'_> {
         let Some(exact_signature) = self.function_signatures.get(function_id).cloned() else {
             return None;
         };
-        let canonical_args = self.canonical_exact_context_arg_infos(args);
-        let helper_context_id = Self::exact_helper_context_id(function_id, &canonical_args);
+        // The caller already canonicalized these facts and built the key.
+        // Specializations only name source plans, so mapping a specialized
+        // target back to its source cannot expose another specialized target.
+        #[cfg(test)]
+        assert_eq!(
+            self.canonical_exact_context_arg_infos(canonical_args),
+            canonical_args
+        );
         let propagation_key = (function_id.clone(), helper_context_id.clone());
         let context_is_reusable = !self.function_has_untracked_captures(function_id);
         let capture_context_is_authoritative =
@@ -350,7 +357,7 @@ impl ScriptLowerer<'_> {
             .insert(function_id.clone());
         pass.completed_direct_call_propagations = self.completed_direct_call_propagations.clone();
         pass.script_global_call_observation_mode = self.script_global_call_observation_mode;
-        let callback_targets = args
+        let callback_targets = canonical_args
             .iter()
             .flat_map(|arg| {
                 arg.function_targets
@@ -366,11 +373,11 @@ impl ScriptLowerer<'_> {
             })
             .collect::<BTreeMap<_, _>>();
         let observed_exact_helper_callbacks =
-            self.observe_exact_helper_callback_args(function_id, &canonical_args);
+            self.observe_exact_helper_callback_args(canonical_args, helper_context_id);
         pass.exact_context_callback_targets = callback_targets.clone();
         pass.exact_context_callback_observations = BTreeMap::new();
         if let Some(signature) = pass.function_signatures.get_mut(function_id) {
-            for (param, arg) in signature.params.iter_mut().zip(canonical_args.iter()) {
+            for (param, arg) in signature.params.iter_mut().zip(canonical_args) {
                 if param.is_rest {
                     break;
                 }
@@ -514,13 +521,13 @@ impl ScriptLowerer<'_> {
         function_id: &FunctionId,
         args: &[ValueInfo],
     ) -> ExactHelperContextId {
-        format!("{function_id}:{args:?}")
+        format!("{function_id}:{args:?}").into()
     }
 
     fn observe_exact_helper_callback_args(
         &mut self,
-        function_id: &FunctionId,
         args: &[ValueInfo],
+        helper_context_id: &ExactHelperContextId,
     ) -> bool {
         let Some(callback_arg) = args.first() else {
             return false;
@@ -571,16 +578,15 @@ impl ScriptLowerer<'_> {
             function_targets: FunctionTargetKnowledge::unknown(),
         };
         let callback_args = [constructor_info, factory_info];
-        let helper_context_id = Self::exact_helper_context_id(function_id, args);
         for callback_target in callback_targets {
             self.observe_exact_callback_param_infos(
                 callback_target,
-                &helper_context_id,
+                helper_context_id,
                 &callback_args,
             );
             self.observe_exact_callback_this_info(
                 callback_target,
-                &helper_context_id,
+                helper_context_id,
                 self.global_this_info(),
             );
         }

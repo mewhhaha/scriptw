@@ -17,7 +17,7 @@ rayon = "1.11.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
 wasmparser = "0.245.1"
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "9897cb1d224de1634165e84a91ee5d5cacdf2053" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "8029f2709ddd5147192408ba9284604725ed889d" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs", "mm", "param"] }
@@ -36,8 +36,9 @@ sha2 = "0.10.9"
 # Portable embedders may omit runtime source compilation and its callback roots.
 # This does not remove the static Rust compiler APIs or Cranelift dependency.
 default = ["native-source-compiler"]
-native-source-compiler = []
+native-source-compiler = ["scriptw-runtime-image/source-packages"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
+portable-native-only = ["scriptw-runtime-image/portable-native-only"]
 # Off by default; address-only hooks for excluded precompiled phase diagnostics.
 benchmark-module-images = []
 # Off by default: verification-only hooks of profile-guided compilation

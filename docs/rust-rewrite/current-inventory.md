@@ -204,36 +204,36 @@ accepts `--case <file.js>`.
   which checks that pure scalar loops in R have an audited owner, a conditional
   exit and a local update. [Deadline contract](contracts/execution-deadlines.md).
   Owner: Engine native policy.
-- The active `wtime-aot` backend (`9897cb1d`) supersedes the proposed
+- The active `wtime-aot` backend (`8029f2709`, `v0.1.20` + AArch64 GC/cdylib
+  parity and Spectre teardown scrubbing) supersedes the proposed
   `call_indirect` table. A typed funcref `struct.get` compiles to one `mov`
   and `call_ref` dispatches in four instructions without an interned-table
   lookup or type check. `call_indirect` adds five memory loads, two `lfence`
   barriers and a canonical type check.
-- Reduce copying-collection cost per request. A retained RSC Realm's compiled
-  code allocates about 10,200 objects and 480 KB per sync request (11,200 and
-  535 KB async; StoredValue boxes are 30% of the objects) with about 1.67 MB
-  live; the existing larger-capacity profiles trade resident memory for fewer
-  collections. The per-copy ephemeron search and `memmove` calls are gone
-  ([host-side costs](benchmark-archive.md#host-side-costs-2026-11-13)); what remains
-  is copying the same long-lived startup graph every time. A nursery with a
-  card-marking store barrier would stop that. A sync request makes about
-  12,200 reference stores into existing objects (13,200 async), 4% of them
-  into objects older than the last collection, so an unfiltered card mark
-  would add roughly 0.5% to every request's instructions. The nursery and its
-  barrier belong in the external `wtime-aot-host` repository (rev `9897cb1d`).
+- Remeasure copying-collection cost on retained RSC Realms. The pinned
+  `wtime-aot-host` (`8029f2709`) has a nursery, a card table, a minor collector,
+  and persistent Old/Young WeakMap splitting. Repeat the
+  [older host-side measurements](benchmark-archive.md#host-side-costs-2026-11-13)
+  before estimating further collector gains.
   That host pools concurrency slots. The linear-memory virtual-address reuse
   assumed by [pooled_private_memory](../../crates/scriptw-engine/src/embedding/tests/pooled_private_memory.rs)
   requires host allocator support beyond that pool. Shared R/P canonical type
   metadata in `.swep` images likewise depends on `wtime-aot-host`. Owner:
   runtime value/storage representation and host collector.
-- Lean precompiled runner follow-up (`crates/scriptw-run`): Runtime ABI 115
-  added standalone `scriptw-run` (`default-features = false` on `scriptw-engine`),
-  dropping `scriptw-test262`, `native-source-compiler`, and the NativeHost
-  native image (`37.19 → 5.08 MB` `.text`, `193.25 → 127.51 MB` stripped).
-  Splitting deployment metadata from compiler APIs in `scriptw-engine` (without
-  removing the Portable runtime image linked `.swep` execution needs) would
-  allow trimming the remaining embedded Portable/compiler artifacts. Owner:
-  engine packaging.
+- Adopting `wtime v0.1.21` (`3a91d069`, commits `2e2e7606b`–`3a91d069`) is
+  blocked upstream because `2e2e7606b` rejects `StoreSnapshot` capture and
+  `instantiate_prepared` whenever a Store contains a `SharedMemory` (breaking
+  `EmbeddedRuntime::capture_snapshot` / `instantiate_from_snapshot` for all
+  linked Scriptw runtimes, which import `scriptw.shared_memory`) and counts
+  imported + defined memories against `max_memories_per_module(1)`. Upstream
+  host support is needed for snapshots of Stores with exclusively-owned shared
+  memory and for reporting null GC field access as `NullReference`.
+- Standalone `scriptw-run` (`portable-native-only`) omits both raw packages and
+  skips NativeHost emission and native compilation. Its stripped x86-64 release
+  binary is ~72.1 MB, including 41,164,491 bytes matching duplicated host Intl
+  data files (`profile.json`, `profiles.bin`, `segmenter-data.blob`). Sharing
+  or deduplicating host Intl provider assets while preserving the Minimal Intl
+  identity is the next large runner size win. Owner: engine/Intl packaging.
 - Reduce the current Fast gaps on `args-unused.js` and `frame-compact.js`. Measure remaining full Number conversions, classify rows during projection, preserve original payloads, and branch once to integer or existing Number loops. Carry conditional domains through call slots and exact Add/Sub bounds; retain fractions, negative zero, nonfinite values, overflow and fallback. Owner: scalar-call planning.
 - Test amortizing `frame-compact.js` projection across its closed outer loop. Recount projection allocations and own-data probes on the current source, then prove intervening effects cannot invalidate rows before hoisting. Owner: scalar-call planning.
 - Reduce cross-block value transport or establish a stronger spill-home compaction hypothesis. The isolated block-local prototype reduces current Fast `vn`/`ft` fixed frames 213,856→200,864 B / 85,664→81,696 B, but request medians move only −0.35% / −0.97% (sync/async). Keep the fork outside the product. The anonymous static census lacks named-function/module and dynamic-frequency attribution; precompiled Backtracking R is outside it. Preserve CFG lifetimes, explicit GC roots, debug locations, argument slots, alignment and move order. [Evidence](react-architecture-current.json). Owner: compiler backend/spill homes.

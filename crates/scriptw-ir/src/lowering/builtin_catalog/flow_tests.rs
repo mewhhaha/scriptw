@@ -1,6 +1,6 @@
 use super::*;
 
-fn with_lowerer(policy: HostSurfacePolicy, check: impl FnOnce(&mut ScriptLowerer<'_>)) {
+pub(super) fn with_lowerer(policy: HostSurfacePolicy, check: impl FnOnce(&mut ScriptLowerer<'_>)) {
     let source = "";
     let mut interner = Interner::default();
     let scope = Scope::new_global();

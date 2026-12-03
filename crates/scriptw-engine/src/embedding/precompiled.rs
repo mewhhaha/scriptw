@@ -243,7 +243,8 @@ impl PrecompiledEmbeddedProgram {
 
     fn check_file_runtime(frame: &envelope::Frame) -> Result<(), EngineError> {
         if let ProgramRuntimeRequirement::CargoMinimalPortable { key } = frame.facts.runtime {
-            embedded_runtime::CargoExecutionRuntime::portable()?
+            embedded_runtime::PortableExecution::current()?
+                .admission()
                 .check_precompiled(key, frame.mode)?;
         }
         Ok(())
@@ -455,7 +456,13 @@ impl EmbeddedRuntime {
             let key = artifact.runtime.as_ref().map(|r| r.key());
             admission::program(&artifact.bytes, key.is_some())?;
             if let Some(key) = &key {
-                admission::cargo_runtime(key.as_bytes())?;
+                if scriptw_runtime_image::portable_package_evidence().is_some() {
+                    embedded_runtime::PortableExecution::current()?
+                        .admission()
+                        .check_precompiled(*key, mode)?;
+                } else {
+                    admission::cargo_runtime(key.as_bytes())?;
+                }
             }
             let runtime = Self::compile_with_profile(
                 engine,

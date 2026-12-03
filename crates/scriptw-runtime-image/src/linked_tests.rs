@@ -6,10 +6,12 @@ use sha2::{Digest, Sha256};
 /// place in the executable file. Check each against the actual linked bytes.
 #[test]
 fn linked_images_match_their_build_digest_and_map_from_the_executable() {
-    #[allow(unused_mut)]
-    let mut images = vec![native().expect("supported Cargo image")];
-    #[cfg(not(feature = "native-host-only"))]
-    images.push(portable_native().expect("supported Cargo image"));
+    let images = [
+        #[cfg(scriptw_host_image)]
+        native().expect("linked NativeHost image"),
+        #[cfg(not(feature = "native-host-only"))]
+        portable_native().expect("linked Portable image"),
+    ];
     for image in images {
         assert_eq!(
             <[u8; 32]>::from(Sha256::digest(image.bytes())),
@@ -41,10 +43,16 @@ fn linked_images_match_their_build_digest_and_map_from_the_executable() {
             );
         }
     }
-    #[cfg(not(feature = "native-host-only"))]
+    #[cfg(all(scriptw_host_image, not(feature = "native-host-only")))]
     {
         let (host, portable) = (native().unwrap(), portable_native().unwrap());
         assert_ne!(host.build_digest(), portable.build_digest());
+    }
+    #[cfg(not(scriptw_host_image))]
+    {
+        assert!(native().is_none());
+        assert!(package().is_empty() && portable_package().is_empty());
+        assert!(!portable_manifest_bytes().is_empty() && !portable_metadata().is_empty());
     }
     #[cfg(feature = "native-host-only")]
     assert!(portable_native().is_none());

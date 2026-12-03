@@ -198,7 +198,14 @@ fn settled_whole_catalog_edits_retest_only_entries_mutated_since() {
     facts.replace_selected(discard, odd, |_, value| value + 1);
     assert!(tested.take().is_empty());
     let fresh = facts.empty_changes();
-    assert_eq!(fresh.selected_keys(discard, |_, _| true), ["a", "b", "c"]);
+    fresh.visit_selected(
+        discard,
+        |_, _| true,
+        |key, _| {
+            tested.borrow_mut().push(key.clone());
+        },
+    );
+    assert_eq!(tested.take(), ["a", "b", "c"]);
 }
 
 #[path = "tests/changed_facts.rs"]

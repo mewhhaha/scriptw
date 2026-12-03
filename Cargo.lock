@@ -3590,17 +3590,18 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=9897cb1d224de1634165e84a91ee5d5cacdf2053#9897cb1d224de1634165e84a91ee5d5cacdf2053"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
 dependencies = [
+ "sha2",
  "wtime-types",
  "wtime-validate",
 ]
 
 [[package]]
 name = "wtime-aot-host"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=9897cb1d224de1634165e84a91ee5d5cacdf2053#9897cb1d224de1634165e84a91ee5d5cacdf2053"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
 dependencies = [
  "libc",
  "sha2",
@@ -3611,21 +3612,21 @@ dependencies = [
 
 [[package]]
 name = "wtime-decode"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=9897cb1d224de1634165e84a91ee5d5cacdf2053#9897cb1d224de1634165e84a91ee5d5cacdf2053"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
 dependencies = [
  "wtime-types",
 ]
 
 [[package]]
 name = "wtime-types"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=9897cb1d224de1634165e84a91ee5d5cacdf2053#9897cb1d224de1634165e84a91ee5d5cacdf2053"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
 
 [[package]]
 name = "wtime-validate"
-version = "0.1.19"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=9897cb1d224de1634165e84a91ee5d5cacdf2053#9897cb1d224de1634165e84a91ee5d5cacdf2053"
+version = "0.1.20"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
 dependencies = [
  "wtime-decode",
  "wtime-types",

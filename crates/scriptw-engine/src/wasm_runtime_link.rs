@@ -31,19 +31,16 @@ pub(super) fn precompiled_minimal_runtime(
     ),
     EngineError,
 > {
-    let owner = embedded_runtime::CargoExecutionRuntime::portable()?;
+    let portable = embedded_runtime::PortableExecution::current()?;
+    let owner = portable.admission();
     owner.check_precompiled(key, mode)?;
     let (module, cache) = memory_cached_wasm_module(
         engine,
         WasmModuleMemoryCacheKey::PrecompiledRuntime(key),
         None,
-        || owner.load(engine, key, mode),
+        || owner.load_portable(engine, key, mode),
     )?;
-    Ok((
-        module,
-        intl_data_images::WasmIntlKernel::cargo_minimal(owner),
-        cache,
-    ))
+    Ok((module, portable.intl_kernel(), cache))
 }
 
 #[cfg(test)]

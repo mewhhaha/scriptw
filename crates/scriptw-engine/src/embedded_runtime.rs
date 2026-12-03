@@ -18,7 +18,7 @@ mod build_compile;
 mod digests;
 mod execution;
 mod execution_metadata;
-pub(super) use execution::CargoExecutionRuntime;
+pub(super) use execution::{CargoExecutionRuntime, PortableExecution};
 mod images;
 mod load;
 mod manifest;
@@ -119,8 +119,6 @@ impl EmbeddedNativeRuntime {
         }
         let started = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());
         let package_digest = digest();
-        // Both native images are linked raw. Each actual load pairs the
-        // linked image's build digest with this manifest's native digest.
         if let Some(started) = started {
             eprintln!(
                 "scriptw wasm trace: runtime-native-bundle digest admission: {:?}",
@@ -155,10 +153,11 @@ pub(super) fn load_native(
     timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
 ) -> Option<Module> {
     let admission_started = std::time::Instant::now();
-    // Unadmitted modes and different raw R keys do not touch the large
-    // embedded images. This cheap metadata check can only reject a candidate;
-    // the private authority still validates all manifest fields and digests.
     let images = Images::for_profile(runtime.source_compilation_profile());
+    // A missing raw package cannot initialize the shared native admission slot.
+    if images.package.is_empty() {
+        return None;
+    }
     let candidate = manifest::Manifest::decode(images.manifest)?;
     if !candidate.modes.execution.contains(mode)
         || runtime.key().as_bytes() != &candidate.runtime_key
