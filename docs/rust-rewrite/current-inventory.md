@@ -223,8 +223,17 @@ accepts `--case <file.js>`.
   barrier belong in the external `wtime-aot-host` repository (rev `9897cb1d`).
   That host pools concurrency slots. The linear-memory virtual-address reuse
   assumed by [pooled_private_memory](../../crates/scriptw-engine/src/embedding/tests/pooled_private_memory.rs)
-  requires host allocator support beyond that pool. Owner: runtime value/storage
-  representation and host collector.
+  requires host allocator support beyond that pool. Shared R/P canonical type
+  metadata in `.swep` images likewise depends on `wtime-aot-host`. Owner:
+  runtime value/storage representation and host collector.
+- Lean precompiled runner follow-up (`crates/scriptw-run`): Runtime ABI 115
+  added standalone `scriptw-run` (`default-features = false` on `scriptw-engine`),
+  dropping `scriptw-test262`, `native-source-compiler`, and the NativeHost
+  native image (`37.19 → 5.08 MB` `.text`, `193.25 → 127.51 MB` stripped).
+  Splitting deployment metadata from compiler APIs in `scriptw-engine` (without
+  removing the Portable runtime image linked `.swep` execution needs) would
+  allow trimming the remaining embedded Portable/compiler artifacts. Owner:
+  engine packaging.
 - Reduce the current Fast gaps on `args-unused.js` and `frame-compact.js`. Measure remaining full Number conversions, classify rows during projection, preserve original payloads, and branch once to integer or existing Number loops. Carry conditional domains through call slots and exact Add/Sub bounds; retain fractions, negative zero, nonfinite values, overflow and fallback. Owner: scalar-call planning.
 - Test amortizing `frame-compact.js` projection across its closed outer loop. Recount projection allocations and own-data probes on the current source, then prove intervening effects cannot invalidate rows before hoisting. Owner: scalar-call planning.
 - Reduce cross-block value transport or establish a stronger spill-home compaction hypothesis. The isolated block-local prototype reduces current Fast `vn`/`ft` fixed frames 213,856→200,864 B / 85,664→81,696 B, but request medians move only −0.35% / −0.97% (sync/async). Keep the fork outside the product. The anonymous static census lacks named-function/module and dynamic-frequency attribution; precompiled Backtracking R is outside it. Preserve CFG lifetimes, explicit GC roots, debug locations, argument slots, alignment and move order. [Evidence](react-architecture-current.json). Owner: compiler backend/spill homes.

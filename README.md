@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.6).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.7).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -31,6 +31,13 @@ For fast starts, compile ahead of time and run the image:
 ```sh
 ./target/release/scriptw precompile hello.js -o hello.swep
 ./target/release/scriptw run hello.swep
+```
+
+For a smaller precompiled-only runner binary without the JS compiler or Test262 harness, build `scriptw-run` standalone (so Cargo does not unify `scriptw-cli` compiler features):
+
+```sh
+cargo build --locked --release -p scriptw-run --bin scriptw-run
+./target/release/scriptw-run hello.swep
 ```
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
