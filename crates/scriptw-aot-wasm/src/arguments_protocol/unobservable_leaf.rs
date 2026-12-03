@@ -49,6 +49,17 @@ impl<'a> UserFunctionActivationPlan<'a> {
         }
     }
 
+    pub(super) fn without_parameter_environment(
+        function: &'a FunctionIr,
+        arguments: FunctionArgumentsProtocol,
+    ) -> Self {
+        Self {
+            function,
+            arguments,
+            owned_bindings: &[],
+        }
+    }
+
     pub(crate) fn into_parts(
         self,
     ) -> (
@@ -315,8 +326,8 @@ mod tests {
     }
 
     #[test]
-    fn closed_sloppy_program_bodies_omit_legacy_state_reads() {
-        use crate::gc_types::{GcNullability, GlobalLedger, LegacyReflectionPropertyState};
+    fn closed_sloppy_program_bodies_omit_legacy_frame_writes() {
+        use crate::gc_types::{GcNullability, GlobalLedger, LegacyActivationFrame};
         use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
         let parsed = parse(
@@ -343,10 +354,10 @@ mod tests {
         let wasm_encoder::HeapType::Concrete(reflection_type) = registered
             .globals()
             .schema()
-            .reference_type::<LegacyReflectionPropertyState>(GcNullability::NonNullable)
+            .reference_type::<LegacyActivationFrame>(GcNullability::NonNullable)
             .heap_type
         else {
-            panic!("reflection state must have a concrete Wasm type");
+            panic!("reflection frame must have a concrete Wasm type");
         };
         let bodies = Parser::new(0)
             .parse_all(&artifact.bytes)
@@ -364,7 +375,7 @@ mod tests {
                 continue;
             };
             let accesses_state = crate::tests::emitted_operators(&body).iter().any(|op| {
-                matches!(op, Operator::StructGet { struct_type_index, .. }
+                matches!(op, Operator::StructSet { struct_type_index, .. }
                     if *struct_type_index == reflection_type)
             });
             assert_eq!(accesses_state, expected, "{}", summary.name);
@@ -376,7 +387,6 @@ mod tests {
     #[test]
     fn reentry_capture_dynamic_binding_and_parameter_initialization_refuse_leaf_authority() {
         for source in [
-            "function make(value) { return value(); }",
             "function make(value) { return value.x; }",
             "function make(value) { return +value; }",
             "function make(value) { return value + 1; }",
@@ -415,6 +425,27 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn terminal_parameter_call_keeps_reflection_without_an_environment() {
+        with_function("function make(value) { return value(); }", |function| {
+            assert!(UnobservableLeafActivation::admit(function).is_none());
+            let (_, mut arguments, bindings) = UserFunctionActivationPlan::for_function(function)
+                .unwrap()
+                .into_parts();
+            assert!(bindings.is_empty());
+            let ArgumentsBindingAction::DeferredLegacy(plan) =
+                arguments.take_for_binding().unwrap().into_action()
+            else {
+                panic!("the callback can still observe the activation");
+            };
+            assert_eq!(
+                plan.param_count(),
+                0,
+                "source parameter is dead before reentry"
+            );
+        });
     }
 
     #[test]

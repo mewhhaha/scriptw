@@ -107,7 +107,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
     }
 
-    pub(super) fn emit_json_append_small_decimal(
+    pub(super) fn emit_json_append_i32_decimal(
         &mut self,
         accumulator: &GcLocal<StringAccumulator>,
         output: &StringAccumulatorCursor,
@@ -117,30 +117,38 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         integer.load(f);
-        f.instruction(&Instruction::I32Const(100));
+        f.instruction(&Instruction::I32Const(10_000));
         f.instruction(&Instruction::I32LtU);
         self.open_frame(ControlFrameKind::If, f);
         let unit = s.reserve_i32_local(f);
-        integer.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32GeU);
         f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
+        for threshold in [10, 100, 1000] {
+            integer.load(f);
+            f.instruction(&Instruction::I32Const(threshold));
+            f.instruction(&Instruction::I32GeU);
+            f.instruction(&Instruction::I32Add);
+        }
         unit.store(f);
         output.reserve(accumulator, unit, overflow, s, f);
-        integer.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, f);
-        integer.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32DivU);
-        f.instruction(&Instruction::I32Const(i32::from(b'0')));
-        f.instruction(&Instruction::I32Add);
-        unit.store(f);
-        output.push(unit, s, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        for divisor in [1000, 100, 10] {
+            integer.load(f);
+            f.instruction(&Instruction::I32Const(divisor));
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            integer.load(f);
+            f.instruction(&Instruction::I32Const(divisor));
+            f.instruction(&Instruction::I32DivU);
+            if divisor != 1000 {
+                f.instruction(&Instruction::I32Const(10));
+                f.instruction(&Instruction::I32RemU);
+            }
+            f.instruction(&Instruction::I32Const(i32::from(b'0')));
+            f.instruction(&Instruction::I32Add);
+            unit.store(f);
+            output.push(unit, s, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         integer.load(f);
         f.instruction(&Instruction::I32Const(10));
         f.instruction(&Instruction::I32RemU);
@@ -150,6 +158,19 @@ impl FunctionBuilder<'_> {
         output.push(unit, s, f);
         s.release_i32_local(unit, f);
         f.instruction(&Instruction::Else);
+        integer.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32LtS);
+        self.open_frame(ControlFrameKind::If, f);
+        output.push_literal(accumulator, "-", overflow, s, f);
+        // The decimal writer treats this magnitude as unsigned, including
+        // the 0x80000000 magnitude of i32::MIN.
+        f.instruction(&Instruction::I32Const(0));
+        integer.load(f);
+        f.instruction(&Instruction::I32Sub);
+        integer.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         output.push_decimal(accumulator, integer, overflow, s, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -240,32 +261,13 @@ impl FunctionBuilder<'_> {
         output.push(unit, s, f);
         json_i32(index, 0, f);
         let done = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_json_quote_plain_prefix(output, &units, length, index, unit, f);
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32Eq);
-        self.emit_branch_if_to_target(done, f);
         json_i32(spare, 0, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
-        // Every backedge checks the extent before reading the next unit.
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(done, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, index, s, f)
-            .store(unit, f);
+        self.emit_json_quote_plain_prefix(output, &units, length, index, unit, done, f);
         index.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
         index.store(f);
-        // Fast path for common verbatim units (0x20..=0xD7FF excluding '"' and '\\').
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(0x20));
-        f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(0xd800 - 0x20));
-        f.instruction(&Instruction::I32LtU);
-        self.open_frame(ControlFrameKind::If, f);
         unit.load(f);
         f.instruction(&Instruction::I32Const(34));
         f.instruction(&Instruction::I32Eq);
@@ -316,17 +318,18 @@ impl FunctionBuilder<'_> {
         output.push(hex, s, f);
         output.push(unit, s, f);
         self.emit_branch_to_target(next, f);
-        f.instruction(&Instruction::Else);
-        output.push(unit, s, f);
-        self.emit_branch_to_target(next, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        // Plain BMP units at or above U+E000 also copy verbatim.
+        // The slow scan can also leave a verbatim BMP unit here.
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x20));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(0xd800 - 0x20));
+        f.instruction(&Instruction::I32LtU);
         unit.load(f);
         f.instruction(&Instruction::I32Const(0xe000));
         f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::I32Or);
         self.open_frame(ControlFrameKind::If, f);
         output.push(unit, s, f);
         self.emit_branch_to_target(next, f);
@@ -444,9 +447,9 @@ impl FunctionBuilder<'_> {
         units.clear(f);
     }
 
-    /// Short ASCII spans copy directly to the already reserved output. The
-    /// first special unit stays at the current index for the full escape
-    /// loop. The packed helper scans and copies long prefixes in one pass.
+    /// Append the next plain run, then leave its first special unit in `unit`
+    /// or branch to `done` at the end of the string.
+    #[allow(clippy::too_many_arguments)]
     fn emit_json_quote_plain_prefix(
         &mut self,
         output: &StringAccumulatorCursor,
@@ -454,40 +457,42 @@ impl FunctionBuilder<'_> {
         length: I32Local,
         index: I32Local,
         unit: I32Local,
+        done: ControlTarget,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        if let Some(base) = self.runtime_helper_base {
-            length.load(f);
-            f.instruction(&Instruction::I32Const(8));
-            f.instruction(&Instruction::I32GeU);
-            self.open_frame(ControlFrameKind::If, f);
-            output.append_json_plain_run(units, index, length, base, s, f);
-            self.emit_branch_to_target(done, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
+        index.load(f);
         length.load(f);
-        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(done, f);
-        let short = self.open_frame(ControlFrameKind::Loop, f);
+        // Short runs between escapes are common in JSON embedded in strings.
+        // Store their units as they are read, avoiding a second pass over them.
+        let special = self.open_frame(ControlFrameKind::Block, f);
+        for _ in 0..6 {
+            s.array_type::<CodeUnitArray>()
+                .read(units, index, s, f)
+                .store(unit, f);
+            self.emit_json_quote_stop_latin1(unit, special, f);
+            output.push(unit, s, f);
+            index.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            index.store(f);
+            index.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+        }
+        let start = s.reserve_i32_local(f);
+        let count = s.reserve_i32_local(f);
+        index.load(f);
+        start.store(f);
+        let scanned = self.open_frame(ControlFrameKind::Block, f);
+        let scan = self.open_frame(ControlFrameKind::Loop, f);
         s.array_type::<CodeUnitArray>()
             .read(units, index, s, f)
             .store(unit, f);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(0x20));
-        f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(0x80 - 0x20));
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(done, f);
-        for escaped in [34, 92] {
-            unit.load(f);
-            f.instruction(&Instruction::I32Const(escaped));
-            f.instruction(&Instruction::I32Eq);
-            self.emit_branch_if_to_target(done, f);
-        }
-        output.push(unit, s, f);
+        self.emit_json_quote_stop_latin1(unit, scanned, f);
         index.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
@@ -495,10 +500,65 @@ impl FunctionBuilder<'_> {
         index.load(f);
         length.load(f);
         f.instruction(&Instruction::I32LtU);
-        self.emit_branch_if_to_target(short, f);
+        self.emit_branch_if_to_target(scan, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        index.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        count.store(f);
+        count.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        output.append_reserved_span(units, start, count, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(count, f);
+        s.release_i32_local(start, f);
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        if let Some(base) = self.runtime_helper_base {
+            // The helper handles non-Latin-1 runs and stops before a surrogate
+            // so the escape loop can distinguish pairs from lone surrogates.
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x100));
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            output.append_json_plain_run(units, index, length, base, s, f);
+            index.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            s.array_type::<CodeUnitArray>()
+                .read(units, index, s, f)
+                .store(unit, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+    }
+
+    pub(super) fn emit_json_quote_stop_latin1(
+        &mut self,
+        unit: I32Local,
+        stop: ControlTarget,
+        f: &mut Function,
+    ) {
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x20));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(0x100 - 0x20));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(stop, f);
+        for escaped in [b'"', b'\\'] {
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(i32::from(escaped)));
+            f.instruction(&Instruction::I32Eq);
+            self.emit_branch_if_to_target(stop, f);
+        }
     }
 }

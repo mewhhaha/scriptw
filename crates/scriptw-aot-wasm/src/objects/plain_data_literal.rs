@@ -28,6 +28,37 @@ enum PlainDataPrototype {
 }
 
 impl PlainDataPrototype {
+    /// A literal's prototype is either null or the defining Realm's intrinsic
+    /// ordinary object. Read that exact layout once at the construction site.
+    fn reference(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        f: &mut Function,
+    ) -> GcLocal<JavaScriptObject, Nullable> {
+        let schema = builder.runtime_schema();
+        let slot = schema.reserve_gc_local(f);
+        match self {
+            Self::Null => slot.initialize_null(schema, f),
+            Self::Object => {
+                let realm = builder.emit_execution_realm_to_local(f);
+                let stored = builder.emit_load_non_array_realm_intrinsic_stored(
+                    &realm,
+                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    f,
+                );
+                let reference = schema
+                    .field(StoredValueSchema::REFERENCE)
+                    .read(&stored, schema, f)
+                    .cast_reference::<OrdinaryObject>(schema, f)
+                    .upcast()
+                    .nullable();
+                stored.clear(f);
+                realm.clear(f);
+                slot.initialize(reference, f)
+            }
+        }
+    }
+
     fn emit(self, builder: &mut FunctionBuilder<'_>, prototype: &ValueLocals, f: &mut Function) {
         match self {
             Self::Object => builder.emit_source_literal_prototype_to_value(
@@ -93,6 +124,33 @@ impl<'ir> PlainDataLiteral<'ir> {
             return self.emit_compact(builder, output, function);
         }
         let schema = builder.runtime_schema();
+        if self.fields.is_empty()
+            && builder.has_source_execution_environment()
+            && !builder.in_builtin_fallback_region()
+        {
+            let prototype = self.prototype.reference(builder, function);
+            let storage = schema.reserve_gc_local(function).initialize(
+                schema
+                    .empty_compact_storage(function)
+                    .upcast::<CompactDataStorage>()
+                    .upcast(),
+                function,
+            );
+            let object = schema.reserve_gc_local(function).initialize(
+                builder.emit_alloc_object_header_with_prototype_reference(
+                    &prototype,
+                    GcOperand::boolean(false),
+                    &storage,
+                    function,
+                ),
+                function,
+            );
+            output.set_reference(&object, schema, function);
+            object.clear(function);
+            storage.clear(function);
+            prototype.clear(function);
+            return Ok(());
+        }
         let prototype = schema.reserve_value_local(function);
         self.prototype.emit(builder, &prototype, function);
         // No existing object can enter this path. The private fresh object has
@@ -135,34 +193,60 @@ impl<'ir> PlainDataLiteral<'ir> {
     ) -> Result<(), EmitError> {
         let schema = builder.runtime_schema();
         let names: Vec<&str> = self.fields.iter().map(|field| field.key).collect();
-        let shape = builder.emit_compact_literal_shape(&names, f)?;
         let cold = builder.in_builtin_fallback_region();
         if !cold && self.fields.len() <= DIRECT_ARRAY_COMPACT_FIELDS {
             // Evaluate every field value in source order before publishing
             // the complete record. The fresh header cannot escape during evaluation.
             let mut values = Vec::with_capacity(self.fields.len());
-            for field in self.fields {
+            let mut packed_tags = 0i32;
+            let mut dynamic_tags = Vec::new();
+            for (slot, field) in self.fields.into_iter().enumerate() {
                 let value = schema.reserve_value_local(f);
                 builder.compile_expr_to_value(field.value, &value, f)?;
-                builder.emit_propagate_current_throw_if_needed(f);
+                let literal_tag = match &field.value.expr {
+                    ExprIr::Undefined => Some(WasmRuntimeValueTag::Undefined),
+                    ExprIr::Null => Some(WasmRuntimeValueTag::Null),
+                    ExprIr::Boolean(_) => Some(WasmRuntimeValueTag::Boolean),
+                    ExprIr::Number(_) => Some(WasmRuntimeValueTag::Number),
+                    ExprIr::String(_) => Some(WasmRuntimeValueTag::String),
+                    ExprIr::ObjectLiteral(_) => Some(WasmRuntimeValueTag::Object),
+                    ExprIr::ArrayLiteral(_) => Some(WasmRuntimeValueTag::Array),
+                    _ => None,
+                };
+                if !matches!(
+                    &field.value.expr,
+                    ExprIr::Undefined
+                        | ExprIr::Null
+                        | ExprIr::Boolean(_)
+                        | ExprIr::Number(_)
+                        | ExprIr::String(_)
+                ) {
+                    builder.emit_propagate_current_throw_if_needed(f);
+                }
+                if let Some(tag) = literal_tag {
+                    if slot < super::compact_data::INLINE_COMPACT_FIELDS {
+                        packed_tags |= tag.tag() << (slot * 8);
+                    }
+                } else {
+                    dynamic_tags.push((slot, value.tag()));
+                }
                 values.push(value);
             }
-            let prototype = schema.reserve_value_local(f);
-            self.prototype.emit(builder, &prototype, f);
+            // The shape lookup is private. Resolve it after the field expressions
+            // so their calls do not keep another live GC reference on the stack.
+            let shape = builder.emit_compact_literal_shape(&names, f)?;
+            let prototype = self.prototype.reference(builder, f);
             let storage = if values.len() == DIRECT_ARRAY_COMPACT_FIELDS {
                 emit_fixed_array_compact_storage(schema, &shape, &values, f)
             } else {
-                let undefined = WasmRuntimeValueTag::Undefined as i32;
-                let mut unused_tags = 0i32;
                 for slot in values.len()..super::compact_data::INLINE_COMPACT_FIELDS {
-                    unused_tags |= undefined << (slot * 8);
+                    packed_tags |= WasmRuntimeValueTag::Undefined.tag() << (slot * 8);
                 }
                 let tags = schema.reserve_i32_local(f);
-                f.instruction(&Instruction::I32Const(unused_tags));
-                for (slot, value) in values.iter().enumerate() {
-                    value.tag().load(f);
-                    f.instruction(&Instruction::I32Const(255));
-                    f.instruction(&Instruction::I32And);
+                f.instruction(&Instruction::I32Const(packed_tags));
+                // Each runtime tag is already a byte-sized discriminant.
+                for (slot, tag) in dynamic_tags {
+                    tag.load(f);
                     if slot > 0 {
                         f.instruction(&Instruction::I32Const((slot * 8) as i32));
                         f.instruction(&Instruction::I32Shl);
@@ -199,15 +283,17 @@ impl<'ir> PlainDataLiteral<'ir> {
                 inline.upcast::<CompactDataStorage>().upcast()
             };
             let base = schema.reserve_gc_local(f).initialize(storage, f);
-            let immutable = schema.reserve_i32_local(f);
-            immutable.set_constant(0, f);
             let object = schema.reserve_gc_local(f).initialize(
-                builder.emit_alloc_object_header_with_storage(&prototype, immutable, &base, f),
+                builder.emit_alloc_object_header_with_prototype_reference(
+                    &prototype,
+                    GcOperand::boolean(false),
+                    &base,
+                    f,
+                ),
                 f,
             );
             output.set_reference(&object, schema, f);
             object.clear(f);
-            schema.release_i32_local(immutable, f);
             base.clear(f);
             prototype.clear(f);
             for value in values.into_iter().rev() {
@@ -216,6 +302,7 @@ impl<'ir> PlainDataLiteral<'ir> {
             shape.clear(f);
             return Ok(());
         }
+        let shape = builder.emit_compact_literal_shape(&names, f)?;
         let prototype = schema.reserve_value_local(f);
         self.prototype.emit(builder, &prototype, f);
         // The compact allocator owns the fresh header; no generic descriptor

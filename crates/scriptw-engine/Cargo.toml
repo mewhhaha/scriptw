@@ -17,7 +17,7 @@ rayon = "1.11.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
 wasmparser = "0.245.1"
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "8029f2709ddd5147192408ba9284604725ed889d" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "5f8f011ee978c77d08037df6622be86bc92bf6d1" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs", "mm", "param"] }
@@ -35,8 +35,9 @@ sha2 = "0.10.9"
 [features]
 default = ["compiler", "native-source-compiler"]
 compiler = ["dep:scriptw-front", "scriptw-aot-wasm/compiler", "scriptw-ir/compiler", "scriptw-runtime-image/embedded-package"]
-native-source-compiler = ["compiler"]
+native-source-compiler = ["compiler", "scriptw-runtime-image/source-packages"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
+portable-native-only = ["scriptw-runtime-image/portable-native-only"]
 external-native-image = ["scriptw-runtime-image/external-native-image"]
 # Selects external on-disk Intl data pack loading independently of the native image.
 external-intl-data = ["scriptw-intl/external-intl-data"]

@@ -169,6 +169,34 @@ log.join('|') === 'target|proxy|target|argument|proxy|target|finally';
 }
 
 #[test]
+fn synchronous_finally_keeps_catch_bindings_and_abrupt_completion_order() {
+    assert_call_semantics(
+        r#"
+'use strict';
+var log = [], first = {}, last = {};
+var thrown = {get value() { log.push('getter'); return undefined; }};
+function read(mode) { log.push(mode); if (mode) throw thrown; }
+function run(read, mode, a, b, c, d, e, tail) {
+  try { read(mode); return tail; }
+  catch ({value = tail}) { log.push(value); throw first; }
+  finally { log.push(tail); if (mode === 2) throw last; }
+}
+function observe(read, mode, a, b, c, d, e, tail) {
+  try { read(mode); }
+  catch ({value = arguments[7]}) { return () => value; }
+  finally { log.push(arguments.length); }
+}
+var normal = run(read, 0, 0, 0, 0, 0, 0, 8), caught, replaced;
+try { run(read, 1, 0, 0, 0, 0, 0, 8); } catch (error) { caught = error; }
+try { run(read, 2, 0, 0, 0, 0, 0, 8); } catch (error) { replaced = error; }
+var captured = observe(read, 3, 0, 0, 0, 0, 0, 8, 99);
+normal === 8 && caught === first && replaced === last && captured() === 8 &&
+log.join('|') === '0|8|1|getter|8|8|2|getter|8|8|3|getter|9';
+"#,
+    );
+}
+
+#[test]
 fn canonical_constructor_adapter_preserves_receiver_new_target_and_actual_arguments() {
     assert_call_semantics(
         r#"

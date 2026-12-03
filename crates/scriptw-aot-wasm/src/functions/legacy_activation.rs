@@ -2,26 +2,21 @@
 //!
 //! No JavaScript binding, function name, property containing the callable or
 //! depth estimate selects an activation. The ordinary entry owns its actual
-//! FunctionObject, and Wasm locals save each nested activation independently.
+//! FunctionObject. Legacy properties resolve against reusable depth slots,
+//! and native entries retain their existing caller visibility barriers.
 
 use super::*;
 use crate::gc_types::{
-    ArgumentsObject, ExecutableCode, ExecutableCodeSchema, FunctionObject, FunctionObjectSchema,
-    FunctionProtocolCode, GcI32Constant, GcLocal, LegacyReflectionPropertyState, Nullable,
-    ScalarValue, SourceActivationDepth, SourceDepthOverflow,
+    ArgumentsObject, FunctionObject, GcLocal, GcOperand, LegacyActivationFrame,
+    LegacyActivationFrameSchema, Nullable, SourceActivationDepth, SourceDepthOverflow,
 };
 
+mod parameter_environment;
 mod property;
 mod receiver;
 mod recipe;
 #[cfg(test)]
 mod tests;
-use property::ReflectionProperty;
-
-struct LegacyReflection {
-    caller: ReflectionProperty,
-    arguments: ReflectionProperty,
-}
 
 /// One source-body entry and its matching exit. Strict and non-ordinary source
 /// bodies still install their identity: a strict caller is an opaque barrier,
@@ -32,14 +27,15 @@ struct LegacyReflection {
 pub(crate) struct SourceActivation {
     depth: SourceActivationDepth,
     previous_function: GcLocal<FunctionObject, Nullable>,
-    reflection: Option<LegacyReflection>,
+    reflection: Option<GcLocal<LegacyActivationFrame>>,
+    deferred_arguments: Option<crate::arguments_protocol::DeferredLegacyArgumentsPlan>,
+    reusable_parameters: Option<parameter_environment::ReusableParameterSlots>,
 }
 
 impl SourceActivation {
     pub(crate) fn clear(self, function: &mut Function) {
         if let Some(reflection) = self.reflection {
-            reflection.arguments.clear(function);
-            reflection.caller.clear(function);
+            reflection.clear(function);
         }
         self.previous_function.clear(function);
         self.depth.clear(function);
@@ -143,89 +139,22 @@ impl FunctionBuilder<'_> {
             && self.current_function_meta().is_some_and(|meta| {
                 !meta.strict && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
             }) {
-            let caller_state = schema
-                .reserve_gc_local::<LegacyReflectionPropertyState, Nullable>(function)
-                .initialize(
-                    schema
-                        .field(FunctionObjectSchema::LEGACY_CALLER)
-                        .read(&callable, schema, function)
-                        .reference(),
-                    function,
-                );
-            let caller = ReflectionProperty::capture(self, caller_state, function);
-            let arguments_state = schema
-                .reserve_gc_local::<LegacyReflectionPropertyState, Nullable>(function)
-                .initialize(
-                    schema
-                        .field(FunctionObjectSchema::LEGACY_ARGUMENTS)
-                        .read(&callable, schema, function)
-                        .reference(),
-                    function,
-                );
-            let arguments = ReflectionProperty::capture(self, arguments_state, function);
-            let value = schema.reserve_value_local(function);
-            value.set_scalar(ScalarValue::Null, function);
-            previous_function.load(schema, function).is_null(function);
-            function.instruction(&Instruction::I32Eqz);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            let previous = schema.reserve_gc_local(function).initialize(
-                previous_function
-                    .load(schema, function)
-                    .require_non_null(function),
+            let frame = schema
+                .reserve_gc_local(function)
+                .initialize(depth.legacy_frame(schema, function), function);
+            schema.field(LegacyActivationFrameSchema::CALLEE).write(
+                &frame,
+                GcOperand::nullable_reference(&callable, schema),
+                schema,
                 function,
             );
-            let strict = schema.reserve_i32_local(function);
-            schema
-                .struct_type::<FunctionObject>()
-                .field(FunctionObjectSchema::STRICT)
-                .read(&previous, schema, function)
-                .store(strict, function);
-            let code = schema.reserve_gc_local(function).initialize(
-                schema
-                    .struct_type::<FunctionObject>()
-                    .field(FunctionObjectSchema::CODE)
-                    .read(&previous, schema, function)
-                    .reference(),
+            schema.field(LegacyActivationFrameSchema::CALLER).write(
+                &frame,
+                GcOperand::reference(&previous_function, schema),
+                schema,
                 function,
             );
-            let protocol = schema.reserve_i32_local(function);
-            let kind = schema.reserve_i32_local(function);
-            schema
-                .struct_type::<ExecutableCode>()
-                .field(ExecutableCodeSchema::PROTOCOL)
-                .read(&code, schema, function)
-                .store(protocol, function);
-            schema
-                .struct_type::<ExecutableCode>()
-                .field(ExecutableCodeSchema::KIND)
-                .read(&code, schema, function)
-                .store(kind, function);
-            strict.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            protocol.load(function);
-            function.instruction(&Instruction::I32Const(
-                FunctionProtocolCode::OrdinaryCallAndConstruct.encoding(),
-            ));
-            function.instruction(&Instruction::I32Eq);
-            function.instruction(&Instruction::I32And);
-            kind.load(function);
-            function.instruction(&Instruction::I32Const(
-                crate::gc_types::ExecutableCodeKind::JavaScript.encode(),
-            ));
-            function.instruction(&Instruction::I32Eq);
-            function.instruction(&Instruction::I32And);
-            schema.release_i32_local(kind, function);
-            schema.release_i32_local(protocol, function);
-            code.clear(function);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            value.set_reference(&previous, schema, function);
-            function.instruction(&Instruction::End);
-            schema.release_i32_local(strict, function);
-            previous.clear(function);
-            function.instruction(&Instruction::End);
-            caller.publish(&value, schema, function);
-            value.clear(function);
-            Some(LegacyReflection { caller, arguments })
+            Some(frame)
         } else {
             None
         };
@@ -234,6 +163,8 @@ impl FunctionBuilder<'_> {
         self.source_activation = Some(SourceActivation {
             depth,
             previous_function,
+            reusable_parameters: None,
+            deferred_arguments: self.function_arguments_protocol.pending_legacy_arguments(),
             reflection,
         });
         Ok(())
@@ -252,35 +183,14 @@ impl FunctionBuilder<'_> {
             return;
         };
         let schema = self.runtime_schema();
-        let value = schema.reserve_value_local(function);
-        value.set_reference(arguments, schema, function);
-        reflection.arguments.publish(&value, schema, function);
-        value.clear(function);
-    }
-
-    pub(crate) fn emit_publish_deferred_source_activation_arguments(
-        &self,
-        plan: crate::arguments_protocol::DeferredLegacyArgumentsPlan,
-        function: &mut Function,
-    ) {
-        let Some(reflection) = self
-            .source_activation
-            .as_ref()
-            .and_then(|owner| owner.reflection.as_ref())
-        else {
-            return;
-        };
-        reflection.arguments.publish_deferred_arguments(
-            recipe::DeferredRecipe {
-                entry: self
-                    .body_entry_locals()
-                    .expect("deferred legacy arguments own body-entry roles"),
-                environment: self.current_environment(),
-                plan,
-            },
-            self.runtime_schema(),
-            function,
-        );
+        schema
+            .field(LegacyActivationFrameSchema::MATERIALIZED)
+            .write(
+                reflection,
+                GcOperand::nullable_reference(arguments, schema),
+                schema,
+                function,
+            );
     }
 
     /// This emits restoration, without releasing the compile-time owner: a
@@ -291,8 +201,33 @@ impl FunctionBuilder<'_> {
         };
         let schema = self.runtime_schema();
         if let Some(reflection) = &owner.reflection {
-            reflection.arguments.restore(schema, function);
-            reflection.caller.restore(schema, function);
+            if let Some(count) = owner.reusable_parameters {
+                self.emit_return_mapped_parameter_environment(reflection, count, function);
+            }
+            schema.field(LegacyActivationFrameSchema::CALLEE).write(
+                reflection,
+                GcOperand::null(schema),
+                schema,
+                function,
+            );
+            schema.field(LegacyActivationFrameSchema::CALLER).write(
+                reflection,
+                GcOperand::null(schema),
+                schema,
+                function,
+            );
+            schema
+                .field(LegacyActivationFrameSchema::MATERIALIZED)
+                .write(reflection, GcOperand::null(schema), schema, function);
+            if let Some(plan) = owner.deferred_arguments {
+                self.emit_clear_legacy_recipe(reflection, function);
+                if self
+                    .body_entry_locals()
+                    .is_some_and(|entry| entry.counted_local_arguments().is_some())
+                {
+                    self.emit_clear_legacy_lanes(reflection, plan.packed_slots(), function);
+                }
+            }
         }
         schema.replace_active_source_function(&owner.previous_function, function);
         owner.depth.restore(function);

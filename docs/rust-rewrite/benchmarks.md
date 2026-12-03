@@ -132,7 +132,15 @@ The bundled React 19.3.1 worker deployed in **2.71 s** with an empty native cach
 
 The direct replay of DD’s `AsyncFunction` body took 11.80 s before the lowering fix and 0.782 s after it across three paired runs. The final function pass fell from 11.45 s to 0.478 s, and the lowered IR was byte-identical. Candidate ordering now skips recursive comparisons of nodes that share the same allocation and still compares distinct nodes structurally.
 
-During validation, the worker’s template was 4,821,338 bytes against a 2,097,152-byte admission limit. A fresh Store therefore lowered it again before reaching the native module cache. With the [deployment-owned artifact API](contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores), a separate test forced three fresh Stores after evicting their modules from the process cache and removing the native disk cache. All three hit the deployment-owned module and performed zero source lowering. Each response matched the supplied Flight stream byte for byte, including the 2,508-byte sync and 2,604-byte async bodies.
+During validation, the worker’s template was 4,821,338 bytes against a 2,097,152-byte admission limit. A fresh Store therefore lowered it again before reaching the native module cache. Raising only the template admission limit for a diagnostic run reduced Flight constructor emissions from three to one across validation and two fresh Stores. With the [deployment-owned artifact API](contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores), a separate test forced three fresh Stores after evicting their modules from the process cache and removing the native disk cache. All three hit the deployment-owned module and performed zero source lowering. Each response matched the supplied Flight stream byte for byte, including the 2,508-byte sync and 2,604-byte async bodies.
+
+| Source pins | DD | Scriptw |
+| --- | --- | --- |
+| Baseline | `55fe6f2eda437684568420c0db84c54e2271d0be` | `876d8c5b65c552065ff67063c53969a17e4c7e03` |
+| Faster lowering | `55fe6f2eda437684568420c0db84c54e2271d0be` | `df23203d3f6a421c17d2855cddb30d61172dbed2` |
+| Faster lowering and deployment reuse | `3e954a69f591e6f85241976c86f73697a19d1132` | `575eda5c197d71a49f67b3fd001d4391bb813886` |
+
+All three used wtime `576f13adf016314c993746bfe2868910bd8bc3ac`.
 
 The empty-cache deployment row uses two processes per configuration. The other rows use three fresh processes per configuration with a populated native disk cache. Warm rows report the median of each process’s median after 10 warmups and 25 timed requests per route. All runs used CPU 6 on an AMD Ryzen 7 7800X3D. The baseline used a 90-second deployment deadline to let the measurement finish. The optimized processes used the default deadline. [Raw timings, fixture digests, traces and exact source revisions](assets/local-20261130/dd-react-flight-startup.json.xz)
 
@@ -1177,7 +1185,10 @@ bytes, and both guard modes showed extra sampled work in its parameter
 setup. The optional `= undefined` parameter caused additional environment
 and slot allocations. Removing it and an internal `= false` default
 reduced the settlement extent to 163,520 bytes using the exact combined
-emitter. That smaller artifact has a separate live comparison pending.
+emitter. Its first profile-guided composition measured **0.10 µs
+[0.01, 0.25]** slower at paired p50 than the selected typed build across
+40 CPU 3 pairs. The later host experiments used the smaller artifact
+with identical guest images across their three stages.
 
 The selected typed build's Wtime root maps and hardware counters identified
 three warm direct-call sites with simple native leaf callees. Their maps
@@ -1214,8 +1225,9 @@ bootstrap):
    instance resolution to `Caller::get_export`, cached `stamp_stack_floors`,
    left `ActiveWasmFrame::jmp_buf` uninitialized before `sigsetjmp`, used
    compact stack buffers in `Func::call` and `TypedFunc::call`, and skipped
-   GC root scopes on scalar non-`Caller` host callbacks (42/42 `wtime-aot-host`
-   tests passed). Across 40 Date-exact CPU 3 pairs over `host-zero-churn-pgo`,
+   GC root scopes on scalar non-`Caller` host callbacks. Wtime host unit tests
+   and focused integration tests passed. Across 40 Date-exact CPU 3 pairs
+   over `host-zero-churn-pgo`,
    paired p50 saved **0.106 µs [0.021, 0.198]**, server CPU saved **0.058 µs
    [0.005, 0.164]**, isolate CPU saved **0.053 µs [0.012, 0.151]**, and
    `malloc`/req dropped from **5.01 to 4.01** (`837 → 773 B`).
@@ -1256,6 +1268,16 @@ for request records. Every timed wire response checked status, body and all
 headers including live `Date`, and all route, pipeline, fatal-error ordering,
 OTLP logging, cancellation, redeploy, watchdog/reclaim and real hibernation
 gates passed.
+
+An independent 24-pair CPU 7 repeat on December 3 used the same DD and
+workerd binaries, worker and native client. DD measured **17.16 / 19.24 µs**
+at p50 and p95 versus **34.51 / 43.02 µs** on workerd. The ratio of p50
+medians was **2.01×**, and the median paired ratio was **2.01×** with a 95%
+interval of **1.98×–2.03×**. Both cohorts met the 2× p50 target by their
+point estimates. Server CPU was **10.38 / 28.63 µs** per request, and the DD
+isolate used **10.35 µs**. The sealed DD binary also matched all 144 paired
+text, JSON and HEAD responses against the previous qualified build on the
+original worker.
 
 The preceding Request projection build measured 18.73 / 22.40 µs
 against workerd's 33.02 / 41.99 µs on CPU 7, and 18.83 / 23.55 µs

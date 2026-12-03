@@ -17,6 +17,7 @@ mod async_labelled_region_emission;
 mod binding_cell_payload;
 mod captured_call_regions;
 mod class_initializer_function_identity;
+mod cold_functions;
 mod compact_birth_layouts;
 mod constant_number_condition_emission;
 mod descriptor_edges;

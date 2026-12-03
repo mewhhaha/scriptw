@@ -2708,6 +2708,13 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     pub(super) fn array_prototype_shape() -> Arc<HeapShape> {
+        // This recipe contains only intrinsic method descriptions. Flow refinements
+        // take their own copy before editing it.
+        static SHAPE: std::sync::OnceLock<Arc<HeapShape>> = std::sync::OnceLock::new();
+        Arc::clone(SHAPE.get_or_init(Self::build_array_prototype_shape))
+    }
+
+    fn build_array_prototype_shape() -> Arc<HeapShape> {
         let mut properties = BTreeMap::new();
         for builtin in [
             StandardBuiltinId::ArrayPrototypeConcat,

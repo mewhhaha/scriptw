@@ -13,6 +13,7 @@ members = [
   "crates/scriptw-engine",
   "crates/scriptw-cli",
   "crates/scriptw-precompiled-consumer",
+  "crates/scriptw-run",
   "crates/scriptw-test262",
 ]
 resolver = "2"

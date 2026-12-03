@@ -328,7 +328,11 @@ impl<'a> ScriptLowerer<'a> {
                 Self::exact_helper_context_id(function_id, &canonical_argument_values);
             let callsite_result =
                 if self.is_prepass || self.analysis.function_plans.contains_key(function_id) {
-                    self.propagate_direct_call_context(function_id, &canonical_argument_values)
+                    self.propagate_direct_call_context(
+                        function_id,
+                        &canonical_argument_values,
+                        &helper_context_id,
+                    )
                 } else {
                     None
                 };
@@ -619,7 +623,11 @@ impl<'a> ScriptLowerer<'a> {
                     }
                 }
                 if self.is_prepass || self.analysis.function_plans.contains_key(function_id) {
-                    self.propagate_direct_call_context(function_id, &canonical_argument_values)
+                    self.propagate_direct_call_context(
+                        function_id,
+                        &canonical_argument_values,
+                        &helper_context_id,
+                    )
                 } else {
                     None
                 }

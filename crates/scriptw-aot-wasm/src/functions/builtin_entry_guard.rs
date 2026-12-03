@@ -1372,6 +1372,306 @@ impl FunctionBuilder<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum IntrinsicMethodReceiver {
+    MapPrototype,
+    ObjectConstructor,
+    NumberConstructor,
+    Math,
+}
+
+impl IntrinsicMethodReceiver {
+    pub(super) fn layout(self) -> IntrinsicPropertyLayoutId {
+        match self {
+            Self::MapPrototype => IntrinsicPropertyLayoutId::MapPrototype,
+            Self::ObjectConstructor => IntrinsicPropertyLayoutId::ObjectConstructor,
+            Self::NumberConstructor => IntrinsicPropertyLayoutId::NumberConstructor,
+            Self::Math => IntrinsicPropertyLayoutId::Math,
+        }
+    }
+}
+
+impl FunctionBuilder<'_> {
+    /// Acquire the actual data property's resolved value before arguments. Row
+    /// promotion, an unmaterialized group, or a different layout takes the Get.
+    pub(super) fn compile_intrinsic_method_read(
+        &mut self,
+        owner: IntrinsicMethodReceiver,
+        property: crate::data::RNamedDataProperty,
+        expression: &TypedExpr,
+        target: &TypedExpr,
+        name: &str,
+        callee: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let receiver = s.reserve_value_local(f);
+        self.compile_expr_to_value(target, &receiver, f)?;
+        self.emit_propagate_current_throw_if_needed(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let miss = self.open_frame(ControlFrameKind::Block, f);
+        let label = self.local_branch_label(miss);
+        let header = match owner {
+            IntrinsicMethodReceiver::MapPrototype => {
+                self.emit_unshadowed_map_prototype(&receiver, miss, f)
+            }
+            IntrinsicMethodReceiver::Math => s.reserve_gc_local(f).initialize(
+                receiver.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+                f,
+            ),
+            IntrinsicMethodReceiver::ObjectConstructor
+            | IntrinsicMethodReceiver::NumberConstructor => {
+                let constructor = s.reserve_gc_local(f).initialize(
+                    receiver.sealed_reference_or_branch::<FunctionObject>(s, label, f),
+                    f,
+                );
+                let header = s.reserve_gc_local(f).initialize(
+                    s.field(FunctionObjectSchema::OBJECT)
+                        .read(&constructor, s, f)
+                        .reference(),
+                    f,
+                );
+                constructor.clear(f);
+                header
+            }
+        };
+        self.emit_cached_intrinsic_method(&header, property, callee, miss, f);
+        header.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        match &expression.expr {
+            ExprIr::PropertyRead { key, .. } => {
+                self.compile_property_read_from_locals(target, key, &receiver, callee, f)?
+            }
+            ExprIr::SpecOperation {
+                operation,
+                operands,
+            } => {
+                if self.plans_static_read(target, &PropertyKeyIr::StaticString(name.to_owned())) {
+                    // Same static GetV site as the unspecialized expression, allocated once.
+                    self.emit_planned_property_read(target, name, &receiver, callee, f)?;
+                } else {
+                    // Preserve GetV's ToObject and receiver semantics with the base
+                    // already acquired. Its original type facts determine site allocation.
+                    self.push_scope();
+                    let (saved, binding) =
+                        self.retain_expression_operand("\0intrinsic.method.base", &receiver, f);
+                    let base = TypedExpr::from_info(target.value_info(), saved.expr);
+                    self.compile_spec_operation_to_locals(
+                        *operation,
+                        &[base, operands[1].clone()],
+                        callee,
+                        f,
+                    )?;
+                    self.pop_scope();
+                    self.release_local_binding(binding, f);
+                }
+            }
+            _ => unreachable!("intrinsic method lookup requires a static member"),
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        receiver.clear(f);
+        Ok(())
+    }
+
+    /// The Map header starts with an empty own dictionary. Only the original
+    /// current-Realm prototype can supply a cached inherited method.
+    fn emit_unshadowed_map_prototype(
+        &mut self,
+        receiver: &ValueLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> GcLocal<OrdinaryObject> {
+        use crate::gc_types::{MapObject, MapObjectSchema};
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        let map = s.reserve_gc_local(f).initialize(
+            receiver.sealed_reference_or_branch::<MapObject>(s, label, f),
+            f,
+        );
+        let header = s.reserve_gc_local(f).initialize(
+            s.field(MapObjectSchema::OBJECT)
+                .read(&map, s, f)
+                .reference(),
+            f,
+        );
+        map.clear(f);
+        let properties = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        let dictionary = s.reserve_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
+            f,
+        );
+        properties.clear(f);
+        s.field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dictionary, s, f);
+        dictionary.clear(f);
+        self.emit_branch_if_to_target(miss, f);
+
+        let realm = self.load_current_realm(f);
+        let prototype = s.reserve_value_local(f);
+        self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
+            &realm,
+            NonArrayRealmIntrinsicSlot::MapPrototype,
+            &prototype,
+            miss,
+            f,
+        );
+        realm.clear(f);
+        s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
+        header.clear(f);
+        prototype.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        let parent = s.reserve_gc_local(f).initialize(
+            prototype.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+            f,
+        );
+        prototype.clear(f);
+        parent
+    }
+
+    fn emit_cached_intrinsic_method(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        property: crate::data::RNamedDataProperty,
+        callee: &ValueLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        use crate::gc_types::{GcIndex, IntrinsicPropertyValueCache, StoredValue};
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        let base = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(header, s, f)
+                .reference(),
+            f,
+        );
+        let rows = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(s, label, f),
+            f,
+        );
+        base.clear(f);
+        s.field(IntrinsicPropertyStorageSchema::ADDRESS)
+            .read(&rows, s, f);
+        f.instruction(&Instruction::I32Const(property.span().address() as i32));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let cache = s.reserve_gc_local(f).initialize(
+            s.field(IntrinsicPropertyStorageSchema::CACHE)
+                .read(&rows, s, f)
+                .reference(),
+            f,
+        );
+        rows.clear(f);
+        let groups = s
+            .reserve_gc_local(f)
+            .initialize(cache.non_null_or_branch(label, f), f);
+        cache.clear(f);
+        let slot = s.reserve_gc_local(f).initialize(
+            s.array_type::<IntrinsicPropertyValueCache>()
+                .read(&groups, GcIndex::Constant(property.group().index()), s, f)
+                .reference(),
+            f,
+        );
+        groups.clear(f);
+        let stored = s
+            .reserve_gc_local(f)
+            .initialize(slot.sealed_subtype_or_branch::<StoredValue>(s, label, f), f);
+        slot.clear(f);
+        s.struct_type::<StoredValue>()
+            .read_into(&stored, callee, s, f);
+        stored.clear(f);
+    }
+}
+
+macro_rules! guarded_map_helper {
+    ($method:ident, $params:ident, $builtin:ident,
+     $fallback:ident [$($extra:ident)?],
+     |$builder:ident, $p:ident, $map:ident, $result:ident, $f:ident| $kernel:block) => {
+        impl FunctionBuilder<'_> {
+            pub(crate) fn $method(&mut self) -> Result<Function, EmitError> {
+                use crate::gc_types::MapObject;
+                use crate::runtime_helpers::{HelperParameters, $params, $fallback};
+                let $builder = self;
+                let s = $builder.runtime_schema();
+                let mut $f = $builder.begin_helper_body($params::ID);
+                let $p = $builder.helper_parameters::<$params>(&mut $f);
+                let miss = $builder.open_frame(ControlFrameKind::Block, &mut $f);
+                $builder.emit_standard_builtin_or_branch(
+                    &$p.callee,
+                    StandardBuiltinId::$builtin,
+                    miss,
+                    &mut $f,
+                );
+                let $map = s.reserve_gc_local(&mut $f).initialize(
+                    $p.this_value.sealed_reference_or_branch::<MapObject>(
+                        s,
+                        $builder.local_branch_label(miss),
+                        &mut $f,
+                    ),
+                    &mut $f,
+                );
+                let $result = s.reserve_completion(&mut $f);
+                $kernel
+                $map.clear(&mut $f);
+                $result.emit(&mut $f);
+                $result.clear(&mut $f);
+                $f.instruction(&Instruction::Return);
+                $builder.pop_control(ControlFrameKind::Block);
+                $f.instruction(&Instruction::End);
+                s.return_call_helper(
+                    $fallback::new(
+                        &$p.callee,
+                        &$p.this_value,
+                        &$p.first,
+                        $(&$p.$extra,)?
+                        &$p.caller_execution_realm,
+                        &$p.caller_environment,
+                        $builder.current_program(),
+                    ),
+                    $builder.runtime_helper_base()?,
+                    &mut $f,
+                );
+                $builder.clear_helper_execution_realm(&mut $f);
+                $p.release(&mut $f);
+                $f.instruction(&Instruction::End);
+                Ok($builder.finish_function($f))
+            }
+        }
+    };
+}
+
+guarded_map_helper!(
+    compile_map_get_guarded_helper,
+    MapGetGuardedParameters,
+    MapPrototypeGet,
+    LocalCall1Arguments [],
+    |builder, p, map, result, f| {
+        builder.emit_collection_get_map_value(&map, &p.first, result.value(), &mut f)?;
+        result.set_normal(result.value(), &mut f);
+    }
+);
+
+guarded_map_helper!(
+    compile_map_set_guarded_helper,
+    MapSetGuardedParameters,
+    MapPrototypeSet,
+    LocalCall2Arguments[second],
+    |builder, p, map, result, f| {
+        builder.emit_collection_put_map(&map, &p.first, &p.second, &mut f)?;
+        result.set_normal(&p.this_value, &mut f);
+    }
+);
+
 #[cfg(test)]
 mod tests {
     use crate::gc_types::{BuiltinEntryProof, PropertyDescriptor, PropertyEntry, RuntimeSchema};

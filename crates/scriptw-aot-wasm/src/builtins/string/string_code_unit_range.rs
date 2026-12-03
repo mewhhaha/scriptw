@@ -47,7 +47,7 @@ impl FunctionBuilder<'_> {
             .reference();
         s.array_type::<CodeUnitArray>().length_top(units, f);
         length.store(f);
-        self.emit_integral_slice_bound(start, length, from, miss, f);
+        self.emit_numeric_slice_bound(start, length, from, miss, f);
         length.load(f);
         to.store(f);
         if let Some(end) = end {
@@ -55,7 +55,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
             f.instruction(&Instruction::I32Ne);
             self.open_frame(ControlFrameKind::If, f);
-            self.emit_integral_slice_bound(end, length, to, miss, f);
+            self.emit_numeric_slice_bound(end, length, to, miss, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
@@ -66,7 +66,7 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    fn emit_integral_slice_bound(
+    fn emit_numeric_slice_bound(
         &mut self,
         value: &ValueLocals,
         length: I32Local,
@@ -74,32 +74,16 @@ impl FunctionBuilder<'_> {
         miss: ControlTarget,
         f: &mut Function,
     ) {
-        let s = self.runtime_schema();
         value.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
-        let number = s.reserve_f64_local(f);
+        // ToIntegerOrInfinity truncates toward zero and maps NaN to zero.
+        // Saturating before clamping is equivalent for every String length.
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        number.store(f);
-        number.load(f);
-        f.instruction(&Instruction::F64Trunc);
-        number.load(f);
-        f.instruction(&Instruction::F64Ne);
-        number.load(f);
-        f.instruction(&Instruction::F64Abs);
-        f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
-        f.instruction(&Instruction::F64Eq);
-        f.instruction(&Instruction::I32Or);
-        self.emit_branch_if_to_target(miss, f);
-
-        // The entire String length domain fits in i32. Saturation preserves
-        // exactly which end is selected by a larger integral argument.
-        number.load(f);
         f.instruction(&Instruction::I32TruncSatF64S);
         bound.store(f);
-        s.release_f64_local(number, f);
         bound.load(f);
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32LtS);
@@ -147,35 +131,62 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        from.load(f);
-        to.load(f);
+        // These bounds already use the backing's index type. Copy a partial
+        // range directly without rechecking the full-span case or converting
+        // the indices to i64 and back in the general slicing emitter.
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(receiver, s, f)
+                .reference(),
+            f,
+        );
+        self.emit_code_units_slice_to_value(&units, from, to, output.value(), f)?;
+        units.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.set_kind(CompletionKind::Normal, f);
+        Ok(())
+    }
+
+    /// Copies a bounded interval directly into an exact-size String.
+    /// An empty or reversed interval reuses the interned empty String.
+    pub(super) fn emit_code_units_slice_to_value(
+        &mut self,
+        units: &GcLocal<CodeUnitArray>,
+        start: I32Local,
+        end: I32Local,
+        destination: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        start.load(f);
+        end.load(f);
         f.instruction(&Instruction::I32GeU);
         self.open_frame(ControlFrameKind::If, f);
         let empty = s
             .reserve_gc_local(f)
             .initialize(self.emit_interned_string_reference("", f)?, f);
-        output.value().set_reference(&empty, s, f);
+        destination.set_reference(&empty, s, f);
         empty.clear(f);
-        self.emit_branch_to_target(done, f);
+        f.instruction(&Instruction::Else);
+        let span = s.reserve_i32_local(f);
+        end.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        span.store(f);
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), span, f);
+        construction.copy_units_range_from(zero, units, start, span, s, f);
+        s.release_i32_local(zero, f);
+        let part = s
+            .reserve_gc_local(f)
+            .initialize(construction.publish(s, f), f);
+        destination.set_reference(&part, s, f);
+        part.clear(f);
+        s.release_i32_local(span, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let start = s.reserve_i64_local(f);
-        let end = s.reserve_i64_local(f);
-        from.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        start.store(f);
-        to.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        end.store(f);
-        let range = NormalizedStringRange { start, end };
-        let selected = s
-            .reserve_gc_local(f)
-            .initialize(range.materialize(self, receiver, f), f);
-        output.value().set_reference(&selected, s, f);
-        selected.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        output.set_kind(CompletionKind::Normal, f);
         Ok(())
     }
 

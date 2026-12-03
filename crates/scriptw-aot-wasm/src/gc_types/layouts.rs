@@ -417,6 +417,12 @@ impl<Owner: GcStructHeapType> GcStructType<Owner> {
     }
 }
 
+impl GcStructType<LegacyActivationFrame> {
+    pub(super) fn emit_new_empty_frame(self, function: &mut Function) {
+        function.instruction(&Instruction::StructNewDefault(self.type_index.raw()));
+    }
+}
+
 /// Declaration-generated field identity bound to its registered owner.
 pub(crate) struct GcFieldAccessor<Owner, V, M, N>
 where

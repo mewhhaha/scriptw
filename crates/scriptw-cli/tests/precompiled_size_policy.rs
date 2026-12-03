@@ -326,6 +326,101 @@ fn profiled_layout_reorders_native_functions_and_checks_the_optimized_wasm() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn size_policy_shrinks_a_native_image_and_preserves_execution() {
+    let dir = Directory(
+        std::env::temp_dir().join(format!("scriptw-size-native-image-{}", std::process::id())),
+    );
+    fs::create_dir(&dir.0).unwrap();
+    // Use the ordinary routing workload and exercise linked Minimal Intl in
+    // the same native-only image.
+    let source = concat!(
+        "print(Intl.getCanonicalLocales('EN-us')[0]);\n",
+        include_str!("fixtures/edge_rendering/edge-router.js"),
+    );
+    fs::write(dir.0.join("app.js"), source).unwrap();
+    let cli = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        command
+            .current_dir(&dir.0)
+            .env("SCRIPTW_CACHE_DIR", dir.0.join("cache"))
+            .args(["--jobs", "1"]);
+        command
+    };
+    let build = |policy, output| {
+        succeeded(
+            cli()
+                .args([
+                    "precompile",
+                    "--policy",
+                    policy,
+                    "--native-only",
+                    "app.js",
+                    "-o",
+                    output,
+                ])
+                .output()
+                .unwrap(),
+        );
+        fs::read(dir.0.join(output)).unwrap()
+    };
+    let speed = build("speed", "speed.swep");
+    let size = build("size", "size.swep");
+    assert!(
+        size.len() < speed.len(),
+        "size image ({} bytes) should be smaller than speed ({} bytes)",
+        size.len(),
+        speed.len(),
+    );
+    // SAFETY: the test just produced the image with the same compiler.
+    let image = unsafe { PrecompiledEmbeddedProgram::from_bytes(&size) }.unwrap();
+    assert!(image.program_wasm().is_empty());
+    // SCRWEN01 records the compiler mode 53 bytes from the end of the image.
+    // The compact Wasm emitter can also shrink an image, so check the native
+    // mode independently of the size comparison.
+    assert_eq!(
+        size[size.len() - 53],
+        1,
+        "expected SizeOptimized image mode"
+    );
+    assert_eq!(speed[speed.len() - 53], 2, "expected Speed image mode");
+
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "fixtures/edge_rendering/portable-manifest.json"
+    ))
+    .unwrap();
+    let router = manifest["execution"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["file"] == "edge-router.js")
+        .unwrap();
+    let expected = format!(
+        "en-US\n{}run outcome: RunOutcome {{ backend_used: WasmAot, note: \"wasm-aot completion: undefined(undefined)\" }}\n",
+        router["stdout"].as_str().unwrap(),
+    );
+    for output in ["speed.swep", "size.swep"] {
+        assert_eq!(
+            succeeded(cli().args(["run", output]).output().unwrap()),
+            expected.as_bytes(),
+        );
+        // Cargo does not build binaries from sibling packages for this test.
+        // Set SCRIPTW_RUN_BIN to exercise a separately built standalone runner.
+        if let Some(runner) = std::env::var_os("SCRIPTW_RUN_BIN") {
+            assert_eq!(
+                succeeded(
+                    Command::new(runner)
+                        .arg(dir.0.join(output))
+                        .output()
+                        .unwrap()
+                ),
+                expected.as_bytes(),
+            );
+        }
+    }
+}
+
 #[test]
 fn size_policy_preserves_static_property_effects_and_strict_assignment_errors() {
     let dir = Directory(

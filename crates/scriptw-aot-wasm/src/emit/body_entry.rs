@@ -46,6 +46,15 @@ impl<'a> FunctionBuilder<'a> {
         self.take_owned_body()
     }
 
+    pub(super) fn compile_property_value_resolve_with_legacy_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.take_owned_body();
+        self.emit_legacy_reflection_resolver_prefix(&mut function)?;
+        self.owned_body = Some(function);
+        self.compile_property_value_resolve_helper()
+    }
+
     // The indexed element read compiler lives beside its private kernel in objects.rs
     // so only the fallback arm and helper body can inline that operation.
 
@@ -235,17 +244,33 @@ impl<'a> FunctionBuilder<'a> {
                 function,
             )?;
         }
-        let parent = schema
-            .reserve_gc_local::<Environment, Nullable>(function)
-            .initialize(self.current_environment().load(schema, function), function);
-        let cells = self.emit_allocate_environment_cells(self.owned_env_bindings, function);
-        let record = self.emit_initialize_named_environment_header(
-            &parent,
-            &cells,
-            self.eval_environment,
-            function,
-        )?;
-        self.replace_current_environment(record.load(schema, function).nullable(), function);
+        let inline_environment = if self.uses_two_cell_activation_environment() {
+            let allocation = schema.call_helper(
+                crate::runtime_helpers::ActivationEnvironment2Arguments::new(
+                    self.current_environment(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            );
+            self.replace_current_environment(
+                schema.helper_reference_on_stack(allocation).nullable(),
+                function,
+            );
+            None
+        } else {
+            let parent = schema
+                .reserve_gc_local::<Environment, Nullable>(function)
+                .initialize(self.current_environment().load(schema, function), function);
+            let cells = self.emit_allocate_environment_cells(self.owned_env_bindings, function);
+            let record = self.emit_initialize_named_environment_header(
+                &parent,
+                &cells,
+                self.eval_environment,
+                function,
+            )?;
+            self.replace_current_environment(record.load(schema, function).nullable(), function);
+            Some((parent, cells, record))
+        };
         if frame.is_some() {
             self.emit_prepare_resumable_function_body_environment(function)?;
         }
@@ -323,13 +348,66 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(initialized) = initialized {
             schema.release_i32_local(initialized, function);
         }
-        record.clear(function);
-        cells.clear(function);
-        parent.clear(function);
+        if let Some((parent, cells, record)) = inline_environment {
+            record.clear(function);
+            cells.clear(function);
+            parent.clear(function);
+        }
         if let Some(frame) = frame {
             frame.clear(function);
         }
         Ok(())
+    }
+
+    fn uses_two_cell_activation_environment(&self) -> bool {
+        use scriptw_ir::EnvironmentBindingMutabilityIr::Mutable;
+        let [first, second] = self.owned_env_bindings else {
+            return false;
+        };
+        first.mutability == Mutable
+            && second.mutability == Mutable
+            && matches!((first.slot, second.slot), (0, 1) | (1, 0))
+            && self.eval_environment.is_none()
+            && self.planned_entry().is_some_and(|entry| {
+                entry.source_body_owner() == Some(crate::function_layout::SourceBodyOwner::Program)
+                    && entry.protocol().execution_kind() == FunctionExecutionKind::Ordinary
+            })
+    }
+
+    /// The common two-slot activation retains two distinct, initially
+    /// uninitialized cells, including when a legacy arguments map escapes.
+    pub(crate) fn compile_activation_environment_2_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{ActivationEnvironment2Parameters, HelperParameters};
+        let mut f = self.begin_helper_body(RuntimeHelperId::ActivationEnvironment2);
+        let params = self.helper_parameters::<ActivationEnvironment2Parameters>(&mut f);
+        let schema = self.runtime_schema();
+        let undefined = schema.reserve_value_local(&mut f);
+        undefined.set_undefined(&mut f);
+        let first = self.emit_allocate_environment_cell(&undefined, false, true, true, &mut f);
+        let second = self.emit_allocate_environment_cell(&undefined, false, true, true, &mut f);
+        let cells = schema.reserve_gc_local(&mut f).initialize(
+            schema.array_type::<BindingCellTable>().fixed(
+                [
+                    GcOperand::reference(&first, schema),
+                    GcOperand::reference(&second, schema),
+                ],
+                &mut f,
+            ),
+            &mut f,
+        );
+        first.clear(&mut f);
+        second.clear(&mut f);
+        undefined.clear(&mut f);
+        let record =
+            self.emit_initialize_named_environment_header(&params.parent, &cells, None, &mut f)?;
+        record.load(schema, &mut f);
+        record.clear(&mut f);
+        cells.clear(&mut f);
+        params.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
     }
 
     /// Derived-constructor state belongs to this invocation's actual cells;

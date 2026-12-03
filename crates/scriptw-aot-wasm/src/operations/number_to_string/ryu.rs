@@ -1137,16 +1137,11 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<crate::gc_types::GcStackReference<StringValue>, EmitError> {
         let schema = self.runtime_schema();
-        // Every branch below assigns the result; only zero needs the pooled "0".
-        let output = schema
-            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
-            .initialize_null(schema, function);
-        // An integral Number from 0 to 2^32 - 1 is answered before any other
-        // case is examined: one or two digits below 100 are written into a
-        // fixed backing, larger ones by an i32 digit loop; no sign, NaN or
-        // safe-range test and no second call. The saturating truncation of
-        // every other Number, NaN included, differs from the Number; -0
-        // truncates to 0 and equals it, and its String is "0".
+        let string = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+        let result_type = BlockType::Result(ValType::Ref(string));
+        // One exact u32 round trip covers cached and formatted integers.
+        // Both signs of zero compare equal to the conversion of 0; NaN,
+        // fractions, negatives and out-of-range numbers miss the guard.
         let small = schema.reserve_i32_local(function);
         bits.load(function);
         function.instruction(&Instruction::F64ReinterpretI64);
@@ -1157,68 +1152,44 @@ impl<'a> FunctionBuilder<'a> {
         bits.load(function);
         function.instruction(&Instruction::F64ReinterpretI64);
         function.instruction(&Instruction::F64Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::If(result_type));
+        // A linked runtime caches 0..127. Heap-free code uses fixed one- or
+        // two-unit constructors below 100. Both share the u32 proof above.
+        let uncached = if self.uses_heap {
+            SMALL_INTEGER_COUNT
+        } else {
+            100
+        };
         small.load(function);
-        function.instruction(&Instruction::I32Const(100));
+        function.instruction(&Instruction::I32Const(uncached));
         function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        // An integral Number from 100 to 2^32 - 1: its String is its exact
-        // decimal digits (k <= n <= 21 in Number::toString), counted by
-        // comparisons and written from the least significant digit in i32.
-        output.replace(
-            self.emit_u32_decimal_string(small, function).nullable(),
-            function,
-        );
+        function.instruction(&Instruction::If(result_type));
+        let _ = self.emit_u32_decimal_string(small, function);
         function.instruction(&Instruction::Else);
-        let high = schema.reserve_i32_local(function);
-        let low = schema.reserve_i32_local(function);
-        small.load(function);
-        function.instruction(&Instruction::I32Const(10));
-        function.instruction(&Instruction::I32LtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        small.load(function);
-        function.instruction(&Instruction::I32Const(48));
-        function.instruction(&Instruction::I32Add);
-        low.store(function);
-        output.replace(
-            crate::gc_types::StringConstruction::from_code_unit(
+        if self.uses_heap {
+            let _ = self.emit_cached_integer_string(small, function)?;
+        } else {
+            small.load(function);
+            function.instruction(&Instruction::I32Const(10));
+            function.instruction(&Instruction::I32LtU);
+            function.instruction(&Instruction::If(result_type));
+            let unit = schema.reserve_i32_local(function);
+            small.load(function);
+            function.instruction(&Instruction::I32Const(48));
+            function.instruction(&Instruction::I32Add);
+            unit.store(function);
+            let _ = crate::gc_types::StringConstruction::from_code_unit(
                 schema,
                 schema.reserve_gc_local(function),
-                low,
+                unit,
                 function,
             )
-            .publish(schema, function)
-            .nullable(),
-            function,
-        );
-        function.instruction(&Instruction::Else);
-        small.load(function);
-        function.instruction(&Instruction::I32Const(10));
-        function.instruction(&Instruction::I32DivU);
-        function.instruction(&Instruction::I32Const(48));
-        function.instruction(&Instruction::I32Add);
-        high.store(function);
-        small.load(function);
-        function.instruction(&Instruction::I32Const(10));
-        function.instruction(&Instruction::I32RemU);
-        function.instruction(&Instruction::I32Const(48));
-        function.instruction(&Instruction::I32Add);
-        low.store(function);
-        output.replace(
-            crate::gc_types::StringConstruction::from_code_unit_pair(
-                schema,
-                schema.reserve_gc_local(function),
-                high,
-                low,
-                function,
-            )
-            .publish(schema, function)
-            .nullable(),
-            function,
-        );
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(low, function);
-        schema.release_i32_local(high, function);
+            .publish(schema, function);
+            schema.release_i32_local(unit, function);
+            function.instruction(&Instruction::Else);
+            let _ = self.emit_two_digit_string(small, function);
+            function.instruction(&Instruction::End);
+        }
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::Else);
         let absolute = schema.reserve_i64_local(function);
@@ -1236,38 +1207,22 @@ impl<'a> FunctionBuilder<'a> {
         absolute.load(function);
         function.instruction(&Instruction::I64Const(0x7ff0_0000_0000_0000));
         function.instruction(&Instruction::I64GeU);
-        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::If(result_type));
         absolute.load(function);
         function.instruction(&Instruction::I64Const(0x7ff0_0000_0000_0000));
         function.instruction(&Instruction::I64GtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        output.replace(
-            self.emit_interned_string_reference("NaN", function)?
-                .nullable(),
-            function,
-        );
+        function.instruction(&Instruction::If(result_type));
+        let _ = self.emit_interned_string_reference("NaN", function)?;
         function.instruction(&Instruction::Else);
         sign.load(function);
         function.instruction(&Instruction::I32WrapI64);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        output.replace(
-            self.emit_interned_string_reference("-Infinity", function)?
-                .nullable(),
-            function,
-        );
+        function.instruction(&Instruction::If(result_type));
+        let _ = self.emit_interned_string_reference("-Infinity", function)?;
         function.instruction(&Instruction::Else);
-        output.replace(
-            self.emit_interned_string_reference("Infinity", function)?
-                .nullable(),
-            function,
-        );
+        let _ = self.emit_interned_string_reference("Infinity", function)?;
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::Else);
-        absolute.load(function);
-        function.instruction(&Instruction::I64Eqz);
-        function.instruction(&Instruction::I32Eqz);
-        function.instruction(&Instruction::If(BlockType::Empty));
         // Exact decimal equals ECMAScript shortest decimal throughout the
         // safe-integer domain. Above it, integer-valued binary64 numbers can
         // require a different shortest spelling, so retain Ryū there.
@@ -1288,7 +1243,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::F64ConvertI64S);
         function.instruction(&Instruction::F64Eq);
         function.instruction(&Instruction::I32And);
-        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::If(result_type));
         let magnitude = schema.reserve_i64_local(function);
         let negative = schema.reserve_i32_local(function);
         absolute.load(function);
@@ -1300,28 +1255,16 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::F64Const(wasm_encoder::Ieee64::from(0.0)));
         function.instruction(&Instruction::F64Lt);
         negative.store(function);
-        let string = schema.helper_reference_on_stack(schema.call_helper(
+        let _ = schema.call_helper(
             crate::runtime_helpers::IntegerDecimalStringArguments::new(magnitude, negative),
             self.runtime_helper_base()?,
             function,
-        ));
-        output.replace(string.nullable(), function);
+        );
         schema.release_i32_local(negative, function);
         schema.release_i64_local(magnitude, function);
         function.instruction(&Instruction::Else);
         self.emit_ryu_shortest_decimal(absolute, mantissa, exponent, function);
-        output.replace(
-            self.emit_ecmascript_decimal_string(sign, mantissa, exponent, function)
-                .nullable(),
-            function,
-        );
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        output.replace(
-            self.emit_interned_string_reference("0", function)?
-                .nullable(),
-            function,
-        );
+        let result = self.emit_ecmascript_decimal_string(sign, mantissa, exponent, function);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         schema.release_i64_local(exponent, function);
@@ -1330,8 +1273,6 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i64_local(absolute, function);
         function.instruction(&Instruction::End);
         schema.release_i32_local(small, function);
-        let result = output.load(schema, function).require_non_null(function);
-        output.clear(function);
         Ok(result)
     }
 

@@ -394,6 +394,69 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcStackReference<FunctionObject>, EmitError> {
         let schema = self.runtime_schema();
         let is_source = meta.standard_builtin.is_none() && meta.host_builtin.is_none();
+        // A main-frame ordinary declaration has no class or private captures.
+        // P still owns executable references and relocatable literal operands.
+        if self.is_main()
+            && self.uses_heap
+            && is_source
+            && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
+            && !meta.is_named_expression
+            && !meta.captures_private_environment
+            && !meta.has_home_object_execution_context()
+            && meta.class_instance_element_plan.is_none()
+            && meta.class_heritage_kind == ClassHeritageKind::None
+            && !meta.is_derived_constructor
+            && !meta.is_synthetic_default_derived_constructor
+            && !meta.uses_super
+            && !meta.this_before_super
+            && meta.length_name_configurable
+            && matches!(
+                prototype_materialization,
+                FunctionPrototypeMaterialization::Automatic
+            )
+        {
+            let index = self.strings.pooled_string_index(&meta.to_string_value)?;
+            if let crate::data::PooledLiteralDomain::Program(literal) =
+                self.strings.pooled_string_domain(index)?
+            {
+                let code = schema.reserve_gc_local(function).initialize(
+                    self.emit_function_executable_code(meta, function)?,
+                    function,
+                );
+                let name = schema.reserve_gc_local(function).initialize(
+                    self.emit_interned_string_reference(meta.runtime_name(), function)?,
+                    function,
+                );
+                let ordinal = schema.reserve_i32_local(function);
+                function.program_literal_index(literal);
+                ordinal.store(function);
+                let strict = schema.reserve_i32_local(function);
+                strict.set_constant(i32::from(meta.strict), function);
+                let length = schema.reserve_i64_local(function);
+                length.set_constant((meta.length as f64).to_bits() as i64, function);
+                let result = schema.helper_reference_on_stack(schema.call_helper(
+                    crate::runtime_helpers::MainFunctionAllocateArguments::new(
+                        &code,
+                        realm,
+                        self.current_environment(),
+                        template_source,
+                        ordinal,
+                        strict,
+                        &name,
+                        length,
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                ));
+                schema.release_i64_local(length, function);
+                schema.release_i32_local(strict, function);
+                schema.release_i32_local(ordinal, function);
+                name.clear(function);
+                code.clear(function);
+                return Ok(result);
+            }
+        }
         let defining_program = is_source.then(|| self.capture_current_program(function));
         let lexical_environment = if is_source {
             schema
@@ -473,6 +536,116 @@ impl FunctionBuilder<'_> {
             program.clear(function);
         }
         Ok(result)
+    }
+
+    pub(crate) fn compile_main_function_allocate_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            FunctionMetadataPublishArguments, HelperParameters, MainFunctionAllocateParameters,
+            RuntimeHelperId,
+        };
+
+        let mut body = self.begin_helper_body(RuntimeHelperId::MainFunctionAllocate);
+        let f = &mut body;
+        let p = self.helper_parameters::<MainFunctionAllocateParameters>(f);
+        let s = self.runtime_schema();
+        let prototype = s.reserve_value_local(f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::FunctionPrototype,
+            &prototype,
+            f,
+        );
+        let header = s.reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
+            f,
+        );
+        let undefined = s.reserve_gc_local(f).initialize(s.stored_undefined(f), f);
+        let context = s.reserve_gc_local(f).initialize(
+            s.struct_type::<FunctionContext>().construct(
+                (
+                    GcOperand::reference(&p.realm, s),
+                    GcOperand::reference(&p.env, s),
+                    GcOperand::null(s),
+                    GcOperand::null(s),
+                    GcOperand::reference(&undefined, s),
+                    GcOperand::null(s),
+                    GcOperand::reference(&p.template, s),
+                    GcOperand::null(s),
+                    GcOperand::null(s),
+                    GcOperand::nullable_reference(&p.program, s),
+                    GcOperand::null_function(),
+                ),
+                f,
+            ),
+            f,
+        );
+        let callable = s.reserve_gc_local(f).initialize(
+            s.struct_type::<FunctionObject>().construct(
+                (
+                    GcOperand::reference(&header, s),
+                    GcOperand::reference(&p.code, s),
+                    GcOperand::reference(&context, s),
+                    GcOperand::null(s),
+                    GcOperand::i32_local(p.source_ordinal),
+                    GcOperand::reference(&undefined, s),
+                    GcOperand::boolean_local(p.strict),
+                    GcOperand::constant(scriptw_ir::ClassHeritageKind::None),
+                    GcOperand::boolean(false),
+                    GcOperand::boolean(false),
+                    GcOperand::boolean(false),
+                    GcOperand::boolean(false),
+                    GcOperand::boolean(false),
+                    GcOperand::constant(None::<TypedArrayElementKind>),
+                    GcOperand::null(s),
+                    GcOperand::null(s),
+                ),
+                f,
+            ),
+            f,
+        );
+        s.field(FunctionContextSchema::ACTIVE_FUNCTION).write(
+            &context,
+            GcOperand::nullable_reference(&callable, s),
+            s,
+            f,
+        );
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::ObjectPrototype,
+            &prototype,
+            f,
+        );
+        let one = s.reserve_i32_local(f);
+        one.set_constant(1, f);
+        let legacy = s.reserve_i32_local(f);
+        p.strict.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        legacy.store(f);
+        s.call_helper(
+            FunctionMetadataPublishArguments::new(
+                &callable,
+                p.length_bits,
+                &p.name,
+                one,
+                legacy,
+                one,
+                one,
+                &prototype,
+            ),
+            self.runtime_helper_base()?,
+            f,
+        );
+        s.release_i32_local(legacy, f);
+        s.release_i32_local(one, f);
+        prototype.clear(f);
+        header.clear(f);
+        undefined.clear(f);
+        context.clear(f);
+        callable.load(s, f);
+        callable.clear(f);
+        p.release(f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
     }
 
     /// The actual allocation consumes every capture. Named expressions add

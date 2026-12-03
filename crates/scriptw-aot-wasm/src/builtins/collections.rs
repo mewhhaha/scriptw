@@ -335,7 +335,6 @@ impl FunctionBuilder<'_> {
         let key = s.reserve_value_local(f);
         let value = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &key, f);
-        value.set_undefined(f);
         self.emit_collection_get_map_value(&map, &key, &value, f)?;
         self.completion().set_normal(&value, f);
         value.clear(f);
@@ -351,7 +350,6 @@ impl FunctionBuilder<'_> {
         let receiver = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &key, f);
         self.emit_builtin_arg_to_value(1, &value, f);
-        self.emit_collection_normalize_zero(&key, f);
         self.emit_collection_put_map(&map, &key, &value, f)?;
         receiver.set_reference(&map, s, f);
         self.completion().set_normal(&receiver, f);

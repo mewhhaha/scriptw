@@ -25,7 +25,12 @@ pub(super) fn compile(
     }
 
     register!(
+        LegacyReflectionResolve, compile_legacy_reflection_resolve_helper;
+        ActivationEnvironment2, compile_activation_environment_2_helper;
         ProgramLiteralsInitialize, compile_program_literals_initialize_helper;
+        MainFunctionAllocate, compile_main_function_allocate_helper;
+        ForOfArrayAcquire, compile_for_of_array_acquire_helper;
+        ForOfDenseHoleRead, compile_for_of_dense_hole_read_helper;
         ForOfIteratorAcquire, compile_for_of_iterator_acquire_helper;
         ForOfIteratorStep, compile_for_of_iterator_step_helper;
         ArrayIndexedPublishDefaultData, compile_array_indexed_publish_default_data_helper;
@@ -41,8 +46,14 @@ pub(super) fn compile(
         JsonStringifyGuarded1, compile_json_stringify_guarded1_helper;
         JsonParseGuarded1, compile_json_parse_guarded1_helper;
         StringCoerceGuarded1, compile_string_coerce_guarded1_helper;
+        MapGetGuarded, compile_map_get_guarded_helper;
+        MapSetGuarded, compile_map_set_guarded_helper;
+        ObjectHasOwnGuarded2, compile_object_has_own_guarded2_helper;
+        NumberIsIntegerGuarded1, compile_number_is_integer_guarded1_helper;
+        NumberIsFiniteGuarded1, compile_number_is_finite_guarded1_helper;
         ArrayGuardedPush1, compile_array_guarded_push1_helper;
         StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
+        StringGuardedEndsWith1, compile_string_guarded_ends_with1_helper;
         StringGuardedSlice1, compile_string_guarded_slice1_helper;
         StringGuardedSlice2, compile_string_guarded_slice2_helper;
         StringGuardedTrim0, compile_string_guarded_trim0_helper;

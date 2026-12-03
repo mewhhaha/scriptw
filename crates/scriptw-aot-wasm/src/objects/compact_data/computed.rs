@@ -119,6 +119,77 @@ impl RuntimeSchema {
 }
 
 impl FunctionBuilder<'_> {
+    /// A concrete ordinary object and a primitive string can complete an own
+    /// compact read before either conversion. A miss leaves Get in charge of
+    /// prototypes, accessors and exotic receivers.
+    pub(crate) fn emit_compact_raw_string_read(
+        &mut self,
+        target: &ValueLocals,
+        key: &ValueLocals,
+        result: &CompletionLocals,
+        done: crate::emit::ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let miss = self.open_frame(ControlFrameKind::Block, f);
+        let name = s.reserve_non_null_gc_local(f).initialize(
+            key.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(miss), f),
+            f,
+        );
+        let object = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(miss),
+                f,
+            ),
+            f,
+        );
+        let base = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&object, s, f)
+                .reference(),
+            f,
+        );
+        let compact = s.reserve_non_null_gc_local(f).initialize(
+            s.emit_compact_storage_or_branch(&base, self.local_branch_label(miss), f),
+            f,
+        );
+        let slot = s.reserve_i32_local(f);
+        let matched = self.open_frame(ControlFrameKind::Block, f);
+        let unhinted = self.open_frame(ControlFrameKind::Block, f);
+        s.emit_hinted_compact_index_or_branch(
+            &compact,
+            &name,
+            slot,
+            self.local_branch_label(unhinted),
+            f,
+        );
+        self.emit_branch_to_target(matched, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let hash = s.reserve_i64_local(f);
+        let found = s.reserve_i32_local(f);
+        self.emit_string_key_hash(&name, hash, f);
+        self.emit_compact_slot_probe_prepared(&compact, &name, hash, slot, found, f);
+        found.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        s.release_i32_local(found, f);
+        s.release_i64_local(hash, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.emit_compact_recorded_value_at(&compact, slot, result.value(), f);
+        result.set_normal(result.value(), f);
+        s.release_i32_local(slot, f);
+        compact.clear(f);
+        base.clear(f);
+        object.clear(f);
+        name.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
     pub(crate) fn compile_computed_property_write_helper(&mut self) -> Result<Function, EmitError> {
         let mut body = self.begin_helper_body(RuntimeHelperId::ComputedPropertyWrite);
         let p = self.helper_parameters::<crate::runtime_helpers::ComputedPropertyWriteParameters>(

@@ -70,6 +70,8 @@ mod call_rows;
 #[cfg(feature = "compiler")]
 mod code_sink;
 #[cfg(feature = "compiler")]
+mod cold_functions;
+#[cfg(feature = "compiler")]
 mod control_flow;
 #[cfg(feature = "compiler")]
 mod data;

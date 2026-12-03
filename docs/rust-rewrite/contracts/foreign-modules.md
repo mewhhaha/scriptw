@@ -86,8 +86,21 @@ budget follow ordinary compilation.
 
 The collection currently charges up to 32 MiB per deployment and
 128 MiB across deployments. It stays live as long as the application owns
-it. DD attaches it during validation and isolate startup, and retains it
-with the active worker generation.
+it. Drop the generation's collection when the deployment retires. A new
+process needs to collect artifacts again.
+
+DD's measured raw-source integration is commit
+`3e954a69f591e6f85241976c86f73697a19d1132`. It carries the collection from
+the validation Store through the worker pool to each isolate launch. Enable
+`SCRIPTW_LOWER_TRACE=1` and `SCRIPTW_NATIVE_SOURCE_TRACE=1` to verify a fresh
+isolate. For the worker's function constructor, its request trace should show
+`deployment_compiled_module=hit` and omit the `parse_lower` phase.
+[Revisions and Flight benchmark](../benchmarks.md#dd-react-flight-deployment-and-first-request)
+
+DD's `dd deploy <name> <file>` command now packages JavaScript as a precompiled
+worker by default. DD prepares that bundle on the server and loads its compiled
+modules into each isolate. Use the collection API in raw-source embeddings
+that still load their workers through a function constructor.
 
 ## Precompiled execution
 

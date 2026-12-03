@@ -23,7 +23,7 @@ enum Backing {
         allow(dead_code)
     )]
     Linked(&'static [u8]),
-    #[cfg(all(scriptw_runtime_image, feature = "external-native-image"))]
+    #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
     External(ExecutableImageRange),
 }
 
@@ -42,7 +42,7 @@ impl LinkedNativeImage {
     pub fn bytes(&self) -> &'static [u8] {
         match self.backing {
             Backing::Linked(bytes) => bytes,
-            #[cfg(all(scriptw_runtime_image, feature = "external-native-image"))]
+            #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
             Backing::External(_) => &[],
         }
     }
@@ -72,7 +72,7 @@ impl LinkedNativeImage {
                     None
                 }
             }
-            #[cfg(all(scriptw_runtime_image, feature = "external-native-image"))]
+            #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
             Backing::External(range) => Some(range.clone()),
         }
     }
@@ -88,9 +88,9 @@ pub fn native() -> Option<LinkedNativeImage> {
 /// missing or mismatched external image returns an error.
 #[inline(never)]
 pub fn try_native() -> Result<Option<LinkedNativeImage>, String> {
-    #[cfg(all(scriptw_runtime_image, feature = "external-native-image"))]
+    #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
     return external::native().map(Some);
-    #[cfg(all(scriptw_runtime_image, not(feature = "external-native-image")))]
+    #[cfg(all(scriptw_host_image, not(feature = "external-native-image")))]
     // SAFETY: Cargo's checked producer, its packaging step and the target
     // compiler define these exact immutable statics, with no mutable alias.
     return Ok(Some(unsafe {
@@ -99,7 +99,7 @@ pub fn try_native() -> Result<Option<LinkedNativeImage>, String> {
             build_digest: &super::SCRIPTW_RUNTIME_NATIVE_DIGEST,
         }
     }));
-    #[cfg(not(scriptw_runtime_image))]
+    #[cfg(not(scriptw_host_image))]
     Ok(None)
 }
 

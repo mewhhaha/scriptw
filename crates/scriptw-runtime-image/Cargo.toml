@@ -11,6 +11,9 @@ default = ["embedded-package"]
 embedded-package = []
 external-native-image = []
 native-host-only = []
+portable-native-only = []
+# The source compiler requires raw packages even when workspace features unify.
+source-packages = []
 
 [dependencies]
 sha2 = "0.10.9"
@@ -24,7 +27,7 @@ sha2 = "0.10.9"
 scriptw-aot-wasm = { path = "../scriptw-aot-wasm", default-features = false, features = ["compiler"] }
 scriptw-intl = { path = "../scriptw-intl" }
 scriptw-ir = { path = "../scriptw-ir", default-features = false, features = ["compiler"] }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "8029f2709ddd5147192408ba9284604725ed889d" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "5f8f011ee978c77d08037df6622be86bc92bf6d1" }
 
 # Contains audited unsafe code, so it cannot inherit the workspace
 # `unsafe_code = "forbid"`; it keeps the workspace `unused_must_use` denial.

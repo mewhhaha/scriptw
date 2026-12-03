@@ -9,6 +9,8 @@ use scriptw_ir::{
     PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME, LEXICAL_THIS_NAME,
 };
 
+mod projection;
+
 pub(crate) struct UnobservedStrictArguments<'a>(&'a FunctionIr);
 
 impl<'a> UnobservedStrictArguments<'a> {
@@ -82,8 +84,8 @@ impl<'a> UnobservedStrictArguments<'a> {
 /// Sloppy ordinary functions whose own body cannot observe `arguments` (no
 /// source `arguments` read, no direct eval, no child capturing `arguments`).
 /// Only legacy `fn.arguments` reflection can observe their ArgumentsObject, so
-/// they publish a lightweight `DeferredLegacyArguments` token and materialize
-/// the mapped ArgumentsObject lazily on first reflection read.
+/// they preserve the exact arguments and parameter cells in their activation
+/// slot and materialize the mapped ArgumentsObject on first reflection read.
 pub(crate) struct UnobservedSloppyArguments<'a>(&'a FunctionIr);
 
 impl<'a> UnobservedSloppyArguments<'a> {
@@ -160,12 +162,75 @@ impl<'a> UnobservedSloppyArguments<'a> {
             )) => DeferredLegacyArgumentsPlan::from_mapped(plan, self.0.params.len()),
             _ => None,
         };
-        if let Some(plan) = deferred {
+        if let Some(mut plan) = deferred {
+            if full_mapping_count(plan, &self.0.params, &self.0.owned_env_bindings).is_some()
+                && self.0.eval_environment.is_none()
+                && self.0.captured_bindings.is_empty()
+                && projection::all_parameter_reads_precede_observation(self.0)
+            {
+                plan.packed_slots = 0;
+                plan.param_count = 0;
+                arguments.0 =
+                    FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
+                return UserFunctionActivationPlan::without_parameter_environment(
+                    self.0, arguments,
+                );
+            }
             arguments.0 =
                 FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
         }
         UserFunctionActivationPlan::retaining_storage(self.0, arguments)
     }
+}
+
+impl FunctionArgumentsProtocol {
+    pub(crate) fn pending_legacy_arguments(&self) -> Option<DeferredLegacyArgumentsPlan> {
+        match self.0 {
+            FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan)) => {
+                Some(plan)
+            }
+            _ => None,
+        }
+    }
+
+    /// A reusable record may be lent only to a simple mapped activation
+    /// whose environment cannot be captured or exposed by the source body.
+    /// The private legacy reflection path detaches the record before it can
+    /// publish any of its cells to JS.
+    pub(crate) fn reusable_mapped_parameter_count(
+        &self,
+        params: &[scriptw_ir::FunctionParamIr],
+        owned: &[scriptw_ir::OwnedEnvBindingIr],
+        body: &BlockIr,
+    ) -> Option<u32> {
+        let count = full_mapping_count(self.pending_legacy_arguments()?, params, owned)?;
+        (BodyWalk {
+            child_callables: ChildCallables::MayNameArguments,
+            reject_this: false,
+        })
+        .block(body)
+        .then_some(count)
+    }
+}
+
+fn full_mapping_count(
+    plan: DeferredLegacyArgumentsPlan,
+    params: &[scriptw_ir::FunctionParamIr],
+    owned: &[scriptw_ir::OwnedEnvBindingIr],
+) -> Option<u32> {
+    let count = u32::try_from(plan.param_count()).ok()?;
+    // A full map of distinct simple formals has exactly one slot witness
+    // at every index. Duplicate formals keep ordinary cells.
+    (count != 0
+        && count as usize == params.len()
+        && owned.len() == params.len()
+        && owned.iter().all(|binding| {
+            binding.slot < count
+                && binding.mutability == scriptw_ir::EnvironmentBindingMutabilityIr::Mutable
+                && params.iter().any(|param| param.name == binding.name)
+        })
+        && (0..count).all(|position| (plan.packed_slots() >> (position * 8)) & 0xff != 0))
+    .then_some(count)
 }
 
 fn unobserved_name(name: &str) -> bool {
@@ -306,6 +371,28 @@ impl BodyWalk {
                     && unobserved_name(catch_source_name)
                     && self.block(try_block)
                     && self.block(catch_block)
+            }
+            StatementIr::TryFinally {
+                try_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+            } => self.block(try_block) && self.block(finally_block),
+            StatementIr::TryCatchFinally {
+                try_block,
+                catch_name,
+                catch_source_name,
+                catch_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+                ..
+            } => {
+                unobserved_name(catch_name)
+                    && unobserved_name(catch_source_name)
+                    && self.block(try_block)
+                    && self.block(catch_block)
+                    && self.block(finally_block)
             }
             StatementIr::Switch {
                 discriminant,
@@ -613,6 +700,55 @@ mod tests {
     }
 
     #[test]
+    fn synchronous_finally_keeps_the_same_argument_observer_proof() {
+        for (body, admitted) in [
+            ("try { return read(); } finally { log.push(tail); }", true),
+            (
+                "try { return read(); } catch (error) { log.push(error); }
+                 finally { log.push(tail); }",
+                true,
+            ),
+            (
+                "try { return arguments[7]; } finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } catch (error) { log.push(arguments[7]); }
+                 finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } catch ({ value = arguments[7] }) { log.push(value); }
+                 finally { log.push(tail); }",
+                false,
+            ),
+            (
+                "try { return read(); } finally { log.push(() => arguments[7]); }",
+                false,
+            ),
+            (
+                "try { return read(); } finally { eval('arguments[7]'); }",
+                false,
+            ),
+        ] {
+            let source =
+                format!("export function make(read, log, a, b, c, d, e, tail) {{ {body} }}");
+            with_module(&source, |function| {
+                assert_eq!(
+                    UnobservedStrictArguments::admit(function).is_some(),
+                    admitted,
+                    "{body}"
+                );
+                assert_eq!(
+                    crate::function_entry::LocalArgumentsPlan::for_function(function).is_some(),
+                    admitted,
+                    "{body}"
+                );
+            });
+        }
+    }
+
+    #[test]
     fn child_callables_that_cannot_name_the_binding_keep_the_omission() {
         // A child that names no `arguments` and holds no direct eval
         // captures only the bindings it reads.
@@ -823,8 +959,10 @@ mod tests {
             "try { return eval('arguments[0]'); } catch (error) { return error; }",
             "try { return row[key]; } catch (error) { return () => arguments[0]; }",
             "for (var name in row) return () => arguments.length + value;",
+            "try { return arguments[0]; } finally { row[key] = value; }",
+            "try { return row; } finally { row[key] = arguments[0]; }",
             // These opaque regions still have no admitted complete child walk.
-            "try { return row; } finally { row[key] = value; }",
+            "for (var name of row) value += name; return value;",
         ] {
             let source =
                 format!("export function make(row, key, value, unused, extra) {{ {body} }}");

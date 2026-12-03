@@ -146,9 +146,86 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
     }
 
+    /// Inserted strings and the lookup key have both passed key preparation. A
+    /// raw-hash mismatch can therefore reject even a genuine zero hash.
+    fn emit_map_key_matches(
+        &self,
+        stored: &GcLocal<StoredValue>,
+        prepared: &PreparedCollectionKey,
+        found: I32Local,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let needle = &prepared.value;
+        let candidate = s.reserve_value_local(f);
+        needle.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let done = f.label_depth();
+        found.set_constant(0, f);
+        let _ = s.field(StoredValueSchema::TAG).read(stored, s, f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Ne);
+        f.branch_if_to_label(done);
+        s.field(StoredValueSchema::REFERENCE)
+            .read(stored, s, f)
+            .store_eq(candidate.reference(), f);
+        candidate.reference().load(f);
+        needle.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        found.store(f);
+        found.load(f);
+        f.branch_if_to_label(done);
+
+        let left = s
+            .reserve_gc_local(f)
+            .initialize(candidate.cast_reference::<StringValue>(s, f), f);
+        let _ = s.field(StringValueSchema::RAW_KEY_HASH).read(&left, s, f);
+        prepared.hash.load(f);
+        f.instruction(&Instruction::I64Ne);
+        f.branch_if_to_label(done);
+        let left_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&left, s, f)
+                .reference(),
+            f,
+        );
+        let right = needle.cast_reference::<StringValue>(s, f);
+        let right_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read_top(right, f)
+                .reference(),
+            f,
+        );
+        let units = s.array_type::<CodeUnitArray>();
+        let length = s.reserve_i32_local(f);
+        units.length(&left_units, s, f);
+        length.store(f);
+        length.load(f);
+        units.length(&right_units, s, f);
+        f.instruction(&Instruction::I32Ne);
+        f.branch_if_to_label(done);
+        crate::gc_types::emit_code_unit_equal_kernel(&left_units, &right_units, length, s, f);
+        found.store(f);
+        s.release_i32_local(length, f);
+        right_units.clear(f);
+        left_units.clear(f);
+        left.clear(f);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Else);
+        self.emit_stored_value_to_locals(stored, &candidate, f);
+        self.emit_tagged_payload_same_value_zero_i32(&candidate, needle, f)?;
+        found.store(f);
+        f.instruction(&Instruction::End);
+        candidate.clear(f);
+        Ok(())
+    }
+
     /// Single-pass Map.prototype.get lookup: reads `MapEntry.VALUE` directly
     /// from the matched entry without reloading the table or entry key.
-    pub(super) fn emit_collection_get_map_value(
+    pub(crate) fn emit_collection_get_map_value(
         &mut self,
         record: &GcLocal<MapObject>,
         key: &ValueLocals,
@@ -157,93 +234,23 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let prepared = self.emit_collection_prepare_key(key, f);
         let s = self.runtime_schema();
-        let needle = &prepared.value;
-        let hash = prepared.hash;
-        let cursor = s.reserve_i32_local(f);
-        let bucket = s.reserve_i32_local(f);
-        let found = s.reserve_i32_local(f);
-        let chain = s.reserve_i64_local(f);
-        let retained = s.reserve_value_local(f);
-        let table = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapObject>()
-                .field(MapObjectSchema::ENTRIES)
-                .read(record, s, f)
-                .reference(),
+        let result = self.emit_probe_prepared_map(
+            record,
+            &prepared,
+            |entry, _, f| {
+                let stored = s.reserve_gc_local(f).initialize(
+                    s.field(MapEntrySchema::VALUE).read(entry, s, f).reference(),
+                    f,
+                );
+                s.struct_type::<StoredValue>()
+                    .read_into(&stored, value, s, f);
+                stored.clear(f);
+            },
+            |f| value.set_undefined(f),
             f,
         );
-        let buckets = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapObject>()
-                .field(MapObjectSchema::HASH_INDEX)
-                .read(record, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_collection_hash_bucket(&buckets, hash, bucket, f);
-        s.array_type::<CollectionHashTable>()
-            .read(&buckets, bucket, s, f)
-            .store_i64(chain, f);
-        let exit = self.open_frame(ControlFrameKind::Block, f);
-        let again = self.open_frame(ControlFrameKind::Loop, f);
-        chain.load(f);
-        f.instruction(&Instruction::I64Eqz);
-        self.emit_branch_if_to_target(exit, f);
-        chain.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Sub);
-        f.instruction(&Instruction::I32WrapI64);
-        cursor.store(f);
-        let entry = s.reserve_gc_local(f).initialize(
-            s.array_type::<MapEntryTable>()
-                .read(&table, cursor, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
-        let stored_key = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::KEY)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored_key, &retained, f);
-        self.emit_tagged_payload_same_value_zero_i32(&retained, needle, f)?;
-        found.store(f);
-        stored_key.clear(f);
-        s.struct_type::<MapEntry>()
-            .field(MapEntrySchema::HASH_NEXT)
-            .read(&entry, s, f)
-            .store_i64(chain, f);
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let stored_value = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::VALUE)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored_value, value, f);
-        stored_value.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        entry.clear(f);
-        found.load(f);
-        self.emit_branch_if_to_target(exit, f);
-        self.emit_branch_to_target(again, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        retained.clear(f);
-        buckets.clear(f);
-        table.clear(f);
-        s.release_i64_local(chain, f);
-        s.release_i32_local(found, f);
-        s.release_i32_local(bucket, f);
-        s.release_i32_local(cursor, f);
         prepared.release(self, f);
-        Ok(())
+        result
     }
 
     pub(super) fn emit_collection_find_map(
@@ -269,12 +276,39 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let key = &prepared.value;
+        self.emit_probe_prepared_map(
+            record,
+            prepared,
+            |_, cursor, f| {
+                found.set_constant(1, f);
+                cursor.load(f);
+                f.instruction(&Instruction::I64ExtendI32U);
+                index.store(f);
+            },
+            |f| {
+                found.set_constant(0, f);
+                s.field(MapObjectSchema::HISTORY_LENGTH)
+                    .read(record, s, f)
+                    .store_i64(index, f);
+            },
+            f,
+        )
+    }
+
+    fn emit_probe_prepared_map(
+        &mut self,
+        record: &GcLocal<MapObject>,
+        prepared: &PreparedCollectionKey,
+        on_hit: impl FnOnce(&GcLocal<MapEntry>, I32Local, &mut Function),
+        on_miss: impl FnOnce(&mut Function),
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         let hash = prepared.hash;
+        let found = s.reserve_i32_local(f);
         let cursor = s.reserve_i32_local(f);
         let bucket = s.reserve_i32_local(f);
         let chain = s.reserve_i64_local(f);
-        let retained = s.reserve_value_local(f);
         let table = s.reserve_gc_local(f).initialize(
             s.struct_type::<MapObject>()
                 .field(MapObjectSchema::ENTRIES)
@@ -293,19 +327,16 @@ impl FunctionBuilder<'_> {
         s.array_type::<CollectionHashTable>()
             .read(&buckets, bucket, s, f)
             .store_i64(chain, f);
-        f.instruction(&Instruction::I32Const(0));
-        found.store(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
+        let miss = self.open_frame(ControlFrameKind::Block, f);
         let again = self.open_frame(ControlFrameKind::Loop, f);
         chain.load(f);
         f.instruction(&Instruction::I64Eqz);
-        self.emit_branch_if_to_target(exit, f);
+        self.emit_branch_if_to_target(miss, f);
         chain.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Sub);
-        index.store(f);
-        index.load(f);
         f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
         cursor.store(f);
         let entry = s.reserve_gc_local(f).initialize(
             s.array_type::<MapEntryTable>()
@@ -321,32 +352,27 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        self.emit_stored_value_to_locals(&stored, &retained, f);
-        self.emit_tagged_payload_same_value_zero_i32(&retained, key, f)?;
-        found.store(f);
-        s.struct_type::<MapEntry>()
-            .field(MapEntrySchema::HASH_NEXT)
+        self.emit_map_key_matches(&stored, prepared, found, f)?;
+        stored.clear(f);
+        found.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        on_hit(&entry, cursor, f);
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.field(MapEntrySchema::HASH_NEXT)
             .read(&entry, s, f)
             .store_i64(chain, f);
-        stored.clear(f);
         entry.clear(f);
-        found.load(f);
-        self.emit_branch_if_to_target(exit, f);
         self.emit_branch_to_target(again, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        found.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        s.struct_type::<MapObject>()
-            .field(MapObjectSchema::HISTORY_LENGTH)
-            .read(record, s, f)
-            .store_i64(index, f);
-        self.pop_control(ControlFrameKind::If);
+        on_miss(f);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        retained.clear(f);
+        s.release_i32_local(found, f);
         buckets.clear(f);
         table.clear(f);
         s.release_i64_local(chain, f);
@@ -675,7 +701,7 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(index, f);
         Ok(())
     }
-    pub(super) fn emit_collection_put_map(
+    pub(crate) fn emit_collection_put_map(
         &mut self,
         record: &GcLocal<MapObject>,
         key: &ValueLocals,
@@ -683,9 +709,45 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let prepared = self.emit_collection_prepare_key(key, f);
+        self.emit_collection_normalize_zero(&prepared.value, f);
         let result = self.emit_collection_put_prepared_map(record, &prepared, value, f);
         prepared.release(self, f);
         result
+    }
+
+    fn emit_update_map_entry(
+        entry: &GcLocal<MapEntry>,
+        value: &ValueLocals,
+        s: &RuntimeSchema,
+        f: &mut Function,
+    ) {
+        // Reuse the immutable value box only when every lane matches. In
+        // particular a Map value retains the sign of zero, unlike a Map key.
+        let previous = s.reserve_gc_local(f).initialize(
+            s.field(MapEntrySchema::VALUE).read(entry, s, f).reference(),
+            f,
+        );
+        let _ = s.field(StoredValueSchema::TAG).read(&previous, s, f);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Eq);
+        let _ = s.field(StoredValueSchema::SCALAR).read(&previous, s, f);
+        value.scalar().load(f);
+        f.instruction(&Instruction::I64Eq);
+        f.instruction(&Instruction::I32And);
+        let _ = s.field(StoredValueSchema::REFERENCE).read(&previous, s, f);
+        value.reference().load(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32And);
+        previous.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let stored = s
+            .reserve_gc_local(f)
+            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
+        s.field(MapEntrySchema::VALUE)
+            .write(entry, GcOperand::reference(&stored, s), s, f);
+        stored.clear(f);
+        f.instruction(&Instruction::End);
     }
 
     pub(super) fn emit_collection_put_prepared_map(
@@ -701,36 +763,24 @@ impl FunctionBuilder<'_> {
         let found = s.reserve_i32_local(f);
         let cursor = s.reserve_i32_local(f);
         let live = s.reserve_i64_local(f);
-        self.emit_collection_find_prepared_map(record, prepared, index, found, f)?;
+        self.emit_probe_prepared_map(
+            record,
+            prepared,
+            |entry, _, f| {
+                Self::emit_update_map_entry(entry, value, s, f);
+                found.set_constant(1, f);
+            },
+            |f| {
+                found.set_constant(0, f);
+                s.field(MapObjectSchema::HISTORY_LENGTH)
+                    .read(record, s, f)
+                    .store_i64(index, f);
+            },
+            f,
+        )?;
         found.load(f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let table = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapObject>()
-                .field(MapObjectSchema::ENTRIES)
-                .read(record, s, f)
-                .reference(),
-            f,
-        );
-        index.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        cursor.store(f);
-        let entry = s.reserve_gc_local(f).initialize(
-            s.array_type::<MapEntryTable>()
-                .read(&table, cursor, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
-        s.struct_type::<MapEntry>()
-            .field(MapEntrySchema::VALUE)
-            .write(&entry, GcOperand::reference(&stored, s), s, f);
-        stored.clear(f);
-        entry.clear(f);
-        table.clear(f);
-        f.instruction(&Instruction::Else);
         // Append never reuses a tombstone: deletion/reinsertion moves to the end.
         let table = s.reserve_gc_local(f).initialize(
             s.struct_type::<MapObject>()

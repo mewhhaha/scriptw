@@ -8,14 +8,78 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub(crate) struct CargoExecutionRuntime {
+    admitted: ExecutionAdmission,
+    wasm: &'static [u8],
+    compilation: OnceLock<Result<Arc<IntlCompilationData>, String>>,
+}
+
+pub(crate) struct ExecutionAdmission {
     native: &'static EmbeddedNativeRuntime,
     receipt: ExecutionReceipt<'static>,
     #[cfg(feature = "compiler")]
-    wasm: &'static [u8],
-    #[cfg(feature = "compiler")]
     largest_code_body_bytes: u64,
     identity: IntlDataIdentity,
-    compilation: OnceLock<Result<Arc<IntlCompilationData>, String>>,
+}
+
+/// Native-only builds keep the checked producer's package length and footer.
+/// A source-capable build can also resolve Intl components from the linked package.
+pub(crate) enum PortableExecution {
+    NativeOnly(ExecutionAdmission),
+    Packaged(Arc<CargoExecutionRuntime>),
+}
+
+impl PortableExecution {
+    pub(crate) fn current() -> Result<&'static Self, EngineError> {
+        static CURRENT: OnceLock<Result<PortableExecution, String>> = OnceLock::new();
+        CURRENT
+            .get_or_init(|| {
+                if let Some((length, footer)) = scriptw_runtime_image::portable_package_evidence() {
+                    ExecutionAdmission::admit(
+                        Images {
+                            profile: RuntimeSourceCompilationProfile::Portable,
+                            package: &[],
+                            manifest: scriptw_runtime_image::portable_manifest_bytes(),
+                        },
+                        Some((length, footer)),
+                    )
+                    .map(Self::NativeOnly)
+                    .ok_or_else(|| {
+                        "Cargo Portable native-only execution receipt failed admission".into()
+                    })
+                } else {
+                    CargoExecutionRuntime::portable()
+                        .map(Self::Packaged)
+                        .map_err(|error| error.to_string())
+                }
+            })
+            .as_ref()
+            .map_err(|error| EngineError::new(error.clone()))
+    }
+
+    pub(crate) fn admission(&self) -> &ExecutionAdmission {
+        match self {
+            Self::NativeOnly(admitted) => admitted,
+            Self::Packaged(owner) => &owner.admitted,
+        }
+    }
+
+    pub(crate) fn intl_kernel(&self) -> crate::intl_data_images::WasmIntlKernel {
+        use crate::intl_data_images::WasmIntlKernel;
+        match self {
+            Self::NativeOnly(admitted) => {
+                WasmIntlKernel::cargo_identity(admitted.identity().clone())
+            }
+            Self::Packaged(owner) => WasmIntlKernel::cargo_minimal(Arc::clone(owner)),
+        }
+    }
+}
+
+impl std::ops::Deref for CargoExecutionRuntime {
+    type Target = ExecutionAdmission;
+
+    fn deref(&self) -> &ExecutionAdmission {
+        &self.admitted
+    }
 }
 
 impl CargoExecutionRuntime {
@@ -60,6 +124,57 @@ impl CargoExecutionRuntime {
     // constructor. Only exact immutable Cargo accessors supply every input.
     fn admit(profile: RuntimeSourceCompilationProfile) -> Option<Self> {
         let images = Images::for_profile(profile);
+        let package = images.package;
+        let evidence = if package.is_empty() {
+            None
+        } else {
+            let envelope = package
+                .get(package.len().checked_sub(32)?..)?
+                .try_into()
+                .ok()?;
+            Some((package.len() as u64, envelope))
+        };
+        let admitted = ExecutionAdmission::admit(images, evidence)?;
+        let receipt = &admitted.receipt;
+        let wasm_start = usize::try_from(receipt.wasm_start).ok()?;
+        let wasm_end = wasm_start.checked_add(usize::try_from(receipt.wasm_length).ok()?)?;
+        let package_length = usize::try_from(receipt.package_length).ok()?;
+        if wasm_end > package_length {
+            return None;
+        }
+        let wasm = if package.is_empty() {
+            &[]
+        } else {
+            package.get(wasm_start..wasm_end)?
+        };
+        // Check representability/slicing now, without reading component bytes.
+        for frame in &receipt.frames {
+            let start = usize::try_from(frame.start).ok()?;
+            let end = start.checked_add(usize::try_from(frame.length).ok()?)?;
+            if end > package_length {
+                return None;
+            }
+            if !package.is_empty() {
+                package.get(start..end)?;
+            }
+        }
+        Some(Self {
+            admitted,
+            wasm,
+            compilation: OnceLock::new(),
+        })
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(crate) fn bytes(&self) -> &'static [u8] {
+        self.wasm
+    }
+}
+
+impl ExecutionAdmission {
+    fn admit(images: Images, package_evidence: Option<(u64, [u8; 32])>) -> Option<Self> {
+        let profile = images.profile;
+        let manifest_bytes = images.manifest;
         let (wire_profile, metadata) = match profile {
             RuntimeSourceCompilationProfile::Portable => {
                 (0, scriptw_runtime_image::portable_execution_metadata())
@@ -71,15 +186,21 @@ impl CargoExecutionRuntime {
         let (metadata, largest_code_body_bytes) = execution_metadata::decode(metadata)?;
         let receipt = ExecutionReceipt::decode(metadata)?;
         let intl = scriptw_runtime_image::intl_metadata();
-        let manifest = manifest::Manifest::decode(images.manifest)?;
+        let manifest = manifest::Manifest::decode(manifest_bytes)?;
         if receipt.source != *expected_source()
             || receipt.layout != scriptw_aot_wasm::runtime_execution_layout_version()
             || receipt.profile != wire_profile
+            || package_evidence.is_some_and(|(package_length, _)| {
+                receipt.package_length != package_length
+            })
             || receipt.key != manifest.runtime_key
             || receipt.package_digest != manifest.package_digest
             || largest_code_body_bytes > receipt.wasm_length
-            || Sha256::digest(images.manifest).as_slice() != receipt.manifest_digest
+            || Sha256::digest(manifest_bytes).as_slice() != receipt.manifest_digest
             || Sha256::digest(intl).as_slice() != receipt.intl_digest
+            || package_evidence.is_some_and(|(_, envelope_digest)| {
+                envelope_digest != receipt.envelope_digest
+            })
             || receipt.frames.len() != IntlDataComponent::ALL.len()
             || receipt
                 .frames
@@ -88,30 +209,6 @@ impl CargoExecutionRuntime {
                 .any(|(frame, component)| frame.component != component.code())
         {
             return None;
-        }
-        let wasm_start = usize::try_from(receipt.wasm_start).ok()?;
-        let wasm_end = wasm_start.checked_add(usize::try_from(receipt.wasm_length).ok()?)?;
-        let package_length = usize::try_from(receipt.package_length).ok()?;
-        if wasm_end > package_length {
-            return None;
-        }
-        let _wasm = if images.package.is_empty() {
-            &[]
-        } else {
-            if images.package.len() != package_length
-                || images.package.get(package_length.checked_sub(32)?..)? != receipt.envelope_digest
-            {
-                return None;
-            }
-            images.package.get(wasm_start..wasm_end)?
-        };
-        // Check representability/slicing now, without reading component bytes.
-        for frame in &receipt.frames {
-            let start = usize::try_from(frame.start).ok()?;
-            let end = start.checked_add(usize::try_from(frame.length).ok()?)?;
-            if end > package_length {
-                return None;
-            }
         }
         let frame_identities: Vec<_> = receipt
             .frames
@@ -138,11 +235,8 @@ impl CargoExecutionRuntime {
             native,
             receipt,
             #[cfg(feature = "compiler")]
-            wasm: _wasm,
-            #[cfg(feature = "compiler")]
             largest_code_body_bytes,
             identity,
-            compilation: OnceLock::new(),
         })
     }
 
@@ -158,12 +252,6 @@ impl CargoExecutionRuntime {
         RuntimeArtifactKey::from_bytes(self.receipt.key)
     }
 
-    #[cfg(feature = "compiler")]
-    pub(crate) fn bytes(&self) -> &'static [u8] {
-        self.wasm
-    }
-
-    #[cfg(feature = "compiler")]
     pub(crate) fn wasm_sha256(&self) -> [u8; 32] {
         self.receipt.wasm_digest
     }
@@ -187,14 +275,34 @@ impl CargoExecutionRuntime {
         key: RuntimeArtifactKey,
         mode: WasmNativeCompilationMode,
     ) -> Result<Module, EngineError> {
+        self.load_inner::<false>(engine, key, mode)
+    }
+
+    pub(crate) fn load_portable(
+        &self,
+        engine: &Engine,
+        key: RuntimeArtifactKey,
+        mode: WasmNativeCompilationMode,
+    ) -> Result<Module, EngineError> {
+        self.load_inner::<true>(engine, key, mode)
+    }
+
+    fn load_inner<const ONLY_PORTABLE: bool>(
+        &self,
+        engine: &Engine,
+        key: RuntimeArtifactKey,
+        mode: WasmNativeCompilationMode,
+    ) -> Result<Module, EngineError> {
         self.check_precompiled(key, mode)?;
         let mut timings = Default::default();
-        self.native.load_admitted(engine, mode, &mut timings)?.ok_or_else(|| {
-            EngineError::new(format!(
-                "matching Cargo {:?} native runtime is unavailable or incompatible; no compiler fallback",
-                self.profile()
-            ))
-        })
+        self.native
+            .load_admitted::<ONLY_PORTABLE>(engine, mode, &mut timings)?
+            .ok_or_else(|| {
+                EngineError::new(format!(
+                    "matching Cargo {:?} native runtime is unavailable or incompatible; no compiler fallback",
+                    self.profile()
+                ))
+            })
     }
 
     pub(crate) fn check_precompiled(
@@ -225,9 +333,11 @@ impl CargoExecutionRuntime {
         if !self.native.manifest.modes.execution.contains(mode) {
             return Ok(None);
         }
-        self.native.load_admitted(engine, mode, timings)
+        self.native.load_admitted::<false>(engine, mode, timings)
     }
+}
 
+impl CargoExecutionRuntime {
     pub(crate) fn compilation_data(&self) -> Result<&IntlCompilationData, EngineError> {
         self.compilation_owner().map(Arc::as_ref)
     }

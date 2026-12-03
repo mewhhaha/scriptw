@@ -28,11 +28,13 @@ impl ScriptLowerer<'_> {
             });
         };
         if let BindingLookupLocation::Scope(index) = location {
-            if let Some(key) = self
-                .finite_source_capture_keys
-                .get(&(index, name.to_string()))
-            {
-                return (key.storage_name == binding.storage_name).then(|| key.clone());
+            if !self.finite_source_capture_keys.is_empty() {
+                if let Some(key) = self
+                    .finite_source_capture_keys
+                    .get(&(index, name.to_string()))
+                {
+                    return (key.storage_name == binding.storage_name).then(|| key.clone());
+                }
             }
         }
         let owner = &self.analysis.owner_plans[&self.current_owner_id];
@@ -133,6 +135,13 @@ impl ScriptLowerer<'_> {
             // Script vars can instead be read through global properties.
             if environment.owner_id != SCRIPT_OWNER_ID
                 && !environment.owned_env_slots.contains_key(&key.storage_name)
+            {
+                continue;
+            }
+            if self
+                .function_source_binding_candidates
+                .get(&key)
+                .is_some_and(|previous| previous.merge_leaves_unchanged(&candidates))
             {
                 continue;
             }

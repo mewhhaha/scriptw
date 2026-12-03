@@ -24,7 +24,8 @@ enum PrecompilePolicy {
 impl PrecompilePolicy {
     fn native(self) -> NativeCompilationPolicy {
         match self {
-            Self::Speed | Self::Size => NativeCompilationPolicy::Speed,
+            Self::Speed => NativeCompilationPolicy::Speed,
+            Self::Size => NativeCompilationPolicy::SizeOptimized,
             Self::Fast => NativeCompilationPolicy::Fast,
         }
     }

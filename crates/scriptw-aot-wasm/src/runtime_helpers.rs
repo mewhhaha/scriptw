@@ -1157,8 +1157,14 @@ macro_rules! runtime_helper_domain {
                     | Self::JsonParseGuarded1
                     | Self::StringCoerceGuarded1
                     | Self::StringGuardedIndexOf1
+                    | Self::StringGuardedEndsWith1
+                    | Self::MapGetGuarded
+                    | Self::NumberIsIntegerGuarded1
+                    | Self::NumberIsFiniteGuarded1
                     | Self::StringGuardedSlice1 => Self::LocalCall1,
-                    Self::StringGuardedSlice2 => Self::LocalCall2,
+                    Self::MapSetGuarded
+                    | Self::ObjectHasOwnGuarded2
+                    | Self::StringGuardedSlice2 => Self::LocalCall2,
                     _ => self,
                 }
             }
@@ -1393,6 +1399,8 @@ runtime_helper_domain! {
     ValueToString / ValueToStringArguments / ValueToStringParameters / "value_to_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumeric / ValueToNumericArguments / ValueToNumericParameters / "value_to_numeric" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LegacyReflectionResolve / LegacyReflectionResolveArguments / LegacyReflectionResolveParameters / "legacy_reflection_resolve" { value:(Ref DeferredLegacyArguments NonNullable) } => (Ref StoredValue NonNullable);
+    ActivationEnvironment2 / ActivationEnvironment2Arguments / ActivationEnvironment2Parameters / "activation_environment_2" { parent:(Ref Environment Nullable) } => (Ref Environment NonNullable);
     CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectGetPrototypeOf / ObjectGetPrototypeOfArguments / ObjectGetPrototypeOfParameters / "object_get_prototype_of" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectIsExtensible / ObjectIsExtensibleArguments / ObjectIsExtensibleParameters / "object_is_extensible" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1525,9 +1533,18 @@ runtime_helper_domain! {
     StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    MainFunctionAllocate / MainFunctionAllocateArguments / MainFunctionAllocateParameters / "main_function_allocate" { code:(Ref ExecutableCode NonNullable),realm:(Ref RealmRecord NonNullable),env:(Ref Environment Nullable),template:(Ref TemplateSource Nullable),source_ordinal:I32,strict:I32,name:(Ref StringValue NonNullable),length_bits:I64,program:Program } => (Ref FunctionObject NonNullable);
+    ForOfArrayAcquire / ForOfArrayAcquireArguments / ForOfArrayAcquireParameters / "for_of_array_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref ArrayObject Nullable);
+    ForOfDenseHoleRead / ForOfDenseHoleReadArguments / ForOfDenseHoleReadParameters / "for_of_dense_hole_read" { array:(Ref ArrayObject NonNullable),index:I64,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramLiteralsInitialize / ProgramLiteralsInitializeArguments / ProgramLiteralsInitializeParameters / "program_literals_initialize" { caller_program:Program,count:I32 } => Void;
+    MapGetGuarded / MapGetGuardedArguments / MapGetGuardedParameters / "map_get_guarded" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    MapSetGuarded / MapSetGuardedArguments / MapSetGuardedParameters / "map_set_guarded" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ObjectHasOwnGuarded2 / ObjectHasOwnGuarded2Arguments / ObjectHasOwnGuarded2Parameters / "object_has_own_guarded2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1557,6 +1574,9 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::MainFunctionAllocate
+            | Self::ForOfArrayAcquire
+            | Self::ForOfDenseHoleRead
             | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose => HelperOwner::Runtime,
@@ -1662,6 +1682,8 @@ impl RuntimeHelperId {
             Self::ValueToString => HelperOwner::Runtime,
             Self::ValueToNumber => HelperOwner::Runtime,
             Self::ValueToNumeric => HelperOwner::Runtime,
+            Self::LegacyReflectionResolve => HelperOwner::Runtime,
+            Self::ActivationEnvironment2 => HelperOwner::Runtime,
             Self::CoerciveAdd => HelperOwner::Runtime,
             Self::LexicalBindingUninitialized => HelperOwner::Runtime,
             Self::RelationalComparison => HelperOwner::Runtime,
@@ -1771,7 +1793,13 @@ impl RuntimeHelperId {
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1
             | Self::StringCoerceGuarded1
+            | Self::MapGetGuarded
+            | Self::MapSetGuarded
+            | Self::ObjectHasOwnGuarded2
+            | Self::NumberIsIntegerGuarded1
+            | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
+            | Self::StringGuardedEndsWith1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0
@@ -1792,6 +1820,9 @@ impl RuntimeHelperId {
             | Self::ProgramTimerDrain
             | Self::ProgramWaiterDrain
             | Self::CompactDataShapeResolve
+            | Self::MainFunctionAllocate
+            | Self::ForOfArrayAcquire
+            | Self::ForOfDenseHoleRead
             | Self::ForOfIteratorAcquire
             | Self::ForOfIteratorStep
             | Self::ForOfAbruptClose
@@ -1891,6 +1922,8 @@ impl RuntimeHelperId {
             Self::ValueToString => true,
             Self::ValueToNumber => true,
             Self::ValueToNumeric => true,
+            Self::LegacyReflectionResolve => true,
+            Self::ActivationEnvironment2 => true,
             Self::CoerciveAdd => true,
             Self::LexicalBindingUninitialized => true,
             Self::RelationalComparison => true,
@@ -1999,7 +2032,13 @@ impl RuntimeHelperId {
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1
             | Self::StringCoerceGuarded1
+            | Self::MapGetGuarded
+            | Self::MapSetGuarded
+            | Self::ObjectHasOwnGuarded2
+            | Self::NumberIsIntegerGuarded1
+            | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
+            | Self::StringGuardedEndsWith1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0

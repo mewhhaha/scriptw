@@ -1461,7 +1461,7 @@ fn emit_script_module_with_factory(
             IntrinsicAccessorPublish, compile_intrinsic_accessor_publish_helper;
             GlobalBuiltinAppendFind, compile_global_builtin_append_find_helper;
             SnapshotGlobalBuiltinRow, compile_snapshot_global_builtin_row_helper;
-            PropertyValueResolve, compile_property_value_resolve_helper;
+            PropertyValueResolve, compile_property_value_resolve_with_legacy_helper;
             ArgumentListAppend, compile_argument_list_append_helper;
             CachedPropertyRead, compile_cached_property_read_helper;
             SharedStaticPropertyRead, compile_shared_static_property_read_helper;
@@ -2296,10 +2296,11 @@ fn emit_script_module_with_factory(
         ModuleKind::Runtime(_) => bytes,
     };
     // The hints follow compaction, so they name offsets of the final bodies.
-    let bytes = match kind {
+    let mut bytes = match kind {
         ModuleKind::Program(_) => bytes, // P compaction has already bound the live hints.
         _ => function_table.with_branch_hints(bytes)?,
     };
+    crate::cold_functions::append(&mut bytes, &function_table);
     let mut attribution = Vec::new();
     let function_sizes = metadata::append_function_attribution(&mut attribution, &function_table);
     debug_dump.splice(attribution_position..attribution_position, attribution);

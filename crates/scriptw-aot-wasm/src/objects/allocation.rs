@@ -211,22 +211,39 @@ impl FunctionBuilder<'_> {
         let prototype_slot = schema.reserve_gc_local(function);
         let prototype_record =
             prototype_slot.initialize(schema.prototype_reference(prototype, function), function);
+        let object = self.emit_alloc_object_header_with_prototype_reference(
+            &prototype_record,
+            GcOperand::boolean_local(immutable_prototype),
+            storage,
+            function,
+        );
+        prototype_record.clear(function);
+        object
+    }
+
+    pub(super) fn emit_alloc_object_header_with_prototype_reference(
+        &self,
+        prototype: &GcLocal<crate::gc_types::JavaScriptObject, Nullable>,
+        immutable_prototype: GcOperand<'_, bool, crate::gc_types::NonNullable>,
+        storage: &GcLocal<crate::gc_types::ObjectPropertyStorage>,
+        function: &mut Function,
+    ) -> GcStackReference<OrdinaryObject> {
+        let schema = self.runtime_schema();
         let private_elements = schema
             .reserve_gc_local(function)
             .initialize(schema.empty_private_elements(function), function);
         let object = schema.struct_type::<OrdinaryObject>().construct(
             (
-                GcOperand::reference(&prototype_record, schema),
+                GcOperand::reference(prototype, schema),
                 GcOperand::reference(storage, schema),
                 GcOperand::reference(&private_elements, schema),
                 GcOperand::boolean(true),
-                GcOperand::boolean_local(immutable_prototype),
+                immutable_prototype,
                 GcOperand::i64(0),
             ),
             function,
         );
         private_elements.clear(function);
-        prototype_record.clear(function);
         object
     }
 }

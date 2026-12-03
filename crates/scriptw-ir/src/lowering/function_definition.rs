@@ -130,7 +130,7 @@ impl<'a> ScriptLowerer<'a> {
             self.root_this_binding_for_function_owner(&function.id),
             function.id.clone(),
         );
-        // These five maps are moved back into `self` on every exit path below,
+        // The signatures and context observations move back into `self` on every exit,
         // so hand them to the nested lowerer by move rather than deep clone.
         // FunctionSignature values carry deep ValueInfo/HeapShape trees; cloning
         // the full map per lowered function dominated harness-heavy compiles
@@ -193,7 +193,7 @@ impl<'a> ScriptLowerer<'a> {
             std::mem::take(&mut self.exact_context_function_specializations);
         lowerer.active_direct_call_propagations = self.active_direct_call_propagations.clone();
         lowerer.completed_direct_call_propagations =
-            self.completed_direct_call_propagations.clone();
+            std::mem::take(&mut self.completed_direct_call_propagations);
         lowerer.is_prepass = self.is_prepass;
         lowerer.script_global_call_observation_mode = self.script_global_call_observation_mode;
         lowerer.is_function_body = true;
@@ -686,11 +686,16 @@ impl<'a> ScriptLowerer<'a> {
             FunctionLoweringPurpose::Emit => None,
         };
         let lowered_body = match inference_list {
-            Some(items) => LoweredFunctionBody::Inferred(lowerer.infer_root_statement_items(
-                items,
-                function.root_functions.as_slice(),
-                body_scope,
-            )),
+            Some(items) => {
+                let mut summary = super::function_inference::InferenceBodySummary::new();
+                lowerer.infer_root_statement_items(
+                    items,
+                    function.root_functions.as_slice(),
+                    body_scope,
+                    Some(&mut summary),
+                );
+                LoweredFunctionBody::Inferred(summary)
+            }
             None => LoweredFunctionBody::Complete(lowerer.lower_root_statement_items(
                 function.body.statements(),
                 function.root_functions.as_slice(),

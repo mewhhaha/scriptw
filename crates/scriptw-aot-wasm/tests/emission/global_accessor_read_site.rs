@@ -1,12 +1,15 @@
 //! A global getter may run at a source read, including `typeof`, but never while
 //! proving a builtin fact ahead of the source operations it guards.
-use crate::{property_read_plans::Module, scalar_masked_rows::assert_linked_core_types};
+use crate::{
+    property_read_plans::{concrete_reference_type, Module},
+    scalar_masked_rows::assert_linked_core_types,
+};
 use scriptw_aot_wasm::{
     emit_with_rooted_snapshot, GcSnapshotField, GcSnapshotLayout, PromiseRejectionPolicy,
 };
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::lower;
-use wasmparser::{Operator, Validator, WasmFeatures};
+use wasmparser::{CompositeInnerType, Operator, Validator, WasmFeatures};
 
 #[test]
 fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pure() {
@@ -38,6 +41,54 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
     let runtime = Module::read(runtime_bytes, false);
     let program = Module::read(&artifact.bytes, true);
     let (record, _) = runtime.named("helper::global_read_record");
+    let refill = crate::linked_bodies::module_bodies(runtime_bytes)
+        .into_iter()
+        .find(|body| body.index == record)
+        .unwrap();
+    let refill_body = refill.operators();
+    let signature = runtime.function_type(record);
+    let environment = concrete_reference_type(signature.params()[1]);
+    let record_type = concrete_reference_type(signature.results()[0]);
+    let fields = |ty: u32| match &runtime.types[ty as usize].composite_type.inner {
+        CompositeInnerType::Struct(layout) => &layout.fields,
+        _ => panic!("a global read record and its environment are GC structs"),
+    };
+    // ABI 116 appends the proven declarative name table to the own-property record.
+    let names = concrete_reference_type(fields(record_type)[4].element_type.unpack());
+    let CompositeInnerType::Array(table) = &runtime.types[names as usize].composite_type.inner
+    else {
+        panic!("the record captures a table of named bindings");
+    };
+    let binding = concrete_reference_type(table.0.element_type.unpack());
+    let before_object = refill_body
+        .iter()
+        .take_while(|op| {
+            !matches!(op, Operator::StructGet {
+        struct_type_index, field_index: 0
+    } if *struct_type_index == environment)
+        })
+        .collect::<Vec<_>>();
+    assert!(before_object.iter().any(
+        |op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == names)
+    ));
+    // A present binding shadows the object even if the binding's value is uninitialized.
+    for field in [0, 3] {
+        assert!(
+            before_object.iter().any(
+                |op| matches!(op, Operator::StructGet { struct_type_index, field_index }
+            if *struct_type_index == binding && *field_index == field)
+            ),
+            "refill checks the declarative binding's name and presence before lookup"
+        );
+    }
+    assert!(
+        !before_object.iter().any(
+            |op| matches!(op, Operator::StructGet { struct_type_index, field_index: 1 }
+        if *struct_type_index == binding)
+        ),
+        "refill does not consult the binding's cell or its initialization state"
+    );
+
     let record = program.imported_runtime_function(&runtime, record);
     let refills = |op: &Operator<'_>| matches!(op, Operator::Call { function_index } if *function_index == record);
     let descriptor = runtime.witness_type(GcSnapshotLayout::Descriptor);
@@ -48,12 +99,31 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
     for name in ["js::value#", "js::kind#", "js::dynamicValue#"] {
         let (_, body) = program.named(name);
         let getter = body.iter().position(reads_getter).expect(name);
+        assert!(body[..getter].windows(4).any(|ops| matches!(ops,
+            [Operator::StructGet { struct_type_index: cached, field_index: 4 },
+             Operator::LocalGet { .. },
+             Operator::StructGet { struct_type_index: current, field_index: 1 },
+             Operator::RefEq] if *cached == record_type && *current == environment)),
+            "{name} checks the current declarative table against the proven one before invoking a getter");
         let refill = body[getter..].iter().position(refills).expect(name);
-        assert!(
-            body[getter..getter + refill]
-                .iter()
-                .any(|op| matches!(op, Operator::CallRef { .. })),
-            "{name} must call the descriptor's getter inline before the record miss path"
+        let entry_parameters = body[getter..getter + refill]
+            .iter()
+            .filter_map(|op| match op {
+                Operator::CallRef { type_index } => {
+                    let CompositeInnerType::Func(signature) =
+                        &program.types[*type_index as usize].composite_type.inner
+                    else {
+                        panic!("getter dispatch calls a typed function reference");
+                    };
+                    Some(signature.params().len())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            entry_parameters,
+            [15, 11],
+            "{name} tries the two-lane local entry before the argument-vector entry and record refill"
         );
     }
 

@@ -18,6 +18,8 @@ use wasm_encoder::{Instruction, ValType};
 use super::*;
 use crate::gc_types::*;
 
+use runtime_requirement::{emit_standalone_primitive, finish_scalar_main, finish_standalone};
+
 mod async_generator_admission;
 mod body_chunks;
 mod body_compilation;
@@ -708,6 +710,14 @@ fn emit_script(
     property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
     if !snapshot {
+        if matches!(&profile, crate::profile::ProfileUse::None) {
+            if let Some(primitive) = runtime_requirement::StandalonePrimitive::admit(script) {
+                return emit_standalone_primitive(&primitive);
+            }
+            if let Some(print) = runtime_requirement::StandalonePrint::admit(script) {
+                return emit_standalone_print(&print);
+            }
+        }
         if let Some(standalone) = runtime_requirement::StandaloneAdmission::new(script) {
             return Ok(module_assembly::emit_script_module(
                 standalone.script(),
@@ -718,11 +728,6 @@ fn emit_script(
                 property_access,
             )?
             .artifact);
-        }
-        if matches!(&profile, crate::profile::ProfileUse::None) {
-            if let Some(print) = runtime_requirement::StandalonePrint::admit(script) {
-                return emit_standalone_print(&print);
-            }
         }
     }
     let mut prepared_script = script.clone();
@@ -760,8 +765,8 @@ fn emit_standalone_print(
     print: &runtime_requirement::StandalonePrint,
 ) -> Result<WasmArtifact, EmitError> {
     use wasm_encoder::{
-        AbstractHeapType, ConstExpr, DataSection, EntityType, ExportKind, ExportSection, HeapType,
-        ImportSection, MemorySection, MemoryType, Module, TypeSection,
+        ConstExpr, DataSection, EntityType, ExportKind, ExportSection, ImportSection,
+        MemorySection, MemoryType, Module, TypeSection,
     };
 
     const PRINT: u32 = 0;
@@ -781,21 +786,10 @@ fn emit_standalone_print(
         main.instruction(&Instruction::I32Const(len));
         main.instruction(&Instruction::Call(PRINT));
     }
-    main.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
-    main.instruction(&Instruction::I64Const(0));
-    main.instruction(&Instruction::RefNull(HeapType::Abstract {
-        shared: false,
-        ty: AbstractHeapType::Eq,
-    }));
-    main.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-    main.instruction(&Instruction::I32Const(0));
-    main.instruction(&Instruction::End);
+    finish_scalar_main(&mut main, WasmRuntimeValueTag::Undefined, 0);
     let mut code = ModuleCode::new(MAIN);
     code.push(EmittedFunction::main(main));
     let (functions, code, table) = code.finish();
-    if let Some(budget) = FunctionBodyBudget::from_env() {
-        table.check_budget(budget)?;
-    }
 
     let mut memory = MemorySection::new();
     memory.memory(MemoryType {
@@ -822,27 +816,10 @@ fn emit_standalone_print(
         data.active(0, &ConstExpr::i32_const(0), print.bytes.iter().copied());
         module.section(&data);
     }
-    module.section(&table.name_section());
-    let profile = crate::RuntimeSourceCompilationProfile::Portable;
-    module.section(&wasm_encoder::CustomSection {
-        name: crate::RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION.into(),
-        data: (&[profile.wire()][..]).into(),
-    });
-    let function_sizes = table.summaries();
-    write_size_report_file_if_requested(&function_sizes);
-    Ok(WasmArtifact {
-        bytes: module.finish(),
-        invariant_note: "direct-js-to-wasm module",
-        debug_dump: format!(
-            "module: js-aot\nexport func: main -> tag/scalar/reference/kind/target\nmain completion ABI: tag/scalar/reference/kind/target\nstatic result kind: undefined\nlocals: 0\nimport func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_PRINT_LINE_UTF8}\nmemory: exported linear memory\ndata segments: {}\nruntime helper functions: 0\nemitted code bytes: {}",
-            u8::from(!print.bytes.is_empty()),
-            table.total_body_bytes(),
-        ),
-        function_sizes,
-        gc_host_imports: Vec::new(),
-        runtime: None,
-        site_map: crate::profile::SiteMap::default(),
-    })
+    finish_standalone(module, table, WasmRuntimeValueTag::Undefined, format!(
+        "import func: {HOST_IMPORT_MODULE}.{HOST_IMPORT_PRINT_LINE_UTF8}\nmemory: exported linear memory\ndata segments: {}",
+        u8::from(!print.bytes.is_empty())
+    ))
 }
 
 /// The runtime module, emitted from the empty script every program is a

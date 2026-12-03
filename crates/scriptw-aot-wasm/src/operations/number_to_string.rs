@@ -26,41 +26,25 @@ impl<'a> FunctionBuilder<'a> {
                 function,
             )));
         }
-        if !self.uses_heap {
-            return self.emit_ryu_number_to_string_payload(bits, function);
-        }
+        self.emit_ryu_number_to_string_payload(bits, function)
+    }
 
+    /// The caller has proved that the Number is an exact u32 below 128.
+    fn emit_cached_integer_string(
+        &self,
+        integer: I32Local,
+        function: &mut Function,
+    ) -> Result<GcStackReference<StringValue>, EmitError> {
         let schema = self.runtime_schema();
-        let integer = schema.reserve_i32_local(function);
-        bits.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::I32TruncSatF64U);
-        integer.store(function);
-        integer.load(function);
-        function.instruction(&Instruction::I32Const(SMALL_INTEGER_COUNT));
-        function.instruction(&Instruction::I32LtU);
-        // The round trip accepts both signs of zero and excludes fractions,
-        // NaN, negative numbers and values outside the exact integer range.
-        integer.load(function);
-        function.instruction(&Instruction::F64ConvertI32U);
-        bits.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Eq);
-        function.instruction(&Instruction::I32And);
         let reference = schema.reference_type::<StringValue>(GcNullability::NonNullable);
-        function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(reference))));
         integer.load(function);
         function.instruction(&Instruction::I32Const(POOLED_INTEGER_COUNT));
         function.instruction(&Instruction::I32LtU);
         function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(reference))));
         let _ = self.emit_pooled_integer_string(integer, function)?;
         function.instruction(&Instruction::Else);
-        let _ = self.emit_extended_integer_string(integer, function)?;
+        let result = self.emit_extended_integer_string(integer, function)?;
         function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        let result = self.emit_ryu_number_to_string_payload(bits, function)?;
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(integer, function);
         Ok(result)
     }
 
@@ -110,20 +94,28 @@ impl<'a> FunctionBuilder<'a> {
         let _ = arrays.read(&table, ordinal, schema, function);
         function.likely(&Instruction::BrOnNonNull(0));
 
+        integer.load(function);
+        function.instruction(&Instruction::I32Const(100));
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(reference))));
+        let _ = self.emit_two_digit_string(integer, function);
+        function.instruction(&Instruction::Else);
+        // Only 100..127 can reach this branch; these strings need three units.
         let magnitude = schema.reserve_i64_local(function);
         integer.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         magnitude.store(function);
         let negative = schema.reserve_i32_local(function);
         negative.set_constant(0, function);
-        let text = schema.reserve_gc_local(function).initialize(
-            schema.helper_reference_on_stack(schema.call_helper(
-                crate::runtime_helpers::IntegerDecimalStringArguments::new(magnitude, negative),
-                self.runtime_helper_base()?,
-                function,
-            )),
+        let decimal = schema.helper_reference_on_stack(schema.call_helper(
+            crate::runtime_helpers::IntegerDecimalStringArguments::new(magnitude, negative),
+            self.runtime_helper_base()?,
             function,
-        );
+        ));
+        function.instruction(&Instruction::End);
+        let text = schema
+            .reserve_gc_local(function)
+            .initialize(decimal, function);
         schema.release_i32_local(negative, function);
         schema.release_i64_local(magnitude, function);
         arrays.write(
@@ -139,6 +131,43 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i32_local(ordinal, function);
         table.clear(function);
         Ok(result)
+    }
+
+    fn emit_two_digit_string(
+        &self,
+        value: I32Local,
+        function: &mut Function,
+    ) -> GcStackReference<StringValue> {
+        let schema = self.runtime_schema();
+        let tens = schema.reserve_i32_local(function);
+        let ones = schema.reserve_i32_local(function);
+        value.load(function);
+        function.instruction(&Instruction::I32Const(10));
+        function.instruction(&Instruction::I32DivU);
+        tens.store(function);
+        value.load(function);
+        tens.load(function);
+        function.instruction(&Instruction::I32Const(10));
+        function.instruction(&Instruction::I32Mul);
+        function.instruction(&Instruction::I32Sub);
+        function.instruction(&Instruction::I32Const(48));
+        function.instruction(&Instruction::I32Add);
+        ones.store(function);
+        tens.load(function);
+        function.instruction(&Instruction::I32Const(48));
+        function.instruction(&Instruction::I32Add);
+        tens.store(function);
+        let result = crate::gc_types::StringConstruction::from_code_unit_pair(
+            schema,
+            schema.reserve_gc_local(function),
+            tens,
+            ones,
+            function,
+        )
+        .publish(schema, function);
+        schema.release_i32_local(ones, function);
+        schema.release_i32_local(tens, function);
+        result
     }
 
     /// Resolve a checked integer through the same lazy GC roots as its literal

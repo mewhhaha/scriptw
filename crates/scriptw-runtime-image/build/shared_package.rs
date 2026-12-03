@@ -59,8 +59,11 @@ fn intl_range(out: &Path, prefix: &str) -> Range<usize> {
     usize::try_from(start).unwrap()..usize::try_from(end).unwrap()
 }
 
-pub(super) fn prepare(out: &Path, native_host_only: bool) -> Option<SharedPages> {
-    if native_host_only || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+pub(super) fn prepare(out: &Path) -> Option<SharedPages> {
+    if cfg!(feature = "native-host-only")
+        || super::selection::PORTABLE_NATIVE_ONLY
+        || std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux")
+    {
         return None;
     }
     let host = std::fs::read(out.join("scriptw-runtime-package.bin")).unwrap();

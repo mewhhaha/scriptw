@@ -3,9 +3,9 @@
 use super::*;
 use crate::gc_types::{
     FunctionObjectSchema, I32Local, LegacyReflectionPropertyState, OrdinaryObject,
-    OrdinaryObjectSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
-    PropertyEntrySchema, ScalarValue,
+    OrdinaryObjectSchema, PropertyDescriptor,
 };
+use crate::heap::StoredPropertyAttributes;
 use crate::runtime_helpers::HelperParameters;
 
 impl FunctionBuilder<'_> {
@@ -187,70 +187,49 @@ impl FunctionBuilder<'_> {
 
         parameters.has_caller.load(function);
         self.open_frame(ControlFrameKind::If, function);
-        value.set_scalar(ScalarValue::Null, function);
-        let configurable = schema.reserve_i32_local(function);
-        configurable.set_constant(1, function);
+        let flags = StoredPropertyAttributes::Data {
+            writable: false,
+            enumerable: false,
+            configurable: true,
+        }
+        .descriptor_word();
+        let undefined = schema
+            .reserve_gc_local(function)
+            .initialize(schema.stored_undefined(function), function);
         for (name, field) in [
             ("caller", FunctionObjectSchema::LEGACY_CALLER),
             ("arguments", FunctionObjectSchema::LEGACY_ARGUMENTS),
         ] {
-            // Active reflection is permitted only while this data property
-            // remains unfrozen. Assignment still sees writable: false.
-            self.emit_define_function_runtime_metadata_property(
-                &object,
-                name,
-                &value,
-                zero,
-                configurable,
+            let marker = schema.reserve_gc_local(function).initialize(
+                self.emit_legacy_reflection_marker(
+                    &parameters.callable,
+                    name == "caller",
+                    function,
+                ),
                 function,
-            )?;
-            // The append above left a dictionary holding the property's one
-            // entry record; the state keeps that record and its descriptor.
+            );
+            let descriptor = schema.reserve_gc_local(function).initialize(
+                schema.struct_type::<PropertyDescriptor>().construct(
+                    (
+                        GcOperand::descriptor_word(flags),
+                        GcOperand::reference(&marker, schema),
+                        GcOperand::reference(&undefined, schema),
+                        GcOperand::reference(&undefined, schema),
+                    ),
+                    function,
+                ),
+                function,
+            );
             let key = self.emit_function_string_key(name, function)?;
-            let found = self.emit_ordinary_property_entry(&object, &key, function)?;
-            let entry = schema
-                .reserve_gc_local::<PropertyEntry, NonNullable>(function)
-                .initialize(
-                    found.load(schema, function).require_non_null(function),
-                    function,
-                );
-            let descriptor = schema
-                .reserve_gc_local::<PropertyDescriptor, NonNullable>(function)
-                .initialize(
-                    schema
-                        .field(PropertyEntrySchema::DESCRIPTOR)
-                        .read(&entry, schema, function)
-                        .reference(),
-                    function,
-                );
-            // These freshly published source-function legacy properties contain
-            // eager StoredValue mutation tokens, never intrinsic recipes.
-            let stored = schema
-                .reserve_gc_local::<StoredValue, NonNullable>(function)
-                .initialize(
-                    schema
-                        .field(PropertyDescriptorSchema::VALUE)
-                        .read(&descriptor, schema, function)
-                        .reference()
-                        .cast_subtype::<StoredValue>(schema, function),
-                    function,
-                );
-            let expected_value = schema
-                .reserve_gc_local::<crate::gc_types::PropertyValue, NonNullable>(function)
-                .initialize(stored.load(schema, function).upcast(), function);
+            self.emit_ordinary_append_property_entry(&object, &key, &descriptor, function)?;
+            key.clear(function);
+            descriptor.clear(function);
             let state = schema
                 .reserve_gc_local::<LegacyReflectionPropertyState, NonNullable>(function)
                 .initialize(
                     schema
                         .struct_type::<LegacyReflectionPropertyState>()
-                        .construct(
-                            (
-                                GcOperand::nullable_reference(&entry, schema),
-                                GcOperand::nullable_reference(&descriptor, schema),
-                                GcOperand::nullable_reference(&expected_value, schema),
-                            ),
-                            function,
-                        ),
+                        .construct((GcOperand::reference(&marker, schema),), function),
                     function,
                 );
             schema.field(field).write(
@@ -260,14 +239,9 @@ impl FunctionBuilder<'_> {
                 function,
             );
             state.clear(function);
-            expected_value.clear(function);
-            stored.clear(function);
-            descriptor.clear(function);
-            entry.clear(function);
-            found.clear(function);
-            key.clear(function);
+            marker.clear(function);
         }
-        schema.release_i32_local(configurable, function);
+        undefined.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
 

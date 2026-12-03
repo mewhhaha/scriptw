@@ -194,7 +194,13 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // standalone function types in P while preserving all remaining type indices.
 // ABI 111 extends the shared runtime helper table.
 // ABI 112 initializes eager P literal slots before source execution.
-pub(crate) const LAYOUT_VERSION: u32 = 112;
+// ABI 113 adds guarded Map, Object.hasOwn and Number predicate calls.
+// ABI 114 moves array iterator guards and ordinary main function setup into R.
+// ABI 116 returns the declarative name table in R's global read site record.
+// ABI 117 adds the guarded one-argument String.prototype.endsWith entry.
+// ABI 118 adds the shared legacy activation stack and cold property resolver.
+// ABI 119 adds reusable mapping-only parameter environments to depth slots.
+pub(crate) const LAYOUT_VERSION: u32 = 119;
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

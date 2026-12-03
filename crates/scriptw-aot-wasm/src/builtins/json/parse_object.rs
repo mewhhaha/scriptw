@@ -70,18 +70,27 @@ impl FunctionBuilder<'_> {
     }
     /// Attempts to follow the existing canonical default-data transitions
     /// using the buffered keys alone. A miss is handled by the usual
-    /// definition path, which can establish the missing transitions.
+    /// definition path, which can establish the missing transitions. The
+    /// canonical default-data transition for "__proto__" is also an own
+    /// property, with the same attributes as the definition path.
     fn emit_json_private_object_shape(
         &mut self,
         scratch: &JsonParseObjectScratch,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
-    ) -> Result<GcLocal<CompactDataShape, Nullable>, EmitError> {
+    ) -> GcLocal<CompactDataShape, Nullable> {
         let s = self.runtime_schema();
         let result = s
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(s, f);
         let resolved = self.open_frame(ControlFrameKind::Block, f);
+        scratch.prefix_shape.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        result.replace(scratch.prefix_shape.load(s, f), f);
+        self.emit_branch_to_target(resolved, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         let transition_lookup = self.open_frame(ControlFrameKind::Block, f);
         scratch.previous_shape.load(s, f).is_null(f);
         self.emit_branch_if_to_target(transition_lookup, f);
@@ -142,10 +151,6 @@ impl FunctionBuilder<'_> {
         let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
         let hash = s.reserve_i64_local(f);
-        let proto_name = self.emit_json_string("__proto__", f)?;
-        let proto_hash = s.reserve_i64_local(f);
-        self.emit_string_key_hash(&proto_name, proto_hash, f);
-        proto_name.clear(f);
         item.set_constant(0, f);
         let declined = self.open_frame(ControlFrameKind::Block, f);
         let complete = self.open_frame(ControlFrameKind::Block, f);
@@ -156,12 +161,6 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(complete, f);
         let name = window.key(item, s, f);
         self.emit_string_key_hash(&name, hash, f);
-        // The existing __proto__ definition is an ordinary own data property.
-        // Keep that spelling on its existing path even if a transition exists.
-        proto_hash.load(f);
-        hash.load(f);
-        f.instruction(&Instruction::I64Eq);
-        self.emit_branch_if_to_target(declined, f);
         let table_opt = s.reserve_gc_local(f).initialize(
             s.field(CompactDataShapeSchema::TRANSITIONS)
                 .read(&shape, s, f)
@@ -246,7 +245,6 @@ impl FunctionBuilder<'_> {
         result.replace(shape.load(s, f).nullable(), f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i64_local(proto_hash, f);
         s.release_i64_local(hash, f);
         s.release_i32_local(length, f);
         s.release_i32_local(offset, f);
@@ -254,7 +252,7 @@ impl FunctionBuilder<'_> {
         shape.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        Ok(result)
+        result
     }
 
     /// Builds every slot in the final inline record before publishing storage.
@@ -262,7 +260,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         container: &ValueLocals,
         shape: &GcLocal<CompactDataShape>,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -347,7 +345,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(0));
         f.instruction(&Instruction::I64LtS);
         self.emit_branch_if_to_target(existing, f);
-        scratch.emit_allocate_if_needed(self, f);
+        scratch.emit_allocate_if_needed(s, f);
         let window = scratch.window(index, s, f);
         window.count.load(f);
         f.instruction(&Instruction::I32Const(JSON_OBJECT_FIELDS));
@@ -408,10 +406,11 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let window = scratch.window(index, s, f);
-        let shape = self.emit_json_private_object_shape(scratch, &window, f)?;
+        let shape = self.emit_json_private_object_shape(scratch, &window, f);
         shape.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_replay_private_object(container, &window, f)?;
+        scratch.remember_replayed_shape(container, s, f);
         f.instruction(&Instruction::Else);
         let known = s
             .reserve_gc_local(f)
@@ -427,6 +426,7 @@ impl FunctionBuilder<'_> {
         scratch.release(window, s, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        scratch.prefix_shape.set_null(s, f);
         s.release_i64_local(index, f);
         Ok(())
     }
@@ -434,7 +434,7 @@ impl FunctionBuilder<'_> {
     fn emit_json_replay_private_object(
         &mut self,
         container: &ValueLocals,
-        window: &JsonParseObjectWindow,
+        window: &JsonParseObjectWindow<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();

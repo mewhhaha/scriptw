@@ -665,6 +665,15 @@ impl RuntimeModuleTypes {
         }
     }
 
+    /// Admission uses the same canonical recursive-group indices as emission.
+    pub(crate) fn canonical_layouts() -> Arc<GcLayoutRegistry> {
+        Self::register(crate::runtime_artifact::ModuleKind::Runtime(
+            crate::RuntimeSourceCompilationProfile::Portable,
+        ))
+        .runtime
+        .layouts
+    }
+
     fn build_declarations(program_globals: bool) -> RuntimeTypeDeclarations {
         use crate::{
             module::StaticSignature,

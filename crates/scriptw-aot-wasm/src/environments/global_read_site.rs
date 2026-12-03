@@ -14,7 +14,9 @@
 //!   is the immutable stored undefined (a null reference).
 //!
 //! A matching record can answer when no global declarative name shadows
-//! the property. A speculative snapshot requires a data descriptor. At
+//! the property. R checks for that binding when making the record. New
+//! declarative bindings replace the name table, so its identity preserves
+//! the proof. A speculative snapshot requires a data descriptor. At
 //! the source GetValue, P can also call a live ordinary JavaScript getter
 //! with the binding object as receiver. Every miss precedes any callback.
 //!
@@ -31,16 +33,20 @@
 use super::environment_reference::EnvironmentIdentifierRead;
 use super::*;
 use crate::emit::ControlTarget;
-use crate::function_entry::{EntryArguments, OrdinaryBodyInputs, RuntimeFunctionEntryDispatch};
+use crate::function_entry::{
+    EntryArguments, LocalArgumentCallInputs, LocalArgumentsCallableRole, OrdinaryBodyInputs,
+    RuntimeFunctionEntryDispatch,
+};
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObjectSchema,
     FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
     GlobalAbsenceWitnessSchema, GlobalBuiltinBacking, GlobalBuiltinBackingSchema,
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject,
-    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
-    OrdinaryPropertyStorageSchema, PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry,
-    PropertyEntrySchema, PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema,
-    SiteRecordGlobal, StoredValueSchema,
+    LocalArgumentsCallable, NamedBinding, NamedBindingTable, ObjectPropertyStorage, OrdinaryObject,
+    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
+    PropertyDescriptor, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
+    PropertyTable, PropertyValue, RealmRecord, RealmRecordSchema, SiteRecordGlobal,
+    StoredValueSchema,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -55,7 +61,7 @@ const GLOBAL_READ_RECORD_REMAKES: i32 = 8;
 /// Record's declarative names, any of which could shadow the property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GlobalDeclarativeNames {
-    /// Nothing: the record answers only while there is none.
+    /// The record must prove no declarative binding shadows the read.
     Unknown,
     /// The caller proved that none of them is the name read.
     ProvedOther,
@@ -286,11 +292,15 @@ impl FunctionBuilder<'_> {
         match names {
             GlobalDeclarativeNames::Unknown => {
                 let _ = schema
+                    .field(GlobalReadSiteRecordSchema::NAMES)
+                    .read(record, schema, function)
+                    .reference();
+                let _ = schema
                     .struct_type::<Environment>()
                     .field(EnvironmentSchema::NAMED_BINDINGS)
                     .read(global, schema, function)
-                    .reference()
-                    .is_null(function);
+                    .reference();
+                function.instruction(&Instruction::RefEq);
                 function.instruction(&Instruction::I32Eqz);
                 function.instruction(&Instruction::I32Or);
             }
@@ -387,45 +397,60 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(miss, function);
+        let local = LocalArgumentsCallable::load_optional_entry(&code, schema, function);
         code.clear(function);
 
-        let dispatch = RuntimeFunctionEntryDispatch::from_function(&callable, schema, function);
-        callable.clear(function);
-        let called = self.open_frame(ControlFrameKind::Block, function);
-        dispatch.ordinary(self, function, |entry, builder, function| {
-            let realm = schema
-                .field(EnvironmentSchema::DEFINING_REALM)
-                .read(global, schema, function)
-                .reference();
-            let object = schema.reserve_gc_local(function).initialize(
-                schema
-                    .field(RealmRecordSchema::GLOBAL_OBJECT)
-                    .read_top(realm, function)
-                    .reference(),
-                function,
-            );
-            let receiver = schema.reserve_value_local(function);
+        let realm = schema
+            .field(EnvironmentSchema::DEFINING_REALM)
+            .read(global, schema, function)
+            .reference();
+        let object = schema.reserve_gc_local(function).initialize(
             schema
-                .struct_type::<StoredValue>()
-                .read_into(&object, &receiver, schema, function);
-            object.clear(function);
+                .field(RealmRecordSchema::GLOBAL_OBJECT)
+                .read_top(realm, function)
+                .reference(),
+            function,
+        );
+        let receiver = schema.reserve_value_local(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&object, &receiver, schema, function);
+        object.clear(function);
+        let context = schema
+            .field(FunctionObjectSchema::CONTEXT)
+            .read(&callable, schema, function)
+            .reference();
+        let callee_realm = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionContextSchema::REALM)
+                .read_top(context, function)
+                .reference(),
+            function,
+        );
+        let caller_realm = self.load_current_realm(function);
+        let result = schema.reserve_completion(function);
+        let called = self.open_frame(ControlFrameKind::Block, function);
+        local.load(function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let entry = schema
+            .reserve_function_local(function)
+            .initialize(local.load(function).require_non_null(function), function);
+        self.replace_current_realm(&callee_realm, function);
+        result.store_call(
+            LocalArgumentCallInputs::call(&receiver, &[], &caller_realm, self.current_program())
+                .emit_call(&callable, &entry, schema, function),
+            function,
+        );
+        entry.clear(function);
+        self.emit_branch_to_target(called, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
 
-            let context = schema
-                .field(FunctionObjectSchema::CONTEXT)
-                .read(entry.function_object(), schema, function)
-                .reference();
-            let callee_realm = schema.reserve_gc_local(function).initialize(
-                schema
-                    .field(FunctionContextSchema::REALM)
-                    .read_top(context, function)
-                    .reference(),
-                function,
-            );
-            let caller_realm = builder.load_current_realm(function);
+        let dispatch = RuntimeFunctionEntryDispatch::from_function(&callable, schema, function);
+        dispatch.ordinary(self, function, |entry, builder, function| {
             builder.replace_current_realm(&callee_realm, function);
-            callee_realm.clear(function);
             let arguments = builder.emit_pre_evaluated_arg_vector(&[], function);
-            let result = schema.reserve_completion(function);
             result.store_call(
                 entry.emit_call(
                     OrdinaryBodyInputs::call(
@@ -439,13 +464,7 @@ impl FunctionBuilder<'_> {
                 ),
                 function,
             );
-            builder.replace_current_realm(&caller_realm, function);
-            caller_realm.clear(function);
             arguments.clear(function);
-            receiver.clear(function);
-            builder.emit_propagate_pending_throw(&result, &[], function);
-            value.copy_from(result.value(), function);
-            result.clear(function);
             builder.emit_branch_to_target(called, function);
             Ok(())
         })?;
@@ -454,6 +473,15 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         dispatch.release(function);
+        self.replace_current_realm(&caller_realm, function);
+        caller_realm.clear(function);
+        callee_realm.clear(function);
+        receiver.clear(function);
+        local.clear(function);
+        callable.clear(function);
+        self.emit_propagate_pending_throw(&result, &[], function);
+        value.copy_from(result.value(), function);
+        result.clear(function);
         Ok(())
     }
 
@@ -735,6 +763,15 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let declined = self.open_frame(ControlFrameKind::Block, f);
         let label = self.local_branch_label(declined);
+        // A lexical binding shadows the object even during its TDZ.
+        let shadow = s
+            .reserve_gc_local::<NamedBinding, Nullable>(f)
+            .initialize_null(s, f);
+        self.emit_find_own_named_binding(&p.global_environment, &p.name, &shadow, f);
+        shadow.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(declined, f);
+        shadow.clear(f);
         let realm = s.reserve_gc_local::<RealmRecord, Nullable>(f).initialize(
             s.struct_type::<Environment>()
                 .field(EnvironmentSchema::DEFINING_REALM)
@@ -815,16 +852,27 @@ impl FunctionBuilder<'_> {
         entry.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
+        let names = s
+            .reserve_gc_local::<NamedBindingTable, Nullable>(f)
+            .initialize(
+                s.struct_type::<Environment>()
+                    .field(EnvironmentSchema::NAMED_BINDINGS)
+                    .read(&p.global_environment, s, f)
+                    .reference(),
+                f,
+            );
         let _ = s.struct_type::<GlobalReadSiteRecord>().construct(
             (
                 GcOperand::reference(&p.global_environment, s),
                 GcOperand::reference(&entry, s),
                 GcOperand::null(s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::reference(&names, s),
             ),
             f,
         );
         f.instruction(&Instruction::Return);
+        names.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         entry.clear(f);
@@ -902,6 +950,7 @@ impl FunctionBuilder<'_> {
                 GcOperand::null(s),
                 GcOperand::reference(&witness, s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::null(s),
             ),
             f,
         );
@@ -924,6 +973,7 @@ impl FunctionBuilder<'_> {
                 GcOperand::null(s),
                 GcOperand::null(s),
                 GcOperand::i32_local(p.remakes),
+                GcOperand::null(s),
             ),
             f,
         );

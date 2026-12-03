@@ -2344,6 +2344,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "scriptw-run"
+version = "0.1.0"
+dependencies = [
+ "scriptw-engine",
+ "wtime-aot-host",
+]
+
+[[package]]
 name = "scriptw-runtime"
 version = "0.1.0"
 dependencies = [
@@ -3601,8 +3609,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot"
-version = "0.1.20"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
+version = "0.3.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=5f8f011ee978c77d08037df6622be86bc92bf6d1#5f8f011ee978c77d08037df6622be86bc92bf6d1"
 dependencies = [
  "sha2",
  "wtime-types",
@@ -3611,8 +3619,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot-host"
-version = "0.1.20"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
+version = "0.3.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=5f8f011ee978c77d08037df6622be86bc92bf6d1#5f8f011ee978c77d08037df6622be86bc92bf6d1"
 dependencies = [
  "libc",
  "sha2",
@@ -3623,21 +3631,21 @@ dependencies = [
 
 [[package]]
 name = "wtime-decode"
-version = "0.1.20"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
+version = "0.3.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=5f8f011ee978c77d08037df6622be86bc92bf6d1#5f8f011ee978c77d08037df6622be86bc92bf6d1"
 dependencies = [
  "wtime-types",
 ]
 
 [[package]]
 name = "wtime-types"
-version = "0.1.20"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
+version = "0.3.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=5f8f011ee978c77d08037df6622be86bc92bf6d1#5f8f011ee978c77d08037df6622be86bc92bf6d1"
 
 [[package]]
 name = "wtime-validate"
-version = "0.1.20"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=8029f2709ddd5147192408ba9284604725ed889d#8029f2709ddd5147192408ba9284604725ed889d"
+version = "0.3.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=5f8f011ee978c77d08037df6622be86bc92bf6d1#5f8f011ee978c77d08037df6622be86bc92bf6d1"
 dependencies = [
  "wtime-decode",
  "wtime-types",

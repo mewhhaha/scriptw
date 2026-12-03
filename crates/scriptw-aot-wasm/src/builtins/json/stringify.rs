@@ -532,6 +532,7 @@ impl FunctionBuilder<'_> {
         let accumulator_opt = s
             .reserve_gc_local::<StringAccumulator, Nullable>(f)
             .initialize_null(s, f);
+        let completed = self.open_frame(ControlFrameKind::Block, f);
         // Fast path when both `replacer` and `space` are `undefined`: skip
         // callable, property-list, gap, wrapper-holder and plain-context checks.
         replacer.tag().load(f);
@@ -546,17 +547,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        let accumulator = s
-            .reserve_gc_local(f)
-            .initialize(StringAccumulatorCursor::allocate(s, 128, f), f);
-        accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
-        let root_done = self.open_frame(ControlFrameKind::Block, f);
         let general_root = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_json_compact_root_or_branch(&value, &accumulator, &realm, general_root, f)?;
-        appended.set_scalar(ScalarValue::Boolean(true), f);
-        self.emit_branch_to_target(root_done, f);
+        self.emit_json_compact_root_or_branch(&value, &output, general_root, f)?;
+        self.emit_branch_to_target(completed, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        let general = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_bounded_tree_or_branch(&value, &realm, &output, general, f);
+        self.emit_branch_to_target(completed, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let accumulator = s
+            .reserve_gc_local(f)
+            .initialize(StringAccumulatorCursor::allocate(s, 32, f), f);
+        accumulator_opt.replace(accumulator.load(s, f).nullable(), f);
         let empty = self.emit_json_string("", f)?;
         key.set_reference(&empty, s, f);
         let context = self.emit_json_default_stringify_context(&realm, &empty, &accumulator, f);
@@ -572,8 +576,6 @@ impl FunctionBuilder<'_> {
         )?;
         context.clear(f);
         empty.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         accumulator.clear(f);
         f.instruction(&Instruction::Else);
         let holder = s.reserve_value_local(f);
@@ -747,6 +749,8 @@ impl FunctionBuilder<'_> {
         text.clear(f);
         accumulator.clear(f);
         self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.completion().set_normal(&output, f);
         accumulator_opt.clear(f);
@@ -1165,37 +1169,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
         f.instruction(&Instruction::F64Lt);
         self.open_frame(ControlFrameKind::If, f);
-        // An integral Number in the nonnegative I32 range, either zero
-        // included, is spelled by its decimal digits alone, which are
-        // appended without a String; every other finite Number converts.
+        // The signed truncation round trip admits exactly the I32 integers,
+        // including both spellings of zero. Append them without a String.
         let integer = s.reserve_i32_local(f);
-        integer.set_constant(-1, f);
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::F64Abs);
-        f.instruction(&Instruction::F64Const(2147483648.0.into()));
-        f.instruction(&Instruction::F64Lt);
-        self.open_frame(ControlFrameKind::If, f);
-        value.scalar().load(f);
-        f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::I32TruncF64S);
+        f.instruction(&Instruction::I32TruncSatF64S);
         integer.store(f);
         integer.load(f);
         f.instruction(&Instruction::F64ConvertI32S);
         value.scalar().load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
-        f.instruction(&Instruction::F64Ne);
+        f.instruction(&Instruction::F64Eq);
         self.open_frame(ControlFrameKind::If, f);
-        integer.set_constant(-1, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        integer.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_json_append_small_decimal(accumulator, output, integer, overflow, f);
+        self.emit_json_append_i32_decimal(accumulator, output, integer, overflow, f);
         f.instruction(&Instruction::Else);
         let text = s
             .reserve_gc_local(f)

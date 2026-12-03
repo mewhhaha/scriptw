@@ -493,6 +493,54 @@ impl FunctionBuilder<'_> {
         present.clear(f);
     }
 
+    /// A one-field parent can carry its first slot straight into the new
+    /// record. Initialize the added lane at birth, without mutating GC
+    /// reference fields in a separate store.
+    fn emit_inline_second_property(
+        &self,
+        parent: &GcLocal<InlineCompactDataStorage>,
+        child: &GcLocal<CompactDataShape>,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) -> GcStackReference<InlineCompactDataStorage> {
+        let s = self.runtime_schema();
+        let tags = s.reserve_i32_local(f);
+        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
+            .read(parent, s, f);
+        f.instruction(&Instruction::I32Const(!(0xff << 8)));
+        f.instruction(&Instruction::I32And);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Or);
+        tags.store(f);
+        let first = s.reserve_value_local(f);
+        s.field(InlineCompactDataStorageSchema::SCALAR0)
+            .read(parent, s, f)
+            .store_i64(first.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE0)
+            .read(parent, s, f)
+            .store_eq(first.reference(), f);
+        let grown = s.struct_type::<InlineCompactDataStorage>().construct(
+            (
+                GcOperand::reference(child, s),
+                GcOperand::i32_local(tags),
+                GcOperand::i64_local(first.scalar()),
+                GcOperand::i64_local(value.scalar()),
+                GcOperand::i64(0),
+                GcOperand::i64(0),
+                GcOperand::eq_reference(first.reference()),
+                GcOperand::eq_reference(value.reference()),
+                GcOperand::null_eq(),
+                GcOperand::null_eq(),
+            ),
+            f,
+        );
+        first.clear(f);
+        s.release_i32_local(tags, f);
+        grown
+    }
+
     /// Publishes a new storage for `child` (one key more than `compact`) with
     /// `value` in its last slot. One or two keys stay inline; a SoA storage
     /// with a spare slot shares its arrays with the record it replaces, and
@@ -509,6 +557,37 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let undefined = WasmRuntimeValueTag::Undefined as i32;
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let general = self.open_frame(ControlFrameKind::Block, f);
+        count.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(general, f);
+        let inline = s.reserve_non_null_gc_local(f).initialize(
+            compact.sealed_subtype_or_branch::<InlineCompactDataStorage>(
+                s,
+                self.local_branch_label(general),
+                f,
+            ),
+            f,
+        );
+        let storage = s.reserve_non_null_gc_local(f).initialize(
+            self.emit_inline_second_property(&inline, child, value, f)
+                .upcast::<CompactDataStorage>()
+                .upcast(),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::PROPERTIES).write(
+            object,
+            GcOperand::reference(&storage, s),
+            s,
+            f,
+        );
+        storage.clear(f);
+        inline.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let extended = s
             .reserve_gc_local::<CompactDataStorage, Nullable>(f)
             .initialize_null(s, f);
@@ -724,6 +803,8 @@ impl FunctionBuilder<'_> {
             f,
         );
         next.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
     }
 
     /// A fresh SoA storage whose `capacity` slots all hold undefined tags and

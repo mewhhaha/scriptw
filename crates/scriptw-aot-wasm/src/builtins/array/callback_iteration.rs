@@ -2,7 +2,8 @@
 //! once; each subsequent HasProperty and Get uses the live receiver.
 use super::*;
 use crate::gc_types::{
-    ArrayIndexedStorageMode, Nullable, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
+    ArrayIndexedStorageMode, GcI32Constant, Nullable, NumberBitsI64Array, NumberPresenceU64Array,
+    PackedValueTable,
 };
 #[derive(Clone, Copy)]
 pub(super) enum ArrayCallbackIterationKind {
@@ -82,6 +83,10 @@ impl FunctionBuilder<'_> {
         }
         let prepared = self.emit_prepare_array_callback(&callback, f);
         let source = self.emit_prepare_array_callback_receiver(&receiver, f);
+        let packed_edge = matches!(kind, ArrayCallbackIterationKind::Filter).then(|| {
+            s.reserve_gc_local::<StoredValue, Nullable>(f)
+                .initialize_null(s, f)
+        });
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -91,12 +96,13 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(exhausted, f);
-        self.emit_array_callback_read_index(
+        self.emit_array_callback_read_index_with_edge(
             &receiver,
             &source,
             index,
             &element,
             Some(present),
+            packed_edge.as_ref(),
             &pending,
             f,
         )?;
@@ -119,6 +125,7 @@ impl FunctionBuilder<'_> {
                     index,
                     pending.value(),
                     false,
+                    None,
                     f,
                 )?;
             }
@@ -131,6 +138,7 @@ impl FunctionBuilder<'_> {
                     target_index,
                     &element,
                     true,
+                    packed_edge.as_ref(),
                     f,
                 )?;
                 self.pop_control(ControlFrameKind::If);
@@ -184,6 +192,9 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
         source.clear(f);
+        if let Some(edge) = packed_edge {
+            edge.clear(f);
+        }
         prepared.clear(s, f);
         pending.clear(f);
         answer.clear(f);
@@ -231,16 +242,35 @@ impl FunctionBuilder<'_> {
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        self.emit_array_callback_read_index_with_edge(
+            receiver, array, index, output, present, None, pending, f,
+        )
+    }
+
+    fn emit_array_callback_read_index_with_edge(
+        &mut self,
+        receiver: &ValueLocals,
+        array: &GcLocal<ArrayObject, Nullable>,
+        index: I64Local,
+        output: &ValueLocals,
+        present: Option<I32Local>,
+        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
+        pending: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
         let done = self.open_frame(ControlFrameKind::Block, f);
         let generic = self.open_frame(ControlFrameKind::Block, f);
         self.rarely_taken(generic, f);
-        self.emit_read_packed_callback_index(array, index, output, generic, f);
+        self.emit_read_packed_callback_index(array, index, output, packed_edge, generic, f);
         if let Some(present) = present {
             present.set_constant(1, f);
         }
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        if let Some(edge) = packed_edge {
+            edge.set_null(self.runtime_schema(), f);
+        }
         if let Some(present) = present {
             self.emit_array_native_has_and_get_index(receiver, index, output, present, pending, f)?;
         } else {
@@ -258,6 +288,7 @@ impl FunctionBuilder<'_> {
         array: &GcLocal<ArrayObject, Nullable>,
         index: I64Local,
         output: &ValueLocals,
+        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
         generic: crate::ControlTarget,
         f: &mut Function,
     ) {
@@ -275,7 +306,15 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedValues, f);
+        let mode = s.reserve_i32_local(f);
+        s.field(ArrayObjectSchema::MODE)
+            .read(&array, s, f)
+            .store(mode, f);
+        mode.load(f);
+        f.instruction(&Instruction::I32Const(
+            ArrayIndexedStorageMode::PackedValues.encode(),
+        ));
+        f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         let values = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::VALUES)
@@ -297,13 +336,22 @@ impl FunctionBuilder<'_> {
         );
         s.struct_type::<StoredValue>()
             .read_into(&value, output, s, f);
+        if let Some(edge) = packed_edge {
+            edge.replace(value.load(s, f).nullable(), f);
+        }
         value.clear(f);
         values.clear(f);
         f.instruction(&Instruction::Else);
 
-        s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedNumbers, f);
-        f.instruction(&Instruction::I32Eqz);
+        mode.load(f);
+        f.instruction(&Instruction::I32Const(
+            ArrayIndexedStorageMode::PackedNumbers.encode(),
+        ));
+        f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(generic, f);
+        if let Some(edge) = packed_edge {
+            edge.set_null(s, f);
+        }
         let numbers = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::NUMBERS)
                 .read(&array, s, f)
@@ -343,6 +391,7 @@ impl FunctionBuilder<'_> {
         numbers.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        s.release_i32_local(mode, f);
         s.release_i32_local(slot, f);
         array.clear(f);
     }
@@ -354,6 +403,7 @@ impl FunctionBuilder<'_> {
         index: I64Local,
         value: &ValueLocals,
         append: bool,
+        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -363,7 +413,7 @@ impl FunctionBuilder<'_> {
             fresh.non_null_or_branch(self.local_branch_label(generic), f),
             f,
         );
-        self.emit_fresh_callback_result_write(&array, index, value, f)?;
+        self.emit_fresh_callback_result_write(&array, index, value, packed_edge, f)?;
         if append {
             self.emit_increment_local(index, 1, f);
             s.field(ArrayObjectSchema::LENGTH)
@@ -393,6 +443,7 @@ impl FunctionBuilder<'_> {
         target: &GcLocal<ArrayObject>,
         index: I64Local,
         value: &ValueLocals,
+        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let done = self.open_frame(ControlFrameKind::Block, f);
@@ -403,6 +454,15 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_fresh_callback_number_append(target, index, value, grow_or_fill, f);
         f.instruction(&Instruction::Else);
+        if let Some(edge) = packed_edge {
+            edge.load(s, f).is_null(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_reuse_packed_filter_value(target, index, edge, grow_or_fill, f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         self.emit_dense_packed_value_append_or_branch(target, index, value, grow_or_fill, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -414,6 +474,49 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Ok(())
+    }
+
+    /// A private filter result is dense. An immutable slot captured before
+    /// calling the predicate keeps the element even if the source changes.
+    fn emit_reuse_packed_filter_value(
+        &mut self,
+        target: &GcLocal<ArrayObject>,
+        index: I64Local,
+        stored: &GcLocal<StoredValue, Nullable>,
+        grow: crate::ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        s.array_storage_mode_is(target, ArrayIndexedStorageMode::PackedValues, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(grow, f);
+        let table = s.array_type::<PackedValueTable>();
+        let values = s.reserve_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::VALUES)
+                .read(target, s, f)
+                .reference()
+                .require_non_null(f),
+            f,
+        );
+        let slot = s.reserve_i32_local(f);
+        index.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        slot.store(f);
+        slot.load(f);
+        table.length(&values, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(grow, f);
+        table.write(&values, slot, GcOperand::reference(stored, s), s, f);
+        values.clear(f);
+        s.release_i32_local(slot, f);
+        let count = s.reserve_i64_local(f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Add);
+        count.store(f);
+        s.field(ArrayObjectSchema::COUNT)
+            .write(target, GcOperand::i64_local(count), s, f);
+        s.release_i64_local(count, f);
     }
 
     /// Private result, numeric mode. A gap from a skipped map index or

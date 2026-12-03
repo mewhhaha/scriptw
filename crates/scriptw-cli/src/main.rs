@@ -204,8 +204,8 @@ Commands:
                                         precompiled native image (default policy:
                                         speed; global --jobs sets compiler threads);
                                         writes a read-only file by atomic rename.
-                                        The size policy shares generic property paths
-                                        with the ECMAScript runtime.
+                                        The size policy optimizes native code size and
+                                        shares the runtime's generic property paths.
                                         --native-only omits the portable program Wasm
                                         from the image to reduce its size.
                                         --size-optimizer uses a trusted wasm-opt on the

@@ -6,9 +6,18 @@
 use super::*;
 use crate::builtins::json::stringify::JSON_INITIAL_PATH_CAPACITY;
 
+mod bounded;
+mod flat_array;
+
 struct JsonPrototypeWitnesses {
     object: GcLocal<OrdinaryObject, Nullable>,
     array: GcLocal<ArrayObject, Nullable>,
+}
+
+struct JsonTraversalParent {
+    shape: GcLocal<CompactDataShape, Nullable>,
+    extent: I32Local,
+    next: I32Local,
 }
 
 struct JsonContainerSnapshot {
@@ -47,6 +56,39 @@ impl JsonContainerSnapshot {
 }
 
 impl FunctionBuilder<'_> {
+    fn emit_json_packed_element(
+        &mut self,
+        snapshot: &JsonContainerSnapshot,
+        index: I32Local,
+        entry: &ValueLocals,
+        missing_backing: ControlTarget,
+        hole: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let values = s.reserve_gc_local(f).initialize(
+            snapshot
+                .array_values
+                .non_null_or_branch(self.local_branch_label(missing_backing), f),
+            f,
+        );
+        index.load(f);
+        s.array_type::<PackedValueTable>().length(&values, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(hole, f);
+        let element = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>()
+                .read(&values, index, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(hole), f),
+            f,
+        );
+        s.struct_type::<StoredValue>()
+            .read_into(&element, entry, s, f);
+        element.clear(f);
+        values.clear(f);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_json_plain_traversal_or_branch(
         &mut self,
@@ -115,13 +157,14 @@ impl FunctionBuilder<'_> {
             overflow,
             f,
         );
-        let continuations = s
-            .reserve_gc_local::<NumberBitsI64Array, Nullable>(f)
-            .initialize_null(s, f);
-        let shapes = s
-            .reserve_gc_local::<CompactShapeTable, Nullable>(f)
-            .initialize_null(s, f);
-        let saved = s.reserve_i64_local(f);
+        // A descent is admitted only when its child depth is below the path
+        // capacity. Save the seven possible parent frames in Wasm locals.
+        let continuations: [_; (JSON_INITIAL_PATH_CAPACITY - 1) as usize] =
+            std::array::from_fn(|_| JsonTraversalParent {
+                shape: s.reserve_gc_local(f).initialize_null(s, f),
+                extent: s.reserve_i32_local(f),
+                next: s.reserve_i32_local(f),
+            });
         let container = s.reserve_value_local(f);
         container.copy_from(value, f);
         let entry = s.reserve_value_local(f);
@@ -186,29 +229,19 @@ impl FunctionBuilder<'_> {
         s.array_type::<JsonStringifyStack>()
             .read(&path, depth, s, f)
             .store_eq(container.reference(), f);
-        current.shape.replace(
-            s.array_type::<CompactShapeTable>()
-                .read(&shapes, depth, s, f)
-                .reference(),
-            f,
-        );
+        self.emit_json_parent_at_depth(&continuations, depth, f, |parent, f| {
+            current.shape.replace(parent.shape.load(s, f), f);
+            parent.extent.load(f);
+            current.extent.store(f);
+            parent.next.load(f);
+            index.store(f);
+        });
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Array as i32));
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object as i32));
         current.shape.load(s, f).is_null(f);
         f.instruction(&Instruction::Select);
         container.tag().store(f);
         self.emit_json_refresh_container_storage(&container, &current, f);
-        s.array_type::<NumberBitsI64Array>()
-            .read(&continuations, depth, s, f)
-            .store_i64(saved, f);
-        saved.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        index.store(f);
-        saved.load(f);
-        f.instruction(&Instruction::I64Const(32));
-        f.instruction(&Instruction::I64ShrU);
-        f.instruction(&Instruction::I32WrapI64);
-        current.extent.store(f);
         // The accepted child just appended a value for this member.
         emitted.set_constant(1, f);
         self.emit_branch_to_target(next, f);
@@ -289,6 +322,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
 
         let descend = self.open_frame(ControlFrameKind::Block, f);
+        let flat = self.open_frame(ControlFrameKind::Block, f);
+        let compact = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_flat_value_array_or_branch(
+            &candidate,
+            &output_owner,
+            &output,
+            compact,
+            descend,
+            overflow,
+            f,
+        )?;
+        self.emit_branch_to_target(flat, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         self.emit_json_flat_compact_members_or_branch(
             &candidate,
             &output_owner,
@@ -297,54 +344,19 @@ impl FunctionBuilder<'_> {
             overflow,
             f,
         )?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         emitted.set_constant(1, f);
         self.emit_branch_to_target(advance, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        continuations.load(s, f).is_null(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let count = s.reserve_i32_local(f);
-        count.set_constant(JSON_INITIAL_PATH_CAPACITY, f);
-        continuations.replace(
-            s.array_type::<NumberBitsI64Array>()
-                .filled(GcOperand::i64(0), count, f)
-                .nullable(),
-            f,
-        );
-        shapes.replace(
-            s.array_type::<CompactShapeTable>()
-                .filled(GcOperand::null(s), count, f)
-                .nullable(),
-            f,
-        );
-        s.release_i32_local(count, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.array_type::<CompactShapeTable>().write(
-            &shapes,
-            depth,
-            GcOperand::reference(&current.shape, s),
-            s,
-            f,
-        );
-        current.extent.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        f.instruction(&Instruction::I64Const(32));
-        f.instruction(&Instruction::I64Shl);
-        index.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        f.instruction(&Instruction::I64ExtendI32U);
-        f.instruction(&Instruction::I64Or);
-        saved.store(f);
-        s.array_type::<NumberBitsI64Array>().write(
-            &continuations,
-            depth,
-            GcOperand::i64_local(saved),
-            s,
-            f,
-        );
+        self.emit_json_parent_at_depth(&continuations, depth, f, |parent, f| {
+            parent.shape.replace(current.shape.load(s, f), f);
+            current.extent.load(f);
+            parent.extent.store(f);
+            Self::emit_json_next_i32(index, parent.next, f);
+        });
         s.array_type::<JsonStringifyStack>().write(
             &path,
             child_depth,
@@ -483,9 +495,11 @@ impl FunctionBuilder<'_> {
         for value in [result, key, entry, container] {
             value.clear(f);
         }
-        s.release_i64_local(saved, f);
-        shapes.clear(f);
-        continuations.clear(f);
+        for parent in continuations {
+            s.release_i32_local(parent.next, f);
+            s.release_i32_local(parent.extent, f);
+            parent.shape.clear(f);
+        }
         path.clear(f);
         output_owner.clear(f);
         candidate.clear(s, f);
@@ -525,21 +539,11 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(descend, f);
 
         let tags = s.reserve_i32_local(f);
-        let tag = s.reserve_i32_local(f);
         s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
             .read(&inline, s, f)
             .store(tags, f);
         let admitted = self.open_frame(ControlFrameKind::Block, f);
-        for (index, scalar) in [
-            InlineCompactDataStorageSchema::SCALAR0,
-            InlineCompactDataStorageSchema::SCALAR1,
-            InlineCompactDataStorageSchema::SCALAR2,
-            InlineCompactDataStorageSchema::SCALAR3,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let index = index as i32;
+        for index in 0..4 {
             if index != 0 {
                 candidate.extent.load(f);
                 f.instruction(&Instruction::I32Const(index));
@@ -553,8 +557,6 @@ impl FunctionBuilder<'_> {
             }
             f.instruction(&Instruction::I32Const(255));
             f.instruction(&Instruction::I32And);
-            tag.store(f);
-            tag.load(f);
             f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null.tag()));
             f.instruction(&Instruction::I32Sub);
             f.instruction(&Instruction::I32Const(
@@ -562,23 +564,9 @@ impl FunctionBuilder<'_> {
             ));
             f.instruction(&Instruction::I32GtU);
             self.emit_branch_if_to_target(descend, f);
-            tag.load(f);
-            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-            f.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, f);
-            s.field(scalar).read(&inline, s, f);
-            f.instruction(&Instruction::F64ReinterpretI64);
-            f.instruction(&Instruction::F64Abs);
-            f.instruction(&Instruction::F64Const(f64::INFINITY.into()));
-            f.instruction(&Instruction::F64Lt);
-            f.instruction(&Instruction::I32Eqz);
-            self.emit_branch_if_to_target(descend, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
         }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(tag, f);
         s.release_i32_local(tags, f);
 
         let keys = s.reserve_gc_local(f).initialize(
@@ -621,6 +609,36 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    /// Select the Wasm locals for a suspended parent. The descent guard
+    /// proves that depth fits; the last slot is the jump table default.
+    fn emit_json_parent_at_depth<T>(
+        &mut self,
+        parents: &[T; (JSON_INITIAL_PATH_CAPACITY - 1) as usize],
+        depth: I32Local,
+        f: &mut Function,
+        emit: impl Fn(&T, &mut Function),
+    ) {
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let labels: Vec<_> = parents
+            .iter()
+            .rev()
+            .map(|_| {
+                let target = self.open_frame(ControlFrameKind::Block, f);
+                self.local_branch_label(target)
+            })
+            .collect();
+        depth.load(f);
+        f.branch_table_to_labels(labels[1..].iter().rev().copied(), labels[0]);
+        for parent in parents {
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            emit(parent, f);
+            self.emit_branch_to_target(done, f);
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
     fn emit_json_refresh_prototype_witnesses(
         &mut self,
         context: &GcLocal<JsonStringifyContext>,
@@ -628,23 +646,33 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        witnesses.object.set_null(s, f);
-        witnesses.array.set_null(s, f);
-        let done = self.open_frame(ControlFrameKind::Block, f);
         let realm = s.reserve_gc_local(f).initialize(
             s.field(JsonStringifyContextSchema::REALM)
                 .read(context, s, f)
                 .reference(),
             f,
         );
+        self.emit_json_realm_prototype_witnesses(&realm, witnesses, f);
+        realm.clear(f);
+    }
+
+    fn emit_json_realm_prototype_witnesses(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        witnesses: &JsonPrototypeWitnesses,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        witnesses.object.set_null(s, f);
+        witnesses.array.set_null(s, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
         let protectors = s.reserve_gc_local(f).initialize(
             s.field(RealmRecordSchema::PROTECTORS)
-                .read(&realm, s, f)
+                .read(realm, s, f)
                 .reference()
                 .non_null_or_branch(self.local_branch_label(done), f),
             f,
         );
-        realm.clear(f);
         let object = s.reserve_gc_local(f).initialize(
             s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
                 .read(&protectors, s, f)
@@ -710,12 +738,57 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        s.array_storage_is_packed(&array, f);
+        self.emit_json_capture_array(&array, Some(&prototypes.array), snapshot, decline, f);
+        array.clear(f);
+        self.emit_branch_to_target(accepted, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let header = s.reserve_gc_local(f).initialize(
+            value.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
+        prototypes.object.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(decline, f);
+        let (storage, shape) = self.emit_json_ordered_compact_storage(&header, decline, f);
+        let keys = s
+            .field(CompactDataShapeSchema::KEYS)
+            .read(&shape, s, f)
+            .reference();
+        s.array_type::<CompactShapeKeys>().length_top(keys, f);
+        snapshot.extent.store(f);
+        snapshot.storage.replace(storage.load(s, f).nullable(), f);
+        snapshot.shape.replace(shape.load(s, f).nullable(), f);
+        snapshot.array_values.set_null(s, f);
+        shape.clear(f);
+        storage.clear(f);
+        header.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
+    fn emit_json_capture_array(
+        &mut self,
+        array: &GcLocal<ArrayObject>,
+        prototype_witness: Option<&GcLocal<ArrayObject, Nullable>>,
+        snapshot: &JsonContainerSnapshot,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        s.array_storage_is_packed(array, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
         let length = s.reserve_i64_local(f);
         s.field(ArrayObjectSchema::LENGTH)
-            .read(&array, s, f)
+            .read(array, s, f)
             .store_i64(length, f);
         length.load(f);
         f.instruction(&Instruction::I64Const(i64::from(i32::MAX)));
@@ -723,15 +796,26 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(decline, f);
         let header = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::OBJECT)
-                .read(&array, s, f)
+                .read(array, s, f)
                 .reference(),
             f,
         );
-        s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
-        prototypes.array.load(s, f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(decline, f);
+        let prototype = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        if let Some(witness) = prototype_witness {
+            prototype.load(s, f);
+            witness.load(s, f);
+            f.instruction(&Instruction::RefEq);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(decline, f);
+        } else {
+            self.emit_prototype_chain_lacks_to_json_or_branch(&prototype, decline, f);
+        }
+        prototype.clear(f);
         let properties = s.reserve_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&header, s, f)
@@ -778,28 +862,54 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(length, f);
         snapshot.shape.set_null(s, f);
         snapshot.storage.set_null(s, f);
-        self.emit_json_capture_array_values(&array, snapshot, f);
-        array.clear(f);
-        self.emit_branch_to_target(accepted, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        self.emit_json_capture_array_values(array, snapshot, f);
+    }
 
-        let header = s.reserve_gc_local(f).initialize(
-            value.sealed_reference_or_branch::<OrdinaryObject>(
+    pub(super) fn emit_json_root_leaf_array_or_branch(
+        &mut self,
+        member: &ValueLocals,
+        owner: &GcLocal<StringAccumulator>,
+        output: &StringAccumulatorCursor,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let array = s.reserve_gc_local(f).initialize(
+            member.sealed_reference_or_branch::<ArrayObject>(
                 s,
                 self.local_branch_label(decline),
                 f,
             ),
             f,
         );
-        s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
-        prototypes.object.load(s, f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(decline, f);
+        let snapshot = JsonContainerSnapshot::new(s, f);
+        self.emit_json_capture_array(&array, None, &snapshot, decline, f);
+        array.clear(f);
+        self.emit_json_flat_value_array_or_branch(
+            &snapshot,
+            owner,
+            output,
+            decline,
+            decline,
+            self.local_branch_label(decline),
+            f,
+        )?;
+        snapshot.clear(s, f);
+        Ok(())
+    }
+
+    /// The object's own properties have their enumeration order in the shape
+    /// and cannot invoke user code. The caller separately proves its prototype.
+    pub(super) fn emit_json_ordered_compact_storage(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) -> (GcLocal<CompactDataStorage>, GcLocal<CompactDataShape>) {
+        let s = self.runtime_schema();
         let properties = s.reserve_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
+                .read(header, s, f)
                 .reference(),
             f,
         );
@@ -829,21 +939,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
-        let keys = s
-            .field(CompactDataShapeSchema::KEYS)
-            .read(&shape, s, f)
-            .reference();
-        s.array_type::<CompactShapeKeys>().length_top(keys, f);
-        snapshot.extent.store(f);
-        snapshot.storage.replace(storage.load(s, f).nullable(), f);
-        snapshot.shape.replace(shape.load(s, f).nullable(), f);
-        snapshot.array_values.set_null(s, f);
-        shape.clear(f);
-        storage.clear(f);
         properties.clear(f);
-        header.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        (storage, shape)
     }
 
     fn emit_json_compact_storage_or_branch(
@@ -853,13 +950,8 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> GcLocal<CompactDataStorage> {
         let s = self.runtime_schema();
-        properties.is_subtype::<CompactDataStorage>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(decline, f);
         s.reserve_gc_local(f).initialize(
-            properties
-                .load(s, f)
-                .cast_subtype::<CompactDataStorage>(s, f),
+            s.emit_compact_storage_or_branch(properties, self.local_branch_label(decline), f),
             f,
         )
     }
@@ -943,27 +1035,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let read = self.open_frame(ControlFrameKind::Block, f);
         let probe = self.open_frame(ControlFrameKind::Block, f);
-        let values = s.reserve_gc_local(f).initialize(
-            snapshot
-                .array_values
-                .non_null_or_branch(self.local_branch_label(probe), f),
-            f,
-        );
-        index.load(f);
-        s.array_type::<PackedValueTable>().length(&values, s, f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(needs_get, f);
-        let element = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, index, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(needs_get), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&element, entry, s, f);
-        element.clear(f);
-        values.clear(f);
+        self.emit_json_packed_element(snapshot, index, entry, probe, needs_get, f);
         self.emit_branch_to_target(read, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -1001,18 +1073,16 @@ impl FunctionBuilder<'_> {
         key.set_reference(&name, s, f);
         name.clear(f);
         shape.clear(f);
-        let header = s
-            .reserve_gc_local(f)
-            .initialize(container.cast_reference::<OrdinaryObject>(s, f), f);
         let storage = s.reserve_gc_local(f).initialize(
             snapshot
                 .storage
                 .non_null_or_branch(self.local_branch_label(needs_get), f),
             f,
         );
-        self.emit_plain_data_header_value_or_branch(&header, &storage, index, entry, needs_get, f);
+        // Capture or refresh proved the storage's shape. The fast loop runs
+        // no JS, and refresh runs after every potentially observable edge.
+        s.emit_compact_recorded_value_at(&storage, index, entry, f);
         storage.clear(f);
-        header.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
     }

@@ -83,7 +83,7 @@ states what admits that image.
 
 ## Runtime ABI
 
-The runtime ABI is **112**. Portable bundles and native images built under an
+The runtime ABI is **119**. Portable bundles and native images built under an
 earlier ABI must be rebuilt. ABIs 58 to 77 added per-site read, write,
 `instanceof` and global read records, a dictionary position hint on Strings,
 further native call entries, one JSON output accumulator, compact shape
@@ -241,6 +241,36 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 `for..of` iterators on abrupt exit; P retains the queue and shape guards and
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
+
+ABI 119 lets eligible sloppy activations borrow a parameter environment
+from their depth slot. Observing mapped arguments detaches that environment
+before its cells can escape. Activation exit clears the pooled record's
+parent, realm and value references.
+
+ABI 118 shares a preallocated legacy reflection activation stack between R
+and P. Legacy function property values resolve from the active stack on
+observation, with mapped arguments materialized on demand.
+
+ABI 117 adds a shared guard for one-argument `String.prototype.endsWith`
+calls. The helper uses the native single-code-unit path after confirming the
+saved callable and its Realm, and dispatches the saved operands on a miss.
+
+ABI 116 extends the result of the global read record helper with the global
+environment’s declarative name table. R checks for a shadowing binding at
+refill. P can use the live global object property while the table is the same.
+
+ABI 115 moves legacy reflection ownership checks, caller publication, restoration
+and wide argument packing into R. It also shares two-cell activation environment
+allocation and compacts program argument adapters, string concatenation and
+literal string comparisons.
+
+ABI 114 adds shared helpers for synchronous array iterator acquisition, indexed
+reads on the fallback path, and ordinary top-level function allocation. Constant
+primitive standalone programs export only main and require no host imports.
+
+ABI 113 adds guarded Map get/set, Object.hasOwn, Number.isInteger and
+Number.isFinite calls. They share the existing one- and two-argument call
+signatures. Guard misses dispatch with the saved callee, receiver and arguments.
 
 ABI 112 adds an R helper that fills a Speed program’s eager literal slots before
 source execution. P reads these slots directly from its ProgramInstance. The

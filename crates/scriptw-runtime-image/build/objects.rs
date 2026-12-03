@@ -13,12 +13,11 @@ use std::process::Command;
 pub(super) fn embed(out: &Path, target: &str) {
     println!("cargo:rustc-check-cfg=cfg(scriptw_runtime_image)");
     println!("cargo:rustc-check-cfg=cfg(scriptw_shared_intl_pages)");
-    let native_host_only = std::env::var_os("CARGO_FEATURE_NATIVE_HOST_ONLY").is_some();
     let embedded_package = std::env::var_os("CARGO_FEATURE_EMBEDDED_PACKAGE").is_some();
     let external_native_image = std::env::var_os("CARGO_FEATURE_EXTERNAL_NATIVE_IMAGE").is_some();
     let active_parts: Vec<_> = PARTS
         .into_iter()
-        .filter(|(_, _, _, is_portable)| !native_host_only || !is_portable)
+        .filter(|(_, _, _, enabled)| *enabled)
         .filter(|(symbol, _, _, _)| {
             embedded_package
                 || !matches!(
@@ -36,7 +35,9 @@ pub(super) fn embed(out: &Path, target: &str) {
                 .len()
         })
         .collect();
-    if lengths.iter().all(|&length| length == 0) {
+    let supported = lengths.iter().any(|&length| length > 0);
+    super::selection::configure_bindings(supported);
+    if !supported {
         // Unsupported targets retain the ordinary runtime path. They need
         // neither a native data object nor a target archiver for empty images.
         output::write(&out.join("image_bindings.rs"), "")
@@ -52,7 +53,7 @@ pub(super) fn embed(out: &Path, target: &str) {
         )
     };
     let shared = embedded_package
-        .then(|| super::shared_package::prepare(out, native_host_only))
+        .then(|| super::shared_package::prepare(out))
         .flatten();
     let mut definitions = String::from("#![no_std]\n");
     let mut declarations = String::new();

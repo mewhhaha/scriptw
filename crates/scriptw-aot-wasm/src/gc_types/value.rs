@@ -3003,6 +3003,33 @@ impl RuntimeSchema {
         index: u32,
         function: &mut Function,
     ) -> GcLocal<T, N> {
+        self.assert_gc_parameter_type::<T, N>(index, function);
+        // The parameter is declared with exactly the holder's type: it is
+        // the holder, with no copy into a pooled local.
+        function.bind_parameter(index);
+        GcLocal {
+            index,
+            owner: LocalOwner::Parameter,
+            shape: PhantomData,
+        }
+    }
+    /// Reads an input for a body prefix which does not own its parameter.
+    /// The body binds the same declaration after the prefix falls through.
+    pub(crate) fn load_gc_parameter<T: GcHeapType, N: GcFieldNullability>(
+        &self,
+        index: u32,
+        function: &mut Function,
+    ) -> GcStackReference<T, N> {
+        self.assert_gc_parameter_type::<T, N>(index, function);
+        function.instruction(&Instruction::LocalGet(index));
+        GcStackReference::new()
+    }
+
+    fn assert_gc_parameter_type<T: GcHeapType, N: GcFieldNullability>(
+        &self,
+        index: u32,
+        function: &Function,
+    ) {
         let expected = ValType::Ref(self.reference_type::<T>(if N::NULLABLE {
             GcNullability::Nullable
         } else {
@@ -3013,15 +3040,8 @@ impl RuntimeSchema {
             Some(expected),
             "typed GC parameter mismatch"
         );
-        // The parameter is declared with exactly the holder's type: it is
-        // the holder, with no copy into a pooled local.
-        function.bind_parameter(index);
-        GcLocal {
-            index,
-            owner: LocalOwner::Parameter,
-            shape: PhantomData,
-        }
     }
+
     pub(crate) fn release_i32_local(&self, local: I32Local, function: &mut Function) {
         function.release_typed_local(local.index);
     }
@@ -3799,6 +3819,19 @@ impl<T: GcHeapType, N: GcFieldNullability> GcFieldRead<GcRef<T>, N> {
     }
 }
 impl GcFieldRead<AnyGcRef, Nullable> {
+    pub(crate) fn cast_reference<T: JavaScriptReference>(
+        self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<T> {
+        function.instruction(&Instruction::RefCastNonNull(
+            schema
+                .reference_type::<T>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
+    }
+
     pub(crate) fn store_eq(self, destination: &EqRefLocal, function: &mut Function) {
         function.instruction(&Instruction::LocalSet(destination.index));
     }

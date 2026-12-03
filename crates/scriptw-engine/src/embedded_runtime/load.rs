@@ -23,16 +23,17 @@ impl EmbeddedNativeRuntime {
         if !self.matches(runtime, mode) {
             return Ok(None);
         }
-        self.load_admitted(engine, mode, timings)
+        self.load_admitted::<false>(engine, mode, timings)
     }
-
-    pub(super) fn load_admitted(
+    pub(super) fn load_admitted<const ONLY_PORTABLE: bool>(
         &self,
         engine: &Engine,
         mode: WasmNativeCompilationMode,
         timings: &mut crate::WasmRuntimeEmbeddedImageTimings,
     ) -> Result<Option<Module>, EngineError> {
         let image = match self.images.profile {
+            // Portable consumers need no reference to the NativeHost image.
+            RuntimeSourceCompilationProfile::NativeHost if ONLY_PORTABLE => return Ok(None),
             RuntimeSourceCompilationProfile::NativeHost => {
                 scriptw_runtime_image::try_native().map_err(EngineError::new)?
             }
@@ -50,8 +51,7 @@ impl EmbeddedNativeRuntime {
             }
             return Ok(None);
         }
-        // Reuse only the proved executable range. Every Engine still creates and
-        // admits its own Module; the existing module-cache budget is unchanged.
+        // Reuse only the proved executable range. Each Engine admits its own Module.
         let backing_started = std::time::Instant::now();
         let backing = self
             .native_backing

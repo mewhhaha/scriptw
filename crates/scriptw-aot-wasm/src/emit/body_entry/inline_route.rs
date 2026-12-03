@@ -22,6 +22,9 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::ProgramTimerDrain
             | RuntimeHelperId::ProgramWaiterDrain
             | RuntimeHelperId::CompactDataShapeResolve
+            | RuntimeHelperId::MainFunctionAllocate
+            | RuntimeHelperId::ForOfArrayAcquire
+            | RuntimeHelperId::ForOfDenseHoleRead
             | RuntimeHelperId::ForOfIteratorAcquire
             | RuntimeHelperId::ForOfIteratorStep
             | RuntimeHelperId::ForOfAbruptClose
@@ -115,8 +118,14 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonStringifyGuarded1
             | RuntimeHelperId::JsonParseGuarded1
             | RuntimeHelperId::StringCoerceGuarded1
+            | RuntimeHelperId::MapGetGuarded
+            | RuntimeHelperId::MapSetGuarded
+            | RuntimeHelperId::ObjectHasOwnGuarded2
+            | RuntimeHelperId::NumberIsIntegerGuarded1
+            | RuntimeHelperId::NumberIsFiniteGuarded1
             | RuntimeHelperId::ArrayGuardedPush1
             | RuntimeHelperId::StringGuardedIndexOf1
+            | RuntimeHelperId::StringGuardedEndsWith1
             | RuntimeHelperId::StringGuardedSlice1
             | RuntimeHelperId::StringGuardedSlice2
             | RuntimeHelperId::StringGuardedTrim0
@@ -221,6 +230,8 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::PooledStringResolve
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString
+            | RuntimeHelperId::LegacyReflectionResolve
+            | RuntimeHelperId::ActivationEnvironment2
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree
             | RuntimeHelperId::StringConcatStringNumber

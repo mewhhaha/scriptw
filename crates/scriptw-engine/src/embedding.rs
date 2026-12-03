@@ -149,6 +149,9 @@ pub enum NativeCompilationPolicy {
     /// Cranelift `OptLevel::None` with the single-pass register allocator:
     /// the cheapest compilation, at the cost of slower code.
     Fast,
+    /// Cranelift `OptLevel::SpeedAndSize` with the backtracking register
+    /// allocator: smaller native code and faster compilation than `Speed`.
+    SizeOptimized,
 }
 
 impl NativeCompilationPolicy {
@@ -161,6 +164,10 @@ impl NativeCompilationPolicy {
             Self::Fast => (
                 WasmNativeCompilationMode::Fast,
                 wasmtime::RegallocAlgorithm::SinglePass,
+            ),
+            Self::SizeOptimized => (
+                WasmNativeCompilationMode::SizeOptimized,
+                wasmtime::RegallocAlgorithm::Backtracking,
             ),
         }
     }

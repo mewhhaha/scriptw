@@ -1,9 +1,9 @@
 use super::*;
 use crate::gc_types::{
     BigIntLimbArray, BigIntValue, BigIntValueSchema, CodeUnitArray, CompletionLocals,
-    FunctionObject, FunctionObjectSchema, GcLocal, I32Local, I64Local, JavaScriptObject, Nullable,
-    OrdinaryObject, OrdinaryObjectSchema, ProxyCallCapability, ProxyObject, ProxyObjectSchema,
-    RuntimeSchema, StringValue, StringValueSchema, SymbolValue, ValueLocals,
+    FunctionObject, FunctionObjectSchema, GcLocal, I32Local, I64Local, ProxyCallCapability,
+    ProxyObject, ProxyObjectSchema, RuntimeSchema, StringValue, StringValueSchema, SymbolValue,
+    ValueLocals,
 };
 use crate::runtime_helpers::RuntimeHelperPropertyKeyParameter;
 use scriptw_ir::NativeErrorKind;
@@ -538,6 +538,11 @@ impl<'a> FunctionBuilder<'a> {
                         &operands[1],
                         function,
                     )?
+                    || self.try_compile_string_literal_equality_i32(
+                        &operands[0],
+                        &operands[1],
+                        function,
+                    )?
             }
             SpecOperationIr::IsLooselyEqual => {
                 self.try_compile_int32_equality_i32(&operands[0], &operands[1], function)?
@@ -830,23 +835,39 @@ impl<'a> FunctionBuilder<'a> {
                         }
                     }
                     if operands[1].possible_kinds.contains(ValueKind::String)
+                        && operands[0].possible_kinds.contains(ValueKind::Object)
                         && !matches!(&operands[1].expr, ExprIr::String(_))
                     {
-                        let found = self.emit_raw_string_own_data_read(
-                            &inputs[0], &inputs[1], &pending, function,
-                        )?;
-                        found.load(function);
-                        schema.release_i32_local(found, function);
-                        self.emit_branch_if_to_target(property_exit, function);
-                        if operands[0].possible_kinds.contains(ValueKind::Object) {
-                            self.emit_raw_string_compact_absent_closed_tail(
-                                &inputs[0],
-                                &inputs[1],
-                                &pending,
-                                property_exit,
+                        let general = self.open_frame(ControlFrameKind::Block, function);
+                        // For an object base and a String key both conversions are
+                        // identities. Share the raw-key read with ordinary computed
+                        // member expressions instead of expanding a lookup in P.
+                        inputs[0].tag().load(function);
+                        function
+                            .instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
+                        function.instruction(&Instruction::I32Ne);
+                        self.emit_branch_if_to_target(general, function);
+                        inputs[1].tag().load(function);
+                        function
+                            .instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+                        function.instruction(&Instruction::I32Ne);
+                        self.emit_branch_if_to_target(general, function);
+                        schema
+                            .call_helper(
+                                crate::runtime_helpers::DynamicPropertyReadArguments::new(
+                                    &inputs[0],
+                                    &inputs[0],
+                                    &inputs[1],
+                                    self.current_environment(),
+                                    self.current_program(),
+                                ),
+                                self.runtime_helper_base()?,
                                 function,
-                            )?;
-                        }
+                            )
+                            .store(&pending, function);
+                        self.emit_branch_to_target(property_exit, function);
+                        self.pop_control(ControlFrameKind::Block);
+                        function.instruction(&Instruction::End);
                     }
                 }
                 // Source operands already completed in order. A static String
@@ -1120,110 +1141,6 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-    }
-
-    /// After `emit_raw_string_own_data_read` missed on `target` and `raw_key`:
-    /// if `raw_key` is a String and `target` is a sealed `OrdinaryObject` with
-    /// `CompactDataStorage`, the key is proved absent from own storage. When
-    /// `[[Prototype]]` is `null` or the current Realm's unchanged
-    /// `%Object.prototype%` whose intrinsic layout cannot contain `raw_key`
-    /// (by its 64-bit ASCII hash-bucket filter), `GetV` returns `undefined`
-    /// directly without observable effects.
-    fn emit_raw_string_compact_absent_closed_tail(
-        &mut self,
-        target: &ValueLocals,
-        raw_key: &ValueLocals,
-        result: &CompletionLocals,
-        exit: crate::emit::ControlTarget,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        let s = self.runtime_schema();
-        let miss = self.open_frame(ControlFrameKind::Block, f);
-        raw_key.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(miss, f);
-        let object = s.reserve_non_null_gc_local(f).initialize(
-            target.sealed_reference_or_branch::<OrdinaryObject>(
-                s,
-                self.local_branch_label(miss),
-                f,
-            ),
-            f,
-        );
-        let properties = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
-        let compact = s.reserve_non_null_gc_local(f).initialize(
-            s.emit_compact_storage_or_branch(&properties, self.local_branch_label(miss), f),
-            f,
-        );
-        compact.clear(f);
-        properties.clear(f);
-        let prototype = s
-            .reserve_gc_local::<JavaScriptObject, Nullable>(f)
-            .initialize(
-                s.field(OrdinaryObjectSchema::PROTOTYPE)
-                    .read(&object, s, f)
-                    .reference(),
-                f,
-            );
-        object.clear(f);
-        let absent = self.open_frame(ControlFrameKind::Block, f);
-        prototype.load(s, f).is_null(f);
-        self.emit_branch_if_to_target(absent, f);
-        if self.strings.has_intrinsic_property_layout(
-            crate::intrinsics::IntrinsicPropertyLayoutId::ObjectPrototype,
-        )? {
-            let layout = crate::intrinsics::IntrinsicPropertyLayoutId::ObjectPrototype.layout()?;
-            let mut name_buckets = 0u64;
-            for property in layout.properties() {
-                if let crate::intrinsics::IntrinsicKey::Name(name) = property.key {
-                    if !name.is_ascii() {
-                        name_buckets = u64::MAX;
-                        break;
-                    }
-                    let mut hash = 14695981039346656037u64;
-                    for &byte in name.as_bytes() {
-                        hash ^= u64::from(byte);
-                        hash = hash.wrapping_mul(1099511628211);
-                    }
-                    name_buckets |= 1u64 << (hash >> 58);
-                }
-            }
-            let name = s
-                .reserve_gc_local(f)
-                .initialize(raw_key.cast_reference::<StringValue>(s, f), f);
-            let hash = s.reserve_i64_local(f);
-            self.emit_string_key_hash(&name, hash, f);
-            name.clear(f);
-            f.instruction(&Instruction::I64Const(1));
-            hash.load(f);
-            s.release_i64_local(hash, f);
-            f.instruction(&Instruction::I64Const(58));
-            f.instruction(&Instruction::I64ShrU);
-            f.instruction(&Instruction::I64Rotl);
-            f.instruction(&Instruction::I64Const(name_buckets as i64));
-            f.instruction(&Instruction::I64And);
-            f.instruction(&Instruction::I64Eqz);
-            f.instruction(&Instruction::I32Eqz);
-            self.emit_branch_if_to_target(miss, f);
-            self.emit_unchanged_object_prototype_or_branch(&prototype, miss, f);
-        } else {
-            self.emit_branch_to_target(miss, f);
-        }
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        prototype.clear(f);
-        result.value().set_undefined(f);
-        result.set_normal(result.value(), f);
-        self.emit_branch_to_target(exit, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        Ok(())
     }
 
     pub(crate) fn emit_to_boolean_payload_from_tagged_locals(
@@ -4780,144 +4697,38 @@ impl<'a> FunctionBuilder<'a> {
 
         let schema = self.runtime_schema();
         let helper_base = self.runtime_helper_base()?;
-        let acc = match &head.expr {
-            ExprIr::String(text) => schema
-                .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
-                .initialize(
-                    self.emit_interned_string_reference(text, function)?
-                        .nullable(),
-                    function,
-                ),
+        let mut prefix = match &head.expr {
+            ExprIr::String(text) => schema.reserve_gc_local(function).initialize(
+                self.emit_interned_string_reference(text, function)?,
+                function,
+            ),
             _ => {
                 self.compile_expr_to_value(head, output, function)?;
-                let value = schema
-                    .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(function)
-                    .initialize(
-                        output
-                            .cast_reference::<StringValue>(schema, function)
-                            .nullable(),
-                        function,
-                    );
+                let prefix = schema.reserve_gc_local(function).initialize(
+                    output.cast_reference::<StringValue>(schema, function),
+                    function,
+                );
                 output.reference().clear(function);
-                value
+                prefix
             }
         };
         let realm = self.emit_string_concat_realm(function);
         let right = schema.reserve_value_local(function);
         let result = schema.reserve_completion(function);
-        result.initialize(function);
-
-        for part in tail {
-            if let ExprIr::SpecOperation {
-                operation: scriptw_ir::SpecOperationIr::ToString,
-                operands,
-            } = &part.expr
-            {
-                if let [inner] = operands.as_slice() {
-                    self.compile_expr_to_value(inner, &right, function)?;
-                    let prefix = schema.reserve_gc_local(function).initialize(
-                        acc.load(schema, function).require_non_null(function),
-                        function,
-                    );
-                    acc.set_null(schema, function);
-                    schema
-                        .call_helper(
-                            crate::runtime_helpers::StringAppendValueArguments::new(
-                                &prefix,
-                                &right,
-                                &realm,
-                                self.current_environment(),
-                                self.current_program(),
-                            ),
-                            helper_base,
-                            function,
-                        )
-                        .store(&result, function);
-                    prefix.clear_null(schema, function);
-                    right.reference().clear(function);
-                    self.emit_propagate_pending_throw(&result, &[result.value()], function);
-                    acc.replace(
-                        result
-                            .value()
-                            .cast_reference::<StringValue>(schema, function)
-                            .nullable(),
-                        function,
-                    );
-                    result.value().reference().clear(function);
-                    continue;
-                }
-            }
-            if let ExprIr::String(text) = &part.expr {
-                let literal = schema.reserve_gc_local(function).initialize(
-                    self.emit_interned_string_reference(text, function)?,
-                    function,
-                );
-                let prefix = schema.reserve_gc_local(function).initialize(
-                    acc.load(schema, function).require_non_null(function),
-                    function,
-                );
-                acc.set_null(schema, function);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringConcatCheckedArguments::new(
-                            &prefix, &literal, &realm,
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
-                prefix.clear_null(schema, function);
-                literal.clear_null(schema, function);
-                self.emit_propagate_pending_throw(&result, &[result.value()], function);
-                acc.replace(
-                    result
-                        .value()
-                        .cast_reference::<StringValue>(schema, function)
-                        .nullable(),
-                    function,
-                );
-                result.value().reference().clear(function);
-            } else if is_proven_string(part) {
-                self.compile_expr_to_value(part, &right, function)?;
-                let right_string = schema.reserve_gc_local(function).initialize(
-                    right.cast_reference::<StringValue>(schema, function),
-                    function,
-                );
-                right.reference().clear(function);
-                let prefix = schema.reserve_gc_local(function).initialize(
-                    acc.load(schema, function).require_non_null(function),
-                    function,
-                );
-                acc.set_null(schema, function);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringConcatCheckedArguments::new(
-                            &prefix,
-                            &right_string,
-                            &realm,
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
-                prefix.clear_null(schema, function);
-                right_string.clear_null(schema, function);
-                self.emit_propagate_pending_throw(&result, &[result.value()], function);
-                acc.replace(
-                    result
-                        .value()
-                        .cast_reference::<StringValue>(schema, function)
-                        .nullable(),
-                    function,
-                );
-                result.value().reference().clear(function);
-            } else {
-                self.compile_expr_to_value(part, &right, function)?;
-                let prefix = schema.reserve_gc_local(function).initialize(
-                    acc.load(schema, function).require_non_null(function),
-                    function,
-                );
-                acc.set_null(schema, function);
+        for (index, &part) in tail.iter().enumerate() {
+            let append = match &part.expr {
+                ExprIr::SpecOperation {
+                    operation: scriptw_ir::SpecOperationIr::ToString,
+                    operands,
+                } => match operands.as_slice() {
+                    [inner] => Some(inner),
+                    _ => None,
+                },
+                _ if !is_proven_string(part) => Some(part),
+                _ => None,
+            };
+            if let Some(value) = append {
+                self.compile_expr_to_value(value, &right, function)?;
                 schema
                     .call_helper(
                         crate::runtime_helpers::StringAppendValueArguments::new(
@@ -4931,31 +4742,47 @@ impl<'a> FunctionBuilder<'a> {
                         function,
                     )
                     .store(&result, function);
-                prefix.clear_null(schema, function);
                 right.reference().clear(function);
-                self.emit_propagate_pending_throw(&result, &[result.value()], function);
-                acc.replace(
-                    result
-                        .value()
-                        .cast_reference::<StringValue>(schema, function)
-                        .nullable(),
-                    function,
-                );
-                result.value().reference().clear(function);
+            } else {
+                let string = if let ExprIr::String(text) = &part.expr {
+                    self.emit_interned_string_reference(text, function)?
+                } else {
+                    self.compile_expr_to_value(part, &right, function)?;
+                    let string = right.cast_reference::<StringValue>(schema, function);
+                    right.reference().clear(function);
+                    string
+                };
+                let suffix = schema
+                    .reserve_gc_local(function)
+                    .initialize(string, function);
+                schema
+                    .call_helper(
+                        crate::runtime_helpers::StringConcatCheckedArguments::new(
+                            &prefix, &suffix, &realm,
+                        ),
+                        helper_base,
+                        function,
+                    )
+                    .store(&result, function);
+                suffix.clear_null(schema, function);
             }
+            prefix.clear_null(schema, function);
+            self.emit_propagate_pending_throw(&result, &[result.value()], function);
+            if index + 1 == tail.len() {
+                output.copy_from(result.value(), function);
+                break;
+            }
+            prefix = schema.reserve_gc_local(function).initialize(
+                result
+                    .value()
+                    .cast_reference::<StringValue>(schema, function),
+                function,
+            );
+            result.value().reference().clear(function);
         }
-
-        let final_acc = schema.reserve_gc_local(function).initialize(
-            acc.load(schema, function).require_non_null(function),
-            function,
-        );
-        acc.set_null(schema, function);
-        output.set_reference(&final_acc, schema, function);
-        final_acc.clear(function);
         result.clear(function);
         right.clear(function);
         realm.clear(function);
-        acc.clear(function);
         Ok(())
     }
 
@@ -4968,6 +4795,85 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             self.emit_execution_realm(function)
         }
+    }
+
+    pub(crate) fn compile_add_expression(
+        &mut self,
+        lhs: &TypedExpr,
+        rhs: &TypedExpr,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        // Keep the fused three-string chain and the empty-string identity.
+        // For a nonempty literal one operand is already a primitive String.
+        let prefix = matches!(&lhs.expr, ExprIr::String(text) if !text.is_empty());
+        let suffix = matches!(&rhs.expr, ExprIr::String(text) if !text.is_empty());
+        if (!prefix && !suffix)
+            || matches!(
+                &lhs.expr,
+                ExprIr::CoerciveAdd { .. } | ExprIr::StringConcat { .. }
+            )
+        {
+            return self.compile_coercive_add_to_locals(lhs, rhs, output, function);
+        }
+        let schema = self.runtime_schema();
+        let base = self.runtime_helper_base()?;
+        let left = schema.reserve_value_local(function);
+        let right = schema.reserve_value_local(function);
+        self.compile_expr_to_value(lhs, &left, function)?;
+        self.compile_expr_to_value(rhs, &right, function)?;
+        let realm = self.emit_string_concat_realm(function);
+        let pending = schema.reserve_completion(function);
+        if prefix {
+            // ToPrimitive is the identity for every primitive. The append
+            // helper also fuses Number formatting into the result allocation.
+            self.emit_is_primitive_tag_i32(right.tag(), function);
+            self.open_frame(ControlFrameKind::If, function);
+            let text = schema.reserve_gc_local(function).initialize(
+                left.cast_reference::<StringValue>(schema, function),
+                function,
+            );
+            schema
+                .call_helper(
+                    crate::runtime_helpers::StringAppendValueArguments::new(
+                        &text,
+                        &right,
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    base,
+                    function,
+                )
+                .store(&pending, function);
+            text.clear(function);
+            function.instruction(&Instruction::Else);
+        }
+        // Object operands need ToPrimitive(default) before either ToString.
+        schema
+            .call_helper(
+                crate::runtime_helpers::CoerciveAddArguments::new(
+                    &left,
+                    &right,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                base,
+                function,
+            )
+            .store(&pending, function);
+        if prefix {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        right.clear(function);
+        left.clear(function);
+        realm.clear(function);
+        self.emit_propagate_pending_throw(&pending, &[pending.value()], function);
+        output.copy_from(pending.value(), function);
+        pending.clear(function);
+        Ok(())
     }
 
     pub(crate) fn emit_value_to_string_payload(
@@ -7060,6 +6966,42 @@ impl<'a> FunctionBuilder<'a> {
         left_units.clear(function);
     }
 
+    fn try_compile_string_literal_equality_i32(
+        &mut self,
+        left: &TypedExpr,
+        right: &TypedExpr,
+        function: &mut Function,
+    ) -> Result<bool, EmitError> {
+        let (text, operand) = match (&left.expr, &right.expr) {
+            (ExprIr::String(text), _) => (text, right),
+            (_, ExprIr::String(text)) => (text, left),
+            _ => return Ok(false),
+        };
+        // A literal has no observable evaluation. GetValue of the other
+        // operand still runs, including its abrupt route, before comparison.
+        let schema = self.runtime_schema();
+        let value = schema.reserve_value_local(function);
+        self.compile_expr_to_value(operand, &value, function)?;
+        self.emit_value_tag_is_i32(&value, WasmRuntimeValueTag::String, function);
+        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        let string = schema.reserve_gc_local(function).initialize(
+            value.cast_reference::<StringValue>(schema, function),
+            function,
+        );
+        let literal = schema.reserve_gc_local(function).initialize(
+            self.emit_interned_string_reference(text, function)?,
+            function,
+        );
+        self.emit_string_payload_equality_i32(&string, &literal, function);
+        literal.clear(function);
+        string.clear(function);
+        function.instruction(&Instruction::Else);
+        function.instruction(&Instruction::I32Const(0));
+        function.instruction(&Instruction::End);
+        value.clear(function);
+        Ok(true)
+    }
+
     pub(crate) fn compile_strict_equality_i32(
         &mut self,
         left: &TypedExpr,
@@ -7070,6 +7012,7 @@ impl<'a> FunctionBuilder<'a> {
             || self.try_compile_typeof_comparison_i32(left, right, function)?
             || self.try_compile_strict_singleton_comparison_i32(left, right, function)?
             || self.try_compile_string_unit_comparison_i32(left, right, function)?
+            || self.try_compile_string_literal_equality_i32(left, right, function)?
         {
             return Ok(());
         }

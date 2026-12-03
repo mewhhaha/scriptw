@@ -343,7 +343,7 @@ fn frame_end(body: &[Operator<'_>], start: usize) -> usize {
     panic!("encoded control frame is balanced");
 }
 
-fn concrete_reference_type(value: ValType) -> u32 {
+pub(super) fn concrete_reference_type(value: ValType) -> u32 {
     let ValType::Ref(reference) = value else {
         panic!("the actual helper/storage edge is a GC reference");
     };
@@ -604,6 +604,10 @@ function repeatedRead(record, count, callback) {
             assert!(
                 !calls(computed, cache) && calls(computed, canonical_get),
                 "computed GetV retains the complete canonical operation for guarded misses"
+            );
+            assert!(
+                calls(computed, fallback),
+                "an object and computed String key share the raw-key Get kernel"
             );
             let (key_conversion, _) = runtime.named("helper::value_to_property_key");
             assert!(!calls(unresolved, program.imported_runtime_function(&runtime, key_conversion)),

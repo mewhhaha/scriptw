@@ -3723,6 +3723,7 @@ impl Engine {
     /// emitted program Wasm bytes on disk under `program-wasm-v1` (paired with
     /// the cached `NativeHost` runtime artifact) so cold process starts skip
     /// JS parsing, IR lowering, and Wasm emission on warm cache.
+    #[cfg(feature = "native-source-compiler")]
     pub fn compile_and_emit_module_native_host_cached(
         &self,
         source: &str,

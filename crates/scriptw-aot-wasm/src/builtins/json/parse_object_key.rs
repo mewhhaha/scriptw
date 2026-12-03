@@ -1,7 +1,10 @@
-//! Reuse the last compact object's canonical keys when their raw UTF-16 matches.
+//! Match raw JSON keys against existing compact object shapes.
 use super::parse_cursor::JsonCursor;
 use super::parse_frame_state::{JsonParseObjectScratch, JSON_OBJECT_FRAME_STRIDE};
+use super::parse_string::emit_json_string_run_stop;
 use super::*;
+
+mod transition;
 
 impl FunctionBuilder<'_> {
     pub(super) fn emit_json_parse_object_key(
@@ -23,8 +26,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(34));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(fallback, f);
-        scratch.previous_shape.load(s, f).is_null(f);
-        self.emit_branch_if_to_target(fallback, f);
+
         let index = s.reserve_i64_local(f);
         s.field(JsonParseFrameSchema::INDEX)
             .read(frame, s, f)
@@ -40,6 +42,12 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         ordinal.store(f);
         s.release_i64_local(index, f);
+        // Prefer the previous complete shape for siblings in a homogeneous array.
+        scratch.previous_shape.load(s, f).is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_match_transition_key(cursor, scratch, ordinal, &result, ready, fallback, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         let prior = s
             .reserve_gc_local(f)
             .initialize(scratch.previous_shape.load(s, f).require_non_null(f), f);
@@ -68,6 +76,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(ready, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        scratch.prefix_shape.set_null(s, f);
         let message = RuntimeErrorMessage::INVALID_JSON_PARSE_TEXT;
         cursor.expect_unit(first, 34, realm, message, self, f)?;
         let key = self.emit_json_parse_string_contents(cursor, realm, message, f)?;
@@ -144,19 +153,11 @@ impl FunctionBuilder<'_> {
             .store(actual, f);
         // A shape key itself can contain a decoded escape. An equal raw
         // control unit, quote, or backslash is still not a plain key token.
-        for (code, op) in [
-            (32, Instruction::I32LtU),
-            (34, Instruction::I32Eq),
-            (92, Instruction::I32Eq),
-        ] {
-            actual.load(f);
-            f.instruction(&Instruction::I32Const(code));
-            f.instruction(&op);
-            self.emit_branch_if_to_target(fallback, f);
-        }
+        emit_json_string_run_stop(actual, f);
         s.array_type::<CodeUnitArray>().read(&units, offset, s, f);
         actual.load(f);
         f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(fallback, f);
         self.emit_json_next_key_index(offset, f);
         self.emit_branch_to_target(next, f);

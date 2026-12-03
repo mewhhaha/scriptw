@@ -151,7 +151,7 @@ impl FunctionBuilder<'_> {
                 PooledLiteralDomain::Runtime(index) => (GcIndex::Constant(index.ordinal()), 1),
                 PooledLiteralDomain::Program(index) => (GcIndex::Literal(index), 0),
             };
-            let normal = Self::open_read_result_block(f);
+            let normal = Self::open_property_result_block(f);
             let result = s.call_helper(
                 SharedStaticPropertyReadArguments::new(
                     base,
@@ -164,7 +164,7 @@ impl FunctionBuilder<'_> {
                 self.runtime_helper_base()?,
                 f,
             );
-            self.finish_read_result(normal, result, value, f);
+            self.finish_property_result(normal, result, value, f);
             return Ok(());
         }
         let global = self.profiled_site_global(&site)?;
@@ -182,7 +182,7 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
         }
-        let normal = Self::open_read_result_block(f);
+        let normal = Self::open_property_result_block(f);
         let result = s.call_helper(
             crate::runtime_helpers::CachedPropertyReadArguments::new(
                 base,
@@ -193,7 +193,7 @@ impl FunctionBuilder<'_> {
             self.runtime_helper_base()?,
             f,
         );
-        self.finish_read_result(normal, result, value, f);
+        self.finish_property_result(normal, result, value, f);
         if done.is_some() {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
@@ -202,17 +202,16 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// Both read helpers return the five-lane completion ABI of Main. A
-    /// normal result stays on the operand stack until it reaches its output;
-    /// a throwing getter never writes the output, even when it aliases base.
-    fn open_read_result_block(f: &mut Function) -> crate::LabelDepth {
+    /// Property helpers return the five-lane completion ABI of Main. A
+    /// normal result stays on the operand stack until it reaches its output.
+    fn open_property_result_block(f: &mut Function) -> crate::LabelDepth {
         f.instruction(&Instruction::Block(BlockType::FunctionType(
             crate::module::StaticSignature::Main.type_index(),
         )));
         f.label_depth()
     }
 
-    fn finish_read_result(
+    fn finish_property_result(
         &self,
         normal: crate::LabelDepth,
         result: crate::runtime_helpers::HelperCompletion,
@@ -370,35 +369,44 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let result = s.reserve_completion(f);
-        match site {
-            StaticWriteSite::Cached(record) => {
-                s.call_helper(
-                    crate::runtime_helpers::CachedPropertyWriteArguments::new(
-                        target,
-                        receiver,
-                        value,
-                        record,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    self.runtime_helper_base()?,
-                    f,
-                )
-                .store(&result, f);
-            }
+        let helper_base = self.runtime_helper_base()?;
+        let normal = Self::open_property_result_block(f);
+        let ordinary_set = |builder: &Self, key: &PropertyKeyLocals, f: &mut Function| {
+            s.call_helper(
+                crate::runtime_helpers::OrdinarySetArguments::new(
+                    target,
+                    receiver,
+                    key,
+                    value,
+                    builder.current_environment(),
+                    builder.current_program(),
+                ),
+                helper_base,
+                f,
+            )
+        };
+        let result = match site {
+            StaticWriteSite::Cached(record) => s.call_helper(
+                crate::runtime_helpers::CachedPropertyWriteArguments::new(
+                    target,
+                    receiver,
+                    value,
+                    record,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                helper_base,
+                f,
+            ),
             StaticWriteSite::Literal(name) => {
                 let key = self.emit_function_string_key(name, f)?;
-                self.emit_ordinary_set_result(target, receiver, &key, value, &result, f)?;
+                let result = ordinary_set(self, &key, f);
                 key.clear(f);
+                result
             }
-            StaticWriteSite::Key(key) => {
-                self.emit_ordinary_set_result(target, receiver, key, value, &result, f)?;
-            }
-        }
-        self.emit_propagate_pending_throw(&result, &[result.value()], f);
-        succeeded.copy_from(result.value(), f);
-        result.clear(f);
+            StaticWriteSite::Key(key) => ordinary_set(self, key, f),
+        };
+        self.finish_property_result(normal, result, succeeded, f);
         Ok(())
     }
 

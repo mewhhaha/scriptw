@@ -6,7 +6,7 @@ use scriptw_aot_wasm::{EMBEDDING_HTTP_REQUEST, EMBEDDING_HTTP_REQUEST_ADMISSION}
 #[derive(Clone)]
 pub struct HttpRequestEntry {
     callable: JsValue,
-    function: TypedFunc<HttpRequestParameters, GcMainCompletion>,
+    function: CompletionFunc,
 }
 
 /// Twelve actuals for a bodyless request to a known HTTP method. The closure
@@ -66,20 +66,29 @@ impl EmbeddedInstance {
         else {
             return Ok(None);
         };
-        let function = function
-            .typed::<HttpRequestParameters, GcMainCompletion>(&*store)
+        let function = CompletionFunc::new::<HttpRequestParameters>(&*store, function)
             .map_err(embedded_error)?;
-        let admission = admission
-            .typed::<(i32, i64, MaybeReference, Reference, Reference), i32>(&*store)
+        check_bridge::<(i32, i64, MaybeReference, Reference, Reference), i32>(&*store, admission)
             .map_err(embedded_error)?;
         run_on_execution_stack(|| {
             let mut roots = wasmtime::RootScope::new(store);
             let (tag, scalar, reference) = callable.parts(&mut roots)?;
             let (realm, _, program) = self.context(&mut roots)?;
-            let admitted = admission
-                .call(&mut roots, (tag, scalar, reference, realm, program))
+            let mut result = [Val::I32(0)];
+            admission
+                .call(
+                    &mut roots,
+                    &[
+                        Val::I32(tag),
+                        Val::I64(scalar),
+                        Val::AnyRef(reference.map(|r| r.to_anyref())),
+                        realm.into(),
+                        program.into(),
+                    ],
+                    &mut result,
+                )
                 .map_err(embedded_error)?;
-            Ok((admitted == 1).then(|| HttpRequestEntry {
+            Ok((matches!(result, [Val::I32(1)])).then(|| HttpRequestEntry {
                 callable: callable.clone(),
                 function,
             }))
@@ -127,18 +136,18 @@ impl EmbeddedInstance {
             let headers = self.http_string_argument(&mut roots, arguments.headers)?;
             let completion = entry.function.call(
                 &mut roots,
-                (
-                    callable,
-                    request_id,
-                    url,
-                    input_request_id,
-                    headers,
-                    handles,
-                    limits,
-                    options,
-                    arguments.now_ms.to_bits() as i64,
-                    arguments.perf_ms.to_bits() as i64,
-                ),
+                &[
+                    callable.into(),
+                    request_id.into(),
+                    url.into(),
+                    Val::AnyRef(input_request_id.map(|r| r.to_anyref())),
+                    Val::AnyRef(headers.map(|r| r.to_anyref())),
+                    Val::I64(handles),
+                    Val::I64(limits),
+                    Val::I32(options),
+                    Val::I64(arguments.now_ms.to_bits() as i64),
+                    Val::I64(arguments.perf_ms.to_bits() as i64),
+                ],
             );
             retained_call_completion(&mut roots, completion)
         })

@@ -174,6 +174,20 @@ impl StringAccumulatorCursor {
         self.length.store(function);
     }
 
+    /// Append `count` UTF-16 units from `source` at `start`. The caller
+    /// establishes the source bounds and reserves room for `count` units
+    /// before copying, as for `push`.
+    pub(crate) fn append_reserved_span(
+        &self,
+        source: &GcLocal<CodeUnitArray>,
+        start: I32Local,
+        count: I32Local,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        self.copy_reserved_units(source, Some(start), count, schema, function);
+    }
+
     /// Append compiler punctuation such as JSON brackets without a String.
     pub(crate) fn push_literal(
         &self,
@@ -309,11 +323,24 @@ impl StringAccumulatorCursor {
             .length(&source, schema, function);
         count.store(function);
         self.reserve(owner, count, overflow, schema, function);
+        self.copy_reserved_units(&source, None, count, schema, function);
+        schema.release_i32_local(count, function);
+        source.clear(function);
+    }
+
+    fn copy_reserved_units(
+        &self,
+        source: &GcLocal<CodeUnitArray>,
+        start: Option<I32Local>,
+        count: I32Local,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
         emit_code_unit_copy(
             &self.units,
             Some(self.length),
-            &source,
-            None,
+            source,
+            start,
             count,
             INLINE_CONCATENATION_COPY_LIMIT,
             schema,
@@ -323,8 +350,6 @@ impl StringAccumulatorCursor {
         count.load(function);
         function.instruction(&Instruction::I32Add);
         self.length.store(function);
-        schema.release_i32_local(count, function);
-        source.clear(function);
     }
 
     /// Repeat a published String `count` times (JSON indentation).

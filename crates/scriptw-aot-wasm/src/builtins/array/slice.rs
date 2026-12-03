@@ -26,9 +26,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Eqz);
         self.emit_branch_if_to_target(finished, f);
 
-        // The flag proves a concrete Array with the intrinsic prototype and
-        // a fresh intrinsic result of length count. An Array with every own
-        // index present has COUNT == LENGTH in either packed representation.
+        // The flag proves a concrete source Array and a fresh intrinsic
+        // result of length count. Dense packed source slots shadow every
+        // inherited index. Publishing own data to the fresh result also
+        // bypasses its prototype, like CreateDataProperty.
         let source = s
             .reserve_gc_local(f)
             .initialize(receiver.cast_reference::<ArrayObject>(s, f), f);
@@ -48,43 +49,6 @@ impl FunctionBuilder<'_> {
         s.array_storage_is_packed(&source, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(generic, f);
-
-        let header = s
-            .field(ArrayObjectSchema::OBJECT)
-            .read(&source, s, f)
-            .reference();
-        let prototype = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROTOTYPE)
-                .read_top(header, f)
-                .reference(),
-            f,
-        );
-        self.emit_array_prototype_chain_without_indices_or_branch(&prototype, generic, f);
-        let array_prototype = s.reserve_gc_local(f).initialize(
-            prototype.sealed_subtype_or_branch::<ArrayObject>(
-                s,
-                self.local_branch_label(generic),
-                f,
-            ),
-            f,
-        );
-        prototype.clear(f);
-        let prototype_header = s
-            .field(ArrayObjectSchema::OBJECT)
-            .read(&array_prototype, s, f)
-            .reference();
-        s.field(OrdinaryObjectSchema::EXTENSIBLE)
-            .read_top(prototype_header, f);
-        s.field(ArrayObjectSchema::LENGTH_WRITABLE)
-            .read(&array_prototype, s, f);
-        f.instruction(&Instruction::I32And);
-        s.field(ArrayObjectSchema::LENGTH)
-            .read(&array_prototype, s, f);
-        f.instruction(&Instruction::I64Eqz);
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(generic, f);
-        array_prototype.clear(f);
 
         let fresh = s
             .reserve_gc_local(f)

@@ -41,11 +41,12 @@ macro_rules! with_gc_layout_schema {
             REALM: GcRef<RealmRecord>, Immutable, NonNullable;
             CONSTRUCTOR: crate::heap::BinaryDataConstructor, Immutable, NonNullable;
         }
-        // Lazy sloppy-function legacy `.arguments` token: avoids eagerly
-        // constructing a full mapped ArgumentsObject on every call when the
-        // body never observes `arguments`, while materializing and caching the
-        // exact mapped ArgumentsObject on first observation or freeze.
+        // Cold arguments materialization inputs. A nonzero REFLECTION_KIND
+        // instead denotes a live descriptor for CALLABLE, resolved against
+        // the source activation stack. Both forms must bypass descriptor
+        // writeback in the shared property-value reader.
         struct DeferredLegacyArguments: PropertyValue => DeferredLegacyArgumentsSchema {
+            REFLECTION_KIND: I32Value, Immutable, NonNullable;
             CALLABLE: GcRef<FunctionObject>, Mutable, Nullable;
             ARGUMENTS: GcRef<ValueArray>, Mutable, Nullable;
             ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
@@ -60,6 +61,42 @@ macro_rules! with_gc_layout_schema {
             ARG1_TAG: I32Value, Immutable, NonNullable;
             ARG1_SCALAR: I64Value, Immutable, NonNullable;
             ARG1_REF: AnyGcRef, Mutable, Nullable;
+        }
+        // One reusable GC frame per admitted source depth. No frame or
+        // argument wrapper is allocated by reflection during source entry.
+        struct LegacyActivationFrame => LegacyActivationFrameSchema {
+            CALLEE: GcRef<FunctionObject>, Mutable, Nullable;
+            CALLER: GcRef<FunctionObject>, Mutable, Nullable;
+            MATERIALIZED: GcRef<ArgumentsObject>, Mutable, Nullable;
+            VECTOR: GcRef<ValueArray>, Mutable, Nullable;
+            ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
+            // The pool owns this record only until its cells are exposed.
+            REUSABLE_PARAMETER_ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
+            MAPPED_PACKED: I64Value, Mutable, NonNullable;
+            MAPPED_COUNT: I32Value, Mutable, NonNullable;
+            HAS_RECIPE: bool, Mutable, NonNullable;
+            ARGC: I32Value, Mutable, NonNullable;
+            ARG0_TAG: I32Value, Mutable, NonNullable;
+            ARG0_SCALAR: I64Value, Mutable, NonNullable;
+            ARG0_REF: AnyGcRef, Mutable, Nullable;
+            ARG1_TAG: I32Value, Mutable, NonNullable;
+            ARG1_SCALAR: I64Value, Mutable, NonNullable;
+            ARG1_REF: AnyGcRef, Mutable, Nullable;
+            ARG2_TAG: I32Value, Mutable, NonNullable;
+            ARG2_SCALAR: I64Value, Mutable, NonNullable;
+            ARG2_REF: AnyGcRef, Mutable, Nullable;
+            ARG3_TAG: I32Value, Mutable, NonNullable;
+            ARG3_SCALAR: I64Value, Mutable, NonNullable;
+            ARG3_REF: AnyGcRef, Mutable, Nullable;
+            ARG4_TAG: I32Value, Mutable, NonNullable;
+            ARG4_SCALAR: I64Value, Mutable, NonNullable;
+            ARG4_REF: AnyGcRef, Mutable, Nullable;
+            ARG5_TAG: I32Value, Mutable, NonNullable;
+            ARG5_SCALAR: I64Value, Mutable, NonNullable;
+            ARG5_REF: AnyGcRef, Mutable, Nullable;
+        }
+        array LegacyActivationStack => LegacyActivationStackSchema {
+            ELEMENT: GcRef<LegacyActivationFrame>, Mutable, Nullable;
         }
         struct OrdinaryObject: JavaScriptObject => OrdinaryObjectSchema {
             PROTOTYPE: GcRef<JavaScriptObject>, Mutable, Nullable;
@@ -350,19 +387,11 @@ macro_rules! with_gc_layout_schema {
             LEGACY_CALLER: GcRef<LegacyReflectionPropertyState>, Mutable, Nullable;
             LEGACY_ARGUMENTS: GcRef<LegacyReflectionPropertyState>, Mutable, Nullable;
         }
-        // Only the original optional legacy data properties own publication.
-        // ENTRY is the property's dictionary entry record and DESCRIPTOR the
-        // descriptor publication installed in it. A property keeps its one
-        // entry record for life and a dictionary header keeps its dictionary,
-        // so ENTRY.DESCRIPTOR answers a fresh own lookup: compaction moves
-        // the record, a replacement changes its descriptor, and deletion
-        // swaps in one that no property owns. The last StoredValue is a
-        // mutation token, not a JavaScript value proof; a successful user
-        // definition rebuilds it. Retiring all three edges is permanent.
+        // A callable owns its original marker identity for each optional
+        // legacy data property. Definition snapshots the marker if its
+        // value is retained. The state owns no descriptor or JS snapshot.
         struct LegacyReflectionPropertyState => LegacyReflectionPropertyStateSchema {
-            ENTRY: GcRef<PropertyEntry>, Mutable, Nullable;
-            DESCRIPTOR: GcRef<PropertyDescriptor>, Mutable, Nullable;
-            EXPECTED_VALUE: GcRef<PropertyValue>, Mutable, Nullable;
+            MARKER: GcRef<PropertyValue>, Immutable, NonNullable;
         }
         // One physical P instance's code/data owner. These references are never
         // published through the shared runtime's mutable program globals.
@@ -557,11 +586,12 @@ macro_rules! with_gc_layout_schema {
         }
         struct Environment => EnvironmentSchema {
             // The Global Environment sets this edge and child Environments
-            // inherit it. A null PARENT identifies the Global Environment.
-            DEFINING_REALM: GcRef<RealmRecord>, Immutable, Nullable;
+            // inherit it. Reusable mapped parameter records install these
+            // two edges on admission and clear them when returned to the pool.
+            DEFINING_REALM: GcRef<RealmRecord>, Mutable, Nullable;
             NAMED_BINDINGS: GcRef<NamedBindingTable>, Mutable, Nullable;
             KIND: I32Value, Immutable, NonNullable;
-            PARENT: GcRef<Environment>, Immutable, Nullable;
+            PARENT: GcRef<Environment>, Mutable, Nullable;
             // Parameter initialization precedes publication of the resumable
             // function-body environment. This strong edge starts absent and is
             // filled once the actual body record exists; ordinary scopes keep null.
@@ -1767,13 +1797,15 @@ macro_rules! with_gc_layout_schema {
         // entry's own descriptor says whether it still answers. A record
         // without an entry has a null ENVIRONMENT, and an ABSENCE when the
         // name was provably nowhere on the global object's chain. REMAKES
-        // counts the records the site made before this one. See
+        // counts the records the site made before this one. An own entry
+        // carries the declarative NAMES table that had no shadowing binding. See
         // `environments/global_read_site.rs`.
         struct GlobalReadSiteRecord => GlobalReadSiteRecordSchema {
             ENVIRONMENT: GcRef<Environment>, Immutable, Nullable;
             ENTRY: GcRef<PropertyEntry>, Immutable, Nullable;
             ABSENCE: GcRef<GlobalAbsenceWitness>, Immutable, Nullable;
             REMAKES: I32Value, Immutable, NonNullable;
+            NAMES: GcRef<NamedBindingTable>, Immutable, Nullable;
         }
         // What proved a name absent from a Global Environment Record's
         // object record: the global object HEADER's dictionary held no entry

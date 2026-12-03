@@ -78,9 +78,9 @@ impl InferenceBodySummary {
         self.has_statements = true;
         self.ends_in_return =
             ScriptLowerer::statement_list_ends_in_return(std::slice::from_ref(statement));
-        self.caller_flow = self
-            .caller_flow
-            .combine_caller_flow(SourceCallFlowEffects::for_finalized_statement(statement));
+        if self.caller_flow.proves_no_flow_invalidation() {
+            self.caller_flow = SourceCallFlowEffects::for_finalized_statement(statement);
+        }
     }
 
     pub(super) fn append(&mut self, suffix: Self) {
@@ -107,7 +107,8 @@ impl<'a> ScriptLowerer<'a> {
         items: InferenceStatementList<'_>,
         root_functions: &[PendingFunction<'a>],
         mut scope: LexicalScopeInstantiation,
-    ) -> InferenceBodySummary {
+        mut summary: Option<&mut InferenceBodySummary>,
+    ) {
         #[cfg(test)]
         if self.is_function_body {
             STREAMED_INFERENCE_BODIES.with(|count| count.set(count.get() + 1));
@@ -121,9 +122,12 @@ impl<'a> ScriptLowerer<'a> {
             .collect::<Vec<_>>();
         self.prepare_annex_b_function_bindings();
         self.prepare_root_function_binding_ids(&root_functions);
-        let mut summary = InferenceBodySummary::new();
-        for statement in self.root_function_init_statements(&root_functions) {
-            summary.observe(&statement);
+        // The Script prepass transfers only live facts. The hoisted
+        // function bindings above already installed those facts.
+        if let Some(summary) = summary.as_deref_mut() {
+            for statement in self.root_function_init_statements(&root_functions) {
+                summary.observe(&statement);
+            }
         }
         for item in items.0 {
             if let Some(item) = self.lower_statement_list_item_after_hoisting(
@@ -133,7 +137,9 @@ impl<'a> ScriptLowerer<'a> {
             ) {
                 match item {
                     LoweredStatementListItemIr::Statement { statement, .. } => {
-                        summary.observe(&statement);
+                        if let Some(summary) = summary.as_deref_mut() {
+                            summary.observe(&statement);
+                        }
                     }
                     LoweredStatementListItemIr::SyncDisposableScope { .. }
                     | LoweredStatementListItemIr::AsyncDisposableScope(_) => {
@@ -144,7 +150,6 @@ impl<'a> ScriptLowerer<'a> {
         }
         self.async_generator_source_domain = source_domain;
         scope.finish(self);
-        summary
     }
 }
 

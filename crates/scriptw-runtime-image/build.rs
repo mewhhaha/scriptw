@@ -26,8 +26,9 @@ mod wasmtime_config;
 #[allow(dead_code)]
 mod wasmtime_policy;
 
+#[path = "build/selection.rs"]
+mod selection;
 use std::path::PathBuf;
-
 fn main() {
     for variable in [
         "SCRIPTW_CACHE_DIR",

@@ -32,9 +32,8 @@
 //!   (`intrinsics/deferred_methods.rs`); it advances the epoch for every
 //!   descriptor, at most once per recipe. The remaining writers of
 //!   descriptor fields write descriptors no entry holds yet (a merged
-//!   descriptor, an Array's synthesized `length`) or a function object's own
-//!   `caller` and `arguments` (`functions/legacy_activation/property.rs`),
-//!   whose entries are never a global object's.
+//!   descriptor or an Array's synthesized `length`) or initialize metadata
+//!   on a new function object.
 //! - **An intrinsic object's rows.** A namespace, a constructor with a
 //!   complete layout and the protected prototypes are proved by the
 //!   intrinsic storage their headers hold. Rows are immutable and

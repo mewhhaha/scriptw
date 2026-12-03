@@ -125,10 +125,39 @@ impl<'a> JsonCursor<'a> {
         Ok(())
     }
 
-    /// Copies the validated UTF-16 slice `start..end` directly from `units` into
-    /// a `StringValue`, reusing the interned empty string when `start == end`
-    /// and `self.source` directly when the slice spans the entire source text.
+    /// Reuses the source when the validated slice spans the entire input.
     pub(super) fn slice_string(
+        &self,
+        start: I32Local,
+        end: I32Local,
+        builder: &FunctionBuilder<'_>,
+        f: &mut Function,
+    ) -> Result<GcStackReference<StringValue>, EmitError> {
+        let s = builder.runtime_schema();
+        let result = s
+            .reserve_gc_local::<StringValue, Nullable>(f)
+            .initialize_null(s, f);
+        end.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        self.end.load(f);
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        result.replace(self.source.load(s, f).nullable(), f);
+        f.instruction(&Instruction::Else);
+        result.replace(
+            self.copy_string_slice(start, end, builder, f)?.nullable(),
+            f,
+        );
+        f.instruction(&Instruction::End);
+        let selected = result.load(s, f).require_non_null(f);
+        result.clear(f);
+        Ok(selected)
+    }
+
+    /// Copies a validated span directly into exact UTF-16 storage. One- and
+    /// two-unit tokens initialize the backing without a fill or a copy.
+    pub(super) fn copy_string_slice(
         &self,
         start: I32Local,
         end: I32Local,
@@ -149,12 +178,32 @@ impl<'a> JsonCursor<'a> {
         f.instruction(&Instruction::If(BlockType::Empty));
         result.replace(builder.emit_interned_string_reference("", f)?.nullable(), f);
         f.instruction(&Instruction::Else);
-        // `0 <= start <= end <= self.end` implies `len == self.end` iff `start == 0 && end == self.end`.
         len.load(f);
-        self.end.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32LeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let units = s.array_type::<CodeUnitArray>();
+        let first = s.reserve_i32_local(f);
+        units.read(&self.units, start, s, f).store(first, f);
+        len.load(f);
+        f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::If(BlockType::Empty));
-        result.replace(self.source.load(s, f).nullable(), f);
+        let construction = StringConstruction::from_code_unit(s, s.reserve_gc_local(f), first, f);
+        result.replace(construction.publish(s, f).nullable(), f);
+        f.instruction(&Instruction::Else);
+        let next = s.reserve_i32_local(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        next.store(f);
+        units.read(&self.units, next, s, f).store(next, f);
+        let construction =
+            StringConstruction::from_code_unit_pair(s, s.reserve_gc_local(f), first, next, f);
+        result.replace(construction.publish(s, f).nullable(), f);
+        s.release_i32_local(next, f);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(first, f);
         f.instruction(&Instruction::Else);
         let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), len, f);
         let zero = s.reserve_i32_local(f);

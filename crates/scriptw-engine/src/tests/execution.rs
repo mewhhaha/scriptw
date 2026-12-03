@@ -333,6 +333,8 @@ fn wasm_backend_characterization_matrix_locks_public_surface_and_outcomes() {
                 scriptw_aot_wasm::EMBEDDING_CALL,
                 scriptw_aot_wasm::EMBEDDING_CANCEL,
                 scriptw_aot_wasm::EMBEDDING_CHECKPOINT,
+                scriptw_aot_wasm::EMBEDDING_HTTP_REQUEST,
+                scriptw_aot_wasm::EMBEDDING_HTTP_REQUEST_ADMISSION,
                 scriptw_aot_wasm::EMBEDDING_PROMISE,
                 scriptw_aot_wasm::EMBEDDING_READ,
                 scriptw_aot_wasm::EMBEDDING_STRING,
@@ -379,8 +381,9 @@ fn wasm_backend_characterization_matrix_locks_public_surface_and_outcomes() {
         assert_eq!(completion_kind, 0, "{label} completion kind");
     }
 
-    // Scalar arithmetic on literals is admitted by the runtime-free proof:
-    // no Realm bootstrap, so only the unconditional control/GC imports remain.
+    // Constant scalar arithmetic is admitted by the zero-import primitive
+    // standalone emitter; string completions stay on the 5-import GC-string
+    // runtime-free path.
     let scalar = "40 + 2;";
     let scalar_engine = engine();
     let unit = scalar_engine
@@ -395,26 +398,14 @@ fn wasm_backend_characterization_matrix_locks_public_surface_and_outcomes() {
         scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable
     );
     let (imports, exports) = wasm_import_export_names(&artifact.bytes);
-    assert_eq!(
-        imports,
-        [
-            "scriptw_host::agent_can_suspend",
-            "scriptw_host::byte_array_allocate",
-            "scriptw_host::collect_gc",
-            "scriptw_host::reject_runtime_semantics",
-            "scriptw_host::report_cleanup_exception",
-        ],
-        "runtime-free imports: {imports:?}"
+    assert!(
+        imports.is_empty(),
+        "primitive standalone imports: {imports:?}"
     );
     assert_eq!(
         exports,
-        [
-            "main",
-            WASM_THROW_ERROR_CONSTRUCTOR_NAME_EXPORT,
-            WASM_THROW_ERROR_MESSAGE_EXPORT,
-            WASM_THROW_ERROR_NAME_EXPORT,
-        ],
-        "runtime-free exports: {exports:?}"
+        ["main"],
+        "primitive standalone exports: {exports:?}"
     );
     let outcome = scalar_engine
         .run_compiled_unit(
@@ -427,6 +418,36 @@ fn wasm_backend_characterization_matrix_locks_public_surface_and_outcomes() {
         )
         .expect("scalar arithmetic should run");
     assert!(outcome.note.contains("number(42"), "note: {}", outcome.note);
+
+    let string_unit = scalar_engine
+        .compile_script("'hello';", CompileOptions::default())
+        .expect("standalone string should compile");
+    let string_artifact = scalar_engine
+        .emit_wasm(&string_unit)
+        .expect("standalone string should emit wasm");
+    assert!(string_artifact.runtime.is_none());
+    let (string_imports, string_exports) = wasm_import_export_names(&string_artifact.bytes);
+    assert_eq!(
+        string_imports,
+        [
+            "scriptw_host::agent_can_suspend",
+            "scriptw_host::byte_array_allocate",
+            "scriptw_host::collect_gc",
+            "scriptw_host::reject_runtime_semantics",
+            "scriptw_host::report_cleanup_exception",
+        ],
+        "runtime-free GC string imports: {string_imports:?}"
+    );
+    assert_eq!(
+        string_exports,
+        [
+            "main",
+            WASM_THROW_ERROR_CONSTRUCTOR_NAME_EXPORT,
+            WASM_THROW_ERROR_MESSAGE_EXPORT,
+            WASM_THROW_ERROR_NAME_EXPORT,
+        ],
+        "runtime-free GC string exports: {string_exports:?}"
+    );
 
     let err = engine()
         .run_script(

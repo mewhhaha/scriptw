@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.6).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.10).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -33,9 +33,16 @@ For fast starts, compile ahead of time and run the image:
 ./target/release/scriptw run hello.swep
 ```
 
+For a smaller precompiled-only runner binary without the JS compiler or Test262 harness, build `scriptw-run` standalone (so Cargo does not unify `scriptw-cli` compiler features):
+
+```sh
+cargo build --locked --release -p scriptw-run --bin scriptw-run
+./target/release/scriptw-run hello.swep
+```
+
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
 For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
-Add `--policy size` to use the shared ECMAScript runtime for generic property access paths.
+Add `--policy size` to use the shared ECMAScript runtime for generic property access paths and optimize native code for size (`OptLevel::SpeedAndSize`).
 With an execution profile, the size policy also moves first-use cache setup for property reads that never ran during training into the shared runtime. [Profile-guided lowering results](docs/rust-rewrite/benchmarks.md#profile-guided-lowering)
 Pass `--size-optimizer /path/to/wasm-opt` to shrink the native program and share repeated allocation code. [Typed-value and register allocation results](docs/rust-rewrite/benchmarks.md#typed-values-and-native-register-allocation)
 On x86-64, `--native-layout-map` exports function locations for profiling, and `--native-layout` applies a first-use order during precompilation. [Native layout profiles](docs/rust-rewrite/benchmarks.md#native-layout-profiles)
@@ -72,7 +79,7 @@ The React SSR rows use a Scriptw snapshot and Node 26 with a persisted code cach
 
 On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
 
-In November 30–December 1 worker embeddings with DD, finite-source lowering deduplication and deployment-owned function reuse brought bundled React 19.3.1 Flight clean deployment from **14.38 s to 2.71 s** and fresh-Store first response from **13.99 s to 7.78 ms** ([React Flight results](docs/rust-rewrite/benchmarks.md#dd-react-flight-deployment-and-first-request)). On the warm `/text` worker with packed HTTP entry, typed method dispatch, and the fast `wtime` host path, DD reached **16.32 µs** p50 (**2.04×** paired p50 against Cloudflare `workerd` at **33.23 µs**; [DD warm-text results](docs/rust-rewrite/benchmarks.md#dd-warm-text-worker-2026-11-30)).
+In November 30–December 3 worker embeddings with DD, finite-source lowering deduplication and deployment-owned function reuse brought bundled React 19.3.1 Flight clean deployment from **14.38 s to 2.71 s** and fresh-Store first response from **13.99 s to 7.78 ms** ([React Flight results](docs/rust-rewrite/benchmarks.md#dd-react-flight-deployment-and-first-request)). On the warm `/text` worker with packed HTTP entry, typed method dispatch, and the fast `wtime` host path, DD reached **16.32 µs** p50 (**2.04×** paired p50 against Cloudflare `workerd` at **33.23 µs**), confirmed in an independent 24-pair repeat at **17.16 µs** vs **34.51 µs** (**2.01×**, 95% CI **1.98×–2.03×**; [DD warm-text results](docs/rust-rewrite/benchmarks.md#dd-warm-text-worker-2026-11-30)).
 
 ## Conformance
 
@@ -124,7 +131,7 @@ The full run covers compiler `bac35c4b8`. Later changes ran the affected Rust su
 - **Few Web APIs.** UTF-8 codecs, byte streams, events, abort signals and tasks work as far as the tested React Server Components fixtures need. Fetch, Request, URL and the DOM are unsupported.
 - **Size limits.** Very large strings and BigInts, nesting beyond 1,000 levels and recursion beyond 4,096 frames throw `RangeError` or `SyntaxError` ([exact limits](docs/rust-rewrite/runtime-requirements.md#implementation-limits)).
 - **Untrusted input.** Compilation has no internal memory limit or deadline, so compile untrusted code under an OS memory cap and timeout. Execution deadlines are exercised on Linux x86-64 only ([contract](docs/rust-rewrite/contracts/execution-deadlines.md)).
-- **Runtime ABI 112.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
+- **Runtime ABI 119.** Rebuild bundles and images made under an earlier ABI ([details](docs/rust-rewrite/runtime-requirements.md#runtime-abi)).
 - **Opt-in extras.** Pooled GC heaps ([measurements](docs/rust-rewrite/benchmark-archive.md#pooled-gc-heaps-2026-11-19)) and profile-guided compilation ([contract](docs/rust-rewrite/contracts/profile-guided-compilation.md)) are experimental.
 
 [Development and verification](CONTRIBUTING.md) · [Current work](docs/rust-rewrite/current-inventory.md) · [Compiler and runtime contracts](docs/rust-rewrite/contracts/README.md) · [Benchmark details](docs/rust-rewrite/benchmarks.md)

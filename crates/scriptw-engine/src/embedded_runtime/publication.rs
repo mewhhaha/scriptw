@@ -2,7 +2,6 @@
 
 #[path = "output.rs"]
 mod output;
-
 use scriptw_aot_wasm::RuntimeSourceCompilationProfile;
 use std::path::Path;
 
@@ -24,7 +23,6 @@ pub(super) fn publish(
         RuntimeSourceCompilationProfile::NativeHost => "scriptw-runtime",
         RuntimeSourceCompilationProfile::Portable => "scriptw-runtime-portable",
     };
-    // Cargo admits the producer only after both complete package groups are written.
     for (suffix, bytes) in [
         ("package", package),
         ("native", native),
@@ -32,6 +30,10 @@ pub(super) fn publish(
         ("metadata", metadata),
         ("execution", execution),
     ] {
+        if suffix == "package" && crate::selection::PORTABLE_NATIVE_ONLY {
+            crate::linked::write_portable_package_evidence(out, bytes);
+            continue;
+        }
         output::write(&out.join(format!("{prefix}-{suffix}.bin")), bytes)
             .expect("build runtime output writes completely");
     }
