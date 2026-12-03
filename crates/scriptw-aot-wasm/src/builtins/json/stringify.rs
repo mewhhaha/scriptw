@@ -552,6 +552,11 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(completed, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        let general = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_bounded_tree_or_branch(&value, &realm, &output, general, f);
+        self.emit_branch_to_target(completed, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let accumulator = s
             .reserve_gc_local(f)
             .initialize(StringAccumulatorCursor::allocate(s, 32, f), f);

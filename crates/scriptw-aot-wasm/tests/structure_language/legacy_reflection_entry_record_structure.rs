@@ -1,7 +1,9 @@
-//! A legacy `caller`/`arguments` state keeps the dictionary entry record that
-//! publication found and reads its descriptor instead of looking the key up
-//! again (`functions/legacy_activation/property.rs`). The global read site
-//! record relies on the same heap rules. They hold only while:
+//! Legacy `caller` and `arguments` properties publish descriptor markers.
+//! Observation resolves their values from live source activations. A property
+//! replacement or deletion removes the marker from ordinary lookup.
+//!
+//! The global read site record depends on the dictionary's entry identity.
+//! Dictionary updates must preserve these rules:
 //!
 //! - a header whose storage is a dictionary keeps that dictionary,
 //! - a property keeps its one entry record while it lives (records are

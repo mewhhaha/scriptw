@@ -248,7 +248,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 116 returns the declarative name table in R's global read site record.
 // ABI 117 adds the guarded one-argument String.prototype.endsWith entry.
 // ABI 118 adds the shared legacy activation stack and cold property resolver.
-const LAYOUT_VERSION: u32 = 118;
+// ABI 119 adds reusable mapping-only parameter environments to depth slots.
+const LAYOUT_VERSION: u32 = 119;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

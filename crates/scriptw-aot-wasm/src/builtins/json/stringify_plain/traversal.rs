@@ -6,6 +6,7 @@
 use super::*;
 use crate::builtins::json::stringify::JSON_INITIAL_PATH_CAPACITY;
 
+mod bounded;
 mod flat_array;
 
 struct JsonPrototypeWitnesses {
@@ -55,6 +56,39 @@ impl JsonContainerSnapshot {
 }
 
 impl FunctionBuilder<'_> {
+    fn emit_json_packed_element(
+        &mut self,
+        snapshot: &JsonContainerSnapshot,
+        index: I32Local,
+        entry: &ValueLocals,
+        missing_backing: ControlTarget,
+        hole: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let values = s.reserve_gc_local(f).initialize(
+            snapshot
+                .array_values
+                .non_null_or_branch(self.local_branch_label(missing_backing), f),
+            f,
+        );
+        index.load(f);
+        s.array_type::<PackedValueTable>().length(&values, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(hole, f);
+        let element = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>()
+                .read(&values, index, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(hole), f),
+            f,
+        );
+        s.struct_type::<StoredValue>()
+            .read_into(&element, entry, s, f);
+        element.clear(f);
+        values.clear(f);
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_json_plain_traversal_or_branch(
         &mut self,
@@ -577,12 +611,12 @@ impl FunctionBuilder<'_> {
 
     /// Select the Wasm locals for a suspended parent. The descent guard
     /// proves that depth fits; the last slot is the jump table default.
-    fn emit_json_parent_at_depth(
+    fn emit_json_parent_at_depth<T>(
         &mut self,
-        parents: &[JsonTraversalParent; (JSON_INITIAL_PATH_CAPACITY - 1) as usize],
+        parents: &[T; (JSON_INITIAL_PATH_CAPACITY - 1) as usize],
         depth: I32Local,
         f: &mut Function,
-        emit: impl Fn(&JsonTraversalParent, &mut Function),
+        emit: impl Fn(&T, &mut Function),
     ) {
         let done = self.open_frame(ControlFrameKind::Block, f);
         let labels: Vec<_> = parents
@@ -612,23 +646,33 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        witnesses.object.set_null(s, f);
-        witnesses.array.set_null(s, f);
-        let done = self.open_frame(ControlFrameKind::Block, f);
         let realm = s.reserve_gc_local(f).initialize(
             s.field(JsonStringifyContextSchema::REALM)
                 .read(context, s, f)
                 .reference(),
             f,
         );
+        self.emit_json_realm_prototype_witnesses(&realm, witnesses, f);
+        realm.clear(f);
+    }
+
+    fn emit_json_realm_prototype_witnesses(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        witnesses: &JsonPrototypeWitnesses,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        witnesses.object.set_null(s, f);
+        witnesses.array.set_null(s, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
         let protectors = s.reserve_gc_local(f).initialize(
             s.field(RealmRecordSchema::PROTECTORS)
-                .read(&realm, s, f)
+                .read(realm, s, f)
                 .reference()
                 .non_null_or_branch(self.local_branch_label(done), f),
             f,
         );
-        realm.clear(f);
         let object = s.reserve_gc_local(f).initialize(
             s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
                 .read(&protectors, s, f)
@@ -991,27 +1035,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let read = self.open_frame(ControlFrameKind::Block, f);
         let probe = self.open_frame(ControlFrameKind::Block, f);
-        let values = s.reserve_gc_local(f).initialize(
-            snapshot
-                .array_values
-                .non_null_or_branch(self.local_branch_label(probe), f),
-            f,
-        );
-        index.load(f);
-        s.array_type::<PackedValueTable>().length(&values, s, f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(needs_get, f);
-        let element = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, index, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(needs_get), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&element, entry, s, f);
-        element.clear(f);
-        values.clear(f);
+        self.emit_json_packed_element(snapshot, index, entry, probe, needs_get, f);
         self.emit_branch_to_target(read, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);

@@ -153,7 +153,11 @@ impl SourceActivationDepth {
 }
 
 impl RuntimeSchema {
-    pub(crate) fn initialize_legacy_activation_stack(&self, function: &mut Function) {
+    pub(crate) fn initialize_legacy_activation_stack<E>(
+        &self,
+        function: &mut Function,
+        initialize: impl FnOnce(&GcLocal<LegacyActivationFrame>, &mut Function) -> Result<(), E>,
+    ) -> Result<(), E> {
         let index = self.reserve_i32_local(function);
         index.set_constant(MAX_ACTIVE_SOURCE_BODIES, function);
         let array = self.array_type::<LegacyActivationStack>();
@@ -166,11 +170,20 @@ impl RuntimeSchema {
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Sub);
         index.store(function);
-        stack.load(self, function);
-        index.load(function);
         self.struct_type::<LegacyActivationFrame>()
             .emit_new_empty_frame(function);
-        function.instruction(&Instruction::ArraySet(array.type_index().raw()));
+        let frame = self
+            .reserve_gc_local(function)
+            .initialize(GcStackReference::new(), function);
+        initialize(&frame, function)?;
+        array.write(
+            &stack,
+            index,
+            GcOperand::nullable_reference(&frame, self),
+            self,
+            function,
+        );
+        frame.clear(function);
         index.load(function);
         function.instruction(&Instruction::BrIf(0));
         function.instruction(&Instruction::End);
@@ -180,6 +193,7 @@ impl RuntimeSchema {
         ));
         stack.clear(function);
         self.release_i32_local(index, function);
+        Ok(())
     }
 
     pub(crate) fn load_legacy_activation_stack(

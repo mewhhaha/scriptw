@@ -9,6 +9,8 @@ use scriptw_ir::{
     PropertyKeyIr, SpecOperationIr, TypedExpr, LEXICAL_ARGUMENTS_NAME, LEXICAL_THIS_NAME,
 };
 
+mod projection;
+
 pub(crate) struct UnobservedStrictArguments<'a>(&'a FunctionIr);
 
 impl<'a> UnobservedStrictArguments<'a> {
@@ -160,12 +162,75 @@ impl<'a> UnobservedSloppyArguments<'a> {
             )) => DeferredLegacyArgumentsPlan::from_mapped(plan, self.0.params.len()),
             _ => None,
         };
-        if let Some(plan) = deferred {
+        if let Some(mut plan) = deferred {
+            if full_mapping_count(plan, &self.0.params, &self.0.owned_env_bindings).is_some()
+                && self.0.eval_environment.is_none()
+                && self.0.captured_bindings.is_empty()
+                && projection::all_parameter_reads_precede_observation(self.0)
+            {
+                plan.packed_slots = 0;
+                plan.param_count = 0;
+                arguments.0 =
+                    FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
+                return UserFunctionActivationPlan::without_parameter_environment(
+                    self.0, arguments,
+                );
+            }
             arguments.0 =
                 FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan));
         }
         UserFunctionActivationPlan::retaining_storage(self.0, arguments)
     }
+}
+
+impl FunctionArgumentsProtocol {
+    pub(crate) fn pending_legacy_arguments(&self) -> Option<DeferredLegacyArgumentsPlan> {
+        match self.0 {
+            FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan)) => {
+                Some(plan)
+            }
+            _ => None,
+        }
+    }
+
+    /// A reusable record may be lent only to a simple mapped activation
+    /// whose environment cannot be captured or exposed by the source body.
+    /// The private legacy reflection path detaches the record before it can
+    /// publish any of its cells to JS.
+    pub(crate) fn reusable_mapped_parameter_count(
+        &self,
+        params: &[scriptw_ir::FunctionParamIr],
+        owned: &[scriptw_ir::OwnedEnvBindingIr],
+        body: &BlockIr,
+    ) -> Option<u32> {
+        let count = full_mapping_count(self.pending_legacy_arguments()?, params, owned)?;
+        (BodyWalk {
+            child_callables: ChildCallables::MayNameArguments,
+            reject_this: false,
+        })
+        .block(body)
+        .then_some(count)
+    }
+}
+
+fn full_mapping_count(
+    plan: DeferredLegacyArgumentsPlan,
+    params: &[scriptw_ir::FunctionParamIr],
+    owned: &[scriptw_ir::OwnedEnvBindingIr],
+) -> Option<u32> {
+    let count = u32::try_from(plan.param_count()).ok()?;
+    // A full map of distinct simple formals has exactly one slot witness
+    // at every index. Duplicate formals keep ordinary cells.
+    (count != 0
+        && count as usize == params.len()
+        && owned.len() == params.len()
+        && owned.iter().all(|binding| {
+            binding.slot < count
+                && binding.mutability == scriptw_ir::EnvironmentBindingMutabilityIr::Mutable
+                && params.iter().any(|param| param.name == binding.name)
+        })
+        && (0..count).all(|position| (plan.packed_slots() >> (position * 8)) & 0xff != 0))
+    .then_some(count)
 }
 
 fn unobserved_name(name: &str) -> bool {

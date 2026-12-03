@@ -2,8 +2,11 @@
 
 use super::*;
 use crate::arguments_protocol::DeferredLegacyArgumentsPlan;
+use crate::gc_types::I32Local;
 use crate::gc_types::{
-    DeferredLegacyArguments, GcIndex, GcStackReference, StoredValue, ValueArray, ValueLocals,
+    BindingCell, BindingCellTable, DeclarativeEnvironmentSchema, DeferredLegacyArguments,
+    Environment, EnvironmentSchema, GcIndex, GcStackReference, I64Local, StoredValue, ValueArray,
+    ValueLocals,
 };
 use LegacyActivationFrameSchema as Frame;
 
@@ -68,21 +71,29 @@ impl FunctionBuilder<'_> {
             f.branch_if_to_label(done);
             macro_rules! store {
                 ($index:literal, $tag:ident, $scalar:ident, $reference:ident) => {{
-                    count.load(f);
-                    f.instruction(&Instruction::I32Const($index));
-                    f.instruction(&Instruction::I32LeU);
-                    f.branch_if_to_label(done);
-                    let lane = &lanes[$index];
-                    s.field(Frame::$tag)
-                        .write(frame, GcOperand::i32_local(lane.tag()), s, f);
-                    s.field(Frame::$scalar)
-                        .write(frame, GcOperand::i64_local(lane.scalar()), s, f);
-                    s.field(Frame::$reference).write(
-                        frame,
-                        GcOperand::eq_reference(lane.reference()),
-                        s,
-                        f,
-                    );
+                    // The live parameter cell already owns the value for a
+                    // mapped index. Save original lanes only for unmapped ones.
+                    if (plan.packed_slots() >> ($index * 8)) & 0xff == 0 {
+                        count.load(f);
+                        f.instruction(&Instruction::I32Const($index));
+                        f.instruction(&Instruction::I32LeU);
+                        f.branch_if_to_label(done);
+                        let lane = &lanes[$index];
+                        s.field(Frame::$tag)
+                            .write(frame, GcOperand::i32_local(lane.tag()), s, f);
+                        s.field(Frame::$scalar).write(
+                            frame,
+                            GcOperand::i64_local(lane.scalar()),
+                            s,
+                            f,
+                        );
+                        s.field(Frame::$reference).write(
+                            frame,
+                            GcOperand::eq_reference(lane.reference()),
+                            s,
+                            f,
+                        );
+                    }
                 }};
             }
             each_lane!(store);
@@ -114,13 +125,23 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_clear_legacy_lanes(
         &self,
         frame: &GcLocal<LegacyActivationFrame>,
+        mapped: i64,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        s.field(Frame::ARG0_REF)
-            .write(frame, GcOperand::null_eq(), s, f);
-        s.field(Frame::ARG1_REF)
-            .write(frame, GcOperand::null_eq(), s, f);
+        let fields = [
+            Frame::ARG0_REF,
+            Frame::ARG1_REF,
+            Frame::ARG2_REF,
+            Frame::ARG3_REF,
+            Frame::ARG4_REF,
+            Frame::ARG5_REF,
+        ];
+        for (index, field) in fields.into_iter().take(2).enumerate() {
+            if (mapped >> (index * 8)) & 0xff == 0 {
+                s.field(field).write(frame, GcOperand::null_eq(), s, f);
+            }
+        }
         let count = s.reserve_i32_local(f);
         s.field(Frame::ARGC).read(frame, s, f).store(count, f);
         count.load(f);
@@ -129,13 +150,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         f.instruction(&Instruction::If(BlockType::Empty));
         f.rarely_reached();
-        for field in [
-            Frame::ARG2_REF,
-            Frame::ARG3_REF,
-            Frame::ARG4_REF,
-            Frame::ARG5_REF,
-        ] {
-            s.field(field).write(frame, GcOperand::null_eq(), s, f);
+        for (index, field) in fields.into_iter().enumerate().skip(2) {
+            if (mapped >> (index * 8)) & 0xff == 0 {
+                s.field(field).write(frame, GcOperand::null_eq(), s, f);
+            }
         }
         f.instruction(&Instruction::End);
     }
@@ -149,6 +167,17 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<GcStackReference<ArgumentsObject>, EmitError> {
         let s = self.runtime_schema();
+        let environment = s
+            .reserve_gc_local(f)
+            .initialize(s.field(Frame::ENVIRONMENT).read(frame, s, f).reference(), f);
+        let mapped = s.reserve_i64_local(f);
+        let mapped_count = s.reserve_i32_local(f);
+        s.field(Frame::MAPPED_PACKED)
+            .read(frame, s, f)
+            .store_i64(mapped, f);
+        s.field(Frame::MAPPED_COUNT)
+            .read(frame, s, f)
+            .store(mapped_count, f);
         let vector = s
             .reserve_gc_local::<ValueArray, Nullable>(f)
             .initialize(s.field(Frame::VECTOR).read(frame, s, f).reference(), f);
@@ -172,6 +201,13 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I32Const($index));
                 f.instruction(&Instruction::I32LeU);
                 f.branch_if_to_label(done);
+                let slot = s.reserve_i32_local(f);
+                Self::emit_mapped_legacy_slot(mapped, $index, f);
+                slot.store(f);
+                slot.load(f);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_read_mapped_legacy_slot(&environment, slot, &lane, f);
+                f.instruction(&Instruction::Else);
                 s.field(Frame::$tag).read(frame, s, f).store(lane.tag(), f);
                 s.field(Frame::$scalar)
                     .read(frame, s, f)
@@ -179,6 +215,8 @@ impl FunctionBuilder<'_> {
                 s.field(Frame::$reference)
                     .read(frame, s, f)
                     .store_eq(lane.reference(), f);
+                f.instruction(&Instruction::End);
+                s.release_i32_local(slot, f);
                 let stored = s
                     .reserve_gc_local(f)
                     .initialize(s.struct_type::<StoredValue>().from_value(&lane, f), f);
@@ -200,17 +238,6 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(count, f);
         f.instruction(&Instruction::End);
 
-        let environment = s
-            .reserve_gc_local(f)
-            .initialize(s.field(Frame::ENVIRONMENT).read(frame, s, f).reference(), f);
-        let mapped = s.reserve_i64_local(f);
-        let count = s.reserve_i32_local(f);
-        s.field(Frame::MAPPED_PACKED)
-            .read(frame, s, f)
-            .store_i64(mapped, f);
-        s.field(Frame::MAPPED_COUNT)
-            .read(frame, s, f)
-            .store(count, f);
         let recipe = s.reserve_gc_local(f).initialize(
             s.struct_type::<DeferredLegacyArguments>().construct(
                 (
@@ -219,7 +246,7 @@ impl FunctionBuilder<'_> {
                     GcOperand::reference(&vector, s),
                     GcOperand::reference(&environment, s),
                     GcOperand::i64_local(mapped),
-                    GcOperand::i32_local(count),
+                    GcOperand::i32_local(mapped_count),
                     GcOperand::null(s),
                     GcOperand::i32(0),
                     GcOperand::i32(0),
@@ -233,7 +260,7 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        s.release_i32_local(count, f);
+        s.release_i32_local(mapped_count, f);
         s.release_i64_local(mapped, f);
         environment.clear(f);
         vector.clear(f);
@@ -241,6 +268,52 @@ impl FunctionBuilder<'_> {
         recipe.clear(f);
         Ok(arguments)
     }
+    fn emit_mapped_legacy_slot(mapped: I64Local, index: i64, f: &mut Function) {
+        mapped.load(f);
+        f.instruction(&Instruction::I64Const(index * 8));
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Const(0xff));
+        f.instruction(&Instruction::I32And);
+    }
+
+    fn emit_read_mapped_legacy_slot(
+        &self,
+        environment: &GcLocal<Environment, Nullable>,
+        slot: I32Local,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let declarative = s.reserve_gc_local(f).initialize(
+            s.field(EnvironmentSchema::DECLARATIVE)
+                .read(environment, s, f)
+                .reference(),
+            f,
+        );
+        let cells = s.reserve_gc_local(f).initialize(
+            s.field(DeclarativeEnvironmentSchema::CELLS)
+                .read(&declarative, s, f)
+                .reference(),
+            f,
+        );
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        slot.store(f);
+        let cell = s.reserve_gc_local(f).initialize(
+            s.array_type::<BindingCellTable>()
+                .read(&cells, slot, s, f)
+                .reference(),
+            f,
+        );
+        s.struct_type::<BindingCell>()
+            .read_value(&cell, value, s, f);
+        cell.clear(f);
+        cells.clear(f);
+        declarative.clear(f);
+    }
+
     pub(super) fn emit_legacy_arguments_value(
         &mut self,
         frame: &GcLocal<LegacyActivationFrame>,
@@ -269,10 +342,11 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(pending, f);
         f.instruction(&Instruction::I32Eqz);
         f.branch_if_to_label(done);
+        self.emit_detach_observed_parameter_environment(frame, f)?;
         let arguments = self.emit_materialize_legacy_frame_arguments(frame, callee, f)?;
         cached.replace(arguments.nullable(), f);
         self.emit_clear_legacy_recipe(frame, f);
-        self.emit_clear_legacy_lanes(frame, f);
+        self.emit_clear_legacy_lanes(frame, 0, f);
         s.field(LegacyActivationFrameSchema::MATERIALIZED).write(
             frame,
             GcOperand::reference(&cached, s),

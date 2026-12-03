@@ -957,6 +957,8 @@ gc_layout_registry! {
             MATERIALIZED: GcRef<ArgumentsObject>, Mutable, Nullable;
             VECTOR: GcRef<ValueArray>, Mutable, Nullable;
             ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
+            // The pool owns this record only until its cells are exposed.
+            REUSABLE_PARAMETER_ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
             MAPPED_PACKED: I64Value, Mutable, NonNullable;
             MAPPED_COUNT: I32Value, Mutable, NonNullable;
             HAS_RECIPE: bool, Mutable, NonNullable;
@@ -1471,11 +1473,12 @@ gc_layout_registry! {
         }
         struct Environment => EnvironmentSchema {
             // The Global Environment sets this edge and child Environments
-            // inherit it. A null PARENT identifies the Global Environment.
-            DEFINING_REALM: GcRef<RealmRecord>, Immutable, Nullable;
+            // inherit it. Reusable mapped parameter records install these
+            // two edges on admission and clear them when returned to the pool.
+            DEFINING_REALM: GcRef<RealmRecord>, Mutable, Nullable;
             NAMED_BINDINGS: GcRef<NamedBindingTable>, Mutable, Nullable;
             KIND: I32Value, Immutable, NonNullable;
-            PARENT: GcRef<Environment>, Immutable, Nullable;
+            PARENT: GcRef<Environment>, Mutable, Nullable;
             // Parameter initialization precedes publication of the resumable
             // function-body environment. This strong edge starts absent and is
             // filled once the actual body record exists; ordinary scopes keep null.

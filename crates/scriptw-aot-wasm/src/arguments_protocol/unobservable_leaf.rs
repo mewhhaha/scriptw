@@ -49,6 +49,17 @@ impl<'a> UserFunctionActivationPlan<'a> {
         }
     }
 
+    pub(super) fn without_parameter_environment(
+        function: &'a FunctionIr,
+        arguments: FunctionArgumentsProtocol,
+    ) -> Self {
+        Self {
+            function,
+            arguments,
+            owned_bindings: &[],
+        }
+    }
+
     pub(crate) fn into_parts(
         self,
     ) -> (
@@ -376,7 +387,6 @@ mod tests {
     #[test]
     fn reentry_capture_dynamic_binding_and_parameter_initialization_refuse_leaf_authority() {
         for source in [
-            "function make(value) { return value(); }",
             "function make(value) { return value.x; }",
             "function make(value) { return +value; }",
             "function make(value) { return value + 1; }",
@@ -415,6 +425,27 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[test]
+    fn terminal_parameter_call_keeps_reflection_without_an_environment() {
+        with_function("function make(value) { return value(); }", |function| {
+            assert!(UnobservableLeafActivation::admit(function).is_none());
+            let (_, mut arguments, bindings) = UserFunctionActivationPlan::for_function(function)
+                .unwrap()
+                .into_parts();
+            assert!(bindings.is_empty());
+            let ArgumentsBindingAction::DeferredLegacy(plan) =
+                arguments.take_for_binding().unwrap().into_action()
+            else {
+                panic!("the callback can still observe the activation");
+            };
+            assert_eq!(
+                plan.param_count(),
+                0,
+                "source parameter is dead before reentry"
+            );
+        });
     }
 
     #[test]

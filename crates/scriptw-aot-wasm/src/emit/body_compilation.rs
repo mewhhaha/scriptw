@@ -127,6 +127,11 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_profile_body_entry(&mut function)?;
 
         self.push_scope();
+        let reusable_parameters = if self.body_chunk_plan.is_none() {
+            self.reusable_mapped_parameter_slots()
+        } else {
+            None
+        };
         if self.uses_heap {
             if self.is_main() {
                 let index = initializer.expect("heap main owns its completed P bootstrap");
@@ -136,7 +141,9 @@ impl<'a> FunctionBuilder<'a> {
                 self.bind_entry_program(program, &mut function);
             }
             self.init_current_realm(&mut function)?;
-            self.init_current_env(&mut function)?;
+            if reusable_parameters.is_none() {
+                self.init_current_env(&mut function)?;
+            }
             self.init_template_source_execution(&mut function)?;
             self.initialize_direct_eval_execution_context(&mut function)?;
             if let FunctionModuleState::PreparedScript(unit, _) = self.module_state {
@@ -145,13 +152,21 @@ impl<'a> FunctionBuilder<'a> {
             self.init_runtime_roots(&mut function)?;
             self.emit_initialize_main_global_lexicals(&mut function)?;
             self.init_script_global_object(&mut function)?;
-            self.bind_captured_bindings(&mut function);
+            if reusable_parameters.is_none() {
+                self.bind_captured_bindings(&mut function);
+            }
         }
         // Everything above only binds this activation's own roots.
         if let Some(BuiltinGuardRegion::Entry(guard)) = self.builtin_entry_guard.take() {
             self.emit_builtin_entry_guard(guard, &mut function)?;
         }
         self.emit_enter_source_activation(&mut function)?;
+        // A builtin guard resolves only the defining global environment.
+        // Its fallback transfers before this activation borrows any storage.
+        if let Some(slots) = reusable_parameters {
+            self.emit_borrow_mapped_parameter_environment(slots, &mut function);
+            self.bind_captured_bindings(&mut function);
+        }
         let source_activation_epilogue = self.open_source_activation_epilogue(&mut function);
         if let Some(plan) = self.numeric_body.take() {
             self.emit_numeric_body_prefix(plan, &mut function)?;

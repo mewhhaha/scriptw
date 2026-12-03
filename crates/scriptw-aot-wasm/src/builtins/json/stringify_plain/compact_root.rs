@@ -3,6 +3,12 @@
 //! so the immutable keys and their data slots still agree when writing.
 use super::*;
 
+pub(super) enum JsonIntegerPass<W> {
+    Measure,
+    WriteMeasured(W),
+    WriteChecked(W),
+}
+
 struct CompactJsonCursor<'a> {
     text: Option<&'a StringConstruction>,
     offset: I32Local,
@@ -74,15 +80,9 @@ impl FunctionBuilder<'_> {
             cursor.literal(b",", s, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            let key = s.reserve_gc_local(f).initialize(
-                s.array_type::<CompactShapeKeys>()
-                    .read(keys, index, s, f)
-                    .reference(),
-                f,
-            );
-            self.emit_json_exact_string(&cursor, &key, growable, f);
-            key.clear(f);
-            cursor.literal(b":", s, f);
+            if writing {
+                self.emit_json_exact_member_name(&cursor, keys, index, growable, f);
+            }
             let member = s.reserve_value_local(f);
             s.emit_compact_recorded_value_at(storage, index, &member, f);
             let appended = self.open_frame(ControlFrameKind::Block, f);
@@ -99,7 +99,13 @@ impl FunctionBuilder<'_> {
 
             self.emit_json_tag_test(&member, WasmRuntimeValueTag::Number, f);
             self.open_frame(ControlFrameKind::If, f);
-            self.emit_json_exact_integer(&cursor, &member, growable, f);
+            let pass = match cursor.text {
+                Some(text) => JsonIntegerPass::WriteMeasured(|at, unit, f: &mut Function| {
+                    text.write(at, unit, s, f);
+                }),
+                None => JsonIntegerPass::Measure,
+            };
+            self.emit_json_integer_decimal(offset, &member, pass, growable, f);
             self.emit_branch_to_target(appended, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
@@ -117,10 +123,9 @@ impl FunctionBuilder<'_> {
             self.emit_branch_to_target(appended, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            // Arrays may still be admitted by the compact leaf writer. Null
-            // and omitted primitives likewise use that existing writer.
+            // A nested container goes directly to the bounded tree writer.
+            // Omitted primitives and null still use the shallow growable writer.
             for tag in [
-                WasmRuntimeValueTag::Array,
                 WasmRuntimeValueTag::Undefined,
                 WasmRuntimeValueTag::Symbol,
                 WasmRuntimeValueTag::Null,
@@ -132,6 +137,11 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             member.clear(f);
+            if !writing {
+                // Length addition is independent of member order. Check the
+                // value before sizing a key for a record we might decline.
+                self.emit_json_exact_member_name(&cursor, keys, index, growable, f);
+            }
             Self::emit_json_advance_member(index, f);
             self.emit_branch_to_target(next, f);
             self.pop_control(ControlFrameKind::Loop);
@@ -150,6 +160,26 @@ impl FunctionBuilder<'_> {
         result.set_reference(&text, s, f);
         text.clear(f);
         s.release_i32_local(offset, f);
+    }
+
+    fn emit_json_exact_member_name(
+        &mut self,
+        cursor: &CompactJsonCursor<'_>,
+        keys: &GcLocal<CompactShapeKeys>,
+        index: I32Local,
+        growable: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let key = s.reserve_gc_local(f).initialize(
+            s.array_type::<CompactShapeKeys>()
+                .read(keys, index, s, f)
+                .reference(),
+            f,
+        );
+        self.emit_json_exact_string(cursor, &key, growable, f);
+        key.clear(f);
+        cursor.literal(b":", s, f);
     }
 
     fn emit_json_exact_string(
@@ -213,10 +243,11 @@ impl FunctionBuilder<'_> {
         units.clear(f);
     }
 
-    fn emit_json_exact_integer(
+    pub(super) fn emit_json_integer_decimal(
         &mut self,
-        cursor: &CompactJsonCursor<'_>,
+        offset: I32Local,
         value: &ValueLocals,
+        pass: JsonIntegerPass<impl Fn(I32Local, I32Local, &mut Function)>,
         growable: ControlTarget,
         f: &mut Function,
     ) {
@@ -227,7 +258,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::F64Abs);
         f.instruction(&Instruction::I64TruncSatF64U);
         magnitude.store(f);
-        if cursor.text.is_none() {
+        if !matches!(&pass, JsonIntegerPass::WriteMeasured(_)) {
             magnitude.load(f);
             f.instruction(&Instruction::I64Const(9_007_199_254_740_991));
             f.instruction(&Instruction::I64GtU);
@@ -245,10 +276,22 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::F64Const(0.0.into()));
         f.instruction(&Instruction::F64Lt);
         self.open_frame(ControlFrameKind::If, f);
-        cursor.literal(b"-", s, f);
+        let write = match pass {
+            JsonIntegerPass::Measure => None,
+            JsonIntegerPass::WriteMeasured(emit) | JsonIntegerPass::WriteChecked(emit) => {
+                Some(emit)
+            }
+        };
+        if let Some(emit) = &write {
+            let sign = s.reserve_i32_local(f);
+            sign.set_constant(i32::from(b'-'), f);
+            emit(offset, sign, f);
+            s.release_i32_local(sign, f);
+        }
+        Self::emit_json_advance_member(offset, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        cursor.offset.load(f);
+        offset.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
         for power in 1..=15 {
@@ -257,10 +300,10 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I64GeU);
             f.instruction(&Instruction::I32Add);
         }
-        cursor.offset.store(f);
-        if let Some(text) = cursor.text {
+        offset.store(f);
+        if let Some(emit) = write {
             let at = s.reserve_i32_local(f);
-            cursor.offset.load(f);
+            offset.load(f);
             at.store(f);
             let unit = s.reserve_i32_local(f);
             let next = self.open_frame(ControlFrameKind::Loop, f);
@@ -275,7 +318,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const(i32::from(b'0')));
             f.instruction(&Instruction::I32Add);
             unit.store(f);
-            text.write(at, unit, s, f);
+            emit(at, unit, f);
             magnitude.load(f);
             f.instruction(&Instruction::I64Const(10));
             f.instruction(&Instruction::I64DivU);

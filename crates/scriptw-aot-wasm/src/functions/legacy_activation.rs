@@ -11,6 +11,7 @@ use crate::gc_types::{
     LegacyActivationFrameSchema, Nullable, SourceActivationDepth, SourceDepthOverflow,
 };
 
+mod parameter_environment;
 mod property;
 mod receiver;
 mod recipe;
@@ -27,7 +28,8 @@ pub(crate) struct SourceActivation {
     depth: SourceActivationDepth,
     previous_function: GcLocal<FunctionObject, Nullable>,
     reflection: Option<GcLocal<LegacyActivationFrame>>,
-    deferred_arguments: bool,
+    deferred_arguments: Option<crate::arguments_protocol::DeferredLegacyArgumentsPlan>,
+    reusable_parameters: Option<parameter_environment::ReusableParameterSlots>,
 }
 
 impl SourceActivation {
@@ -161,8 +163,8 @@ impl FunctionBuilder<'_> {
         self.source_activation = Some(SourceActivation {
             depth,
             previous_function,
-            deferred_arguments: reflection.is_some()
-                && self.function_arguments_protocol.present().is_none(),
+            reusable_parameters: None,
+            deferred_arguments: self.function_arguments_protocol.pending_legacy_arguments(),
             reflection,
         });
         Ok(())
@@ -199,6 +201,9 @@ impl FunctionBuilder<'_> {
         };
         let schema = self.runtime_schema();
         if let Some(reflection) = &owner.reflection {
+            if let Some(count) = owner.reusable_parameters {
+                self.emit_return_mapped_parameter_environment(reflection, count, function);
+            }
             schema.field(LegacyActivationFrameSchema::CALLEE).write(
                 reflection,
                 GcOperand::null(schema),
@@ -214,13 +219,13 @@ impl FunctionBuilder<'_> {
             schema
                 .field(LegacyActivationFrameSchema::MATERIALIZED)
                 .write(reflection, GcOperand::null(schema), schema, function);
-            if owner.deferred_arguments {
+            if let Some(plan) = owner.deferred_arguments {
                 self.emit_clear_legacy_recipe(reflection, function);
                 if self
                     .body_entry_locals()
                     .is_some_and(|entry| entry.counted_local_arguments().is_some())
                 {
-                    self.emit_clear_legacy_lanes(reflection, function);
+                    self.emit_clear_legacy_lanes(reflection, plan.packed_slots(), function);
                 }
             }
         }
