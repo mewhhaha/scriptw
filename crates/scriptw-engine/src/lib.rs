@@ -1,5 +1,8 @@
 #[cfg(feature = "compiler")]
 use scriptw_aot_wasm::MODULE_EVALUATION_STATUS_EXPORT;
+pub use scriptw_aot_wasm::{
+    DEFAULT_MAX_SOURCE_CALL_DEPTH, MAX_CONFIGURABLE_SOURCE_CALL_DEPTH,
+};
 use scriptw_aot_wasm::{WasmModuleEvaluationStatus, WasmRuntimeValueTag};
 #[cfg(feature = "compiler")]
 use scriptw_front::{parse, ParseDiagnostic, ParseGoal, ParseOptions, ParsedSource, SourceUnit};

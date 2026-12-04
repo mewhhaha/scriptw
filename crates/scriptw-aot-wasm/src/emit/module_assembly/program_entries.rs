@@ -171,7 +171,13 @@ impl ProgramExports {
         // Diagnostics/snapshot roots remain in the instance owning the globals.
         if self.owns_globals {
             schema.export_throw_diagnostics(exports);
+            schema.export_source_call_depth_limit(exports);
             if let Some(base) = helper_base {
+                exports.export(
+                    crate::embedding_bridge::EMBEDDING_SET_MAX_SOURCE_CALL_DEPTH,
+                    ExportKind::Func,
+                    RuntimeHelperId::EmbeddingSetMaxSourceCallDepth.index(base),
+                );
                 schema.export_snapshot_roots(exports, base);
             }
         }

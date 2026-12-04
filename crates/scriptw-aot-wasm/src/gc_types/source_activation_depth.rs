@@ -7,25 +7,23 @@
 //! The admitted owner restores its saved depth on each source-body exit.
 
 use super::*;
+use crate::embedding_bridge::{
+    DEFAULT_MAX_SOURCE_CALL_DEPTH, EMBEDDING_MAX_SOURCE_CALL_DEPTH,
+    MAX_CONFIGURABLE_SOURCE_CALL_DEPTH,
+};
 use crate::emit::CompletionKind;
-
-/// This is an implementation resource bound on simultaneously active source
-/// bodies, including resumable bodies while executing. It is deliberately
-/// conservative relative to the product's 32 MiB native Wasm stack. Native
-/// stack space is not exposed by a portable Wasm instruction; this bound does
-/// not purport to measure arbitrary native helper or generated frame sizes.
-const MAX_ACTIVE_SOURCE_BODIES: i32 = 128;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct SourceActivationDepthGlobal {
     index: u32,
+    limit: u32,
     legacy_stack: u32,
 }
 
 impl SourceActivationDepthGlobal {
     fn emit_admission_test(&self, function: &mut Function) {
         function.instruction(&Instruction::GlobalGet(self.index));
-        function.instruction(&Instruction::I32Const(MAX_ACTIVE_SOURCE_BODIES));
+        function.instruction(&Instruction::GlobalGet(self.limit));
         function.instruction(&Instruction::I32LtU);
     }
     pub(super) fn declare(globals: &mut GlobalLedger) -> Self {
@@ -37,6 +35,15 @@ impl SourceActivationDepthGlobal {
                 shared: false,
             },
             &ConstExpr::i32_const(0),
+        );
+        let limit = globals.len();
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(DEFAULT_MAX_SOURCE_CALL_DEPTH as i32),
         );
         let legacy_stack = globals.len();
         // This declaration precedes type-dependent roots. The runtime
@@ -58,6 +65,7 @@ impl SourceActivationDepthGlobal {
         );
         Self {
             index,
+            limit,
             legacy_stack,
         }
     }
@@ -71,7 +79,7 @@ impl SourceActivationDepthGlobal {
         function.instruction(&Instruction::GlobalGet(self.index));
         function.instruction(&Instruction::LocalSet(previous));
         function.instruction(&Instruction::LocalGet(previous));
-        function.instruction(&Instruction::I32Const(MAX_ACTIVE_SOURCE_BODIES));
+        function.instruction(&Instruction::GlobalGet(self.limit));
         function.instruction(&Instruction::I32GeU);
         function.instruction(&Instruction::If(BlockType::Empty));
         // The guard owns the terminal transfer, not merely a predicate which
@@ -171,11 +179,95 @@ impl SourceActivationDepth {
 impl RuntimeSchema {
     pub(crate) fn initialize_legacy_activation_stack(&self, function: &mut Function) {
         let array = self.array_type::<LegacyActivationStack>();
-        function.instruction(&Instruction::I32Const(MAX_ACTIVE_SOURCE_BODIES));
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.limit));
         function.instruction(&Instruction::ArrayNewDefault(array.type_index().raw()));
         function.instruction(&Instruction::GlobalSet(
             self.source_activation_depth.legacy_stack,
         ));
+    }
+
+    pub(crate) fn export_source_call_depth_limit(&self, exports: &mut wasm_encoder::ExportSection) {
+        exports.export(
+            EMBEDDING_MAX_SOURCE_CALL_DEPTH,
+            wasm_encoder::ExportKind::Global,
+            self.source_activation_depth.limit,
+        );
+    }
+
+    pub(crate) fn emit_set_max_source_call_depth(
+        &self,
+        new_limit: I32Local,
+        previous: I32Local,
+        function: &mut Function,
+    ) {
+        let array = self.array_type::<LegacyActivationStack>();
+        let non_null_stack =
+            self.reference_type::<LegacyActivationStack>(GcNullability::NonNullable);
+        new_limit.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32LtS);
+        new_limit.load(function);
+        function.instruction(&Instruction::I32Const(
+            MAX_CONFIGURABLE_SOURCE_CALL_DEPTH as i32,
+        ));
+        function.instruction(&Instruction::I32GtS);
+        function.instruction(&Instruction::I32Or);
+        new_limit.load(function);
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.index));
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::I32Or);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        previous.set_constant(-1, function);
+        function.instruction(&Instruction::Else);
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.limit));
+        previous.store(function);
+        function.instruction(&Instruction::GlobalGet(
+            self.source_activation_depth.legacy_stack,
+        ));
+        function.instruction(&Instruction::RefIsNull);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::GlobalGet(
+            self.source_activation_depth.legacy_stack,
+        ));
+        function.instruction(&Instruction::RefCastNonNull(non_null_stack.heap_type));
+        let old_stack = self
+            .reserve_gc_local::<LegacyActivationStack, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        let old_len = self.reserve_i32_local(function);
+        old_stack.load(self, function);
+        function.instruction(&Instruction::ArrayLen);
+        old_len.store(function);
+        old_len.load(function);
+        new_limit.load(function);
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        new_limit.load(function);
+        function.instruction(&Instruction::ArrayNewDefault(array.type_index().raw()));
+        let new_stack = self
+            .reserve_gc_local::<LegacyActivationStack, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        new_stack.load(self, function);
+        function.instruction(&Instruction::I32Const(0));
+        old_stack.load(self, function);
+        function.instruction(&Instruction::I32Const(0));
+        old_len.load(function);
+        function.instruction(&Instruction::ArrayCopy {
+            array_type_index_dst: array.type_index().raw(),
+            array_type_index_src: array.type_index().raw(),
+        });
+        new_stack.load(self, function);
+        function.instruction(&Instruction::GlobalSet(
+            self.source_activation_depth.legacy_stack,
+        ));
+        new_stack.clear(function);
+        function.instruction(&Instruction::End);
+        self.release_i32_local(old_len, function);
+        old_stack.clear(function);
+        function.instruction(&Instruction::End);
+        new_limit.load(function);
+        function.instruction(&Instruction::GlobalSet(self.source_activation_depth.limit));
+        function.instruction(&Instruction::End);
     }
 
     pub(crate) fn load_legacy_activation_stack(
@@ -203,11 +295,11 @@ impl RuntimeSchema {
         additional: u32,
         function: &mut Function,
     ) {
-        assert!(additional > 0 && additional <= MAX_ACTIVE_SOURCE_BODIES as u32);
+        assert!(additional > 0 && additional <= MAX_CONFIGURABLE_SOURCE_CALL_DEPTH);
         function.instruction(&Instruction::GlobalGet(self.source_activation_depth.index));
-        function.instruction(&Instruction::I32Const(
-            MAX_ACTIVE_SOURCE_BODIES - additional as i32,
-        ));
+        function.instruction(&Instruction::I32Const(additional as i32));
+        function.instruction(&Instruction::I32Add);
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.limit));
         function.instruction(&Instruction::I32LeU);
     }
     pub(crate) fn emit_source_activation_admission_test(&self, function: &mut Function) {

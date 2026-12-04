@@ -1599,6 +1599,7 @@ fn emit_script_module_with_factory(
             EmbeddingPromise, compile_embedding_promise;
             EmbeddingCancel, compile_embedding_cancel;
             EmbeddingAsyncContext, compile_embedding_async_context;
+            EmbeddingSetMaxSourceCallDepth, compile_embedding_set_max_source_call_depth;
         );
     }
     if compile_program_helpers {

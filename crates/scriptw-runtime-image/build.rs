@@ -38,6 +38,9 @@ fn main() {
         "SCRIPTW_BUILD_MODULE_CACHE_DIR",
         "SCRIPTW_EXPORT_ASSETS_DIR",
         "WTIME_TARGET_CPU",
+        "WTIME_MAX_BLOCKS_PER_FN",
+        "WTIME_MAX_IR_VALS_PER_FN",
+        "WTIME_MAX_VAL_POOL_PER_FN",
         "XDG_CACHE_HOME",
         "HOME",
     ] {

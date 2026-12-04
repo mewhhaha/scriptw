@@ -202,7 +202,8 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 119 adds reusable mapping-only parameter environments to depth slots.
 // ABI 120 allocates legacy reflection frames and parameter records on demand.
 // ABI 121 publishes a distinct counted narrow entry on executable code.
-pub(crate) const LAYOUT_VERSION: u32 = 121;
+// ABI 122 makes source activation call depth runtime-configurable via an R global and setter.
+pub(crate) const LAYOUT_VERSION: u32 = 122;
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

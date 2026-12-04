@@ -1122,6 +1122,60 @@ impl EmbeddedSnapshot {
 }
 
 impl EmbeddedInstance {
+    /// Returns this instance's configured maximum active JS source call depth.
+    pub fn max_source_call_depth(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<u32, EngineError> {
+        let global = self
+            .roots
+            .get_global(&mut *store, scriptw_aot_wasm::EMBEDDING_MAX_SOURCE_CALL_DEPTH)
+            .ok_or_else(|| {
+                EngineError::new("runtime instance is missing max source call depth global")
+            })?;
+        match global.get(&mut *store) {
+            WasmtimeVal::I32(value) if value >= 1 => Ok(value as u32),
+            other => Err(EngineError::new(format!(
+                "invalid max source call depth global value: {other:?}"
+            ))),
+        }
+    }
+
+    /// Updates this instance's maximum active JS source call depth (must be in
+    /// `1..=MAX_CONFIGURABLE_SOURCE_CALL_DEPTH` and at least the currently active
+    /// depth). Returns the previous limit.
+    pub fn set_max_source_call_depth(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+        max_depth: u32,
+    ) -> Result<u32, EngineError> {
+        if max_depth == 0 || max_depth > scriptw_aot_wasm::MAX_CONFIGURABLE_SOURCE_CALL_DEPTH {
+            return Err(EngineError::new(format!(
+                "max_source_call_depth ({max_depth}) must be in 1..={}",
+                scriptw_aot_wasm::MAX_CONFIGURABLE_SOURCE_CALL_DEPTH
+            )));
+        }
+        let setter = self
+            .roots
+            .get_typed_func::<i32, i32>(
+                &mut *store,
+                scriptw_aot_wasm::EMBEDDING_SET_MAX_SOURCE_CALL_DEPTH,
+            )
+            .map_err(|error| {
+                EngineError::new(format!(
+                    "runtime instance is missing max source call depth setter: {error:#}"
+                ))
+            })?;
+        let previous = run_on_execution_stack(|| setter.call(&mut *store, max_depth as i32))
+            .map_err(embedded_error)?;
+        if previous < 0 {
+            return Err(EngineError::new(format!(
+                "cannot set max_source_call_depth to {max_depth} below active call depth"
+            )));
+        }
+        Ok(previous as u32)
+    }
+
     /// Install one admitted Function template in this instance's Store.
     ///
     /// The template must use this instance's NativeHost runtime and actual

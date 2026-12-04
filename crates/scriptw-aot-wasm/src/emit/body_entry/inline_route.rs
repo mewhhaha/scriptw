@@ -35,7 +35,8 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::EmbeddingBytesRead
             | RuntimeHelperId::EmbeddingPromise
             | RuntimeHelperId::EmbeddingCancel
-            | RuntimeHelperId::EmbeddingAsyncContext => {}
+            | RuntimeHelperId::EmbeddingAsyncContext
+            | RuntimeHelperId::EmbeddingSetMaxSourceCallDepth => {}
             // Storage kernels have no inline facade; cached ops bind caller state.
             RuntimeHelperId::OrdinaryPropertyStorageEnsure
             | RuntimeHelperId::OrdinaryOwnDescriptor

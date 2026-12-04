@@ -1509,6 +1509,7 @@ runtime_helper_domain! {
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
     EmbeddingOwnedBytes / EmbeddingOwnedBytesArguments / EmbeddingOwnedBytesParameters / "embedding_owned_bytes" { bytes:(Ref ByteArray NonNullable),length:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    EmbeddingSetMaxSourceCallDepth / EmbeddingSetMaxSourceCallDepthArguments / EmbeddingSetMaxSourceCallDepthParameters / "embedding_set_max_source_call_depth" { limit:I32 } => I32;
     RuntimeErrorInRealm / RuntimeErrorInRealmArguments / RuntimeErrorInRealmParameters / "runtime_error_in_realm" { kind:NativeErrorKind,realm:(Ref RealmRecord NonNullable),message_ordinal:I32 } => (Ref NativeErrorObject NonNullable);
     LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1594,7 +1595,8 @@ impl RuntimeHelperId {
             | Self::EmbeddingBytesRead
             | Self::EmbeddingPromise
             | Self::EmbeddingCancel
-            | Self::EmbeddingAsyncContext => HelperOwner::Runtime,
+            | Self::EmbeddingAsyncContext
+            | Self::EmbeddingSetMaxSourceCallDepth => HelperOwner::Runtime,
             Self::TransientByteAlloc => HelperOwner::Runtime,
             Self::ArrayIndexedPublishDefaultData => HelperOwner::Runtime,
             Self::ArrayPackedJoin => HelperOwner::Runtime,
@@ -1840,7 +1842,8 @@ impl RuntimeHelperId {
             | Self::EmbeddingBytesRead
             | Self::EmbeddingPromise
             | Self::EmbeddingCancel
-            | Self::EmbeddingAsyncContext => true,
+            | Self::EmbeddingAsyncContext
+            | Self::EmbeddingSetMaxSourceCallDepth => true,
             Self::TransientByteAlloc => true,
             Self::ArrayIndexedPublishDefaultData => true,
             Self::ArrayPackedJoin => true,

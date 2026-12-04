@@ -2,8 +2,6 @@
 //! function imports its bodies call.
 use super::*;
 
-const MAX_ACTIVE_SOURCE_BODIES: i32 = 128;
-
 fn bodies(bytes: &[u8]) -> Vec<(u32, Vec<Operator<'_>>)> {
     let mut index = imported_function_count_in_bytes(bytes);
     let mut result = Vec::new();
@@ -18,11 +16,11 @@ fn bodies(bytes: &[u8]) -> Vec<(u32, Vec<Operator<'_>>)> {
 }
 
 /// The arm of each depth guard (the saved depth `global.get` kept in a local,
-/// then `i32.const 128; i32.ge_u; if ... end`), without its `if` and `end`.
+/// then `global.get <limit>; i32.ge_u; if ... end`), without its `if` and `end`.
 fn guard_arms<'a>(ops: &'a [Operator<'a>]) -> Vec<&'a [Operator<'a>]> {
     let mut arms = Vec::new();
     for test in 2..ops.len().saturating_sub(2) {
-        let [Operator::I32Const { value }, Operator::I32GeU, Operator::If { .. }] =
+        let [Operator::GlobalGet { .. }, Operator::I32GeU, Operator::If { .. }] =
             &ops[test..test + 3]
         else {
             continue;
@@ -37,7 +35,7 @@ fn guard_arms<'a>(ops: &'a [Operator<'a>]) -> Vec<&'a [Operator<'a>]> {
             [.., Operator::GlobalGet { .. }, Operator::LocalTee { .. }] => true,
             _ => false,
         };
-        if !saved || *value != MAX_ACTIVE_SOURCE_BODIES {
+        if !saved {
             continue;
         }
         let mut depth = 1;

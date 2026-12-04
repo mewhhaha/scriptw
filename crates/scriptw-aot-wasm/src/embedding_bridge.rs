@@ -25,6 +25,15 @@ pub const EMBEDDING_BYTES_READ: &str = "scriptw.embed.bytes.read";
 pub const EMBEDDING_PROMISE: &str = "scriptw.embed.promise";
 pub const EMBEDDING_CANCEL: &str = "scriptw.embed.cancel";
 pub const EMBEDDING_ASYNC_CONTEXT: &str = "scriptw.embed.async_context";
+/// Default bound on simultaneously active JS source call frames.
+pub const DEFAULT_MAX_SOURCE_CALL_DEPTH: u32 = 1024;
+/// Upper ceiling on configurable JS source call depth (bounded by native stack headroom).
+pub const MAX_CONFIGURABLE_SOURCE_CALL_DEPTH: u32 = 16_384;
+/// Exported mutable `i32` global storing the active JS source call depth limit.
+pub const EMBEDDING_MAX_SOURCE_CALL_DEPTH: &str = "scriptw.embed.max_source_call_depth";
+/// Exported runtime helper updating the JS source call depth limit (and growing the
+/// legacy activation stack array when already initialized).
+pub const EMBEDDING_SET_MAX_SOURCE_CALL_DEPTH: &str = "scriptw.embed.set_max_source_call_depth";
 /// Optional host witnesses for an immediately following idle checkpoint.
 pub const EMBEDDING_CHECKPOINT_QUEUE_HEADS: [&str; 4] = [
     "scriptw.embed.checkpoint.jobs",
@@ -342,6 +351,26 @@ impl FunctionBuilder<'_> {
         self.completion().emit(&mut function);
         state.load(&mut function);
         schema.release_i32_local(state, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// Updates the runtime's maximum JS source call depth, growing the legacy
+    /// activation stack array if already initialized. Returns the previous limit,
+    /// or `-1` if `limit` is out of `1..=MAX_CONFIGURABLE_SOURCE_CALL_DEPTH` or
+    /// below the currently active source depth.
+    pub(crate) fn compile_embedding_set_max_source_call_depth(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::EmbeddingSetMaxSourceCallDepth);
+        let parameters =
+            self.helper_parameters::<EmbeddingSetMaxSourceCallDepthParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let previous = schema.reserve_i32_local(&mut function);
+        schema.emit_set_max_source_call_depth(parameters.limit, previous, &mut function);
+        previous.load(&mut function);
+        schema.release_i32_local(previous, &mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
