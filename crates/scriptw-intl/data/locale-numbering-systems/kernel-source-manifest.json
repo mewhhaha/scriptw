@@ -24,28 +24,28 @@
   ],
   "decimal_numbering_systems": 78,
   "domain": "scriptw-locale-numbering-systems-native-v1",
-  "kernel_sha256": "8b95881a9cf88e5b482082e4c7d7f48cb60954bc464ea46af838f64c2704f5c1",
+  "kernel_sha256": "870abf0901dc59732adfea0be279c5238d0d3a69dacc36983febd2b969da9914",
   "number_locales": 1082,
   "production_sources": [
     {
-      "bytes": 91112,
+      "bytes": 90087,
       "path": "Cargo.lock",
-      "sha256": "030726efbf270e8ee7fe6b7edeb1682c63adddb8ff442e2f0681f6c5b2b77f24"
+      "sha256": "fe6e1fd2e4111857139748a991ab02810fc1e0230d7ef6004a1b000897df7378"
     },
     {
-      "bytes": 6675,
+      "bytes": 6753,
       "path": "Cargo.toml",
-      "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
+      "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
     },
     {
-      "bytes": 106617,
+      "bytes": 106646,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
+      "sha256": "06d0b7a80b761f86443b6a1c43cff0ae2ecdfc7a3c551ae995322c436bbed098"
     },
     {
-      "bytes": 101876,
+      "bytes": 100557,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bb63726c85d17c1630edeaa13014345a9b24ca729804dcf2d559b7acb655d76e"
+      "sha256": "d75a0460ecb10b644656641f2a2468775cdd82be5971fea3809235225ff55063"
     },
     {
       "bytes": 33961,
@@ -58,9 +58,9 @@
       "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
     },
     {
-      "bytes": 3474,
+      "bytes": 3393,
       "path": "crates/scriptw-intl/Cargo.toml",
-      "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
+      "sha256": "cbd9d4f4dfd7713b4b354e4c15deac329480969da673c4c9cc0b4076ff6b8e10"
     },
     {
       "bytes": 2790,
@@ -88,9 +88,9 @@
       "sha256": "dbc80fd6505d7deef7b16ebd2b2550ac9428a5f091471c23c1008dcb00f87056"
     },
     {
-      "bytes": 1645,
+      "bytes": 1473,
       "path": "crates/scriptw-intl/src/image_build/locale.rs",
-      "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
+      "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
     },
     {
       "bytes": 38877,
@@ -98,9 +98,9 @@
       "sha256": "d8baadfaa05c063ee111c3b0e315619a03800a01e3b4ad68f44407f0be9069d8"
     },
     {
-      "bytes": 8955,
+      "bytes": 8880,
       "path": "crates/scriptw-intl/src/locale_image.rs",
-      "sha256": "2b3b914fa57d4503fdd1a2e1a8e5dbbc8cb5656f0d4ac6a61150738a692022bf"
+      "sha256": "b9a6f1985ac247b63e96f1f43696f3aa59d3aca2ca0d8a17917b72d31877e64e"
     },
     {
       "bytes": 13922,
@@ -233,9 +233,9 @@
       "sha256": "bdb0106f56b5b5575220e41ae9a73c317ce4704b4af4acffabf6115195d62fdb"
     },
     {
-      "bytes": 16166,
+      "bytes": 16168,
       "path": "crates/scriptw-intl/src/number_image.rs",
-      "sha256": "620d49492ff161866e0a9b32422e6d33ed1aebe1c27f41ca335623a17801921d"
+      "sha256": "d4d2a774b185c8267013c2a4b15c9e4c786898018e944e0206e036a8a55b826e"
     },
     {
       "bytes": 18446,
@@ -248,9 +248,9 @@
       "sha256": "528af1ae444c718905aa2a75fe42e1ec1653706364f6dee2ecef9ce93048715f"
     },
     {
-      "bytes": 80452,
+      "bytes": 80471,
       "path": "crates/scriptw-intl/src/provider.rs",
-      "sha256": "d9e7db0364ab6736a25c0ca93ddc87c7ee841216ee2b29efeaf2836123184211"
+      "sha256": "66d8ed17f90081a8dac4322f616b0918859bb0d2ead6d0e8a5b61fa18c3a740a"
     },
     {
       "bytes": 2251,
@@ -258,9 +258,9 @@
       "sha256": "470cf7b1b0bed8a5d933b6a7f6eb020b09f1dbe76b61259b9a631f296c496cc1"
     },
     {
-      "bytes": 17366,
+      "bytes": 17382,
       "path": "crates/scriptw-intl/src/provider/keyword_aliases.rs",
-      "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
+      "sha256": "dd8f1b7a7875cdaf8fd122f83738b8cb2c5d5fc7eb72424a512a1d9db92fa7cf"
     },
     {
       "bytes": 3906,
@@ -273,9 +273,9 @@
       "sha256": "e243ffe0b10e0da6500104691e7fa99107a1f8cbc8cb099ef42fb4082dda31ef"
     },
     {
-      "bytes": 21662,
+      "bytes": 21618,
       "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-      "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
+      "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
     },
     {
       "bytes": 2199,

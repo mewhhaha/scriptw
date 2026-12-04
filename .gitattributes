@@ -15,3 +15,8 @@ test262/errata/proposals/*.patch -text whitespace=-blank-at-eol
 docs/rust-rewrite/foreign-modules-20261024.patch -text whitespace=-blank-at-eol
 vendor/cranelift-codegen-0.134.0/LICENSE whitespace=-blank-at-eof
 vendor/cranelift-codegen-0.134.0/src/dominator_tree/simple.rs whitespace=-blank-at-eol
+
+# Preserve hashed Intl data bytes independently of host newline settings.
+crates/scriptw-intl/data/** -text
+crates/scriptw-intl/src/**/generated/** -text
+crates/scriptw-intl/src/segmenter/profile.json -text

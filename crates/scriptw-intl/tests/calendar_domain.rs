@@ -1,8 +1,14 @@
 use icu_calendar::{
-    cal::{ChineseTraditional as Chinese, KoreanTraditional as Dangi},
-    types::{CyclicYear, DateDuration, MonthCode, RataDie},
-    Calendar, Date, Ref,
+    cal::{Chinese, Dangi},
+    provider::{
+        chinese_based::{ChineseBasedCache, PackedChineseBasedYearInfo},
+        Baked, CalendarChineseV1, CalendarDangiV1,
+    },
+    types::{CyclicYear, MonthCode, RataDie},
+    Calendar, Date, DateDuration, Ref,
 };
+use icu_provider::prelude::*;
+use zerovec::ZeroVec;
 
 #[path = "calendar_domain/legacy_goldens.rs"]
 mod legacy_goldens;
@@ -39,9 +45,7 @@ fn assert_date<C: Calendar<Year = CyclicYear>>(calendar: &C, fixed: i64) {
     .expect("converted fields construct the same date");
     assert_eq!(decoded.to_rata_die().to_i64_date(), fixed);
     for days in [-1, 1] {
-        let adjacent = date
-            .try_added_with_options(DateDuration::for_days(days), Default::default())
-            .expect("adjacent date");
+        let adjacent = date.added(DateDuration::new(0, 0, 0, days));
         assert_eq!(
             adjacent.to_rata_die().to_i64_date(),
             fixed + i64::from(days)
@@ -135,12 +139,7 @@ fn year_signature<C: Calendar<Year = CyclicYear>>(
 ) -> Vec<(MonthCode, u8)> {
     (0..first.months_in_year())
         .map(|ordinal| {
-            let date = (*first)
-                .try_added_with_options(
-                    DateDuration::for_months(i32::from(ordinal)),
-                    Default::default(),
-                )
-                .expect("month within year");
+            let date = (*first).added(DateDuration::new(0, i32::from(ordinal), 0, 0));
             (date.month().standard_code, date.days_in_month())
         })
         .collect()
@@ -205,4 +204,78 @@ fn chinese_canonical_api_has_continuous_years_across_the_full_temporal_domain() 
 #[test]
 fn dangi_canonical_api_has_continuous_years_across_the_full_temporal_domain() {
     check_full_domain(&Dangi::new_always_calculating());
+}
+
+struct CalendarCacheProvider(ChineseBasedCache<'static>);
+
+impl DataProvider<CalendarChineseV1> for CalendarCacheProvider {
+    fn load(&self, _: DataRequest) -> Result<DataResponse<CalendarChineseV1>, DataError> {
+        Ok(DataResponse {
+            metadata: Default::default(),
+            payload: DataPayload::from_owned(self.0.clone()),
+        })
+    }
+}
+
+impl DataProvider<CalendarDangiV1> for CalendarCacheProvider {
+    fn load(&self, _: DataRequest) -> Result<DataResponse<CalendarDangiV1>, DataError> {
+        Ok(DataResponse {
+            metadata: Default::default(),
+            payload: DataPayload::from_owned(self.0.clone()),
+        })
+    }
+}
+
+#[test]
+fn custom_provider_corruption_is_rejected_at_calendar_construction() {
+    Chinese::try_new_unstable(&Baked).expect("valid Chinese baked cache");
+    Dangi::try_new_unstable(&Baked).expect("valid Dangi baked cache");
+    let response: DataResponse<CalendarChineseV1> = Baked.load(Default::default()).unwrap();
+    let cache = response.payload.get();
+    let packed = cache
+        .data
+        .get((2023 - cache.first_related_iso_year) as usize)
+        .unwrap();
+    let valid_provider = CalendarCacheProvider(ChineseBasedCache {
+        first_related_iso_year: 2023,
+        data: ZeroVec::alloc_from_slice(&[packed]),
+    });
+    Chinese::try_new_unstable(&valid_provider).expect("valid one-year cache");
+    for corrupt in [
+        PackedChineseBasedYearInfo(packed.0, packed.1, 255),
+        PackedChineseBasedYearInfo(packed.0, (packed.1 & 31) | 32, packed.2 & !1),
+        PackedChineseBasedYearInfo(packed.0, packed.1, packed.2 + 2),
+    ] {
+        let provider = CalendarCacheProvider(ChineseBasedCache {
+            first_related_iso_year: 2023,
+            data: ZeroVec::alloc_from_slice(&[corrupt]),
+        });
+        assert!(Chinese::try_new_unstable(&provider).is_err());
+    }
+}
+
+#[test]
+fn dangi_custom_provider_corruption_is_rejected_at_calendar_construction() {
+    let response: DataResponse<CalendarDangiV1> = Baked.load(Default::default()).unwrap();
+    let cache = response.payload.get();
+    let packed = cache
+        .data
+        .get((2023 - cache.first_related_iso_year) as usize)
+        .unwrap();
+    let valid_provider = CalendarCacheProvider(ChineseBasedCache {
+        first_related_iso_year: 2023,
+        data: ZeroVec::alloc_from_slice(&[packed]),
+    });
+    Dangi::try_new_unstable(&valid_provider).expect("valid one-year Dangi cache");
+    for corrupt in [
+        PackedChineseBasedYearInfo(packed.0, packed.1, 255),
+        PackedChineseBasedYearInfo(packed.0, (packed.1 & 31) | 32, packed.2 & !1),
+        PackedChineseBasedYearInfo(packed.0, packed.1, packed.2 + 2),
+    ] {
+        let provider = CalendarCacheProvider(ChineseBasedCache {
+            first_related_iso_year: 2023,
+            data: ZeroVec::alloc_from_slice(&[corrupt]),
+        });
+        assert!(Dangi::try_new_unstable(&provider).is_err());
+    }
 }

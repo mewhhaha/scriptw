@@ -27,10 +27,10 @@ SHARED = {
 SHARED.update(['crates/scriptw-intl/src/image_build/keyword.rs', 'crates/scriptw-intl/src/provider/keyword_aliases.rs', 'crates/scriptw-intl/src/provider/keyword_aliases/generated.rs', 'crates/scriptw-intl/src/provider/keyword_aliases/identity.rs', 'crates/scriptw-intl/data/cldr-47-bcp47/manifest.json', 'crates/scriptw-intl/src/provider/language_domain.rs'])
 SHARED.update(['crates/scriptw-aot-wasm/src/emit.rs', 'crates/scriptw-aot-wasm/src/emit/module_assembly.rs'])
 PACKAGES = {
-    'icu_locale': '2.3.1', 'icu_locale_core': '2.4.0',
-    'icu_locale_data': '2.3.0', 'icu_provider': '2.3.1',
-    'icu_provider_blob': '2.3.0', 'icu_provider_adapters': '2.3.0',
-    'serde': '1.0.229', 'serde_json': '1.0.154', 'sha2': '0.10.9',
+    'icu_locale': '2.0.0', 'icu_locale_core': '2.0.1',
+    'icu_locale_data': '2.0.0', 'icu_provider': '2.0.0',
+    'icu_provider_blob': '2.0.0', 'icu_provider_adapters': '2.0.0',
+    'serde': '1.0.228', 'serde_json': '1.0.149', 'sha2': '0.10.9',
 }
 RELATIVE_PACKAGES = {**PACKAGES, 'ryu-js': '1.0.2'}
 

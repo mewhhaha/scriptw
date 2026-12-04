@@ -39,7 +39,7 @@ class CollationIdentity(unittest.TestCase):
             path.write_text(original.replace('features = ["serde"]', 'features = ["compiled_data"]'))
             with self.assertRaisesRegex(ValueError, 'feature selection'):
                 GEN.admit_build_selection(root)
-            normalizer = 'icu_normalizer = { version = "2.0.1", default-features = false, features = ["serde"] }'
+            normalizer = 'icu_normalizer = { version = "=2.0.1", default-features = false, features = ["serde"] }'
             self.assertEqual(original.count(normalizer), 1)
             path.write_text(original.replace(normalizer, normalizer.replace('["serde"]', '["compiled_data"]')))
             with self.assertRaisesRegex(ValueError, 'icu_normalizer.*feature selection'):

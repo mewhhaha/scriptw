@@ -5,10 +5,8 @@ use std::process::Command;
 
 fn main() {
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let workspace = manifest
-        .join("../..")
-        .canonicalize()
-        .expect("Scriptw workspace root should resolve");
+    let workspace =
+        std::path::absolute(manifest.join("../..")).expect("Scriptw workspace root should resolve");
     compiler_fingerprint::verify_implementation(&workspace)
         .expect("compiler fingerprint implementation must match the current checkout");
     for input in compiler_fingerprint::compiler_rerun_inputs(&workspace)
@@ -53,7 +51,15 @@ fn git_output(workspace: &Path, arguments: &[&str]) -> String {
 }
 
 fn git_path(workspace: &Path, name: &str) -> PathBuf {
-    workspace.join(git_output(workspace, &["rev-parse", "--git-path", name]))
+    let raw = git_output(workspace, &["rev-parse", "--git-path", name]);
+    let candidate = Path::new(&raw);
+    if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        raw.split(['/', '\\'])
+            .filter(|part| !part.is_empty())
+            .fold(workspace.to_path_buf(), |acc, part| acc.join(part))
+    }
 }
 
 fn source_revision(workspace: &Path) -> String {

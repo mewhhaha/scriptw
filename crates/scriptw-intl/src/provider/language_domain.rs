@@ -446,8 +446,7 @@ mod tests {
             .iter()
             .all(|rule| rule.replacement.language.is_unknown()));
         // The actual lookup schemas cannot contain 5–8-letter language keys.
-        let common =
-            icu_locale::fallback::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1;
+        let common = Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1;
         let extended = Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_EXTENDED_V1;
         assert!(common
             .language

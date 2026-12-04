@@ -193,16 +193,16 @@ def admit_build_selection(root):
     manifest = tomllib.loads((root / 'crates/scriptw-intl/Cargo.toml').read_text())
     features = {'runtime': ['serde'], 'build': ['datagen']}
     for section, label in [('dependencies', 'runtime'), ('build-dependencies', 'build')]:
-        for package, version in [('icu_collator', '2.0.0'), ('icu_normalizer', '2.0.1')]:
+        for package, version in [('icu_collator', '=2.0.0'), ('icu_normalizer', '=2.0.1')]:
             choice = manifest[section][package]
             if (choice['version'] != version or choice['default-features'] is not False
                     or sorted(choice['features']) != features[label]):
                 raise ValueError('unreviewed actual Collator ' + package + ' ' + label + ' feature selection')
     lock = tomllib.loads((root / 'Cargo.lock').read_text())['package']
-    required = {'icu_collator': '2.3.1', 'icu_normalizer': '2.3.0',
-                'icu_provider': '2.3.1', 'icu_provider_blob': '2.3.0',
-                'icu_provider_adapters': '2.3.0', 'icu_locale': '2.3.1',
-                'icu_locale_data': '2.3.0'}
+    required = {'icu_collator': '2.0.0', 'icu_normalizer': '2.0.1',
+                'icu_provider': '2.0.0', 'icu_provider_blob': '2.0.0',
+                'icu_provider_adapters': '2.0.0', 'icu_locale': '2.0.0',
+                'icu_locale_data': '2.0.0'}
     def select(name, version=None):
         rows = [row for row in lock if row['name'] == name
                 and (version is None or row['version'] == version)]

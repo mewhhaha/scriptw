@@ -1,19 +1,19 @@
 {
   "files": [
     {
-      "bytes": 6675,
+      "bytes": 6753,
       "path": "Cargo.toml",
-      "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
+      "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
     },
     {
-      "bytes": 106617,
+      "bytes": 106646,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
+      "sha256": "06d0b7a80b761f86443b6a1c43cff0ae2ecdfc7a3c551ae995322c436bbed098"
     },
     {
-      "bytes": 101876,
+      "bytes": 100557,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bb63726c85d17c1630edeaa13014345a9b24ca729804dcf2d559b7acb655d76e"
+      "sha256": "d75a0460ecb10b644656641f2a2468775cdd82be5971fea3809235225ff55063"
     },
     {
       "bytes": 33961,
@@ -31,9 +31,9 @@
       "sha256": "2c989526c4e32927cf96e01204671ff80c9e9ef250ddd582a3770e5f09e858b6"
     },
     {
-      "bytes": 3474,
+      "bytes": 3393,
       "path": "crates/scriptw-intl/Cargo.toml",
-      "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
+      "sha256": "cbd9d4f4dfd7713b4b354e4c15deac329480969da673c4c9cc0b4076ff6b8e10"
     },
     {
       "bytes": 2790,
@@ -341,9 +341,9 @@
       "sha256": "dbc80fd6505d7deef7b16ebd2b2550ac9428a5f091471c23c1008dcb00f87056"
     },
     {
-      "bytes": 1645,
+      "bytes": 1473,
       "path": "crates/scriptw-intl/src/image_build/locale.rs",
-      "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
+      "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
     },
     {
       "bytes": 38877,
@@ -351,9 +351,9 @@
       "sha256": "d8baadfaa05c063ee111c3b0e315619a03800a01e3b4ad68f44407f0be9069d8"
     },
     {
-      "bytes": 8955,
+      "bytes": 8880,
       "path": "crates/scriptw-intl/src/locale_image.rs",
-      "sha256": "2b3b914fa57d4503fdd1a2e1a8e5dbbc8cb5656f0d4ac6a61150738a692022bf"
+      "sha256": "b9a6f1985ac247b63e96f1f43696f3aa59d3aca2ca0d8a17917b72d31877e64e"
     },
     {
       "bytes": 13922,
@@ -486,9 +486,9 @@
       "sha256": "bdb0106f56b5b5575220e41ae9a73c317ce4704b4af4acffabf6115195d62fdb"
     },
     {
-      "bytes": 16166,
+      "bytes": 16168,
       "path": "crates/scriptw-intl/src/number_image.rs",
-      "sha256": "620d49492ff161866e0a9b32422e6d33ed1aebe1c27f41ca335623a17801921d"
+      "sha256": "d4d2a774b185c8267013c2a4b15c9e4c786898018e944e0206e036a8a55b826e"
     },
     {
       "bytes": 18446,
@@ -556,9 +556,9 @@
       "sha256": "528af1ae444c718905aa2a75fe42e1ec1653706364f6dee2ecef9ce93048715f"
     },
     {
-      "bytes": 80452,
+      "bytes": 80471,
       "path": "crates/scriptw-intl/src/provider.rs",
-      "sha256": "d9e7db0364ab6736a25c0ca93ddc87c7ee841216ee2b29efeaf2836123184211"
+      "sha256": "66d8ed17f90081a8dac4322f616b0918859bb0d2ead6d0e8a5b61fa18c3a740a"
     },
     {
       "bytes": 2251,
@@ -566,9 +566,9 @@
       "sha256": "470cf7b1b0bed8a5d933b6a7f6eb020b09f1dbe76b61259b9a631f296c496cc1"
     },
     {
-      "bytes": 17366,
+      "bytes": 17382,
       "path": "crates/scriptw-intl/src/provider/keyword_aliases.rs",
-      "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
+      "sha256": "dd8f1b7a7875cdaf8fd122f83738b8cb2c5d5fc7eb72424a512a1d9db92fa7cf"
     },
     {
       "bytes": 3906,
@@ -581,9 +581,9 @@
       "sha256": "e243ffe0b10e0da6500104691e7fa99107a1f8cbc8cb099ef42fb4082dda31ef"
     },
     {
-      "bytes": 21662,
+      "bytes": 21618,
       "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-      "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
+      "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
     },
     {
       "bytes": 3539,
@@ -621,9 +621,9 @@
       "sha256": "6ab8d711706ed2de73f6d8fcfdf639e0db9dad25ad44259b61c320e3a039e07d"
     },
     {
-      "bytes": 6611,
+      "bytes": 6612,
       "path": "crates/scriptw-intl/src/relative_time_image.rs",
-      "sha256": "be9cf954ceb5b6aaf14ad178e49ff40d3d201ca3d08f21c638a634ff43a515fa"
+      "sha256": "93a8688ff2463dcede0532b6cf9dfde21d1923770ad94f7b21b000d37003df31"
     },
     {
       "bytes": 12357,
@@ -673,7 +673,7 @@
     {
       "bytes": 10117,
       "path": "scripts/generate-intl-display-relative-identity.py",
-      "sha256": "3645d4a97ef8e6a4bb3239c73cd8b01ad87bc5ed67a25eaa8e521090ebaa7bbb"
+      "sha256": "618c3b8aa716c1c3b82e30ccfc9ec040a01a776c554a1d5d83ef1c69ed41749a"
     },
     {
       "bytes": 10535,
@@ -709,40 +709,40 @@
   "host_call_abi": 17,
   "packages": [
     {
-      "checksum": "785f595c61ef57169a467eeed7b4b6936a66f6cacbb116a96ee86da983251bf4",
+      "checksum": "6ae5921528335e91da1b6c695dbf1ec37df5ac13faa3f91e5640be93aa2fbefd",
       "name": "icu_locale",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.3.1"
+      "version": "2.0.0"
     },
     {
-      "checksum": "25d29b57c17c6528d0dc4c2141cfa2d08200465acb537a3909c8b9b8a4a984c0",
+      "checksum": "93cca704c2d63cf8a91f5c2c5f88e027940dede132319b85a52939db9758f7e5",
       "name": "icu_locale_core",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.4.0"
+      "version": "2.0.1"
     },
     {
-      "checksum": "d37d91460e362a5cf58907cd7ce871411775ee6294e49a5cc8e6cec16dfa75ea",
+      "checksum": "4fdef0c124749d06a743c69e938350816554eb63ac979166590e2b4ee4252765",
       "name": "icu_locale_data",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.3.0"
+      "version": "2.0.0"
     },
     {
-      "checksum": "d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73",
+      "checksum": "03c80da27b5f4187909049ee2d72f276f0d9f99a42c306bd0131ecfe04d8e5af",
       "name": "icu_provider",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.3.1"
+      "version": "2.0.0"
     },
     {
-      "checksum": "df887bc4f55dbc773c7c45a0c7dfa75be886f7b7812830a71ab7271cc1801820",
+      "checksum": "85c260e90e962088d46a1605687f78d3293cc3a34ba66b08ff7361084bc7895e",
       "name": "icu_provider_adapters",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.3.0"
+      "version": "2.0.0"
     },
     {
-      "checksum": "5916b44fac319d3f58e4d8d805a627df19e27937b582cd99fcde3bb6b7ce1b0e",
+      "checksum": "cf5dd612b781cc4aa75b270f3c9f36fd42139a54b24fae7f077163ee6c322f85",
       "name": "icu_provider_blob",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "2.3.0"
+      "version": "2.0.0"
     },
     {
       "checksum": "dd29631678d6fb0903b69223673e122c32e9ae559d0960a38d574695ebc0ea15",
@@ -751,16 +751,16 @@
       "version": "1.0.2"
     },
     {
-      "checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+      "checksum": "9a8e94ea7f378bd32cbbd37198a4a91436180c5bb472411e48b5ec2e2124ae9e",
       "name": "serde",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.229"
+      "version": "1.0.228"
     },
     {
-      "checksum": "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6",
+      "checksum": "83fc039473c5595ace860d8c4fafa220ff474b3fc6bfdb4293327f1a37e94d86",
       "name": "serde_json",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "version": "1.0.154"
+      "version": "1.0.149"
     },
     {
       "checksum": "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283",
@@ -769,7 +769,7 @@
       "version": "0.10.9"
     }
   ],
-  "provider_data_sha256": "49e86cc02669a5a6ec58017bccab7f350bef9aecf3735261a26cf97635320bab",
+  "provider_data_sha256": "be890d028c2bff420b9e5f7b69f620130f62ceef58e9d9adfad69ae99c042d70",
   "schema_version": 1,
   "scope": "actual immutable image admission, retained selected data owners, checked native algorithm, primitive codecs, host consumer and captured CLDR inputs; tests and self identities excluded; runtime acceptance pending",
   "service": "RelativeTimeFormat",

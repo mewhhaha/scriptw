@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.12).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.13).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw

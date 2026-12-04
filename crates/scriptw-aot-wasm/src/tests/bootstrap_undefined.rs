@@ -1,8 +1,9 @@
 //! Inspect actual GC allocations and the immutable snapshot operands they use.
 use super::*;
 use crate::gc_types::{
-    FunctionContext, FunctionObject, GcHeapType, GcNullability, GcStructHeapType, GlobalLedger,
-    PropertyDescriptor, RuntimeModuleTypes, RuntimeSchema, StoredValue,
+    DeferredLegacyArguments, FunctionContext, FunctionObject, GcHeapType, GcNullability,
+    GcStructHeapType, GlobalLedger, PropertyDescriptor, RuntimeModuleTypes, RuntimeSchema,
+    StoredValue,
 };
 
 fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
@@ -43,6 +44,7 @@ fn runtime_flag_data_descriptors_allocate_values_without_absent_accessor_snapsho
     let schema = registered.globals().schema();
     let stored = type_index::<StoredValue>(schema);
     let descriptor = type_index::<PropertyDescriptor>(schema);
+    let legacy_marker = type_index::<DeferredLegacyArguments>(schema);
     let operators = named_body(runtime.bytes(), "helper::function_metadata_publish");
     let allocations = |ty| {
         operators
@@ -55,10 +57,18 @@ fn runtime_flag_data_descriptors_allocate_values_without_absent_accessor_snapsho
     };
     // name/length, optional legacy caller/arguments, optional prototype and its
     // constructor back reference are six distinct mutable descriptor sites.
+    // Legacy caller/arguments descriptors store lazy reflection markers directly
+    // instead of eager StoredValue snapshots.
     assert_eq!(allocations(descriptor), 6);
     assert_eq!(
-        allocations(stored), allocations(descriptor) + 1,
-        "each value owns its snapshot; only the new public prototype needs a second cached snapshot"
+        allocations(legacy_marker),
+        2,
+        "legacy caller and arguments descriptors publish live reflection markers"
+    );
+    assert_eq!(
+        allocations(stored),
+        allocations(descriptor) - allocations(legacy_marker) + 1,
+        "each eager data value owns its snapshot, legacy markers allocate none, and only the new public prototype needs a second cached snapshot"
     );
     expect_valid_module(&artifact, 0);
 }

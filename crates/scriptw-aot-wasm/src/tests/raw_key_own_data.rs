@@ -82,6 +82,10 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
             .validate_all(&artifact.bytes)
             .expect("raw-key guards preserve typed GC roots");
         let imports = runtime_imports(&artifact);
+        let dynamic_read = imports
+            .iter()
+            .find_map(|(index, name)| (name == "helper::dynamic_property_read").then_some(*index))
+            .expect("shared raw-string GetV fast path remains linked");
         let prohibited = imports
             .iter()
             .filter_map(|(index, name)| {
@@ -98,6 +102,8 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
         let names = function_names(&artifact);
         let mut index = imported_function_count(&artifact);
         let mut checked = 0;
+        let object_tag = WasmRuntimeValueTag::Object as i32;
+        let string_tag = WasmRuntimeValueTag::String as i32;
         for payload in Parser::new(0).parse_all(&artifact.bytes) {
             let Payload::CodeSectionEntry(body) = payload.unwrap() else {
                 continue;
@@ -108,7 +114,6 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
             {
                 let operators = crate::tests::emitted_operators(&body);
                 let mut packed = 0;
-                let mut strings = 0;
                 for (guard, window) in operators.windows(4).enumerate() {
                     let [Operator::LocalGet { .. }, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }] =
                         window
@@ -135,15 +140,50 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
                             .iter()
                             .any(|op| matches!(op, Operator::ArrayGet { .. })));
                         packed += 1;
-                    } else if *value == WasmRuntimeValueTag::String as i32 {
-                        assert!(branch
-                            .iter()
-                            .any(|op| matches!(op, Operator::StructGet { .. })));
-                        strings += 1;
                     } else {
                         continue;
                     }
                     assert!(!branch.iter().any(|op| matches!(op, Operator::Call { function_index } if prohibited.contains(function_index))), "own-data hits bypass conversions and full lookup");
+                }
+                let mut strings = 0;
+                for (guard, window) in operators.windows(9).enumerate() {
+                    if !matches!(
+                        window,
+                        [
+                            Operator::Block { .. },
+                            Operator::LocalGet { .. },
+                            Operator::I32Const { value: base },
+                            Operator::I32Ne,
+                            Operator::BrIf { relative_depth: 0 },
+                            Operator::LocalGet { .. },
+                            Operator::I32Const { value: key },
+                            Operator::I32Ne,
+                            Operator::BrIf { relative_depth: 0 },
+                        ] if *base == object_tag && *key == string_tag
+                    ) {
+                        continue;
+                    }
+                    let end = branch_end(&operators, guard + 1);
+                    let branch = &operators[guard + 1..end];
+                    assert!(
+                        branch.iter().any(|op| matches!(
+                            op,
+                            Operator::Call { function_index } if *function_index == dynamic_read
+                        )),
+                        "guarded Object + String GetV delegates to shared dynamic property read"
+                    );
+                    assert!(
+                        matches!(branch.last(), Some(Operator::Br { relative_depth: 1 })),
+                        "shared Object + String GetV exits before boxing, key conversion and full lookup"
+                    );
+                    assert!(
+                        !branch.iter().any(|op| matches!(
+                            op,
+                            Operator::Call { function_index } if prohibited.contains(function_index)
+                        )),
+                        "own-data hits bypass conversions and full lookup"
+                    );
+                    strings += 1;
                 }
                 assert_eq!(
                     packed, packed_reads,
@@ -182,6 +222,81 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
         }
         assert!(checked > 0, "inspect actual source variants");
     }
+
+    // Verify that the shared R dynamic property read kernel completes compact
+    // raw-string own-data hits before ToPropertyKey and full object_read.
+    let artifact = emit_script("function read(value,key){return value[key];} read;")
+        .expect("actual computed consumer emits");
+    let runtime = artifact.runtime().expect("computed read links R");
+    let runtime_names = function_names_in_bytes(runtime.bytes());
+    let runtime_helper = |requested| {
+        runtime_names
+            .iter()
+            .find_map(|(index, name)| (name == requested).then_some(*index))
+            .expect("named runtime helper")
+    };
+    let dynamic_body_index = runtime_helper("helper::dynamic_property_read");
+    let to_key = runtime_helper("helper::value_to_property_key");
+    let object_read = runtime_helper("helper::object_read");
+    let registered = crate::gc_types::RuntimeModuleTypes::register(
+        crate::runtime_artifact::ModuleKind::Runtime(
+            crate::RuntimeSourceCompilationProfile::Portable,
+        ),
+    )
+    .finalize_globals(crate::gc_types::GlobalLedger::new(), false, 0);
+    let wasm_encoder::HeapType::Concrete(compact_storage) = registered
+        .globals()
+        .schema()
+        .reference_type::<crate::gc_types::CompactDataStorage>(
+            crate::gc_types::GcNullability::NonNullable,
+        )
+        .heap_type
+    else {
+        panic!("CompactDataStorage uses a concrete registered type");
+    };
+    let mut next = imported_function_count_in_bytes(runtime.bytes());
+    let mut verified_runtime = false;
+    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+        let Payload::CodeSectionEntry(body) = payload.unwrap() else {
+            continue;
+        };
+        if next == dynamic_body_index {
+            let operators = crate::tests::emitted_operators(&body);
+            let compact_read = operators
+                .iter()
+                .position(|op| {
+                    matches!(
+                        op,
+                        Operator::StructGet {
+                            struct_type_index, ..
+                        } if *struct_type_index == compact_storage
+                    )
+                })
+                .expect("dynamic_property_read probes compact own storage inline");
+            let to_key_call = operators
+                .iter()
+                .position(|op| matches!(op, Operator::Call { function_index } if *function_index == to_key))
+                .expect("dynamic_property_read retains ToPropertyKey fallback");
+            let object_read_call = operators
+                .iter()
+                .position(|op| matches!(op, Operator::Call { function_index } if *function_index == object_read))
+                .expect("dynamic_property_read retains object_read fallback");
+            assert!(
+                compact_read < to_key_call && compact_read < object_read_call,
+                "compact raw-string own-data probe precedes key conversion and full lookup"
+            );
+            assert!(
+                operators[compact_read..to_key_call]
+                    .iter()
+                    .any(|op| matches!(op, Operator::Br { relative_depth: 1 })),
+                "compact raw-string own-data hit exits before key conversion"
+            );
+            verified_runtime = true;
+            break;
+        }
+        next += 1;
+    }
+    assert!(verified_runtime);
 }
 
 #[test]

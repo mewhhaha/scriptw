@@ -41,7 +41,7 @@ class DurationIdentityTests(unittest.TestCase):
    root=self.tree(directory);lock=root/'Cargo.lock';text=lock.read_text();checksum=next(row['checksum'] for row in self.manifest['packages'] if row['name']=='icu_list');lock.write_text(text.replace(checksum,'0'*64));self.assertNotEqual(module.generate(root),self.outputs)
  def test_missing_or_wrong_locked_version_rejects(self):
   with tempfile.TemporaryDirectory() as directory:
-   root=self.tree(directory);lock=root/'Cargo.lock';text=lock.read_text();lock.write_text(text.replace('name = "icu_list"\nversion = "2.3.0"','name = "icu_list"\nversion = "2.0.9"'))
+   root=self.tree(directory);lock=root/'Cargo.lock';text=lock.read_text();lock.write_text(text.replace('name = "icu_list"\nversion = "2.0.1"','name = "icu_list"\nversion = "2.0.9"'))
    with self.assertRaisesRegex(ValueError,'wrong consumed package'):module.generate(root)
  def test_tests_and_self_identity_are_excluded(self):
   with tempfile.TemporaryDirectory() as directory:

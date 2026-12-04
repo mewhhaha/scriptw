@@ -106,24 +106,22 @@ where
         metadata: Default::default(),
     };
     DataProvider::<SegmenterDictionaryAutoV1>::load(provider, req).map_err(data_error)?;
-    // Optional locale word-break overrides (empty in ICU4X 2.3 / CLDR 47+).
+    // These tailored rows must be present, rather than treated as an absent
+    // optional locale override by the otherwise genuine ICU constructors.
     for language in ["fi", "sv"] {
         if !locales.contains(&language) {
             continue;
         }
         let language: LanguageIdentifier = language.parse().map_err(data_error)?;
         let locale = DataLocale::from(&language);
-        match DataProvider::<SegmenterBreakWordOverrideV1>::load(
+        DataProvider::<SegmenterBreakWordOverrideV1>::load(
             provider,
             DataRequest {
                 id: DataIdentifierBorrowed::for_locale(&locale),
                 metadata: Default::default(),
             },
-        ) {
-            Ok(_) => {}
-            Err(err) if err.kind == DataErrorKind::IdentifierNotFound => {}
-            Err(err) => return Err(data_error(err)),
-        }
+        )
+        .map_err(data_error)?;
     }
     if locales.contains(&"el") {
         let language: LanguageIdentifier = "el".parse().map_err(data_error)?;

@@ -138,9 +138,9 @@ def result(inputs, *, root=None, source_inputs_bytes=None):
     root = ROOT if root is None else Path(root)
     lock = tomllib.loads((root / 'Cargo.lock').read_text())
     image_packages = []
-    for name, version in sorted({'icu_provider': '2.3.1', 'icu_provider_blob': '2.3.0',
-                                 'icu_provider_adapters': '2.3.0', 'icu_locale': '2.3.1',
-                                 'icu_locale_data': '2.3.0'}.items()):
+    for name, version in sorted({'icu_provider': '2.0.0', 'icu_provider_blob': '2.0.0',
+                                 'icu_provider_adapters': '2.0.0', 'icu_locale': '2.0.0',
+                                 'icu_locale_data': '2.0.0'}.items()):
         selected = [row for row in lock['package'] if row['name'] == name]
         if len(selected) != 1 or selected[0]['version'] != version:
             raise ValueError('unexpected selected image dependency: ' + name)

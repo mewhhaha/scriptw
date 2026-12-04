@@ -129,38 +129,63 @@ fn heap_programs_link_against_one_runtime_module() {
         .sum::<u32>();
     let catalog = linked_function_imports(runtime);
     assert_eq!(catalog.len() as u32, host_imports + runtime_functions);
-    let mut actual = Vec::new();
-    for payload in Parser::new(0).parse_all(&first.bytes) {
-        if let Payload::ImportSection(section) = payload.expect("P parses") {
-            for import in section.into_imports() {
-                let import = import.expect("P import parses");
-                if let wasmparser::TypeRef::Func(ty) | wasmparser::TypeRef::FuncExact(ty) =
-                    import.ty
-                {
-                    actual.push((import.module.to_owned(), import.name.to_owned(), ty));
+    let verify_imports = |artifact: &WasmArtifact| -> (u32, u32) {
+        let mut actual = Vec::new();
+        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            if let Payload::ImportSection(section) = payload.expect("P parses") {
+                for import in section.into_imports() {
+                    let import = import.expect("P import parses");
+                    if let wasmparser::TypeRef::Func(ty) | wasmparser::TypeRef::FuncExact(ty) =
+                        import.ty
+                    {
+                        actual.push((import.module.to_owned(), import.name.to_owned(), ty));
+                    }
                 }
             }
         }
-    }
-    // Final compaction keeps only the host functions P calls and the R
-    // exports it reaches, each in the catalog's order with its exact type.
-    let mut last = 0;
-    for entry in &actual {
-        let position = catalog[last..]
+        // Final compaction keeps only the host functions P calls and the R
+        // exports it reaches, each in the catalog's order with its exact type.
+        let mut last = 0;
+        for entry in &actual {
+            let position = catalog[last..]
+                .iter()
+                .position(|candidate| candidate == entry)
+                .map(|position| last + position)
+                .expect("P retains ordered host and R imports with exact types");
+            last = position + 1;
+        }
+        let kept_host = actual
             .iter()
-            .position(|candidate| candidate == entry)
-            .map(|position| last + position)
-            .expect("P retains ordered host and R imports with exact types");
-        last = position + 1;
-    }
-    let kept_host = actual
-        .iter()
-        .filter(|(module, ..)| module == crate::module::HOST_IMPORT_MODULE)
-        .count() as u32;
-    assert!(kept_host > 0 && kept_host < host_imports);
+            .filter(|(module, ..)| module == crate::module::HOST_IMPORT_MODULE)
+            .count() as u32;
+        (actual.len() as u32, kept_host)
+    };
+    let (first_imports, first_kept_host) = verify_imports(&first);
+    assert_eq!(first_imports, imports);
+    assert_eq!(
+        first_kept_host, 0,
+        "checkpoint drain and print stay in R, so P drops all uncalled host imports"
+    );
     assert!(
-        imports > kept_host && imports < kept_host + runtime_functions,
+        imports > first_kept_host && imports < first_kept_host + runtime_functions,
         "the actual program imports a proper nonempty typed subset of R"
+    );
+    let pow = emit_script("print(globalThis.a ** globalThis.b);").expect("pow program emits");
+    assert!(
+        std::sync::Arc::ptr_eq(runtime, pow.runtime().expect("pow program links a runtime")),
+        "R is shared with programs that also invoke host imports directly"
+    );
+    Validator::new_with_features(features)
+        .validate_all(&pow.bytes)
+        .expect("pow program validates");
+    let (pow_imports, pow_kept_host) = verify_imports(&pow);
+    assert!(
+        pow_kept_host > 0 && pow_kept_host < host_imports,
+        "a program calling a host operation retains only its called host imports"
+    );
+    assert!(
+        pow_imports > pow_kept_host && pow_imports < pow_kept_host + runtime_functions,
+        "the host-calling program imports a proper nonempty typed subset of R"
     );
 }
 

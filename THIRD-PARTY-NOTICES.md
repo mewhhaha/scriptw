@@ -924,7 +924,7 @@ DEALINGS IN THE SOFTWARE.
 
 ## Third-party Rust crate inventory
 
-Resolved from `cargo metadata --locked --format-version 1` (272 third-party
+Resolved from `cargo metadata --locked --format-version 1` (267 third-party
 packages across the workspace lock graph, excluding local `scriptw-*` workspace crates).
 
 | Crate | Version | License | Source |
@@ -1014,31 +1014,27 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 | https://github.com/rust-lang/hashbrown |
 | heck | 0.5.0 | MIT OR Apache-2.0 | https://github.com/withoutboats/heck |
-| icu_calendar | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_calendar_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_collator | 2.3.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_collator_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_collections | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_list | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_list_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale | 2.3.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_core | 2.4.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_fallback | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_locale_fallback_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_normalizer | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_normalizer_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_pattern | 0.5.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_properties | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_properties_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_provider | 2.3.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_provider_adapters | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_provider_blob | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_segmenter | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| icu_segmenter_data | 2.3.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_calendar | 2.0.6 | Unicode-3.0 | `vendor/icu_calendar-2.0.6` |
+| icu_calendar_data | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_collator | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_collections | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_list | 2.0.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_list_data | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_locale | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_locale_core | 2.0.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_locale_data | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_normalizer | 2.0.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_normalizer_data | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_properties | 2.0.2 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_properties_data | 2.0.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_provider | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_provider_adapters | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_provider_blob | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_segmenter | 2.0.1 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| icu_segmenter_data | 2.0.0 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | id-arena | 2.3.0 | MIT/Apache-2.0 | https://github.com/fitzgen/id-arena |
 | idna | 1.1.0 | MIT OR Apache-2.0 | https://github.com/servo/rust-url/ |
-| idna_adapter | 1.2.2 | Apache-2.0 OR MIT | https://github.com/hsivonen/idna_adapter |
+| idna_adapter | 1.2.1 | Apache-2.0 OR MIT | https://github.com/hsivonen/idna_adapter |
 | indexmap | 2.14.2 | Apache-2.0 OR MIT | https://github.com/indexmap-rs/indexmap |
 | io-extras | 0.19.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-extras |
 | io-lifetimes | 2.0.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/sunfishcode/io-lifetimes |
@@ -1073,7 +1069,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | phf_shared | 0.13.1 | MIT | https://github.com/rust-phf/rust-phf |
 | pin-project-lite | 0.2.18 | Apache-2.0 OR MIT | https://github.com/taiki-e/pin-project-lite |
 | postcard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/jamesmunns/postcard |
-| potential_utf | 0.1.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| potential_utf | 0.1.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 | https://github.com/dtolnay/proc-macro2 |
 | pulley-interpreter | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime/tree/main/pulley |
 | pulley-macros | 47.0.0 | Apache-2.0 WITH LLVM-exception | https://github.com/bytecodealliance/wasmtime/tree/main/pulley/macros |
@@ -1096,10 +1092,10 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | ryu-js | 1.0.2 | Apache-2.0 OR BSL-1.0 | https://github.com/boa-dev/ryu-js |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 | https://github.com/bluss/scopeguard |
 | semver | 1.0.28 | MIT OR Apache-2.0 | https://github.com/dtolnay/semver |
-| serde | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
-| serde_json | 1.0.154 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| serde | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_core | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_derive | 1.0.228 | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
+| serde_json | 1.0.149 | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 | https://github.com/RustCrypto/hashes |
 | shlex | 2.0.1 | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | simdutf8 | 0.1.5 | MIT OR Apache-2.0 | https://github.com/rusticstuff/simdutf8 |
@@ -1120,7 +1116,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | thiserror-impl | 1.0.69 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | thiserror-impl | 2.0.21 | MIT OR Apache-2.0 | https://github.com/dtolnay/thiserror |
 | timezone_provider | 0.1.2 | MIT OR Apache-2.0 | `vendor/timezone_provider-0.1.2` |
-| tinystr | 0.8.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| tinystr | 0.8.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | tokio | 1.54.1 | MIT | https://github.com/tokio-rs/tokio |
 | tracing | 0.1.44 | MIT | https://github.com/tokio-rs/tracing |
 | tracing-attributes | 0.1.31 | MIT | https://github.com/tokio-rs/tracing |
@@ -1186,8 +1182,7 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wit-bindgen |
 | wit-parser | 0.252.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasm-tools/tree/main/crates/wit-parser |
 | witx | 0.9.1 | Apache-2.0 | https://github.com/WebAssembly/WASI |
-| write16 | 1.0.0 | Apache-2.0 OR MIT | https://github.com/hsivonen/write16 |
-| writeable | 0.6.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| writeable | 0.6.3 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | wtime-aot | 0.4.0 | MIT OR Apache-2.0 | https://crates.io/crates/wtime-aot/0.4.0 |
 | wtime-aot-host | 0.4.0 | MIT OR Apache-2.0 | https://crates.io/crates/wtime-aot-host/0.4.0 |
 | wtime-decode | 0.4.0 | MIT OR Apache-2.0 | https://github.com/mewhhaha/wtime |
@@ -1197,8 +1192,8 @@ packages across the workspace lock graph, excluding local `scriptw-*` workspace 
 | yoke-derive | 0.8.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerofrom | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zerotrie | 0.2.5 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
-| zerovec | 0.11.9 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| zerotrie | 0.2.4 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
+| zerovec | 0.11.6 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | zmij | 1.0.23 | MIT | https://github.com/dtolnay/zmij |
 
@@ -1416,7 +1411,7 @@ Applies to (8): `vendor/temporal_rs-0.1.0/LICENSE-Apache`; r-efi 5.3.0 (declared
 
 ### License Text 2: Apache-2.0 (`769f80b5bcb4`)
 
-Applies to (74): addr2line 0.26.1 (LICENSE-APACHE); ambient-authority 0.0.2 (LICENSE-APACHE); arbitrary 1.5.0 (LICENSE-APACHE); arrayvec 0.7.8 (LICENSE-APACHE); autocfg 1.5.1 (LICENSE-APACHE); bitflags 2.13.2 (LICENSE-APACHE); bumpalo 3.20.4 (LICENSE-APACHE); cap-fs-ext 4.0.3 (LICENSE-APACHE); cap-primitives 4.0.3 (LICENSE-APACHE); cap-std 4.0.3 (LICENSE-APACHE); cc 1.12.0 (LICENSE-APACHE); cfg-if 1.0.5 (LICENSE-APACHE); core_detect 1.0.0 (LICENSE-APACHE); cpp_demangle 0.5.1 (LICENSE-APACHE); crossbeam-deque 0.8.8 (LICENSE-APACHE); crossbeam-epoch 0.9.21 (LICENSE-APACHE); crossbeam-utils 0.8.23 (LICENSE-APACHE); displaydoc 0.2.7 (LICENSE-APACHE); either 1.19.0 (LICENSE-APACHE); embedded-io 0.4.0 (LICENSE-APACHE); embedded-io 0.6.1 (LICENSE-APACHE); equivalent 1.0.3 (LICENSE-APACHE); errno 0.3.15 (LICENSE-APACHE); fastrand 2.5.0 (LICENSE-APACHE); find-msvc-tools 0.1.16 (LICENSE-APACHE); fnv 1.0.7 (LICENSE-APACHE); form_urlencoded 1.2.3 (LICENSE-APACHE); fs-set-times 0.20.3 (LICENSE-APACHE); gimli 0.33.0 (LICENSE-APACHE); hashbrown 0.16.1 (LICENSE-APACHE); hashbrown 0.17.2 (LICENSE-APACHE); heck 0.5.0 (LICENSE-APACHE); id-arena 2.3.0 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.2 (LICENSE-APACHE); indexmap 2.14.2 (LICENSE-APACHE); io-extras 0.19.0 (LICENSE-APACHE); io-lifetimes 2.0.4 (LICENSE-APACHE); io-lifetimes 3.0.1 (LICENSE-APACHE); itertools 0.14.0 (LICENSE-APACHE); leb128 0.2.7 (LICENSE-APACHE); leb128fmt 0.1.0 (LICENSE-APACHE); linux-raw-sys 0.12.1 (LICENSE-APACHE); log 0.4.35 (LICENSE-APACHE); num-bigint 0.4.8 (LICENSE-APACHE); num-integer 0.1.47 (LICENSE-APACHE); num-traits 0.2.19 (LICENSE-APACHE); object 0.39.1 (LICENSE-APACHE); once_cell 1.21.4 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); postcard 1.2.0 (LICENSE-APACHE); rayon 1.12.0 (LICENSE-APACHE); rayon-core 1.13.0 (LICENSE-APACHE); regex-automata 0.4.19 (LICENSE-APACHE); regex-syntax 0.8.12 (LICENSE-APACHE); rustc-demangle 0.1.28 (LICENSE-APACHE); rustix 1.1.6 (LICENSE-APACHE); rustix-linux-procfs 0.1.1 (LICENSE-APACHE); scopeguard 1.2.0 (LICENSE-APACHE); smallvec 1.16.6 (LICENSE-APACHE); socket2 0.6.5 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); url 2.5.9 (LICENSE-APACHE); version_check 0.9.5 (LICENSE-APACHE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE); wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE); wasm-encoder 0.252.0 (LICENSE-APACHE); wasmparser 0.252.0 (LICENSE-APACHE); wasmprinter 0.252.0 (LICENSE-APACHE); wit-bindgen 0.57.1 (LICENSE-APACHE); wit-parser 0.252.0 (LICENSE-APACHE); wtime-decode 0.4.0 (LICENSE-APACHE); wtime-types 0.4.0 (LICENSE-APACHE); wtime-validate 0.4.0 (LICENSE-APACHE)
+Applies to (74): addr2line 0.26.1 (LICENSE-APACHE); ambient-authority 0.0.2 (LICENSE-APACHE); arbitrary 1.5.0 (LICENSE-APACHE); arrayvec 0.7.8 (LICENSE-APACHE); autocfg 1.5.1 (LICENSE-APACHE); bitflags 2.13.2 (LICENSE-APACHE); bumpalo 3.20.4 (LICENSE-APACHE); cap-fs-ext 4.0.3 (LICENSE-APACHE); cap-primitives 4.0.3 (LICENSE-APACHE); cap-std 4.0.3 (LICENSE-APACHE); cc 1.12.0 (LICENSE-APACHE); cfg-if 1.0.5 (LICENSE-APACHE); core_detect 1.0.0 (LICENSE-APACHE); cpp_demangle 0.5.1 (LICENSE-APACHE); crossbeam-deque 0.8.8 (LICENSE-APACHE); crossbeam-epoch 0.9.21 (LICENSE-APACHE); crossbeam-utils 0.8.23 (LICENSE-APACHE); displaydoc 0.2.7 (LICENSE-APACHE); either 1.19.0 (LICENSE-APACHE); embedded-io 0.4.0 (LICENSE-APACHE); embedded-io 0.6.1 (LICENSE-APACHE); equivalent 1.0.3 (LICENSE-APACHE); errno 0.3.15 (LICENSE-APACHE); fastrand 2.5.0 (LICENSE-APACHE); find-msvc-tools 0.1.16 (LICENSE-APACHE); fnv 1.0.7 (LICENSE-APACHE); form_urlencoded 1.2.3 (LICENSE-APACHE); fs-set-times 0.20.3 (LICENSE-APACHE); gimli 0.33.0 (LICENSE-APACHE); hashbrown 0.16.1 (LICENSE-APACHE); hashbrown 0.17.2 (LICENSE-APACHE); heck 0.5.0 (LICENSE-APACHE); id-arena 2.3.0 (LICENSE-APACHE); idna 1.1.0 (LICENSE-APACHE); idna_adapter 1.2.1 (LICENSE-APACHE); indexmap 2.14.2 (LICENSE-APACHE); io-extras 0.19.0 (LICENSE-APACHE); io-lifetimes 2.0.4 (LICENSE-APACHE); io-lifetimes 3.0.1 (LICENSE-APACHE); itertools 0.14.0 (LICENSE-APACHE); leb128 0.2.7 (LICENSE-APACHE); leb128fmt 0.1.0 (LICENSE-APACHE); linux-raw-sys 0.12.1 (LICENSE-APACHE); log 0.4.35 (LICENSE-APACHE); num-bigint 0.4.8 (LICENSE-APACHE); num-integer 0.1.47 (LICENSE-APACHE); num-traits 0.2.19 (LICENSE-APACHE); object 0.39.1 (LICENSE-APACHE); once_cell 1.21.4 (LICENSE-APACHE); percent-encoding 2.3.2 (LICENSE-APACHE); postcard 1.2.0 (LICENSE-APACHE); rayon 1.12.0 (LICENSE-APACHE); rayon-core 1.13.0 (LICENSE-APACHE); regex-automata 0.4.19 (LICENSE-APACHE); regex-syntax 0.8.12 (LICENSE-APACHE); rustc-demangle 0.1.28 (LICENSE-APACHE); rustix 1.1.6 (LICENSE-APACHE); rustix-linux-procfs 0.1.1 (LICENSE-APACHE); scopeguard 1.2.0 (LICENSE-APACHE); smallvec 1.16.6 (LICENSE-APACHE); socket2 0.6.5 (LICENSE-APACHE); stable_deref_trait 1.2.1 (LICENSE-APACHE); url 2.5.9 (LICENSE-APACHE); version_check 0.9.5 (LICENSE-APACHE); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE); wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE); wasm-encoder 0.252.0 (LICENSE-APACHE); wasmparser 0.252.0 (LICENSE-APACHE); wasmprinter 0.252.0 (LICENSE-APACHE); wit-bindgen 0.57.1 (LICENSE-APACHE); wit-parser 0.252.0 (LICENSE-APACHE); wtime-decode 0.4.0 (LICENSE-APACHE); wtime-types 0.4.0 (LICENSE-APACHE); wtime-validate 0.4.0 (LICENSE-APACHE)
 
 ```text
                               Apache License
@@ -1624,7 +1619,7 @@ limitations under the License.
 
 ### License Text 3: Apache-2.0 (`95bd3988beee`)
 
-Applies to (27): allocator-api2 0.2.22 (LICENSE-APACHE); anyhow 1.0.105 (LICENSE-APACHE); async-trait 0.1.92 (LICENSE-APACHE); constant_time_eq 0.6.2 (LICENSE-APACHE); erased-serde 0.4.11 (LICENSE-APACHE); itoa 1.0.19 (LICENSE-APACHE); libc 0.2.191 (LICENSE-APACHE); mach2 0.6.0 (LICENSE-APACHE); paste 1.0.15 (LICENSE-APACHE); proc-macro2 1.0.107 (LICENSE-APACHE); quote 1.0.47 (LICENSE-APACHE); rustc-hash 2.1.3 (LICENSE-APACHE); rustversion 1.0.23 (LICENSE-APACHE); ryu-js 1.0.2 (LICENSE-APACHE); semver 1.0.28 (LICENSE-APACHE); serde 1.0.229 (LICENSE-APACHE); serde_core 1.0.229 (LICENSE-APACHE); serde_derive 1.0.229 (LICENSE-APACHE); serde_json 1.0.154 (LICENSE-APACHE); syn 2.0.119 (LICENSE-APACHE); syn 3.0.10 (LICENSE-APACHE); thiserror 1.0.69 (LICENSE-APACHE); thiserror 2.0.21 (LICENSE-APACHE); thiserror-impl 1.0.69 (LICENSE-APACHE); thiserror-impl 2.0.21 (LICENSE-APACHE); typeid 1.0.3 (LICENSE-APACHE); unicode-ident 1.0.27 (LICENSE-APACHE)
+Applies to (27): allocator-api2 0.2.22 (LICENSE-APACHE); anyhow 1.0.105 (LICENSE-APACHE); async-trait 0.1.92 (LICENSE-APACHE); constant_time_eq 0.6.2 (LICENSE-APACHE); erased-serde 0.4.11 (LICENSE-APACHE); itoa 1.0.19 (LICENSE-APACHE); libc 0.2.191 (LICENSE-APACHE); mach2 0.6.0 (LICENSE-APACHE); paste 1.0.15 (LICENSE-APACHE); proc-macro2 1.0.107 (LICENSE-APACHE); quote 1.0.47 (LICENSE-APACHE); rustc-hash 2.1.3 (LICENSE-APACHE); rustversion 1.0.23 (LICENSE-APACHE); ryu-js 1.0.2 (LICENSE-APACHE); semver 1.0.28 (LICENSE-APACHE); serde 1.0.228 (LICENSE-APACHE); serde_core 1.0.228 (LICENSE-APACHE); serde_derive 1.0.228 (LICENSE-APACHE); serde_json 1.0.149 (LICENSE-APACHE); syn 2.0.119 (LICENSE-APACHE); syn 3.0.10 (LICENSE-APACHE); thiserror 1.0.69 (LICENSE-APACHE); thiserror 2.0.21 (LICENSE-APACHE); thiserror-impl 1.0.69 (LICENSE-APACHE); thiserror-impl 2.0.21 (LICENSE-APACHE); typeid 1.0.3 (LICENSE-APACHE); unicode-ident 1.0.27 (LICENSE-APACHE)
 
 ```text
                               Apache License
@@ -2639,7 +2634,7 @@ Applies to (2): cobs 0.3.0 (LICENSE-APACHE); crc32fast 1.5.6 (LICENSE-APACHE)
 
 ### License Text 8: Apache-2.0 (`43070e2d4e53`)
 
-Applies to (9): encoding_rs 0.8.44 (LICENSE-APACHE); memfd 0.6.6 (LICENSE-APACHE); multiversion_no_op 1.0.0 (LICENSE-APACHE); siphasher 1.0.4 (LICENSE-APACHE); static_assertions 1.1.0 (LICENSE-APACHE); utf16_iter 1.1.0 (LICENSE-APACHE); utf8_iter 1.1.0 (LICENSE-APACHE); utf_types 1.0.0 (LICENSE-APACHE); write16 1.0.0 (LICENSE-APACHE)
+Applies to (8): encoding_rs 0.8.44 (LICENSE-APACHE); memfd 0.6.6 (LICENSE-APACHE); multiversion_no_op 1.0.0 (LICENSE-APACHE); siphasher 1.0.4 (LICENSE-APACHE); static_assertions 1.1.0 (LICENSE-APACHE); utf16_iter 1.1.0 (LICENSE-APACHE); utf8_iter 1.1.0 (LICENSE-APACHE); utf_types 1.0.0 (LICENSE-APACHE)
 
 ```text
                                  Apache License
@@ -5805,7 +5800,7 @@ MIT OR Apache-2.0
 
 ### License Text 30: MIT (`30fefc3a7d6a`)
 
-Applies to (61): `vendor/boa_engine-0.21.1` (declared `MIT`); allocator-api2 0.2.22 (LICENSE-MIT); ambient-authority 0.0.2 (LICENSE-MIT); anyhow 1.0.105 (LICENSE-MIT); async-trait 0.1.92 (LICENSE-MIT); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `MIT`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `MIT`); boa_interner 0.21.1 (declared `MIT`); boa_macros 0.21.1 (declared `MIT`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `MIT`); boa_string 0.21.1 (declared `MIT`); cap-fs-ext 4.0.3 (LICENSE-MIT); cap-primitives 4.0.3 (LICENSE-MIT); cap-std 4.0.3 (LICENSE-MIT); displaydoc 0.2.7 (LICENSE-MIT); erased-serde 0.4.11 (LICENSE-MIT); fast-float2 0.2.4 (LICENSE-MIT); fastrand 2.5.0 (LICENSE-MIT); fs-set-times 0.20.3 (LICENSE-MIT); io-extras 0.19.0 (LICENSE-MIT); io-lifetimes 2.0.4 (LICENSE-MIT); io-lifetimes 3.0.1 (LICENSE-MIT); itoa 1.0.19 (LICENSE-MIT); leb128fmt 0.1.0 (LICENSE-MIT); linux-raw-sys 0.12.1 (LICENSE-MIT); once_cell 1.21.4 (LICENSE-MIT); paste 1.0.15 (LICENSE-MIT); pin-project-lite 0.2.18 (LICENSE-MIT); proc-macro2 1.0.107 (LICENSE-MIT); quote 1.0.47 (LICENSE-MIT); r-efi 5.3.0 (declared `MIT`); r-efi 6.0.0 (declared `MIT`); rustc-hash 2.1.3 (LICENSE-MIT); rustix 1.1.6 (LICENSE-MIT); rustix-linux-procfs 0.1.1 (LICENSE-MIT); rustversion 1.0.23 (LICENSE-MIT); semver 1.0.28 (LICENSE-MIT); serde 1.0.229 (LICENSE-MIT); serde_core 1.0.229 (LICENSE-MIT); serde_derive 1.0.229 (LICENSE-MIT); serde_json 1.0.154 (LICENSE-MIT); syn 2.0.119 (LICENSE-MIT); syn 3.0.10 (LICENSE-MIT); thiserror 1.0.69 (LICENSE-MIT); thiserror 2.0.21 (LICENSE-MIT); thiserror-impl 1.0.69 (LICENSE-MIT); thiserror-impl 2.0.21 (LICENSE-MIT); typeid 1.0.3 (LICENSE-MIT); unicode-ident 1.0.27 (LICENSE-MIT); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT); wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT); wasm-encoder 0.245.1 (declared `MIT`); wasm-encoder 0.252.0 (LICENSE-MIT); wasmparser 0.245.1 (declared `MIT`); wasmparser 0.252.0 (LICENSE-MIT); wasmprinter 0.252.0 (LICENSE-MIT); wit-bindgen 0.57.1 (LICENSE-MIT); wit-parser 0.252.0 (LICENSE-MIT); wtime-aot 0.4.0 (declared `MIT`); wtime-aot-host 0.4.0 (declared `MIT`); zmij 1.0.23 (LICENSE-MIT)
+Applies to (61): `vendor/boa_engine-0.21.1` (declared `MIT`); allocator-api2 0.2.22 (LICENSE-MIT); ambient-authority 0.0.2 (LICENSE-MIT); anyhow 1.0.105 (LICENSE-MIT); async-trait 0.1.92 (LICENSE-MIT); boa_ast 0.21.1 (`vendor/boa_ast-0.21.1`, declared `MIT`); boa_gc 0.21.1 (`vendor/boa_gc-0.21.1`, declared `MIT`); boa_interner 0.21.1 (declared `MIT`); boa_macros 0.21.1 (declared `MIT`); boa_parser 0.21.1 (`vendor/boa_parser-0.21.1`, declared `MIT`); boa_string 0.21.1 (declared `MIT`); cap-fs-ext 4.0.3 (LICENSE-MIT); cap-primitives 4.0.3 (LICENSE-MIT); cap-std 4.0.3 (LICENSE-MIT); displaydoc 0.2.7 (LICENSE-MIT); erased-serde 0.4.11 (LICENSE-MIT); fast-float2 0.2.4 (LICENSE-MIT); fastrand 2.5.0 (LICENSE-MIT); fs-set-times 0.20.3 (LICENSE-MIT); io-extras 0.19.0 (LICENSE-MIT); io-lifetimes 2.0.4 (LICENSE-MIT); io-lifetimes 3.0.1 (LICENSE-MIT); itoa 1.0.19 (LICENSE-MIT); leb128fmt 0.1.0 (LICENSE-MIT); linux-raw-sys 0.12.1 (LICENSE-MIT); once_cell 1.21.4 (LICENSE-MIT); paste 1.0.15 (LICENSE-MIT); pin-project-lite 0.2.18 (LICENSE-MIT); proc-macro2 1.0.107 (LICENSE-MIT); quote 1.0.47 (LICENSE-MIT); r-efi 5.3.0 (declared `MIT`); r-efi 6.0.0 (declared `MIT`); rustc-hash 2.1.3 (LICENSE-MIT); rustix 1.1.6 (LICENSE-MIT); rustix-linux-procfs 0.1.1 (LICENSE-MIT); rustversion 1.0.23 (LICENSE-MIT); semver 1.0.28 (LICENSE-MIT); serde 1.0.228 (LICENSE-MIT); serde_core 1.0.228 (LICENSE-MIT); serde_derive 1.0.228 (LICENSE-MIT); serde_json 1.0.149 (LICENSE-MIT); syn 2.0.119 (LICENSE-MIT); syn 3.0.10 (LICENSE-MIT); thiserror 1.0.69 (LICENSE-MIT); thiserror 2.0.21 (LICENSE-MIT); thiserror-impl 1.0.69 (LICENSE-MIT); thiserror-impl 2.0.21 (LICENSE-MIT); typeid 1.0.3 (LICENSE-MIT); unicode-ident 1.0.27 (LICENSE-MIT); wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT); wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT); wasm-encoder 0.245.1 (declared `MIT`); wasm-encoder 0.252.0 (LICENSE-MIT); wasmparser 0.245.1 (declared `MIT`); wasmparser 0.252.0 (LICENSE-MIT); wasmprinter 0.252.0 (LICENSE-MIT); wit-bindgen 0.57.1 (LICENSE-MIT); wit-parser 0.252.0 (LICENSE-MIT); wtime-aot 0.4.0 (declared `MIT`); wtime-aot-host 0.4.0 (declared `MIT`); zmij 1.0.23 (LICENSE-MIT)
 
 ```text
 Permission is hereby granted, free of charge, to any
@@ -6666,7 +6661,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License Text 58: MIT (`7dc2f6402447`)
 
-Applies to (6): encoding_rs 0.8.44 (LICENSE-MIT); multiversion_no_op 1.0.0 (LICENSE-MIT); utf16_iter 1.1.0 (LICENSE-MIT); utf8_iter 1.1.0 (LICENSE-MIT); utf_types 1.0.0 (LICENSE-MIT); write16 1.0.0 (LICENSE-MIT)
+Applies to (5): encoding_rs 0.8.44 (LICENSE-MIT); multiversion_no_op 1.0.0 (LICENSE-MIT); utf16_iter 1.1.0 (LICENSE-MIT); utf8_iter 1.1.0 (LICENSE-MIT); utf_types 1.0.0 (LICENSE-MIT)
 
 ```text
 Copyright Mozilla Foundation
@@ -7017,7 +7012,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License Text 69: MIT (`0d8a0aecbcba`)
 
-Applies to (1): idna_adapter 1.2.2 (LICENSE-MIT)
+Applies to (1): idna_adapter 1.2.1 (LICENSE-MIT)
 
 ```text
 Copyright (c) The rust-url developers
@@ -8233,7 +8228,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License Text 103: Unicode-3.0 (`cde87abe221f`)
 
-Applies to (37): `vendor/icu_calendar-2.0.6/LICENSE`; databake 0.2.1 (LICENSE); databake-derive 0.2.2 (LICENSE); icu_calendar 2.3.0 (LICENSE); icu_calendar_data 2.3.0 (LICENSE); icu_collator 2.3.1 (LICENSE); icu_collator_data 2.3.0 (LICENSE); icu_collections 2.3.0 (LICENSE); icu_list 2.3.0 (LICENSE); icu_list_data 2.3.0 (LICENSE); icu_locale 2.3.1 (LICENSE); icu_locale_core 2.4.0 (LICENSE); icu_locale_data 2.3.0 (LICENSE); icu_locale_fallback 2.3.0 (LICENSE); icu_locale_fallback_data 2.3.0 (LICENSE); icu_normalizer 2.3.0 (LICENSE); icu_normalizer_data 2.3.0 (LICENSE); icu_pattern 0.5.1 (LICENSE); icu_properties 2.3.0 (LICENSE); icu_properties_data 2.3.0 (LICENSE); icu_provider 2.3.1 (LICENSE); icu_provider_adapters 2.3.0 (LICENSE); icu_provider_blob 2.3.0 (LICENSE); icu_segmenter 2.3.0 (LICENSE); icu_segmenter_data 2.3.0 (LICENSE); litemap 0.8.3 (LICENSE); potential_utf 0.1.6 (LICENSE); tinystr 0.8.5 (LICENSE); tzif 0.4.1 (LICENSE); writeable 0.6.4 (LICENSE); yoke 0.8.4 (LICENSE); yoke-derive 0.8.4 (LICENSE); zerofrom 0.1.8 (LICENSE); zerofrom-derive 0.1.8 (LICENSE); zerotrie 0.2.5 (LICENSE); zerovec 0.11.9 (LICENSE); zerovec-derive 0.11.7 (LICENSE)
+Applies to (32): databake 0.2.1 (LICENSE); databake-derive 0.2.2 (LICENSE); icu_calendar 2.0.6 (`vendor/icu_calendar-2.0.6/LICENSE`); icu_calendar_data 2.0.0 (LICENSE); icu_collator 2.0.0 (LICENSE); icu_collections 2.0.0 (LICENSE); icu_list 2.0.1 (LICENSE); icu_list_data 2.0.0 (LICENSE); icu_locale 2.0.0 (LICENSE); icu_locale_core 2.0.1 (LICENSE); icu_locale_data 2.0.0 (LICENSE); icu_normalizer 2.0.1 (LICENSE); icu_normalizer_data 2.0.0 (LICENSE); icu_properties 2.0.2 (LICENSE); icu_properties_data 2.0.1 (LICENSE); icu_provider 2.0.0 (LICENSE); icu_provider_adapters 2.0.0 (LICENSE); icu_provider_blob 2.0.0 (LICENSE); icu_segmenter 2.0.1 (LICENSE); icu_segmenter_data 2.0.0 (LICENSE); litemap 0.8.3 (LICENSE); potential_utf 0.1.5 (LICENSE); tinystr 0.8.3 (LICENSE); tzif 0.4.1 (LICENSE); writeable 0.6.3 (LICENSE); yoke 0.8.4 (LICENSE); yoke-derive 0.8.4 (LICENSE); zerofrom 0.1.8 (LICENSE); zerofrom-derive 0.1.8 (LICENSE); zerotrie 0.2.4 (LICENSE); zerovec 0.11.6 (LICENSE); zerovec-derive 0.11.7 (LICENSE)
 
 ```text
 UNICODE LICENSE V3

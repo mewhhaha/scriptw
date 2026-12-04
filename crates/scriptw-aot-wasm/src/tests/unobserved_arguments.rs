@@ -2,13 +2,15 @@
 use super::*;
 use crate::gc_types::{
     ArgumentsObject, BindingCell, DeferredLegacyArguments, Environment, GcNullability,
-    GlobalLedger, RuntimeModuleTypes,
+    GlobalLedger, LegacyActivationFrame, RuntimeModuleTypes,
 };
 
 #[derive(Debug, Default)]
 struct ActivationTraffic {
     arguments: usize,
     deferred_arguments: usize,
+    legacy_frame_writes: usize,
+    reusable_env_allocs: usize,
     environments: usize,
     cells: usize,
     metadata_appends: usize,
@@ -19,25 +21,28 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
     let artifact = emit_script(source).expect("activation control emits");
     expect_valid_module(&artifact, 1);
     let runtime = artifact.runtime().expect("source callable links R");
-    let append_definition = function_names_in_bytes(runtime.bytes())
-        .into_iter()
-        .find_map(|(index, name)| (name == "helper::ordinary_property_append").then_some(index))
-        .expect("actual runtime append definition");
-    let mut append_export = None;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
-        if let Payload::ExportSection(exports) = payload.expect("R decodes") {
-            for export in exports {
-                let export = export.expect("R export decodes");
-                if export.kind == wasmparser::ExternalKind::Func
-                    && export.index == append_definition
-                {
-                    append_export = Some(export.name.to_owned());
+    let runtime_names = function_names_in_bytes(runtime.bytes());
+    let runtime_export = |requested: &str| {
+        let definition = runtime_names
+            .iter()
+            .find_map(|(index, name)| (name == requested).then_some(*index))
+            .expect("actual runtime helper definition");
+        for payload in Parser::new(0).parse_all(runtime.bytes()) {
+            if let Payload::ExportSection(exports) = payload.expect("R decodes") {
+                for export in exports {
+                    let export = export.expect("R export decodes");
+                    if export.kind == wasmparser::ExternalKind::Func && export.index == definition {
+                        return export.name.to_owned();
+                    }
                 }
             }
         }
-    }
-    let append_export = append_export.expect("R exports append");
+        panic!("R exports {requested}");
+    };
+    let append_export = runtime_export("helper::ordinary_property_append");
+    let reusable_env_export = runtime_export("helper::legacy_parameter_environment_allocate");
     let mut append_import = None;
+    let mut reusable_env_import = None;
     let mut imported = 0;
     for payload in Parser::new(0).parse_all(&artifact.bytes) {
         if let Payload::ImportSection(imports) = payload.expect("P decodes") {
@@ -47,10 +52,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
                     import.ty,
                     wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
                 ) {
-                    if import.module == crate::RUNTIME_IMPORT_NAMESPACE
-                        && import.name == append_export
-                    {
-                        append_import = Some(imported);
+                    if import.module == crate::RUNTIME_IMPORT_NAMESPACE {
+                        if import.name == append_export {
+                            append_import = Some(imported);
+                        } else if import.name == reusable_env_export {
+                            reusable_env_import = Some(imported);
+                        }
                     }
                     imported += 1;
                 }
@@ -72,6 +79,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
         .heap_type
     else {
         panic!("deferred legacy arguments must name a concrete registered GC type");
+    };
+    let wasm_encoder::HeapType::Concrete(legacy_frame) = schema
+        .reference_type::<LegacyActivationFrame>(GcNullability::NonNullable)
+        .heap_type
+    else {
+        panic!("legacy activation frame must name a concrete registered GC type");
     };
     let wasm_encoder::HeapType::Concrete(environment) = schema
         .reference_type::<Environment>(GcNullability::NonNullable)
@@ -109,9 +122,17 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
                         traffic.environments += usize::from(struct_type_index == environment);
                         traffic.cells += usize::from(struct_type_index == cell);
                     }
+                    Operator::StructSet {
+                        struct_type_index, ..
+                    } => {
+                        traffic.legacy_frame_writes +=
+                            usize::from(struct_type_index == legacy_frame);
+                    }
                     Operator::Call { function_index } => {
                         traffic.metadata_appends +=
-                            usize::from(append_import == Some(function_index))
+                            usize::from(append_import == Some(function_index));
+                        traffic.reusable_env_allocs +=
+                            usize::from(reusable_env_import == Some(function_index));
                     }
                     Operator::I32Const { value: 128 } => source_limit = true,
                     Operator::I32GeU => limit_comparison = true,
@@ -137,7 +158,17 @@ fn synchronous_leaf_bodies_omit_arguments_and_mapping_only_gc_allocations() {
         "'use strict'; function make(input) { return input; } make(globalThis.input);",
     ] {
         let traffic = activation_traffic(source);
-        assert_eq!((traffic.arguments, traffic.environments, traffic.cells), (0, 0, 0), "{source}: {traffic:?}");
+        assert_eq!(
+            (
+                traffic.arguments,
+                traffic.legacy_frame_writes,
+                traffic.environments,
+                traffic.cells,
+                traffic.reusable_env_allocs
+            ),
+            (0, 0, 0, 0, 0),
+            "{source}: {traffic:?}"
+        );
         assert!(traffic.depth_guard, "leaf body must retain source admission/epilogue: {source}: {traffic:?}");
     }
     let identity =
@@ -158,6 +189,10 @@ fn observers_keep_actual_arguments_allocation_in_the_encoded_body() {
         "direct arguments observer must keep the eager object: {direct:?}"
     );
     assert!(
+        direct.legacy_frame_writes > 0,
+        "embeddable sloppy body records its live legacy activation slot: {direct:?}"
+    );
+    assert!(
         direct.environments > 0 && direct.cells > 0,
         "mapped parameters retain their physical cells: {direct:?}"
     );
@@ -167,31 +202,74 @@ fn observers_keep_actual_arguments_allocation_in_the_encoded_body() {
     );
     assert!(direct.depth_guard, "{direct:?}");
 
-    // Sloppy bodies that never reference `arguments` still retain mapped
-    // parameter cells and publish a DeferredLegacyArguments token so legacy
-    // `fn.arguments` materializes the exact mapped object lazily on demand.
+    // Embeddable sloppy bodies that never reference `arguments` still publish
+    // their live activation into the depth-indexed LegacyActivationFrame so
+    // `fn.arguments` materializes the exact mapped object lazily on demand
+    // without eager per-call DeferredLegacyArguments allocations.
+    let terminal_call =
+        activation_traffic("function make(input) { return input(); } make(globalThis.input);");
+    assert_eq!(
+        (
+            terminal_call.arguments,
+            terminal_call.deferred_arguments,
+            terminal_call.environments,
+            terminal_call.cells,
+            terminal_call.reusable_env_allocs,
+            terminal_call.metadata_appends,
+        ),
+        (0, 0, 0, 0, 0, 0),
+        "terminal parameter call keeps locals without eager arguments or environment allocations: {terminal_call:?}"
+    );
+    assert!(
+        terminal_call.legacy_frame_writes > 0,
+        "terminal parameter call still records its legacy activation slot: {terminal_call:?}"
+    );
+    assert!(terminal_call.depth_guard, "{terminal_call:?}");
+
     for source in [
-        "function make(input) { return input(); } make(globalThis.input);",
         "function make(input) { return input.x; } make(globalThis.input);",
         "function make(input) { return +input; } make(globalThis.input);",
-        "function make(input) { return () => input; } make(globalThis.input);",
     ] {
         let traffic = activation_traffic(source);
         assert_eq!(
-            (traffic.arguments, traffic.deferred_arguments),
-            (0, 1),
-            "reentrant sloppy body without direct arguments uses deferred legacy token: {source}: {traffic:?}"
+            (
+                traffic.arguments,
+                traffic.deferred_arguments,
+                traffic.environments,
+                traffic.cells,
+                traffic.metadata_appends,
+            ),
+            (0, 0, 0, 0, 0),
+            "reentrant sloppy body without closure borrows its mapped parameter record: {source}: {traffic:?}"
         );
         assert!(
-            traffic.environments > 0 && traffic.cells > 0,
-            "mapped parameters retain their physical cells: {source}: {traffic:?}"
-        );
-        assert_eq!(
-            traffic.metadata_appends, 0,
-            "deferred legacy token avoids eager arguments metadata appends: {source}: {traffic:?}"
+            traffic.legacy_frame_writes > 0 && traffic.reusable_env_allocs > 0,
+            "borrowed parameter record still publishes live legacy reflection and lazy replenishment: {source}: {traffic:?}"
         );
         assert!(traffic.depth_guard, "{source}: {traffic:?}");
     }
+
+    let captured =
+        activation_traffic("function make(input) { return () => input; } make(globalThis.input);");
+    assert_eq!(
+        (
+            captured.arguments,
+            captured.deferred_arguments,
+            captured.reusable_env_allocs,
+            captured.metadata_appends,
+        ),
+        (0, 0, 0, 0),
+        "captured sloppy parameter uses lazy depth-slot reflection without borrowing the reusable record: {captured:?}"
+    );
+    assert!(
+        captured.legacy_frame_writes > 0,
+        "captured sloppy body still records its legacy activation slot: {captured:?}"
+    );
+    assert!(
+        captured.environments > 0 && captured.cells > 0,
+        "captured parameter retains a dedicated environment and binding cell: {captured:?}"
+    );
+    assert!(captured.depth_guard, "{captured:?}");
 }
 
 #[test]

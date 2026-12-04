@@ -155,30 +155,58 @@ fn optional_callback_field_is_typed_immutable_and_native_code_publishes_null() {
         .position(|field| field.element_type == callback_type)
         .expect("actual optional scalar entry field");
     assert!(!record.fields[callback_ordinal].mutable);
-    let publication_width = record.fields.len() - callback_ordinal + 1;
-    let has_null_publication = |bytes: &[u8]| {
-        Parser::new(0).parse_all(bytes).any(|payload| {
+    let trailing_fields = &record.fields[callback_ordinal + 1..];
+    let publication_width = trailing_fields.len() + 2;
+    let all_null_publications = |bytes: &[u8]| {
+        let mut publications = 0usize;
+        for payload in Parser::new(0).parse_all(bytes) {
             let Payload::CodeSectionEntry(body) = payload.expect("module decodes") else {
-                return false;
+                continue;
             };
             let operators = crate::tests::emitted_operators(&body);
-            operators.windows(publication_width).any(|publication| {
-                matches!(publication.first(), Some(Operator::RefNull { hty }) if *hty == heap)
-                    && publication[1..publication.len() - 1]
-                        .iter()
-                        .all(|op| matches!(op, Operator::RefNull { .. }))
-                    && matches!(publication.last(), Some(Operator::StructNew { struct_type_index })
-                        if *struct_type_index == code)
-            })
-        })
+            for (position, operator) in operators.iter().enumerate() {
+                if !matches!(operator, Operator::StructNew { struct_type_index } if *struct_type_index == code)
+                {
+                    continue;
+                }
+                publications += 1;
+                if position + 1 < publication_width {
+                    return false;
+                }
+                let publication = &operators[position + 1 - publication_width..=position];
+                let callback_is_null = matches!(
+                    publication.first(),
+                    Some(Operator::RefNull { hty }) if *hty == heap
+                );
+                let trailing_match = publication[1..publication.len() - 1]
+                    .iter()
+                    .zip(trailing_fields.iter())
+                    .all(|(op, field)| match field.element_type {
+                        StorageType::Val(wasmparser::ValType::Ref(_)) => matches!(
+                            op,
+                            Operator::RefNull { .. }
+                                | Operator::LocalGet { .. }
+                                | Operator::RefFunc { .. }
+                        ),
+                        StorageType::Val(wasmparser::ValType::I32) => {
+                            matches!(op, Operator::I32Const { .. } | Operator::LocalGet { .. })
+                        }
+                        _ => false,
+                    });
+                if !callback_is_null || !trailing_match {
+                    return false;
+                }
+            }
+        }
+        publications > 0
     };
     assert!(
-        has_null_publication(&artifact.bytes),
+        all_null_publications(&artifact.bytes),
         "excluded source initializes the field to typed null"
     );
     let runtime = artifact.runtime().expect("callback program links R");
     assert!(
-        has_null_publication(runtime.bytes()),
+        all_null_publications(runtime.bytes()),
         "native code factories initialize the field to typed null"
     );
     let (_, runtime_declarations) = types_and_declarations(runtime.bytes());
