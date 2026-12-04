@@ -170,17 +170,18 @@ impl FunctionBuilder<'_> {
         let length = s.reserve_i64_local(f);
         let index = s.reserve_i64_local(f);
         self.compile_this_to_locals(&receiver, f)?;
-        let array = if typed_array {
-            Some(self.emit_array_native_typed_receiver(
+        let packed = if typed_array {
+            self.emit_array_native_typed_receiver(
                 &receiver,
                 length,
                 RuntimeErrorMessage::TYPEDARRAY_FIND_METHOD_REQUIRES_A_TYPEDARRAY,
                 &pending,
                 f,
-            )?)
-        } else {
-            self.emit_array_like_length_snapshot(&receiver, length, &pending, f)?;
+            )?
+            .clear(f);
             None
+        } else {
+            Some(self.emit_array_callback_receiver_and_length(&receiver, length, &pending, f)?)
         };
         self.emit_builtin_arg_to_value(0, &predicate, f);
         self.emit_is_callable_i32(&predicate, f)?;
@@ -197,8 +198,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.emit_builtin_arg_to_value(1, &this_arg, f);
         let prepared = self.emit_prepare_array_callback(&predicate, f);
-        let packed =
-            (!typed_array).then(|| self.emit_prepare_array_callback_receiver(&receiver, f));
         match kind.projection() {
             FindProjection::Value => answer.set_undefined(f),
             FindProjection::Index => answer.set_scalar(
@@ -271,9 +270,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.completion().set_normal(&answer, f);
-        if let Some(array) = array {
-            array.clear(f)
-        }
         s.release_i64_local(index, f);
         s.release_i64_local(length, f);
         if let Some(packed) = packed {

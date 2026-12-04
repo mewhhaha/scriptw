@@ -559,6 +559,7 @@ macro_rules! callable_roles {
 callable_roles!(OrdinaryCallable => JavaScriptFunction, GeneratorCallable => GeneratorFunction,
     AsyncCallable => AsyncFunction, AsyncGeneratorCallable => AsyncGeneratorFunction,
     LocalArgumentsCallable => LocalArgumentsFunction,
+    CountedNarrowCallable => LocalArgumentsFunction,
     WideLocalArgumentsCallable => WideLocalArgumentsFunction,
     ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction);
 
@@ -796,6 +797,39 @@ macro_rules! gc_layout_registry {
         impl GcWritableArray for $owner {}
     };
     (@writable_array $owner:ident, Immutable) => {};
+    (@construct CompactDataShape; $($field:ident: $value:ty, $mutability:ident, $nullability:ty;)+) => {
+        #[allow(non_snake_case)]
+        pub(crate) fn construct_with_key_cache(self, fields: ($(GcOperand<'_, $value, $nullability>,)+), function: &mut Function) -> GcStackReference<CompactDataShape> {
+            let ($($field,)+) = fields;
+            $($field.emit(function);)+
+            self.emit_new(function);
+            self.construction_result()
+        }
+        // Intrinsic shapes start with no JSON key cache. Derive their constructor
+        // operands from the same layout row, excluding only the trailing cache.
+        gc_layout_registry!(@compact_shape_constructor []; $($field: $value, $mutability, $nullability;)+);
+    };
+    (@compact_shape_constructor [$($field:ident: $value:ty, $mutability:ident, $nullability:ty;)*];
+        JSON_KEY_CACHE: $cache:ty, Mutable, $cache_nullability:ty;) => {
+        #[allow(non_snake_case)]
+        pub(crate) fn construct(self, fields: ($(GcOperand<'_, $value, $nullability>,)*), function: &mut Function) -> GcStackReference<CompactDataShape> {
+            let ($($field,)*) = fields;
+            $($field.emit(function);)*
+            // The GC bottom reference inhabits every nullable internal reference field.
+            function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::None,
+            }));
+            self.emit_new(function);
+            self.construction_result()
+        }
+    };
+    (@compact_shape_constructor [$($known:tt)*];
+        $field:ident: $value:ty, $mutability:ident, $nullability:ty; $($rest:tt)+) => {
+        gc_layout_registry!(@compact_shape_constructor [
+            $($known)* $field: $value, $mutability, $nullability;
+        ]; $($rest)+);
+    };
     (@construct ArrayObject; $($field:ident: $value:ty, $mutability:ident, $nullability:ty;)+) => {
         #[allow(non_snake_case)]
         pub(super) fn construct(self, fields: ($(GcOperand<'_, $value, $nullability>,)+), function: &mut Function) -> GcStackReference<ArrayObject> {

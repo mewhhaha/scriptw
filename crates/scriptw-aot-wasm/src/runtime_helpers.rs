@@ -1400,6 +1400,7 @@ runtime_helper_domain! {
     ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToNumeric / ValueToNumericArguments / ValueToNumericParameters / "value_to_numeric" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LegacyReflectionResolve / LegacyReflectionResolveArguments / LegacyReflectionResolveParameters / "legacy_reflection_resolve" { value:(Ref DeferredLegacyArguments NonNullable) } => (Ref StoredValue NonNullable);
+    LegacyParameterEnvironmentAllocate / LegacyParameterEnvironmentAllocateArguments / LegacyParameterEnvironmentAllocateParameters / "legacy_parameter_environment_allocate" {} => (Ref Environment NonNullable);
     ActivationEnvironment2 / ActivationEnvironment2Arguments / ActivationEnvironment2Parameters / "activation_environment_2" { parent:(Ref Environment Nullable) } => (Ref Environment NonNullable);
     CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectGetPrototypeOf / ObjectGetPrototypeOfArguments / ObjectGetPrototypeOfParameters / "object_get_prototype_of" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1682,7 +1683,9 @@ impl RuntimeHelperId {
             Self::ValueToString => HelperOwner::Runtime,
             Self::ValueToNumber => HelperOwner::Runtime,
             Self::ValueToNumeric => HelperOwner::Runtime,
-            Self::LegacyReflectionResolve => HelperOwner::Runtime,
+            Self::LegacyReflectionResolve | Self::LegacyParameterEnvironmentAllocate => {
+                HelperOwner::Runtime
+            }
             Self::ActivationEnvironment2 => HelperOwner::Runtime,
             Self::CoerciveAdd => HelperOwner::Runtime,
             Self::LexicalBindingUninitialized => HelperOwner::Runtime,
@@ -1922,7 +1925,7 @@ impl RuntimeHelperId {
             Self::ValueToString => true,
             Self::ValueToNumber => true,
             Self::ValueToNumeric => true,
-            Self::LegacyReflectionResolve => true,
+            Self::LegacyReflectionResolve | Self::LegacyParameterEnvironmentAllocate => true,
             Self::ActivationEnvironment2 => true,
             Self::CoerciveAdd => true,
             Self::LexicalBindingUninitialized => true,

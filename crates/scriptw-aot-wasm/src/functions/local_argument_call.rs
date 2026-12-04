@@ -6,9 +6,10 @@ use crate::function_entry::{
     PlannedLocalArgumentsEntry,
 };
 use crate::gc_types::{
-    CompletionLocals, ExecutableCode, ExtendedLocalArgumentsCallable, FunctionContextSchema,
-    FunctionLocal, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
-    LocalArgumentsCallable, ValueLocals, WideLocalArgumentsCallable,
+    CompletionLocals, CountedNarrowCallable, ExecutableCode, ExecutableCodeSchema,
+    ExtendedLocalArgumentsCallable, FunctionContextSchema, FunctionLocal, FunctionObject,
+    FunctionObjectSchema, GcI32Constant, GcLocal, I32Local, LocalArgumentsCallable, ValueLocals,
+    WideLocalArgumentsCallable,
 };
 
 impl FunctionBuilder<'_> {
@@ -29,7 +30,11 @@ impl FunctionBuilder<'_> {
             return Ok(false);
         }
         if known_entry.is_some_and(|entry| {
-            entry.arity() == LocalArgumentsArity::Wide && arguments.len() > entry.slot_count()
+            if let Some(formals) = entry.counted_narrow_formals() {
+                arguments.len() > formals
+            } else {
+                entry.arity() == LocalArgumentsArity::Wide && arguments.len() > entry.slot_count()
+            }
         }) {
             // Its projected reads may observe surplus indexed arguments.
             return Ok(false);
@@ -190,7 +195,7 @@ impl FunctionBuilder<'_> {
             self.current_program(),
         );
         result.store_call(
-            inputs.emit_call(&callable, &entry, schema, function),
+            inputs.emit_call_with_code(&callable, &code, &entry, schema, function),
             function,
         );
         self.replace_current_realm(&caller_realm, function);
@@ -335,6 +340,18 @@ impl FunctionBuilder<'_> {
             arguments: &arguments[..arguments.len().min(planned.arity().slot_count())],
         };
         match planned.arity() {
+            LocalArgumentsArity::Narrow if planned.counted_narrow_formals().is_some() => {
+                self.emit_entered_local_argument_call::<CountedNarrowCallable>(
+                    &target,
+                    LocalCallEntry::Planned {
+                        entry: planned,
+                        strict: false,
+                    },
+                    continuation,
+                    result,
+                    function,
+                )
+            }
             LocalArgumentsArity::Narrow => self
                 .emit_entered_local_argument_call::<LocalArgumentsCallable>(
                     &target,
@@ -589,7 +606,10 @@ impl FunctionBuilder<'_> {
             .initialize(optional.load(function).require_non_null(function), function);
         self.emit_entered_local_argument_call::<R>(
             target,
-            LocalCallEntry::Published(&entry),
+            LocalCallEntry::Published {
+                entry: &entry,
+                code,
+            },
             continuation,
             result,
             function,
@@ -622,7 +642,10 @@ impl FunctionBuilder<'_> {
             };
             self.emit_entered_local_argument_call::<LocalArgumentsCallable>(
                 &narrow_target,
-                LocalCallEntry::Published(&narrow_entry),
+                LocalCallEntry::Published {
+                    entry: &narrow_entry,
+                    code,
+                },
                 continuation,
                 result,
                 function,
@@ -633,37 +656,83 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::End);
             narrow_optional.clear(function);
         } else if R::ARITY == LocalArgumentsArity::Narrow {
-            // A wide local-arguments entry pads omitted arguments with
-            // undefined and carries the actual count, so a 0..=2 argument call
-            // site can invoke it directly without allocating a ValueArray.
             function.instruction(&Instruction::Else);
-            let wide_optional =
-                WideLocalArgumentsCallable::load_optional_entry(code, schema, function);
-            wide_optional.load(function).is_null(function);
-            function.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, function);
-            let wide_entry = schema
-                .reserve_function_local::<WideLocalArgumentsCallable, _>(function)
-                .initialize(
-                    wide_optional.load(function).require_non_null(function),
-                    function,
-                );
-            self.emit_entered_local_argument_call::<WideLocalArgumentsCallable>(
+            self.emit_published_counted_or_wide_call(
                 target,
-                LocalCallEntry::Published(&wide_entry),
+                code,
+                success,
                 continuation,
                 result,
                 function,
             );
-            self.emit_local_call_success(success, continuation, function);
-            wide_entry.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            wide_optional.clear(function);
         }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         optional.clear(function);
+    }
+
+    fn emit_published_counted_or_wide_call(
+        &mut self,
+        target: &LocalCallTarget<'_>,
+        code: &GcLocal<ExecutableCode>,
+        success: LocalCallSuccess,
+        continuation: &CallContinuation,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let counted = CountedNarrowCallable::load_optional_entry(code, schema, function);
+        counted.load(function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        schema
+            .field(ExecutableCodeSchema::COUNTED_NARROW_FORMALS)
+            .read(code, schema, function);
+        function.instruction(&Instruction::I32Const(target.arguments.len() as i32));
+        function.instruction(&Instruction::I32GeU);
+        function.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, function);
+        let entry = schema
+            .reserve_function_local::<CountedNarrowCallable, _>(function)
+            .initialize(counted.load(function).require_non_null(function), function);
+        self.emit_entered_local_argument_call::<CountedNarrowCallable>(
+            target,
+            LocalCallEntry::Published {
+                entry: &entry,
+                code,
+            },
+            continuation,
+            result,
+            function,
+        );
+        self.emit_local_call_success(success, continuation, function);
+        entry.clear(function);
+        function.instruction(&Instruction::Else);
+
+        let wide = WideLocalArgumentsCallable::load_optional_entry(code, schema, function);
+        wide.load(function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let entry = schema
+            .reserve_function_local::<WideLocalArgumentsCallable, _>(function)
+            .initialize(wide.load(function).require_non_null(function), function);
+        self.emit_entered_local_argument_call::<WideLocalArgumentsCallable>(
+            target,
+            LocalCallEntry::Published {
+                entry: &entry,
+                code,
+            },
+            continuation,
+            result,
+            function,
+        );
+        self.emit_local_call_success(success, continuation, function);
+        entry.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        wide.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        counted.clear(function);
     }
 
     fn emit_local_call_success(
@@ -715,16 +784,22 @@ impl FunctionBuilder<'_> {
                         LocalCallEntry::Planned { entry: planned, .. } => {
                             inputs.emit_planned_call(target.callable, planned, schema, function)
                         }
-                        LocalCallEntry::Published(published) => {
-                            inputs.emit_call(target.callable, published, schema, function)
-                        }
+                        LocalCallEntry::Published { entry, code } => inputs.emit_call_with_code(
+                            target.callable,
+                            code,
+                            entry,
+                            schema,
+                            function,
+                        ),
                     },
                     function,
                 );
                 // Only a strict source body can return through a proper tail
                 // call in a different Realm. A guarded sloppy body leaves its
                 // defining Realm installed on both normal and abrupt exits.
-                if matches!(entry, LocalCallEntry::Planned { strict: false, .. }) {
+                if R::COUNTED_NARROW
+                    || matches!(entry, LocalCallEntry::Planned { strict: false, .. })
+                {
                     self.emit_change_call_realm(&realm, &caller_realm, function);
                 } else {
                     let live_realm = self.load_current_realm(function);
@@ -747,8 +822,8 @@ impl FunctionBuilder<'_> {
                     LocalCallEntry::Planned { entry: planned, .. } => {
                         inputs.emit_planned_return_call(target.callable, planned, schema, function)
                     }
-                    LocalCallEntry::Published(published) => {
-                        inputs.emit_return_call(target.callable, published, schema, function)
+                    LocalCallEntry::Published { entry, code } => {
+                        inputs.emit_return_call(target.callable, code, entry, schema, function)
                     }
                 }
             }
@@ -796,7 +871,10 @@ enum LocalCallEntry<'a, R: LocalArgumentsCallableRole> {
         strict: bool,
     },
     /// Read from the actual code record and checked non-null.
-    Published(&'a FunctionLocal<R>),
+    Published {
+        entry: &'a FunctionLocal<R>,
+        code: &'a GcLocal<ExecutableCode>,
+    },
 }
 
 /// Each arity's signature carries only the evaluated actual operands. The shared

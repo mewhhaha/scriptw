@@ -12,6 +12,30 @@ pub(crate) struct RuntimeFunctionEntryDispatch {
     code: GcLocal<ExecutableCode>,
 }
 
+const FORWARDING_NATIVE_CALLERS: [StandardBuiltinId; 4] = [
+    StandardBuiltinId::FunctionPrototypeCall,
+    StandardBuiltinId::FunctionPrototypeApply,
+    StandardBuiltinId::ReflectApply,
+    StandardBuiltinId::EvalFunction,
+];
+
+const _: () = {
+    let locals = NativeLocalArgumentsBuiltin::ALL;
+    let mut local_index = 0;
+    while local_index < locals.len() {
+        let mut forwarding_index = 0;
+        while forwarding_index < FORWARDING_NATIVE_CALLERS.len() {
+            assert!(
+                locals[local_index].builtin() as u16
+                    != FORWARDING_NATIVE_CALLERS[forwarding_index] as u16,
+                "local argument entries cannot publish a forwarding intrinsic"
+            );
+            forwarding_index += 1;
+        }
+        local_index += 1;
+    }
+};
+
 macro_rules! runtime_entry {
     ($entry:ident, $role:ident, $inputs:ident $(; $boundary:ident)?) => {
         pub(crate) struct $entry {
@@ -103,7 +127,7 @@ pub(super) fn emit_opaque_native_caller(
     code.clear(function);
 }
 
-fn emit_callable_code(
+pub(super) fn emit_callable_code(
     callable: &GcLocal<FunctionObject>,
     schema: &RuntimeSchema,
     function: &mut Function,
@@ -120,7 +144,7 @@ fn emit_callable_code(
 
 /// Whether the code is a native (standard or host) builtin rather than a
 /// JavaScript source body.
-fn emit_native_code_i32(
+pub(super) fn emit_native_code_i32(
     code: &GcLocal<ExecutableCode>,
     schema: &RuntimeSchema,
     function: &mut Function,
@@ -148,12 +172,7 @@ fn emit_opaque_native_code_i32(
         .read(code, schema, function)
         .store(builtin, function);
     function.instruction(&Instruction::I32Const(1));
-    for forwarding in [
-        StandardBuiltinId::FunctionPrototypeCall,
-        StandardBuiltinId::FunctionPrototypeApply,
-        StandardBuiltinId::ReflectApply,
-        StandardBuiltinId::EvalFunction,
-    ] {
+    for forwarding in FORWARDING_NATIVE_CALLERS {
         builtin.load(function);
         function.instruction(&Instruction::I32Const(forwarding.encode()));
         function.instruction(&Instruction::I32Ne);
@@ -184,22 +203,47 @@ impl NativeCallerBoundary {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> Self {
+        let code = emit_callable_code(callable, schema, function);
+        let boundary = Self::enter_with_code(callable, &code, true, schema, function);
+        code.clear(function);
+        boundary
+    }
+
+    pub(super) fn enter_published_local(
+        callable: &GcLocal<FunctionObject>,
+        code: &GcLocal<ExecutableCode>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> Self {
+        // The native local catalog excludes forwarding intrinsics.
+        Self::enter_with_code(callable, code, false, schema, function)
+    }
+
+    fn enter_with_code(
+        callable: &GcLocal<FunctionObject>,
+        code: &GcLocal<ExecutableCode>,
+        may_forward: bool,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> Self {
         let previous = schema
             .reserve_gc_local::<FunctionObject, Nullable>(function)
             .initialize_null(schema, function);
         let native = schema.reserve_i32_local(function);
-        let code = emit_callable_code(callable, schema, function);
-        emit_native_code_i32(&code, schema, function);
+        emit_native_code_i32(code, schema, function);
         native.store(function);
         native.load(function);
         function.instruction(&Instruction::If(BlockType::Empty));
         previous.replace(schema.load_active_source_function(function), function);
-        emit_opaque_native_code_i32(&code, schema, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
+        if may_forward {
+            emit_opaque_native_code_i32(code, schema, function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+        }
         schema.replace_active_source_function(callable, function);
+        if may_forward {
+            function.instruction(&Instruction::End);
+        }
         function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
-        code.clear(function);
         Self { native, previous }
     }
 

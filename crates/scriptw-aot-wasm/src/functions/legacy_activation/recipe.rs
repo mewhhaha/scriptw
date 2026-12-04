@@ -30,10 +30,10 @@ impl FunctionBuilder<'_> {
         plan: DeferredLegacyArgumentsPlan,
         f: &mut Function,
     ) {
-        let Some(frame) = self
+        let Some((owner, frame)) = self
             .source_activation
             .as_ref()
-            .and_then(|owner| owner.reflection.as_ref())
+            .and_then(|owner| owner.reflection.as_ref().map(|frame| (owner, frame)))
         else {
             return;
         };
@@ -43,42 +43,42 @@ impl FunctionBuilder<'_> {
             .expect("legacy activation owns an entry");
         s.field(Frame::HAS_RECIPE)
             .write(frame, GcOperand::boolean(true), s, f);
-        s.field(Frame::ENVIRONMENT).write(
-            frame,
-            GcOperand::reference(self.current_environment(), s),
-            s,
-            f,
-        );
+        if owner.reusable_parameters.is_none() && plan.packed_slots() != 0 {
+            s.field(Frame::ENVIRONMENT).write(
+                frame,
+                GcOperand::reference(self.current_environment(), s),
+                s,
+                f,
+            );
+        }
         s.field(Frame::MAPPED_PACKED)
             .write(frame, GcOperand::i64(plan.packed_slots()), s, f);
-        s.field(Frame::MAPPED_COUNT)
-            .write(frame, GcOperand::i32(plan.param_count()), s, f);
 
         if let Some(actuals) = entry.counted_local_arguments() {
             let count = actuals.count();
-            let lanes: &[ValueLocals; LANES] = actuals
-                .lanes()
-                .try_into()
-                .expect("deferred legacy arguments use the wide counted entry");
-            s.field(Frame::VECTOR)
-                .write(frame, GcOperand::reference(actuals.vector(), s), s, f);
+            let lanes = actuals.lanes();
+            assert!(
+                lanes.len() <= LANES,
+                "counted arguments fit the legacy frame"
+            );
+            actuals.vector().load(s, f).is_null(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
             s.field(Frame::ARGC)
                 .write(frame, GcOperand::i32_local(count), s, f);
             f.instruction(&Instruction::Block(BlockType::Empty));
             let done = f.label_depth();
-            actuals.vector().load(s, f).is_null(f);
-            f.instruction(&Instruction::I32Eqz);
-            f.branch_if_to_label(done);
             macro_rules! store {
                 ($index:literal, $tag:ident, $scalar:ident, $reference:ident) => {{
                     // The live parameter cell already owns the value for a
                     // mapped index. Save original lanes only for unmapped ones.
-                    if (plan.packed_slots() >> ($index * 8)) & 0xff == 0 {
+                    if let Some(lane) = lanes
+                        .get($index)
+                        .filter(|_| (plan.packed_slots() >> ($index * 8)) & 0xff == 0)
+                    {
                         count.load(f);
                         f.instruction(&Instruction::I32Const($index));
                         f.instruction(&Instruction::I32LeU);
                         f.branch_if_to_label(done);
-                        let lane = &lanes[$index];
                         s.field(Frame::$tag)
                             .write(frame, GcOperand::i32_local(lane.tag()), s, f);
                         s.field(Frame::$scalar).write(
@@ -98,6 +98,10 @@ impl FunctionBuilder<'_> {
             }
             each_lane!(store);
             f.instruction(&Instruction::End);
+            f.instruction(&Instruction::Else);
+            s.field(Frame::VECTOR)
+                .write(frame, GcOperand::reference(actuals.vector(), s), s, f);
+            f.instruction(&Instruction::End);
         } else {
             let vector = s
                 .reserve_gc_local(f)
@@ -108,24 +112,84 @@ impl FunctionBuilder<'_> {
         }
     }
 
-    pub(super) fn emit_clear_legacy_recipe(
+    pub(super) fn emit_retire_deferred_legacy_arguments(
         &self,
+        owner: &SourceActivation,
         frame: &GcLocal<LegacyActivationFrame>,
+        plan: DeferredLegacyArgumentsPlan,
         f: &mut Function,
     ) {
+        let s = self.runtime_schema();
+        s.field(Frame::MATERIALIZED)
+            .read(frame, s, f)
+            .reference()
+            .is_null(f);
+        f.likely(&Instruction::If(BlockType::Empty));
+        s.field(Frame::HAS_RECIPE)
+            .write(frame, GcOperand::boolean(false), s, f);
+        if let Some(slots) = owner.reusable_parameters {
+            self.emit_return_mapped_parameter_environment(frame, slots, f);
+        } else if plan.packed_slots() != 0 {
+            s.field(Frame::ENVIRONMENT)
+                .write(frame, GcOperand::null(s), s, f);
+        }
+        if let Some(actuals) = self
+            .body_entry_locals()
+            .and_then(|entry| entry.counted_local_arguments())
+        {
+            actuals.vector().load(s, f).is_null(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_clear_legacy_lanes(
+                frame,
+                plan.packed_slots(),
+                actuals.count(),
+                actuals.lanes().len(),
+                f,
+            );
+            f.instruction(&Instruction::Else);
+            s.field(Frame::VECTOR)
+                .write(frame, GcOperand::null(s), s, f);
+            f.instruction(&Instruction::End);
+        } else {
+            s.field(Frame::VECTOR)
+                .write(frame, GcOperand::null(s), s, f);
+        }
+        f.instruction(&Instruction::Else);
+        f.rarely_reached();
+        // The resolver already cleared the recipe and replaced any borrowed
+        // parameter record with an empty spare before exposing its old cells.
+        s.field(Frame::MATERIALIZED)
+            .write(frame, GcOperand::null(s), s, f);
+        f.instruction(&Instruction::End);
+    }
+
+    fn emit_clear_legacy_recipe(&self, frame: &GcLocal<LegacyActivationFrame>, f: &mut Function) {
         let s = self.runtime_schema();
         s.field(Frame::HAS_RECIPE)
             .write(frame, GcOperand::boolean(false), s, f);
         s.field(Frame::ENVIRONMENT)
             .write(frame, GcOperand::null(s), s, f);
         s.field(Frame::VECTOR)
+            .read(frame, s, f)
+            .reference()
+            .is_null(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let count = s.reserve_i32_local(f);
+        s.field(Frame::ARGC).read(frame, s, f).store(count, f);
+        self.emit_clear_legacy_lanes(frame, 0, count, LANES, f);
+        s.release_i32_local(count, f);
+        f.instruction(&Instruction::Else);
+        s.field(Frame::VECTOR)
             .write(frame, GcOperand::null(s), s, f);
+        f.instruction(&Instruction::End);
     }
 
-    pub(super) fn emit_clear_legacy_lanes(
+    fn emit_clear_legacy_lanes(
         &self,
         frame: &GcLocal<LegacyActivationFrame>,
         mapped: i64,
+        count: I32Local,
+        lane_count: usize,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -137,23 +201,23 @@ impl FunctionBuilder<'_> {
             Frame::ARG4_REF,
             Frame::ARG5_REF,
         ];
-        for (index, field) in fields.into_iter().take(2).enumerate() {
-            if (mapped >> (index * 8)) & 0xff == 0 {
-                s.field(field).write(frame, GcOperand::null_eq(), s, f);
-            }
-        }
-        let count = s.reserve_i32_local(f);
-        s.field(Frame::ARGC).read(frame, s, f).store(count, f);
+        let mut unmapped = fields
+            .into_iter()
+            .take(lane_count)
+            .enumerate()
+            .filter(|(index, _)| (mapped >> (index * 8)) & 0xff == 0);
+        let Some((first, field)) = unmapped.next() else {
+            return;
+        };
+        // If every actual belongs to a mapped lane, this call could not
+        // write a raw reference. One bound covers all remaining raw lanes.
         count.load(f);
-        s.release_i32_local(count, f);
-        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Const(first as i32));
         f.instruction(&Instruction::I32GtU);
         f.instruction(&Instruction::If(BlockType::Empty));
-        f.rarely_reached();
-        for (index, field) in fields.into_iter().enumerate().skip(2) {
-            if (mapped >> (index * 8)) & 0xff == 0 {
-                s.field(field).write(frame, GcOperand::null_eq(), s, f);
-            }
+        s.field(field).write(frame, GcOperand::null_eq(), s, f);
+        for (_, field) in unmapped {
+            s.field(field).write(frame, GcOperand::null_eq(), s, f);
         }
         f.instruction(&Instruction::End);
     }
@@ -167,17 +231,22 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<GcStackReference<ArgumentsObject>, EmitError> {
         let s = self.runtime_schema();
-        let environment = s
-            .reserve_gc_local(f)
-            .initialize(s.field(Frame::ENVIRONMENT).read(frame, s, f).reference(), f);
         let mapped = s.reserve_i64_local(f);
         let mapped_count = s.reserve_i32_local(f);
         s.field(Frame::MAPPED_PACKED)
             .read(frame, s, f)
             .store_i64(mapped, f);
-        s.field(Frame::MAPPED_COUNT)
-            .read(frame, s, f)
-            .store(mapped_count, f);
+        // The materializer only visits nonzero mapping bytes. Count the
+        // bytes through the last occupied lane, including any holes before it.
+        f.instruction(&Instruction::I32Const(i64::BITS as i32 + 7));
+        mapped.load(f);
+        f.instruction(&Instruction::I64Clz);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32ShrU);
+        mapped_count.store(f);
+        let environment = self.emit_take_legacy_parameter_environment(frame, mapped, f)?;
         let vector = s
             .reserve_gc_local::<ValueArray, Nullable>(f)
             .initialize(s.field(Frame::VECTOR).read(frame, s, f).reference(), f);
@@ -342,11 +411,9 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(pending, f);
         f.instruction(&Instruction::I32Eqz);
         f.branch_if_to_label(done);
-        self.emit_detach_observed_parameter_environment(frame, f)?;
         let arguments = self.emit_materialize_legacy_frame_arguments(frame, callee, f)?;
         cached.replace(arguments.nullable(), f);
         self.emit_clear_legacy_recipe(frame, f);
-        self.emit_clear_legacy_lanes(frame, 0, f);
         s.field(LegacyActivationFrameSchema::MATERIALIZED).write(
             frame,
             GcOperand::reference(&cached, s),

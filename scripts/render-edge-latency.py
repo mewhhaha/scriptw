@@ -1,4 +1,4 @@
-"""Render the 2026-11-29 edge comparison from its published process samples."""
+"""Render the 2026-12-04 edge comparison from its published process samples."""
 
 import json
 import lzma
@@ -12,35 +12,36 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
 
-ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261129"
+ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261204"
 COLORS = ("#006b70", "#a75119")
 
 
 def render(measurements):
-    workloads = [key for key in measurements["process"] if key.startswith("edge-")]
-    cold, tenant, execution = [], [], []
+    workloads = sorted(key for key in measurements["process"] if key.startswith("edge-"))
+    cold, tenant, warm = [], [], []
     for key in workloads:
         launches = measurements["process"][key]["times_ns"]
-        cold.append([median(launches[actor]) / 1_000_000 for actor in ("candidate", "node24")])
+        cold.append([median(launches[actor]) / 1_000_000 for actor in ("scriptw_run", "node26")])
 
-        # Both stage formats end with evaluation, followed by the timed total for a fresh tenant.
+        # Sum the four actual tenant phases (state+linker, register, instantiate, execute),
+        # excluding runtime_precompiled's diagnostic /proc residency snapshots.
         stages = measurements["stages"][key]
-        for samples, index in ((tenant, -1), (execution, -2)):
-            samples.append([
-                median(row[index] for row in stages[actor]) / 1_000
-                for actor in ("candidate-file", "node24")
-            ])
+        sw_tenant = median(sum(row[3:7]) for row in stages["candidate-file"]) / 1_000
+        n26_tenant = median(row[-1] for row in stages["node26"]) / 1_000
+        tenant.append([sw_tenant, n26_tenant])
 
-    loaded_max = max(max(pair) for pair in tenant + execution)
+        warm_meds = measurements["warm_pinned"]["medians_us"][key]
+        warm.append([warm_meds["scriptw_run"], warm_meds["node26_classic"]])
+
     panels = (
-        ("Fresh process", "Launch through exit", "Median milliseconds", cold, max(map(max, cold)), ".2f"),
-        ("Fresh tenant", "Create Store or context and run", "Median microseconds", tenant, loaded_max, ",.0f"),
-        ("Execution only", "Evaluate in a ready tenant", "Median microseconds", execution, loaded_max, ",.0f"),
+        ("Fresh process", "Launch through exit (scriptw-run)", "Median milliseconds", cold, max(map(max, cold)), ".2f"),
+        ("Fresh tenant", "Create Store or context and run", "Median microseconds", tenant, max(map(max, tenant)), ",.0f"),
+        ("Warm execution", "Steady-state run(), 1 CPU", "Median microseconds", warm, max(map(max, warm)), ",.1f"),
     )
     figure, axes = plt.subplots(1, 3, figsize=(10.9, 4.55), sharey=True)
     figure.subplots_adjust(left=.134, right=.984, top=.70, bottom=.13, wspace=.14)
     for axis, (title, subtitle, unit, pairs, maximum, number_format) in zip(axes, panels):
-        for actor, (color, name) in enumerate(zip(COLORS, ("Scriptw", "Node 24 / V8"))):
+        for actor, (color, name) in enumerate(zip(COLORS, ("Scriptw", "Node 26 / V8"))):
             values = [pair[actor] for pair in pairs]
             positions = [index + (actor - .5) * .34 for index in range(len(pairs))]
             bars = axis.barh(positions, values, height=.29, color=color, label=name)
@@ -74,7 +75,7 @@ if __name__ == "__main__":
     with lzma.open(ASSETS / "measurements.json.xz", "rt") as source:
         data = json.load(source)
     with plt.rc_context({"font.family": "DejaVu Sans", "svg.fonttype": "none",
-                         "svg.hashsalt": "scriptw-edge-latency-20261129"}):
+                         "svg.hashsalt": "scriptw-edge-latency-20261204"}):
         figure = render(data)
         output = ASSETS / "edge-latency.svg"
         figure.savefig(output, metadata={"Date": None, "Title": "Edge workload latency"})

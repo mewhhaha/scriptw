@@ -1417,16 +1417,44 @@ impl FunctionBuilder<'_> {
             storage.clear(f);
             base.clear(f);
         }
+        // A fresh Array header has an empty dictionary for named properties.
+        // Its indexed elements cannot supply an own "constructor".
+        let no_constructor = self.open_frame(ControlFrameKind::Block, f);
+        let probe = self.open_frame(ControlFrameKind::Block, f);
+        let properties = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        let dictionary = s.reserve_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<crate::gc_types::OrdinaryPropertyStorage>(
+                s,
+                self.local_branch_label(probe),
+                f,
+            ),
+            f,
+        );
+        s.field(crate::gc_types::OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dictionary, s, f);
+        dictionary.clear(f);
+        properties.clear(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(no_constructor, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let key = self.emit_array_native_key("constructor", f)?;
         let absent = self.emit_ordinary_header_own_property_absent_i32(&header, &key, f)?;
+        key.clear(f);
         absent.load(f);
         f.instruction(&Instruction::I32Eqz);
         s.release_i32_local(absent, f);
         self.emit_branch_if_to_target(general, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         if let Some(flag) = default_species {
             flag.set_constant(1, f);
         }
-        key.clear(f);
         for owner in owners.into_iter().rev() {
             owner.clear(f);
         }
@@ -2341,7 +2369,6 @@ impl FunctionBuilder<'_> {
         let argument = s.reserve_value_local(f);
         let pending = s.reserve_completion(f);
         let length = s.reserve_i64_local(f);
-        let relative = s.reserve_i64_local(f);
         let index = s.reserve_i64_local(f);
         let end = s.reserve_i64_local(f);
         let count = s.reserve_i64_local(f);
@@ -2350,14 +2377,7 @@ impl FunctionBuilder<'_> {
         self.compile_this_to_locals(&receiver, f)?;
         self.emit_array_like_length_snapshot(&receiver, length, &pending, f)?;
         self.emit_builtin_arg_to_value(0, &argument, f);
-        self.emit_value_to_number_payload(&argument, &pending, f)?;
-        self.emit_array_native_propagate(&pending, f);
-        self.emit_to_integer_or_infinity_number_payload_from_number_payload(
-            pending.value().scalar(),
-            relative,
-            f,
-        );
-        self.emit_array_slice_clamped_index(relative, length, index, f);
+        self.emit_array_slice_bound(&argument, &pending, length, index, f)?;
         length.load(f);
         end.store(f);
         self.emit_builtin_arg_to_value(1, &argument, f);
@@ -2365,14 +2385,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
         f.instruction(&Instruction::I32Ne);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_value_to_number_payload(&argument, &pending, f)?;
-        self.emit_array_native_propagate(&pending, f);
-        self.emit_to_integer_or_infinity_number_payload_from_number_payload(
-            pending.value().scalar(),
-            relative,
-            f,
-        );
-        self.emit_array_slice_clamped_index(relative, length, end, f);
+        self.emit_array_slice_bound(&argument, &pending, length, end, f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::I64Const(0));
@@ -2457,7 +2470,7 @@ impl FunctionBuilder<'_> {
         self.completion().set_normal(&target, f);
         s.release_i32_local(default_species, f);
         s.release_i32_local(present, f);
-        for local in [output, count, end, index, relative, length] {
+        for local in [output, count, end, index, length] {
             s.release_i64_local(local, f);
         }
         pending.clear(f);

@@ -394,6 +394,11 @@ fn emit_script_module_with_factory(
         script.prepared_scripts.clone(),
         crate::planning::ModuleGraphPlan::from_script(script)?,
     )
+    .with_packed_hof_arrows(if compile_program && factory.is_none() {
+        &source.program
+    } else {
+        &[]
+    })
     .with_module_import_bindings(script.declares_module_import_bindings())
     .with_cached_executable_code_globals(factory.is_none())
     .with_foreign_imports(foreign_imports)

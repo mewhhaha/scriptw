@@ -3,6 +3,8 @@
 //! so the immutable keys and their data slots still agree when writing.
 use super::*;
 
+mod single_string;
+
 pub(super) enum JsonIntegerPass<W> {
     Measure,
     WriteMeasured(W),
@@ -42,8 +44,9 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_json_exact_compact_root(
         &mut self,
         storage: &GcLocal<CompactDataStorage>,
-        keys: &GcLocal<CompactShapeKeys>,
+        key_cache: &GcLocal<CompactScalarArray>,
         count: I32Local,
+        prefix: I64Local,
         result: &ValueLocals,
         growable: ControlTarget,
         general: ControlTarget,
@@ -51,6 +54,10 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let offset = s.reserve_i32_local(f);
+        let finished = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_single_string_root(
+            storage, key_cache, count, prefix, result, growable, finished, f,
+        );
         let mut construction = None;
         for writing in [false, true] {
             if writing {
@@ -60,13 +67,19 @@ impl FunctionBuilder<'_> {
                     offset,
                     f,
                 ));
+                offset.set_constant(0, f);
+            } else {
+                prefix.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                offset.store(f);
             }
-            offset.set_constant(0, f);
             let cursor = CompactJsonCursor {
                 text: construction.as_ref(),
                 offset,
             };
-            cursor.literal(b"{", s, f);
+            if writing {
+                cursor.literal(b"{", s, f);
+            }
             let index = s.reserve_i32_local(f);
             index.set_constant(0, f);
             let done = self.open_frame(ControlFrameKind::Block, f);
@@ -75,13 +88,16 @@ impl FunctionBuilder<'_> {
             count.load(f);
             f.instruction(&Instruction::I32GeU);
             self.emit_branch_if_to_target(done, f);
-            index.load(f);
-            self.open_frame(ControlFrameKind::If, f);
-            cursor.literal(b",", s, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            if writing {
-                self.emit_json_exact_member_name(&cursor, keys, index, growable, f);
+            if let Some(text) = cursor.text {
+                index.load(f);
+                self.open_frame(ControlFrameKind::If, f);
+                cursor.literal(b",", s, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                let fragment = super::key_cache::JsonKeyFragment::read(key_cache, index, s, f);
+                super::key_output::KeyOutput::Exact(text)
+                    .write(self, key_cache, &fragment, offset, f);
+                fragment.clear(s, f);
             }
             let member = s.reserve_value_local(f);
             s.emit_compact_recorded_value_at(storage, index, &member, f);
@@ -137,11 +153,6 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             member.clear(f);
-            if !writing {
-                // Length addition is independent of member order. Check the
-                // value before sizing a key for a record we might decline.
-                self.emit_json_exact_member_name(&cursor, keys, index, growable, f);
-            }
             Self::emit_json_advance_member(index, f);
             self.emit_branch_to_target(next, f);
             self.pop_control(ControlFrameKind::Loop);
@@ -149,7 +160,9 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             s.release_i32_local(index, f);
-            cursor.literal(b"}", s, f);
+            if writing {
+                cursor.literal(b"}", s, f);
+            }
         }
         let text = s.reserve_gc_local(f).initialize(
             construction
@@ -159,27 +172,9 @@ impl FunctionBuilder<'_> {
         );
         result.set_reference(&text, s, f);
         text.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         s.release_i32_local(offset, f);
-    }
-
-    fn emit_json_exact_member_name(
-        &mut self,
-        cursor: &CompactJsonCursor<'_>,
-        keys: &GcLocal<CompactShapeKeys>,
-        index: I32Local,
-        growable: ControlTarget,
-        f: &mut Function,
-    ) {
-        let s = self.runtime_schema();
-        let key = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactShapeKeys>()
-                .read(keys, index, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_json_exact_string(cursor, &key, growable, f);
-        key.clear(f);
-        cursor.literal(b":", s, f);
     }
 
     fn emit_json_exact_string(
@@ -200,31 +195,7 @@ impl FunctionBuilder<'_> {
         s.array_type::<CodeUnitArray>().length(&units, s, f);
         length.store(f);
         if let Some(text) = cursor.text {
-            cursor.literal(b"\"", s, f);
-            let index = s.reserve_i32_local(f);
-            index.set_constant(0, f);
-            let unit = s.reserve_i32_local(f);
-            let done = self.open_frame(ControlFrameKind::Block, f);
-            let next = self.open_frame(ControlFrameKind::Loop, f);
-            index.load(f);
-            length.load(f);
-            f.instruction(&Instruction::I32GeU);
-            self.emit_branch_if_to_target(done, f);
-            s.array_type::<CodeUnitArray>()
-                .read(&units, index, s, f)
-                .store(unit, f);
-            self.emit_json_quote_stop_latin1(unit, growable, f);
-            text.write(cursor.offset, unit, s, f);
-            cursor.advance(1, f);
-            Self::emit_json_advance_member(index, f);
-            self.emit_branch_to_target(next, f);
-            self.pop_control(ControlFrameKind::Loop);
-            f.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-            s.release_i32_local(unit, f);
-            s.release_i32_local(index, f);
-            cursor.literal(b"\"", s, f);
+            self.emit_json_write_exact_string(cursor, text, &units, length, growable, f);
         } else {
             // Bound speculative allocations and keep the sum for six fields
             // in the i32 domain. Long and escaped strings use the full quoter.
@@ -241,6 +212,53 @@ impl FunctionBuilder<'_> {
         }
         s.release_i32_local(length, f);
         units.clear(f);
+    }
+
+    fn emit_json_write_exact_string(
+        &mut self,
+        cursor: &CompactJsonCursor<'_>,
+        text: &StringConstruction,
+        units: &GcLocal<CodeUnitArray>,
+        length: I32Local,
+        growable: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        cursor.literal(b"\"", s, f);
+        let index = s.reserve_i32_local(f);
+        index.set_constant(0, f);
+        let unit = s.reserve_i32_local(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        s.array_type::<CodeUnitArray>()
+            .read(units, index, s, f)
+            .store(unit, f);
+        // A lowercase letter or a BMP unit through U+D7FF cannot need escaping.
+        let clean = self.open_frame(ControlFrameKind::Block, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x5d));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(0xd800 - 0x5d));
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(clean, f);
+        self.emit_json_quote_stop_latin1(unit, growable, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        text.write(cursor.offset, unit, s, f);
+        cursor.advance(1, f);
+        Self::emit_json_advance_member(index, f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(unit, f);
+        s.release_i32_local(index, f);
+        cursor.literal(b"\"", s, f);
     }
 
     pub(super) fn emit_json_integer_decimal(
@@ -292,36 +310,64 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         offset.load(f);
-        f.instruction(&Instruction::I32Const(1));
+        Self::emit_json_decimal_width(magnitude, 1, 16, f);
         f.instruction(&Instruction::I32Add);
-        for power in 1..=15 {
-            magnitude.load(f);
-            f.instruction(&Instruction::I64Const(10_i64.pow(power)));
-            f.instruction(&Instruction::I64GeU);
-            f.instruction(&Instruction::I32Add);
-        }
         offset.store(f);
         if let Some(emit) = write {
             let at = s.reserve_i32_local(f);
             offset.load(f);
             at.store(f);
+            let quotient = s.reserve_i64_local(f);
+            let pair = s.reserve_i32_local(f);
+            let tens = s.reserve_i32_local(f);
             let unit = s.reserve_i32_local(f);
             let next = self.open_frame(ControlFrameKind::Loop, f);
-            at.load(f);
-            f.instruction(&Instruction::I32Const(1));
-            f.instruction(&Instruction::I32Sub);
-            at.store(f);
             magnitude.load(f);
-            f.instruction(&Instruction::I64Const(10));
-            f.instruction(&Instruction::I64RemU);
-            f.instruction(&Instruction::I32WrapI64);
-            f.instruction(&Instruction::I32Const(i32::from(b'0')));
-            f.instruction(&Instruction::I32Add);
-            unit.store(f);
-            emit(at, unit, f);
-            magnitude.load(f);
-            f.instruction(&Instruction::I64Const(10));
+            f.instruction(&Instruction::I64Const(100));
             f.instruction(&Instruction::I64DivU);
+            quotient.store(f);
+            magnitude.load(f);
+            quotient.load(f);
+            f.instruction(&Instruction::I64Const(100));
+            f.instruction(&Instruction::I64Mul);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::I32WrapI64);
+            pair.store(f);
+            // For a pair in 0..=99, floor(pair * 205 / 2048) is pair / 10.
+            pair.load(f);
+            f.instruction(&Instruction::I32Const(205));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Const(11));
+            f.instruction(&Instruction::I32ShrU);
+            tens.store(f);
+            let put = |f: &mut Function| {
+                f.instruction(&Instruction::I32Const(i32::from(b'0')));
+                f.instruction(&Instruction::I32Add);
+                unit.store(f);
+                at.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                at.store(f);
+                emit(at, unit, f);
+            };
+            pair.load(f);
+            tens.load(f);
+            f.instruction(&Instruction::I32Const(10));
+            f.instruction(&Instruction::I32Mul);
+            f.instruction(&Instruction::I32Sub);
+            put(f);
+            // Only the most significant pair can omit its leading zero.
+            tens.load(f);
+            quotient.load(f);
+            f.instruction(&Instruction::I64Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Or);
+            self.open_frame(ControlFrameKind::If, f);
+            tens.load(f);
+            put(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            quotient.load(f);
             magnitude.store(f);
             magnitude.load(f);
             f.instruction(&Instruction::I64Eqz);
@@ -329,9 +375,29 @@ impl FunctionBuilder<'_> {
             self.emit_branch_if_to_target(next, f);
             self.pop_control(ControlFrameKind::Loop);
             f.instruction(&Instruction::End);
-            s.release_i32_local(unit, f);
-            s.release_i32_local(at, f);
+            for local in [unit, tens, pair, at] {
+                s.release_i32_local(local, f);
+            }
+            s.release_i64_local(quotient, f);
         }
         s.release_i64_local(magnitude, f);
+    }
+
+    /// Safe integers have one through sixteen decimal digits. A binary
+    /// search over constant powers of ten visits four comparisons.
+    fn emit_json_decimal_width(magnitude: I64Local, low: u32, high: u32, f: &mut Function) {
+        if low == high {
+            f.instruction(&Instruction::I32Const(low as i32));
+            return;
+        }
+        let mid = (low + high) / 2;
+        magnitude.load(f);
+        f.instruction(&Instruction::I64Const(10_i64.pow(mid)));
+        f.instruction(&Instruction::I64LtU);
+        f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        Self::emit_json_decimal_width(magnitude, low, mid, f);
+        f.instruction(&Instruction::Else);
+        Self::emit_json_decimal_width(magnitude, mid + 1, high, f);
+        f.instruction(&Instruction::End);
     }
 }

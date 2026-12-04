@@ -201,9 +201,6 @@ impl FunctionBuilder<'_> {
         };
         let schema = self.runtime_schema();
         if let Some(reflection) = &owner.reflection {
-            if let Some(count) = owner.reusable_parameters {
-                self.emit_return_mapped_parameter_environment(reflection, count, function);
-            }
             schema.field(LegacyActivationFrameSchema::CALLEE).write(
                 reflection,
                 GcOperand::null(schema),
@@ -216,17 +213,12 @@ impl FunctionBuilder<'_> {
                 schema,
                 function,
             );
-            schema
-                .field(LegacyActivationFrameSchema::MATERIALIZED)
-                .write(reflection, GcOperand::null(schema), schema, function);
             if let Some(plan) = owner.deferred_arguments {
-                self.emit_clear_legacy_recipe(reflection, function);
-                if self
-                    .body_entry_locals()
-                    .is_some_and(|entry| entry.counted_local_arguments().is_some())
-                {
-                    self.emit_clear_legacy_lanes(reflection, plan.packed_slots(), function);
-                }
+                self.emit_retire_deferred_legacy_arguments(owner, reflection, plan, function);
+            } else {
+                schema
+                    .field(LegacyActivationFrameSchema::MATERIALIZED)
+                    .write(reflection, GcOperand::null(schema), schema, function);
             }
         }
         schema.replace_active_source_function(&owner.previous_function, function);

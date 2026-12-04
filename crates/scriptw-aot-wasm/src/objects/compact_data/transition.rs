@@ -285,17 +285,19 @@ impl FunctionBuilder<'_> {
         let extended = s.compact_shape_keys_extended(s.reserve_gc_local(f), keys, count, name, f);
         // The caller admitted only an all-default parent; children inherit it.
         let fresh = s.reserve_gc_local(f).initialize(
-            s.struct_type::<CompactDataShape>().construct(
-                (
-                    GcOperand::reference(&extended, s),
-                    GcOperand::descriptor_word(default_data_attributes()),
-                    GcOperand::boolean_local(ordered),
-                    GcOperand::boolean_local(lacks_to_json),
-                    GcOperand::null(s),
-                    GcOperand::null(s),
+            s.struct_type::<CompactDataShape>()
+                .construct_with_key_cache(
+                    (
+                        GcOperand::reference(&extended, s),
+                        GcOperand::descriptor_word(default_data_attributes()),
+                        GcOperand::boolean_local(ordered),
+                        GcOperand::boolean_local(lacks_to_json),
+                        GcOperand::null(s),
+                        GcOperand::null(s),
+                        GcOperand::null(s),
+                    ),
+                    f,
                 ),
-                f,
-            ),
             f,
         );
         s.release_i32_local(lacks_to_json, f);

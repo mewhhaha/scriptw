@@ -2,8 +2,7 @@
 //! once; each subsequent HasProperty and Get uses the live receiver.
 use super::*;
 use crate::gc_types::{
-    ArrayIndexedStorageMode, GcI32Constant, Nullable, NumberBitsI64Array, NumberPresenceU64Array,
-    PackedValueTable,
+    ArrayIndexedStorageMode, Nullable, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
 };
 #[derive(Clone, Copy)]
 pub(super) enum ArrayCallbackIterationKind {
@@ -43,7 +42,8 @@ impl FunctionBuilder<'_> {
         let present = s.reserve_i32_local(f);
         let selected = s.reserve_i32_local(f);
         self.compile_this_to_locals(&receiver, f)?;
-        self.emit_array_like_length_snapshot(&receiver, length, &pending, f)?;
+        let source =
+            self.emit_array_callback_receiver_and_length(&receiver, length, &pending, f)?;
         self.emit_builtin_arg_to_value(0, &callback, f);
         self.emit_is_callable_i32(&callback, f)?;
         f.instruction(&Instruction::I32Eqz);
@@ -82,7 +82,6 @@ impl FunctionBuilder<'_> {
             s.release_i32_local(default_species, f);
         }
         let prepared = self.emit_prepare_array_callback(&callback, f);
-        let source = self.emit_prepare_array_callback_receiver(&receiver, f);
         let packed_edge = matches!(kind, ArrayCallbackIterationKind::Filter).then(|| {
             s.reserve_gc_local::<StoredValue, Nullable>(f)
                 .initialize_null(s, f)
@@ -122,6 +121,7 @@ impl FunctionBuilder<'_> {
                 self.emit_array_callback_result_write(
                     &fresh,
                     &target,
+                    length,
                     index,
                     pending.value(),
                     false,
@@ -135,6 +135,7 @@ impl FunctionBuilder<'_> {
                 self.emit_array_callback_result_write(
                     &fresh,
                     &target,
+                    length,
                     target_index,
                     &element,
                     true,
@@ -209,6 +210,41 @@ impl FunctionBuilder<'_> {
 }
 
 impl FunctionBuilder<'_> {
+    /// Reuse the sealed Array proof from LengthOfArrayLike for every indexed
+    /// read. The generic ToObject branch cannot produce an Array.
+    pub(super) fn emit_array_callback_receiver_and_length(
+        &mut self,
+        receiver: &ValueLocals,
+        length: I64Local,
+        pending: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<GcLocal<ArrayObject, Nullable>, EmitError> {
+        let s = self.runtime_schema();
+        let receiver_array = s.reserve_gc_local(f).initialize_null(s, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let generic = self.open_frame(ControlFrameKind::Block, f);
+        let array = s.reserve_gc_local(f).initialize(
+            receiver.sealed_reference_or_branch::<ArrayObject>(
+                s,
+                self.local_branch_label(generic),
+                f,
+            ),
+            f,
+        );
+        s.field(ArrayObjectSchema::LENGTH)
+            .read(&array, s, f)
+            .store_i64(length, f);
+        receiver_array.replace(array.load(s, f).nullable(), f);
+        array.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.emit_array_like_length_snapshot_generic(receiver, length, pending, f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(receiver_array)
+    }
+
     /// The receiver's identity survives a callback. Its length, storage
     /// mode, backing and occupancy do not.
     pub(super) fn emit_prepare_array_callback_receiver(
@@ -297,35 +333,28 @@ impl FunctionBuilder<'_> {
             array.non_null_or_branch(self.local_branch_label(generic), f),
             f,
         );
-        index.load(f);
-        s.field(ArrayObjectSchema::LENGTH).read(&array, s, f);
-        f.instruction(&Instruction::I64GeU);
-        self.emit_branch_if_to_target(generic, f);
-
         let slot = s.reserve_i32_local(f);
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let mode = s.reserve_i32_local(f);
-        s.field(ArrayObjectSchema::MODE)
-            .read(&array, s, f)
-            .store(mode, f);
-        mode.load(f);
-        f.instruction(&Instruction::I32Const(
-            ArrayIndexedStorageMode::PackedValues.encode(),
-        ));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
+
+        // Only PackedValues has a values backing. A callback can replace it,
+        // delete entries, or shrink the Array, which clears the removed slots.
+        // Reading the live backing and checking occupancy therefore also
+        // covers length changes, including inherited properties after shrink.
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let other_storage = self.open_frame(ControlFrameKind::Block, f);
         let values = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::VALUES)
                 .read(&array, s, f)
                 .reference()
-                .require_non_null(f),
+                .non_null_or_branch(self.local_branch_label(other_storage), f),
             f,
         );
-        slot.load(f);
+        index.load(f);
         s.array_type::<PackedValueTable>().length(&values, s, f);
-        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(generic, f);
         let value = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
@@ -341,14 +370,12 @@ impl FunctionBuilder<'_> {
         }
         value.clear(f);
         values.clear(f);
-        f.instruction(&Instruction::Else);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
 
-        mode.load(f);
-        f.instruction(&Instruction::I32Const(
-            ArrayIndexedStorageMode::PackedNumbers.encode(),
-        ));
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(generic, f);
+        // Descriptor storage has empty number and presence tables. Checking
+        // the live numeric capacity also routes descriptors to generic Get.
         if let Some(edge) = packed_edge {
             edge.set_null(s, f);
         }
@@ -358,9 +385,10 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        slot.load(f);
+        index.load(f);
         s.array_type::<NumberBitsI64Array>().length(&numbers, s, f);
-        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(generic, f);
 
         let presence = s
@@ -389,9 +417,8 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(bits, f);
         s.release_i32_local(word, f);
         numbers.clear(f);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(mode, f);
         s.release_i32_local(slot, f);
         array.clear(f);
     }
@@ -400,6 +427,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         fresh: &GcLocal<ArrayObject, Nullable>,
         target: &ValueLocals,
+        source_length: I64Local,
         index: I64Local,
         value: &ValueLocals,
         append: bool,
@@ -413,6 +441,19 @@ impl FunctionBuilder<'_> {
             fresh.non_null_or_branch(self.local_branch_label(generic), f),
             f,
         );
+        // A first definition at zero starts with empty packed storage. Size it
+        // once for a small input and choose its representation from the first
+        // result. A filter that never matches allocates no element storage.
+        index.load(f);
+        f.instruction(&Instruction::I64Eqz);
+        source_length.load(f);
+        f.instruction(&Instruction::I64Const(64));
+        f.instruction(&Instruction::I64LeU);
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_array_from_reserve_packed(target, source_length, value, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.emit_fresh_callback_result_write(&array, index, value, packed_edge, f)?;
         if append {
             self.emit_increment_local(index, 1, f);

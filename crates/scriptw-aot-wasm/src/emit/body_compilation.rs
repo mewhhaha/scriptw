@@ -164,7 +164,7 @@ impl<'a> FunctionBuilder<'a> {
         // A builtin guard resolves only the defining global environment.
         // Its fallback transfers before this activation borrows any storage.
         if let Some(slots) = reusable_parameters {
-            self.emit_borrow_mapped_parameter_environment(slots, &mut function);
+            self.emit_borrow_mapped_parameter_environment(slots, &mut function)?;
             self.bind_captured_bindings(&mut function);
         }
         let source_activation_epilogue = self.open_source_activation_epilogue(&mut function);

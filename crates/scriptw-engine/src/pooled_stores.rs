@@ -4,7 +4,7 @@
 //! each first touch of a heap page faults. A pooled Engine takes GC heaps from
 //! Wasmtime's memory pool instead: a returned heap's dirty pages are zeroed
 //! and stay resident for the next Store, and its mapping is reused.
-use crate::wasmtime_config::{WASM_GC_HEAP_INITIAL_BYTES, WASM_STORE_MEMORY_CAP_BYTES};
+use crate::wasmtime_config::WASM_GC_HEAP_INITIAL_BYTES;
 use crate::EngineError;
 use std::num::NonZeroU32;
 
@@ -169,13 +169,15 @@ pub(crate) fn configure_with_pagemap(
     pooling
         .total_gc_heaps(stores)
         .total_memories(stores * MEMORY_SLOTS_PER_STORE)
-        .max_memories_per_module(1)
+        // wtime v0.4.0 counts imported + defined memories against this limit,
+        // and P imports R's bounded private memory with `maximum: None` (actual
+        // growth stays bounded by R's memory type and per-Store StoreLimits).
+        .max_memories_per_module(MEMORY_SLOTS_PER_STORE)
         .total_core_instances(stores * CORE_INSTANCES_PER_STORE)
         .max_core_instance_size(MAX_CORE_INSTANCE_BYTES)
         .total_tables(stores * CORE_INSTANCES_PER_STORE)
         .max_tables_per_module(1)
         .total_stacks(stores)
-        .max_memory_size(WASM_STORE_MEMORY_CAP_BYTES)
         // Prefer reusing the slots this many Stores leave behind (Wasmtime's
         // default of 100 could keep 1.6 GiB resident). Every freed slot stays
         // warm, and a Store frees two: its GC heap and R's private memory.

@@ -453,9 +453,9 @@ fn ordinary_storage_subtypes_and_cache_metadata_are_encoded_in_the_single_core_g
         ))
     };
     let shape = fields(GcLayout::CompactDataShape);
-    assert_eq!(shape.len(), 6);
+    assert_eq!(shape.len(), 7);
     // Keys, attributes, order and toJSON-absence never change; only the
-    // derived transition table and key index are filled in later.
+    // derived transition table, key index and JSON key cache are filled in later.
     assert!(shape[..4].iter().all(|field| !field.mutable));
     assert!(shape[4..].iter().all(|field| field.mutable));
     assert_eq!(
@@ -465,6 +465,10 @@ fn ordinary_storage_subtypes_and_cache_metadata_are_encoded_in_the_single_core_g
     assert_eq!(
         shape[5].element_type,
         reference(GcLayout::OrdinaryPropertyIndex, true)
+    );
+    assert_eq!(
+        shape[6].element_type,
+        reference(GcLayout::CompactScalarArray, true)
     );
     assert_eq!(
         shape[0].element_type,

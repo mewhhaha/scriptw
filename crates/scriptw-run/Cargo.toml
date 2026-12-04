@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 # The runner loads Portable native code and its Cargo execution receipt.
 scriptw-engine = { path = "../scriptw-engine", default-features = false, features = ["portable-native-only"] }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "b6f85c0e3d6c158d9438faee165d9c894cbe47ee" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "430ca490f1124674f9b9e675f66dbc2cd1e47d86" }
 
 # The file loader has a native-code and immutable-file trust boundary.
 [lints.rust]

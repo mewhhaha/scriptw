@@ -62,8 +62,8 @@ macro_rules! with_gc_layout_schema {
             ARG1_SCALAR: I64Value, Immutable, NonNullable;
             ARG1_REF: AnyGcRef, Mutable, Nullable;
         }
-        // One reusable GC frame per admitted source depth. No frame or
-        // argument wrapper is allocated by reflection during source entry.
+        // A sloppy source depth allocates a frame on first use and reuses it.
+        // The deferred arguments recipe materializes only on observation.
         struct LegacyActivationFrame => LegacyActivationFrameSchema {
             CALLEE: GcRef<FunctionObject>, Mutable, Nullable;
             CALLER: GcRef<FunctionObject>, Mutable, Nullable;
@@ -73,7 +73,6 @@ macro_rules! with_gc_layout_schema {
             // The pool owns this record only until its cells are exposed.
             REUSABLE_PARAMETER_ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
             MAPPED_PACKED: I64Value, Mutable, NonNullable;
-            MAPPED_COUNT: I32Value, Mutable, NonNullable;
             HAS_RECIPE: bool, Mutable, NonNullable;
             ARGC: I32Value, Mutable, NonNullable;
             ARG0_TAG: I32Value, Mutable, NonNullable;
@@ -223,6 +222,8 @@ macro_rules! with_gc_layout_schema {
             // Lazily derived open-addressing index of KEYS by raw key hash:
             // zero is empty, other buckets are slots plus one. Never values.
             INDEX: GcRef<OrdinaryPropertyIndex>, Mutable, Nullable;
+            // Packed, quoted UTF-16 member fragments for these immutable keys.
+            JSON_KEY_CACHE: GcRef<CompactScalarArray>, Mutable, Nullable;
         }
         array CompactShapeTable => CompactShapeTableSchema { ELEMENT: GcRef<CompactDataShape>, Mutable, Nullable; }
         array CompactShapePageTable => CompactShapePageTableSchema { ELEMENT: GcRef<CompactShapeTable>, Mutable, Nullable; }
@@ -365,6 +366,8 @@ macro_rules! with_gc_layout_schema {
             LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<LocalArgumentsCallable>, Immutable, Nullable;
             WIDE_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<WideLocalArgumentsCallable>, Immutable, Nullable;
             EXTENDED_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<ExtendedLocalArgumentsCallable>, Immutable, Nullable;
+            COUNTED_NARROW_ENTRY: GcFunctionRef<CountedNarrowCallable>, Immutable, Nullable;
+            COUNTED_NARROW_FORMALS: I32Value, Immutable, NonNullable;
         }
         struct FunctionObject: JavaScriptObject => FunctionObjectSchema {
             OBJECT: GcRef<OrdinaryObject>, Immutable, NonNullable;

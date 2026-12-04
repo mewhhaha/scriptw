@@ -4,7 +4,10 @@ use super::linked_bodies::{linked_bodies, runtime_function_imports, EncodedBody}
 use scriptw_aot_wasm::WasmArtifact;
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower_with_host_surface_policy, HostSurfacePolicy};
-use wasmparser::{Operator, Validator, WasmFeatures};
+use wasmparser::{
+    CompositeInnerType, HeapType, Operator, Parser, Payload, StorageType, SubType, TypeRef,
+    UnpackedIndex, ValType, Validator, WasmFeatures,
+};
 
 fn compile_fixture(source: &'static str) -> WasmArtifact {
     let artifact = std::thread::Builder::new()
@@ -128,6 +131,267 @@ fn mapping_only_formals_do_not_allocate_activation_environments_in_source_bodies
                 "{}",
                 body.name
             );
+        }
+    }
+}
+
+#[test]
+fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
+    let artifact = compile_fixture(include_str!(
+        "../emission/fixtures/lazy_activation_depth.js"
+    ));
+    let runtime = artifact.runtime().unwrap().bytes();
+    let bodies = linked_bodies(&artifact);
+    let bootstrap = bodies.unique("helper::pooled_strings_initialize");
+    let allocate_pool = bodies.unique("helper::legacy_parameter_environment_allocate");
+    let bootstrap_ops = bootstrap.operators();
+    let default_arrays = bootstrap_ops
+        .iter()
+        .filter_map(|op| match op {
+            Operator::ArrayNewDefault { array_type_index } => Some(*array_type_index),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [stack] = default_arrays.as_slice() else {
+        panic!("one null-initialized depth array: {default_arrays:?}");
+    };
+    let stack_type = Parser::new(0)
+        .parse_all(runtime)
+        .find_map(|payload| match payload.expect("R decodes") {
+            Payload::TypeSection(types) => types
+                .into_iter()
+                .flat_map(|group| group.expect("recursive group decodes").into_types())
+                .nth(*stack as usize),
+            _ => None,
+        })
+        .expect("depth stack type belongs to R");
+    let CompositeInnerType::Array(array) = stack_type.composite_type.inner else {
+        panic!("depth stack has an array layout");
+    };
+    let StorageType::Val(ValType::Ref(element)) = array.0.element_type else {
+        panic!("depth stack elements are frame references");
+    };
+    let HeapType::Concrete(UnpackedIndex::Module(frame)) = element.heap_type() else {
+        panic!("depth frame has a concrete GC type");
+    };
+    assert!(element.is_nullable() && array.0.mutable);
+    assert!(
+        !bootstrap_ops.iter().any(|op| matches!(
+            op, Operator::ArraySet { array_type_index } if array_type_index == stack
+        )),
+        "bootstrap leaves each depth slot null"
+    );
+    let bootstrap_types = allocated_gc_types(bootstrap);
+    assert!(!bootstrap_types.contains(&frame));
+    let pool_types = allocated_gc_types(allocate_pool);
+    assert!(!pool_types.is_empty());
+    assert!(bootstrap_types.is_disjoint(&pool_types));
+    assert!(!bootstrap.calls().contains(&allocate_pool.index));
+
+    let imports = runtime_function_imports(&artifact.bytes, runtime);
+    let source_body = |name: &str| {
+        let prefix = format!("js::{name}#");
+        bodies
+            .program
+            .iter()
+            .find(|body| body.name.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing source body for {name}"))
+    };
+    let call_allocates_pool = |op: &Operator<'_>| {
+        matches!(
+            op, Operator::Call { function_index }
+                if imports.get(function_index) == Some(&allocate_pool.index)
+        )
+    };
+    let strict = source_body("strictAtDepth");
+    assert!(
+        !strict.operators().iter().any(|op| {
+            call_allocates_pool(op)
+                || matches!(
+                    op, Operator::ArrayGet { array_type_index } if array_type_index == stack
+                )
+        }),
+        "strict traversal leaves untouched depths unallocated"
+    );
+    for name in ["ordinaryAtDepth", "mappedAtDepth"] {
+        let ops = source_body(name).operators();
+        assert!(
+            ops.windows(3).any(|ops| matches!(ops, [
+            Operator::ArrayGet { array_type_index },
+            Operator::BrOnNonNull { relative_depth: 0 },
+            Operator::StructNewDefault { struct_type_index },
+        ] if array_type_index == stack && *struct_type_index == frame)),
+            "{name} bypasses frame allocation when the slot already exists"
+        );
+        assert!(
+            ops.iter().any(|op| matches!(
+                op, Operator::ArraySet { array_type_index } if array_type_index == stack
+            )),
+            "{name} publishes the frame into the same depth array"
+        );
+        assert_eq!(
+            ops.iter().filter(|op| call_allocates_pool(op)).count(),
+            usize::from(name == "mappedAtDepth"),
+            "only a borrower installs a pool"
+        );
+        if name == "mappedAtDepth" {
+            let guard = ops
+                .windows(2)
+                .position(|window| {
+                    matches!(window, [Operator::BrOnNonNull { relative_depth: 0 }, call] if call_allocates_pool(call))
+                })
+                .expect("an existing pool bypasses the allocation call");
+            let allocation = ops[..guard]
+                .iter()
+                .rev()
+                .find_map(|op| match op {
+                    Operator::StructGet {
+                        struct_type_index,
+                        field_index,
+                    } if *struct_type_index == frame => Some(*field_index),
+                    _ => None,
+                })
+                .expect("the guard reads the frame's pool");
+            assert!(
+                ops.iter().any(|op| matches!(
+                    op, Operator::StructSet { struct_type_index, field_index }
+                        if *struct_type_index == frame && *field_index == allocation
+                )),
+                "first borrow publishes the pool to the field that guards allocation"
+            );
+        }
+    }
+
+    let resolver = bodies.unique("helper::legacy_reflection_resolve");
+    assert!(
+        resolver.operators().windows(2).any(|ops| matches!(ops, [
+        Operator::ArrayGet { array_type_index },
+        Operator::BrOnNull { .. },
+    ] if array_type_index == stack)),
+        "a cold read skips a depth that has no frame"
+    );
+    assert!(resolver.calls().contains(&allocate_pool.index));
+}
+
+#[test]
+fn counted_narrow_calls_keep_one_source_body_and_a_full_vector_adapter() {
+    let artifact = compile_fixture(include_str!(
+        "../emission/fixtures/counted_narrow_activation.js"
+    ));
+    let bodies = linked_bodies(&artifact);
+    let mut types = Vec::<SubType>::new();
+    let mut functions = Vec::new();
+    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        match payload.expect("P decodes") {
+            Payload::TypeSection(reader) => types.extend(
+                reader
+                    .into_iter()
+                    .flat_map(|group| group.expect("type group").into_types()),
+            ),
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if let TypeRef::Func(index) | TypeRef::FuncExact(index) = import.unwrap().ty {
+                        functions.push(index);
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                functions.extend(reader.into_iter().map(Result::unwrap));
+            }
+            _ => {}
+        }
+    }
+
+    let source_body = |name| {
+        let prefix = format!("js::{name}#");
+        bodies
+            .program
+            .iter()
+            .find(|body| body.name.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing source body for {name}"))
+    };
+    let signature = |body: &EncodedBody<'_>| {
+        let index = functions[body.index as usize];
+        let CompositeInnerType::Func(signature) = &types[index as usize].composite_type.inner
+        else {
+            panic!("body {} has a function signature", body.name);
+        };
+        (index, signature)
+    };
+    for (name, calls) in [
+        (
+            "pair",
+            &[
+                ("directPair0", true),
+                ("directPair1", true),
+                ("directPair2", true),
+                ("directPair3", false),
+                ("directPair6", false),
+                ("directPair7", false),
+            ][..],
+        ),
+        (
+            "single",
+            &[
+                ("directSingle0", true),
+                ("directSingle1", true),
+                ("directSingle2", false),
+            ][..],
+        ),
+    ] {
+        let target = source_body(name);
+        let id = target.name.strip_prefix("js::").unwrap();
+        let adapter = bodies.unique(&format!("js-arguments-adapter::{id}"));
+        let (_, narrow_signature) = signature(target);
+        let (_, vector_signature) = signature(adapter);
+        assert_eq!(
+            narrow_signature.params().len(),
+            15,
+            "{name} uses the narrow ABI"
+        );
+        assert_eq!(
+            vector_signature.params().len(),
+            11,
+            "{name} keeps the ordinary adapter"
+        );
+        assert_eq!(vector_signature.results(), narrow_signature.results());
+        assert!(
+            adapter.calls().contains(&target.index),
+            "{name} routes vector calls to the one source body"
+        );
+        let ValType::Ref(argv) = vector_signature.params()[8] else {
+            panic!("{name} adapter accepts the original argument vector");
+        };
+        let HeapType::Concrete(UnpackedIndex::Module(argv)) = argv.heap_type() else {
+            panic!("{name} adapter names the concrete argument vector");
+        };
+        assert!(matches!(
+            types[argv as usize].composite_type.inner,
+            CompositeInnerType::Array(_)
+        ));
+
+        for &(caller, fits_formals) in calls {
+            let ops = source_body(caller).operators();
+            // The uncounted role shares the same Wasm signature and may be
+            // probed on an identity miss for a replaced source binding.
+            let hit = ops.iter().position(|op| {
+                matches!(op,
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index }
+                        if *function_index == target.index
+                )
+            });
+            assert_eq!(
+                hit.is_some(),
+                fits_formals,
+                "{caller} selects the correct transport"
+            );
+            if let Some(hit) = hit {
+                assert!(!ops[..hit].iter().any(|op| matches!(
+                    op, Operator::ArrayNew { array_type_index }
+                        | Operator::ArrayNewDefault { array_type_index }
+                        | Operator::ArrayNewFixed { array_type_index, .. } if *array_type_index == argv
+                )), "{caller} reaches the narrow body without boxing its actuals");
+            }
         }
     }
 }

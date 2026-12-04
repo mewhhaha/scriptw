@@ -1,6 +1,8 @@
 use super::*;
 mod module_graph;
+mod packed_hof_arrow;
 pub(crate) use module_graph::ModuleGraphPlan;
+pub(crate) use packed_hof_arrow::PackedHofArrowPlan;
 use scriptw_ir::{ArrayAccumulationElementIr, ArrayAccumulationIr};
 use scriptw_ir::{
     ArrayDestructuringEvaluationIr, ObjectDestructuringPatternIr, OptionalChainOperationIr,
@@ -2803,6 +2805,29 @@ pub(crate) fn property_key_references_function(key: &PropertyKeyIr, target: &Fun
     }
 }
 
+/// Static member syntax nominates a fast call. Its runtime guards establish method identity.
+pub(crate) fn static_member(callee: &TypedExpr) -> Option<(&TypedExpr, &str)> {
+    match &callee.expr {
+        ExprIr::PropertyRead {
+            target,
+            key: PropertyKeyIr::StaticString(name),
+        } => Some((target, name)),
+        ExprIr::SpecOperation {
+            operation: scriptw_ir::SpecOperationIr::GetV,
+            operands,
+        } => {
+            let [target, key] = operands.as_slice() else {
+                return None;
+            };
+            let ExprIr::String(name) = &key.expr else {
+                return None;
+            };
+            Some((target, name))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn static_property_key_name(key: &PropertyKeyIr) -> Option<&str> {
     match key {
         PropertyKeyIr::StaticString(name) => Some(name),
@@ -3853,6 +3878,7 @@ pub(crate) enum ProgramPropertyAccess {
 }
 
 pub(crate) struct FunctionMetaRegistry {
+    packed_hof_arrows: BTreeMap<FunctionId, Arc<PackedHofArrowPlan>>,
     pub(crate) property_access: ProgramPropertyAccess,
     /// Immutable birth layouts share a slot across source bodies in this P.
     /// Values and prototypes never enter this compile-time identity.
@@ -3930,6 +3956,15 @@ impl FunctionMetaRegistry {
             .map_err(|_| EmitError::unsupported("site records exceed u32"))?;
         records.push(kind);
         Ok(position)
+    }
+
+    pub(crate) fn with_packed_hof_arrows(mut self, program: &[&FunctionIr]) -> Self {
+        self.packed_hof_arrows = PackedHofArrowPlan::for_program(program);
+        self
+    }
+
+    pub(crate) fn packed_hof_arrow(&self, id: &FunctionId) -> Option<&Arc<PackedHofArrowPlan>> {
+        self.packed_hof_arrows.get(id)
     }
 
     pub(crate) fn with_cached_executable_code_globals(mut self, allow: bool) -> Self {
@@ -4129,6 +4164,7 @@ impl FunctionMetaRegistry {
         module_graph: Option<ModuleGraphPlan>,
     ) -> Self {
         Self {
+            packed_hof_arrows: BTreeMap::new(),
             property_access: ProgramPropertyAccess::Inline,
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),
             next_own_data_read_site: std::cell::Cell::new(0),

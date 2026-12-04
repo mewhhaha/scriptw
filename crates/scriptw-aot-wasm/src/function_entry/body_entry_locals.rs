@@ -67,6 +67,7 @@ pub(crate) struct CountedLocalArguments {
     lanes: Vec<ValueLocals>,
     count: I32Local,
     vector: GcLocal<ValueArray, Nullable>,
+    owns_count: bool,
 }
 
 impl CountedLocalArguments {
@@ -148,6 +149,85 @@ fn normalize_arguments(
     function.instruction(&Instruction::Unreachable);
     function.instruction(&Instruction::End);
     (arguments, count)
+}
+
+fn counted_narrow_arguments(
+    formals: usize,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) -> (BodyArguments, ValueLocals) {
+    let count = schema.reserve_i32_local(function);
+    schema.parameter_i32(4, function).load(function);
+    count.store(function);
+    let vector = schema
+        .reserve_gc_local(function)
+        .initialize_null(schema, function);
+    let new_target = schema.reserve_value_local(function);
+    new_target.set_undefined(function);
+    let lanes = (0..formals)
+        .map(|index| schema.parameter_value(7 + 3 * index as u32, function))
+        .collect::<Vec<_>>();
+    count.load(function);
+    function.instruction(&Instruction::I32Const(
+        PlannedLocalArgumentsEntry::COUNTED_NARROW_VECTOR,
+    ));
+    function.instruction(&Instruction::I32Eq);
+    function.unlikely(&Instruction::If(BlockType::Empty));
+    let actual_target = schema.parameter_value(7, function);
+    new_target.copy_from(&actual_target, function);
+    actual_target.clear(function);
+    vector.replace(schema.load_counted_narrow_vector(function), function);
+    let declared_count = schema.parameter_i64(5, function);
+    vector.load(schema, function).is_null(function);
+    function.instruction(&Instruction::If(BlockType::Result(
+        wasm_encoder::ValType::I32,
+    )));
+    function.instruction(&Instruction::I32Const(0));
+    function.instruction(&Instruction::Else);
+    let array = schema.array_type::<ValueArray>();
+    array.length(&vector, schema, function);
+    function.instruction(&Instruction::End);
+    count.store(function);
+    count.load(function);
+    function.instruction(&Instruction::I64ExtendI32U);
+    declared_count.load(function);
+    function.instruction(&Instruction::I64Ne);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::Unreachable);
+    function.instruction(&Instruction::End);
+    for (index, lane) in lanes.iter().enumerate() {
+        lane.set_undefined(function);
+        count.load(function);
+        function.instruction(&Instruction::I32Const(index as i32));
+        function.instruction(&Instruction::I32GtU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let stored = schema.reserve_gc_local(function).initialize(
+            array
+                .read(
+                    &vector,
+                    crate::gc_types::GcIndex::Constant(index as u32),
+                    schema,
+                    function,
+                )
+                .reference(),
+            function,
+        );
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, lane, schema, function);
+        stored.clear(function);
+        function.instruction(&Instruction::End);
+    }
+    function.instruction(&Instruction::End);
+    (
+        BodyArguments::CountedLocals(CountedLocalArguments {
+            lanes,
+            count,
+            vector,
+            owns_count: true,
+        }),
+        new_target,
+    )
 }
 
 fn frame_new_target(
@@ -324,7 +404,7 @@ impl PlannedBodyEntry<'_> {
             EntryRoleLocals::PreparedScript { .. } => calling_program,
         };
         program.mark_native_context(schema, function);
-        let arguments = match arguments_layout {
+        let (arguments, counted_new_target) = match arguments_layout {
             ArgumentLayout::Vector => {
                 let (values, count) = match &role {
                     EntryRoleLocals::Ordinary { .. } | EntryRoleLocals::PreparedScript { .. } => {
@@ -336,7 +416,15 @@ impl PlannedBodyEntry<'_> {
                         normalize_arguments(schema, 5, 6, function)
                     }
                 };
-                BodyArguments::Vector { values, count }
+                (BodyArguments::Vector { values, count }, None)
+            }
+            ArgumentLayout::Locals(entry) if entry.counted_narrow_formals().is_some() => {
+                let (arguments, new_target) = counted_narrow_arguments(
+                    entry.counted_narrow_formals().expect("counted entry"),
+                    schema,
+                    function,
+                );
+                (arguments, Some(new_target))
             }
             ArgumentLayout::Locals(entry) => {
                 let lanes = (0..entry.slot_count())
@@ -347,17 +435,21 @@ impl PlannedBodyEntry<'_> {
                         .arity()
                         .projection_parameters()
                         .expect("counted local entry has count and argv operands");
-                    BodyArguments::CountedLocals(CountedLocalArguments {
-                        lanes,
-                        count: schema.parameter_i32(count, function),
-                        vector: schema.parameter_gc(vector, function),
-                    })
+                    (
+                        BodyArguments::CountedLocals(CountedLocalArguments {
+                            lanes,
+                            count: schema.parameter_i32(count, function),
+                            vector: schema.parameter_gc(vector, function),
+                            owns_count: false,
+                        }),
+                        None,
+                    )
                 } else {
-                    BodyArguments::Locals(lanes)
+                    (BodyArguments::Locals(lanes), None)
                 }
             }
         };
-        let new_target = match &role {
+        let new_target = counted_new_target.unwrap_or_else(|| match &role {
             EntryRoleLocals::Ordinary { .. } | EntryRoleLocals::PreparedScript { .. } => {
                 schema.parameter_value(4, function)
             }
@@ -366,7 +458,7 @@ impl PlannedBodyEntry<'_> {
             | EntryRoleLocals::AsyncGenerator { frame, .. } => {
                 frame_new_target(frame, schema, function)
             }
-        };
+        });
         let lexical_environment = match &role {
             EntryRoleLocals::Ordinary { callable, .. } => {
                 schema.reserve_gc_local(function).initialize(
@@ -581,6 +673,9 @@ impl BodyEntryLocals {
                 }
             }
             BodyArguments::CountedLocals(arguments) => {
+                if arguments.owns_count {
+                    schema.release_i32_local(arguments.count, function);
+                }
                 arguments.vector.clear(function);
                 for lane in arguments.lanes {
                     lane.clear(function);

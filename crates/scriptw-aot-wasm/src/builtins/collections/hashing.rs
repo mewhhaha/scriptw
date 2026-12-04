@@ -8,6 +8,16 @@ impl FunctionBuilder<'_> {
         hash: I64Local,
         f: &mut Function,
     ) {
+        self.emit_collection_key_hash_with_string(key, hash, Self::emit_string_key_hash, f);
+    }
+
+    pub(super) fn emit_collection_key_hash_with_string(
+        &mut self,
+        key: &ValueLocals,
+        hash: I64Local,
+        emit_string_hash: impl FnOnce(&mut Self, &GcLocal<StringValue>, I64Local, &mut Function),
+        f: &mut Function,
+    ) {
         let s = self.runtime_schema();
         key.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
@@ -16,7 +26,7 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(key.cast_reference::<StringValue>(s, f), f);
-        self.emit_string_key_hash(&text, hash, f);
+        emit_string_hash(self, &text, hash, f);
         text.clear(f);
         f.instruction(&Instruction::Else);
         key.scalar().load(f);

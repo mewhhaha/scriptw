@@ -102,17 +102,20 @@ impl FunctionBuilder<'_> {
         let keys = self.emit_literal_shape_keys(&p.ordinals, &mut f)?;
         let attributes = super::transition::default_data_attributes();
         let shape = schema.reserve_gc_local(&mut f).initialize(
-            schema.struct_type::<CompactDataShape>().construct(
-                (
-                    GcOperand::reference(&keys, schema),
-                    GcOperand::descriptor_word(attributes),
-                    GcOperand::boolean_local(p.own_keys_ordered),
-                    GcOperand::boolean_local(p.lacks_to_json),
-                    GcOperand::null(schema),
-                    GcOperand::null(schema),
+            schema
+                .struct_type::<CompactDataShape>()
+                .construct_with_key_cache(
+                    (
+                        GcOperand::reference(&keys, schema),
+                        GcOperand::descriptor_word(attributes),
+                        GcOperand::boolean_local(p.own_keys_ordered),
+                        GcOperand::boolean_local(p.lacks_to_json),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                    ),
+                    &mut f,
                 ),
-                &mut f,
-            ),
             &mut f,
         );
         keys.clear(&mut f);

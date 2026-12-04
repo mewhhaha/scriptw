@@ -59,6 +59,7 @@ fn cold_indices_resolve_to_errors_reflection_and_guard_misses() {
     for (name, expected) in [
         ("helper::runtime_error_for_throw", true),
         ("helper::legacy_reflection_resolve", true),
+        ("helper::legacy_parameter_environment_allocate", true),
         ("helper::object_read", false),
         ("helper::object_write", false),
         ("helper::map_get_guarded", false),

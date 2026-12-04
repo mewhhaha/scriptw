@@ -7,6 +7,7 @@ use crate::gc_types::{
     FunctionObject, FunctionObjectSchema, GcI32Constant, GcNullability, SourceDepthOverflow,
     ValueLocals,
 };
+use crate::planning::static_member;
 use crate::runtime_helpers::{
     JsonParseGuarded1Arguments, JsonStringifyGuarded1Arguments, MapGetGuardedArguments,
     MapSetGuardedArguments, NumberIsFiniteGuarded1Arguments, NumberIsIntegerGuarded1Arguments,
@@ -17,7 +18,7 @@ use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializatio
 /// Indexed member-call callees per body that get the inline probe.
 const INLINE_INDEXED_CALLEE_SITES: u32 = 32;
 /// Source bodies and indexed callee probes share the per-body code-size budget.
-const INLINE_SMALL_SOURCE_SITES: u32 = 8;
+pub(super) const INLINE_SMALL_SOURCE_SITES: u32 = 8;
 const INLINE_SMALL_SOURCE_MAX_ARGUMENTS: usize = 6;
 
 impl FunctionBuilder<'_> {
@@ -93,9 +94,6 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
-        let schema = self.runtime_schema();
-        let callee = schema.reserve_value_local(function);
-        let receiver = schema.reserve_value_local(function);
         let fixed_member = matches!(continuation, CallContinuation::Continue)
             && this_expression.is_some()
             && arguments.iter().all(|arg| {
@@ -104,6 +102,29 @@ impl FunctionBuilder<'_> {
                     ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
                 )
             });
+        if let (true, Some(this), Some((target, name))) = (
+            fixed_member,
+            this_expression,
+            static_member(callee_expression),
+        ) {
+            if let Some(kind) = super::packed_hof_call::PackedHof::named(name) {
+                if self.try_emit_packed_array_hof_call(
+                    kind,
+                    name,
+                    target,
+                    this,
+                    callee_expression,
+                    arguments,
+                    output,
+                    function,
+                )? {
+                    return Ok(());
+                }
+            }
+        }
+        let schema = self.runtime_schema();
+        let callee = schema.reserve_value_local(function);
+        let receiver = schema.reserve_value_local(function);
         let guarded_method = fixed_member
             .then(|| GuardedStaticMethod::of(callee_expression, arguments.len()))
             .flatten();
@@ -159,6 +180,15 @@ impl FunctionBuilder<'_> {
                 self.emit_propagate_current_throw_if_needed(function);
             }
             None => receiver.set_undefined(function),
+        }
+        if fixed_member
+            && self.emit_virtual_hof_miss_from_locals(
+                &callee, &receiver, arguments, output, function,
+            )?
+        {
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
         }
         if this_expression.is_none()
             && self.try_emit_decode_uri_component_plus_to_space(
@@ -976,28 +1006,6 @@ fn callee_nominates_identifier(callee: &TypedExpr, expected: &str) -> bool {
                 )
         }
         _ => callee_reads_static_property(callee, expected),
-    }
-}
-
-fn static_member(callee: &TypedExpr) -> Option<(&TypedExpr, &str)> {
-    match &callee.expr {
-        ExprIr::PropertyRead {
-            target,
-            key: PropertyKeyIr::StaticString(name),
-        } => Some((target, name)),
-        ExprIr::SpecOperation {
-            operation: scriptw_ir::SpecOperationIr::GetV,
-            operands,
-        } => {
-            let [target, key] = operands.as_slice() else {
-                return None;
-            };
-            let ExprIr::String(name) = &key.expr else {
-                return None;
-            };
-            Some((target, name))
-        }
-        _ => None,
     }
 }
 

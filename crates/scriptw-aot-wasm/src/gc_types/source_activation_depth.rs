@@ -132,12 +132,28 @@ impl SourceActivationDepth {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<LegacyActivationFrame> {
-        let stack = schema.load_legacy_activation_stack(function);
-        let GcStackReference { .. } = stack;
-        function.instruction(&Instruction::LocalGet(self.previous));
         let array = schema.array_type::<LegacyActivationStack>();
+        let output = schema.reference_type::<LegacyActivationFrame>(GcNullability::NonNullable);
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
+        let GcStackReference { .. } = schema.load_legacy_activation_stack(function);
+        function.instruction(&Instruction::LocalGet(self.previous));
         function.instruction(&Instruction::ArrayGet(array.type_index().raw()));
-        GcStackReference::<LegacyActivationFrame, Nullable>::new().require_non_null(function)
+        function.likely(&Instruction::BrOnNonNull(0));
+        function.rarely_reached();
+        schema
+            .struct_type::<LegacyActivationFrame>()
+            .emit_new_empty_frame(function);
+        let frame = schema
+            .reserve_gc_local(function)
+            .initialize(GcStackReference::<LegacyActivationFrame>::new(), function);
+        let GcStackReference { .. } = schema.load_legacy_activation_stack(function);
+        function.instruction(&Instruction::LocalGet(self.previous));
+        frame.load(schema, function);
+        function.instruction(&Instruction::ArraySet(array.type_index().raw()));
+        frame.load(schema, function);
+        frame.clear(function);
+        function.instruction(&Instruction::End);
+        GcStackReference::new()
     }
 
     pub(crate) fn restore(&self, function: &mut Function) {
@@ -153,47 +169,13 @@ impl SourceActivationDepth {
 }
 
 impl RuntimeSchema {
-    pub(crate) fn initialize_legacy_activation_stack<E>(
-        &self,
-        function: &mut Function,
-        initialize: impl FnOnce(&GcLocal<LegacyActivationFrame>, &mut Function) -> Result<(), E>,
-    ) -> Result<(), E> {
-        let index = self.reserve_i32_local(function);
-        index.set_constant(MAX_ACTIVE_SOURCE_BODIES, function);
+    pub(crate) fn initialize_legacy_activation_stack(&self, function: &mut Function) {
         let array = self.array_type::<LegacyActivationStack>();
-        let stack = self.reserve_gc_local(function).initialize(
-            array.filled(GcOperand::null(self), index, function),
-            function,
-        );
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Sub);
-        index.store(function);
-        self.struct_type::<LegacyActivationFrame>()
-            .emit_new_empty_frame(function);
-        let frame = self
-            .reserve_gc_local(function)
-            .initialize(GcStackReference::new(), function);
-        initialize(&frame, function)?;
-        array.write(
-            &stack,
-            index,
-            GcOperand::nullable_reference(&frame, self),
-            self,
-            function,
-        );
-        frame.clear(function);
-        index.load(function);
-        function.instruction(&Instruction::BrIf(0));
-        function.instruction(&Instruction::End);
-        stack.load(self, function);
+        function.instruction(&Instruction::I32Const(MAX_ACTIVE_SOURCE_BODIES));
+        function.instruction(&Instruction::ArrayNewDefault(array.type_index().raw()));
         function.instruction(&Instruction::GlobalSet(
             self.source_activation_depth.legacy_stack,
         ));
-        stack.clear(function);
-        self.release_i32_local(index, function);
-        Ok(())
     }
 
     pub(crate) fn load_legacy_activation_stack(

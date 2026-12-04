@@ -920,6 +920,15 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
+        // A cache is published only after these immutable own-shape checks.
+        // Prototype witnesses are per receiver and have already been checked.
+        let verified = self.open_frame(ControlFrameKind::Block, f);
+        s.field(CompactDataShapeSchema::JSON_KEY_CACHE)
+            .read(&shape, s, f)
+            .reference()
+            .is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(verified, f);
         s.field(CompactDataShapeSchema::LACKS_TO_JSON)
             .read(&shape, s, f);
         s.field(CompactDataShapeSchema::OWN_KEYS_ORDERED)
@@ -939,6 +948,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         properties.clear(f);
         (storage, shape)
     }
