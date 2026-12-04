@@ -3610,7 +3610,7 @@ dependencies = [
 [[package]]
 name = "wtime-aot"
 version = "0.4.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=430ca490f1124674f9b9e675f66dbc2cd1e47d86#430ca490f1124674f9b9e675f66dbc2cd1e47d86"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=9eea93bb4746916f9ffb086b0973a07f96d6bd3c#9eea93bb4746916f9ffb086b0973a07f96d6bd3c"
 dependencies = [
  "sha2",
  "wtime-types",
@@ -3620,7 +3620,7 @@ dependencies = [
 [[package]]
 name = "wtime-aot-host"
 version = "0.4.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=430ca490f1124674f9b9e675f66dbc2cd1e47d86#430ca490f1124674f9b9e675f66dbc2cd1e47d86"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=9eea93bb4746916f9ffb086b0973a07f96d6bd3c#9eea93bb4746916f9ffb086b0973a07f96d6bd3c"
 dependencies = [
  "libc",
  "sha2",
@@ -3632,7 +3632,7 @@ dependencies = [
 [[package]]
 name = "wtime-decode"
 version = "0.4.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=430ca490f1124674f9b9e675f66dbc2cd1e47d86#430ca490f1124674f9b9e675f66dbc2cd1e47d86"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=9eea93bb4746916f9ffb086b0973a07f96d6bd3c#9eea93bb4746916f9ffb086b0973a07f96d6bd3c"
 dependencies = [
  "wtime-types",
 ]
@@ -3640,12 +3640,12 @@ dependencies = [
 [[package]]
 name = "wtime-types"
 version = "0.4.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=430ca490f1124674f9b9e675f66dbc2cd1e47d86#430ca490f1124674f9b9e675f66dbc2cd1e47d86"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=9eea93bb4746916f9ffb086b0973a07f96d6bd3c#9eea93bb4746916f9ffb086b0973a07f96d6bd3c"
 
 [[package]]
 name = "wtime-validate"
 version = "0.4.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=430ca490f1124674f9b9e675f66dbc2cd1e47d86#430ca490f1124674f9b9e675f66dbc2cd1e47d86"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=9eea93bb4746916f9ffb086b0973a07f96d6bd3c#9eea93bb4746916f9ffb086b0973a07f96d6bd3c"
 dependencies = [
  "wtime-decode",
  "wtime-types",

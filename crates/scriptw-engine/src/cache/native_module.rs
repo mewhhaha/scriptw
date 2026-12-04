@@ -141,6 +141,7 @@ fn entry_key_for_digest(
     hasher.update([level, restore]);
     hasher.update(wasm_sha256);
     hasher.update(engine.precompile_compatibility_hash().to_le_bytes());
+    hasher.update(engine.compile_isa_mask().to_le_bytes());
     Some(hasher.finalize().into())
 }
 

@@ -13,7 +13,7 @@ serde_json = "1.0"
 sha2 = "0.10.9"
 # The embedder-owned Engine that `scriptw precompile` configures; the engine
 # crate already enables these and further features.
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "430ca490f1124674f9b9e675f66dbc2cd1e47d86" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "9eea93bb4746916f9ffb086b0973a07f96d6bd3c" }
 # Optional global allocator of local dist and benchmark compiler binaries
 # (scripts/build-dist.sh); see the `jemalloc` feature.
 tikv-jemallocator = { version = "=0.7.0", optional = true }
