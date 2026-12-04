@@ -205,6 +205,7 @@ impl Audit<'_> {
         let PropertyKeyIr::StaticString(key) = op.referenced_name() else {
             return false;
         };
+        self.written_names.insert(key.clone());
         self.definition_key(key)
             && !key.starts_with(|c: char| c.is_ascii_digit())
             && key != "length"
@@ -257,10 +258,12 @@ impl Audit<'_> {
                 }
             }
             E::AssignIdentifier { name, value } => {
+                self.written_names.insert(name.clone());
                 self.record(name, Origin::Other);
                 self.value(value)
             }
             E::UpdateIdentifier { name, .. } => {
+                self.written_names.insert(name.clone());
                 self.record(name, Origin::Numeric);
                 true
             }

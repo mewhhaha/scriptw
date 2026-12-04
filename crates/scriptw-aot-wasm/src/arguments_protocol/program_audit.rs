@@ -5,18 +5,29 @@
 //! the caller must either consume it as a primitive or prove an own hit.
 use scriptw_ir::*;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 mod expressions;
 mod statements;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ProgramLegacyReflectionAudit {
     Observable,
-    Unobservable(ClosedScript),
+    Unobservable(Arc<ClosedScript>),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ClosedScript(());
+/// A closed script and its winning global function declarations with no possible
+/// later writer. Only a read from the Global Environment can use these targets.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct ClosedScript {
+    stable_globals: BTreeMap<String, FunctionId>,
+}
+
+impl ClosedScript {
+    pub(crate) fn stable_global(&self, name: &str) -> Option<&FunctionId> {
+        self.stable_globals.get(name)
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum ProgramUse {
@@ -54,6 +65,7 @@ impl ProgramLegacyReflectionAudit {
             origins: BTreeMap::new(),
             obligations: Vec::new(),
             intrinsic_reads: BTreeSet::new(),
+            written_names: BTreeSet::new(),
         };
         for global in &script.global_bindings {
             if global.declarations.is_declared() {
@@ -84,13 +96,42 @@ impl ProgramLegacyReflectionAudit {
                 .iter()
                 .all(|(name, required)| audit.origins.get(name) == Some(required))
         {
-            Self::Unobservable(ClosedScript(()))
+            let stable_globals = script
+                .global_bindings
+                .entry_declarations()
+                .filter_map(|binding| {
+                    let GlobalPropertyInitializerIr::SourceFunction(id) = &binding.initializer
+                    else {
+                        return None;
+                    };
+                    let name = &binding.name;
+                    // Array methods can write numeric indices and length implicitly.
+                    // Exclude the ambient native/property names, lexical shadows and
+                    // mixed var/function declarations even if their writes look local.
+                    (binding.declarations == GlobalDeclarationSetIr::Function
+                        && !script.global_bindings.lexical_bindings().contains_key(name)
+                        && name.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && name != "length"
+                        && audit.data_key(name)
+                        && audit.definition_key(name)
+                        && !audit.written_names.contains(name))
+                    .then(|| (name.clone(), id.clone()))
+                })
+                .collect();
+            Self::Unobservable(Arc::new(ClosedScript { stable_globals }))
         } else {
             Self::Observable
         }
     }
 
-    pub(crate) fn is_unobservable(self) -> bool {
+    pub(crate) fn closed_script(&self) -> Option<&Arc<ClosedScript>> {
+        match self {
+            Self::Observable => None,
+            Self::Unobservable(script) => Some(script),
+        }
+    }
+
+    pub(crate) fn is_unobservable(&self) -> bool {
         matches!(self, Self::Unobservable(_))
     }
 }
@@ -109,6 +150,7 @@ struct Audit<'a> {
     origins: BTreeMap<String, Origin>,
     obligations: Vec<(String, Origin)>,
     intrinsic_reads: BTreeSet<String>,
+    written_names: BTreeSet<String>,
 }
 
 static NATIVE_KEYS: std::sync::LazyLock<BTreeSet<&'static str>> = std::sync::LazyLock::new(|| {

@@ -229,6 +229,33 @@ pub struct EmbeddedRuntime {
     )>,
 }
 
+/// A runtime admitted for instantiation with Scriptw's standard host bindings.
+/// The reusable linkage belongs to the runtime's Engine. Each instantiation
+/// still creates fresh guest instances in the caller's Store.
+pub struct PreparedEmbeddedRuntime<'a> {
+    runtime: &'a EmbeddedRuntime,
+    linkage: wasm_runtime_link::StandardLinkage<'a>,
+}
+
+impl PreparedEmbeddedRuntime<'_> {
+    /// Instantiate in a fresh Store created with this runtime's
+    /// [`EmbeddedRuntime::new_state`]. The Store's limiter and execution
+    /// controls are supplied by the caller.
+    pub fn instantiate(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<EmbeddedInstance, EngineError> {
+        run_on_execution_stack(|| {
+            self.runtime.check_store(store, StorePhase::Fresh)?;
+            store.data_mut().embedding.as_mut().unwrap().phase = StorePhase::Failed;
+            let (program, roots) = self.linkage.instantiate(store)?;
+            let instance_count = store.instance_count();
+            self.runtime
+                .bind_instance(store, program, roots, instance_count)
+        })
+    }
+}
+
 impl EmbeddedRuntime {
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
     /// resolving source files or installing a Rust foreign-closure registry.
@@ -493,6 +520,32 @@ impl EmbeddedRuntime {
         Ok(self.host_linker.get_or_init(|| Arc::new(built)))
     }
 
+    /// Pre-resolve the standard bindings for a Portable runtime. The resulting
+    /// plan can serve any number of fresh Stores without a per-Store Linker.
+    pub fn prepare_standard(&self) -> Result<PreparedEmbeddedRuntime<'_>, EngineError> {
+        let error = || EngineError::new("program requires a caller-owned Linker");
+        if !self.foreign.is_empty() || self.foreign.error_tag().is_some() {
+            return Err(error());
+        }
+        #[cfg(feature = "native-source-compiler")]
+        if self.native_source.is_some() {
+            return Err(error());
+        }
+        let linkage = if let Some(linkage) = self.prepared_linkage.get() {
+            linkage
+        } else {
+            let base = self.cached_host_linker()?;
+            self.prepared_linkage
+                .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules))
+        };
+        Ok(PreparedEmbeddedRuntime {
+            runtime: self,
+            linkage: linkage
+                .standard(self.modules.runtime.is_some())
+                .ok_or_else(error)?,
+        })
+    }
+
     /// Construct one fresh host state. The caller creates and retains the Store
     /// and chooses its resource limiter, fuel and interruption policy.
     pub fn new_state<T: Any + Send>(
@@ -557,9 +610,20 @@ impl EmbeddedRuntime {
         linker: &WasmtimeLinker<WasmStoreState>,
         phase: StorePhase,
     ) -> Result<(), EngineError> {
-        if !WasmtimeEngine::same(store.engine(), &self.engine)
-            || !WasmtimeEngine::same(linker.engine(), &self.engine)
-        {
+        if !WasmtimeEngine::same(linker.engine(), &self.engine) {
+            return Err(EngineError::new(
+                "embedding Store/Linker belongs to a different actual Engine",
+            ));
+        }
+        self.check_store(store, phase)
+    }
+
+    fn check_store(
+        &self,
+        store: &WasmtimeStore<WasmStoreState>,
+        phase: StorePhase,
+    ) -> Result<(), EngineError> {
+        if !WasmtimeEngine::same(store.engine(), &self.engine) {
             return Err(EngineError::new(
                 "embedding Store/Linker belongs to a different actual Engine",
             ));

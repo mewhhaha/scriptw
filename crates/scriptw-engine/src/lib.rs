@@ -83,7 +83,7 @@ pub use embedding::{
     ForeignCompleter, ForeignValue, HostArgument, HttpRequestArguments, HttpRequestEntry,
     JsCompletion, JsPromiseState, JsValue, JsValueKind, NativeCompilationPolicy,
     NativeFunctionPlacement, NativeLayoutFunction, NativeLayoutMap, NativeStartupLayoutMap,
-    PrecompiledEmbeddedProgram, PrecompiledProgramFormat, WasmStoreState,
+    PrecompiledEmbeddedProgram, PrecompiledProgramFormat, PreparedEmbeddedRuntime, WasmStoreState,
 };
 pub use pooled_stores::{
     PooledStoreReset, PooledStores, MAX_POOLED_KEEP_RESIDENT_BYTES, MAX_POOLED_STORES,

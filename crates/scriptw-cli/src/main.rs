@@ -3791,6 +3791,7 @@ fn run_precompiled_image(
         .map_err(|error| format!("cannot create the precompiled Wasmtime Engine: {error:#}"))?;
     let runtime = EmbeddedRuntime::from_precompiled(&wasm_engine, &image)
         .map_err(|error| error.to_string())?;
+    let prepared = runtime.prepare_standard().map_err(|error| error.to_string())?;
     let realm = RealmBuilder::new()
         .with_host_hooks(Box::new(StdoutHostHooks { output: stdout }))
         .build();
@@ -3799,12 +3800,8 @@ fn run_precompiled_image(
         .map_err(|error| error.to_string())?;
     let mut store = wasmtime::Store::new(&wasm_engine, state);
     store.limiter(|state| state.limits_mut());
-    let mut linker = wasmtime::Linker::new(&wasm_engine);
-    runtime
-        .register(&mut store, &mut linker)
-        .map_err(|error| error.to_string())?;
-    let instance = runtime
-        .instantiate(&mut store, &mut linker)
+    let instance = prepared
+        .instantiate(&mut store)
         .map_err(|error| error.to_string())?;
     let observed = instance
         .evaluate(&mut store)

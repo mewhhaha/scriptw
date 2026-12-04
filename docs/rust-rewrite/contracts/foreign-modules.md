@@ -190,6 +190,10 @@ ranges. Usual verified demand paging serves pages reached on other requests.
 
 Configure a fresh Wasmtime Engine with `configure_precompiled_wasm_runtime`,
 then attach the admitted image using `EmbeddedRuntime::from_precompiled`.
+For standard host bindings, call `EmbeddedRuntime::prepare_standard` once and
+reuse its plan to instantiate fresh Stores created with that runtime's
+`new_state`. The Store owns its memory, guest instances and execution controls.
+Use the caller-owned Linker flow for foreign imports.
 
 **Precompile first in production.** Compiling at boot spends seconds of
 Cranelift time and the compiler's peak memory in every server process; a

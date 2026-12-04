@@ -66,4 +66,27 @@ pub const CASES: &[ProductProgram] = &[
         "#,
         expected_stdout: "42\n42\ntrue\n",
     },
+    ProductProgram {
+        name: "standalone-global-source-calls",
+        source: r#"
+            function lookup(v) { if (v === 1) throw "body"; return later; }
+            function operand(v) { if (v === 2) throw "argument"; return v; }
+            function invoke(v) {
+                try { print(lookup(operand(v))); }
+                catch (error) { print(v === 0 ? error.name : error); }
+            }
+            invoke(0);
+            const later = "bound";
+            invoke(0);
+            invoke(1);
+            invoke(2);
+            function first(x) { return x; }
+            function second(x) { return x + 1; }
+            function replaced(v) { return first(v); }
+            print(replaced(1));
+            var first = second;
+            print(replaced(1));
+        "#,
+        expected_stdout: "ReferenceError\nbound\nbody\nargument\n1\n2\n",
+    },
 ];

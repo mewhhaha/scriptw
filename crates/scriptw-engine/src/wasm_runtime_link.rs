@@ -636,6 +636,64 @@ struct PreparedProgram {
     imports_shared_memory: bool,
 }
 
+impl PreparedProgram {
+    fn instantiate(
+        &self,
+        store: &mut WasmtimeStore<WasmHostState>,
+        runtime: wasmtime::Instance,
+        shared: Option<&wasmtime::SharedMemory>,
+    ) -> Result<wasmtime::Instance, EngineError> {
+        let shared = shared.filter(|_| self.imports_shared_memory);
+        self.instance
+            .instantiate_with_module_exports(store, runtime, shared)
+            .map_err(|error| {
+                crate::pooled_stores::classify_allocation_error(
+                    error,
+                    "wasmtime instantiate failed",
+                )
+            })
+    }
+}
+
+/// A complete linkage whose only late bindings are Store-local memories and
+/// exports from its own runtime instance.
+pub(super) struct StandardLinkage<'a> {
+    host: &'a wasmtime::InstancePre<WasmHostState>,
+    program: Option<&'a PreparedProgram>,
+}
+
+impl StandardLinkage<'_> {
+    pub(super) fn instantiate(
+        &self,
+        store: &mut WasmtimeStore<WasmHostState>,
+    ) -> Result<(wasmtime::Instance, wasmtime::Instance), EngineError> {
+        let shared = store
+            .data()
+            .shared_memory_backing
+            .as_ref()
+            .map(|backing| backing.memory.clone());
+        let roots = match shared.as_ref() {
+            Some(memory) => self
+                .host
+                .instantiate_with_shared_memory(&mut *store, memory),
+            None => self.host.instantiate(&mut *store),
+        }
+        .map_err(|error| {
+            let context = if self.program.is_some() {
+                "wasmtime runtime instantiate failed"
+            } else {
+                "wasmtime instantiate failed"
+            };
+            crate::pooled_stores::classify_allocation_error(error, context)
+        })?;
+        let Some(program) = self.program else {
+            return Ok((roots, roots));
+        };
+        let instance = program.instantiate(store, roots, shared.as_ref())?;
+        Ok((instance, roots))
+    }
+}
+
 /// Retained only by the embedding owner of the immutable host linker. Neither
 /// proof contains the actual shared memory or any Store-owned extern.
 pub(super) struct PreparedLinkage {
@@ -644,6 +702,17 @@ pub(super) struct PreparedLinkage {
 }
 
 impl PreparedLinkage {
+    pub(super) fn standard(&self, linked: bool) -> Option<StandardLinkage<'_>> {
+        Some(StandardLinkage {
+            host: self.host.as_ref()?,
+            program: if linked {
+                Some(self.program.as_ref()?)
+            } else {
+                None
+            },
+        })
+    }
+
     /// Resolve the complete module chain before allocating any snapshot instance.
     pub(super) fn snapshot_plans(
         &self,
@@ -1118,16 +1187,7 @@ pub(super) fn instantiate_with_linkage(
     }
 
     if let Some(program) = program_pre {
-        let memory = shared.as_ref().filter(|_| program.imports_shared_memory);
-        let program = program
-            .instance
-            .instantiate_with_module_exports(&mut *store, runtime, memory)
-            .map_err(|error| {
-                crate::pooled_stores::classify_allocation_error(
-                    error,
-                    "wasmtime instantiate failed",
-                )
-            })?;
+        let program = program.instantiate(store, runtime, shared.as_ref())?;
         return Ok((program, runtime));
     }
 

@@ -331,7 +331,7 @@ fn emit_script_module_with_factory(
         ),
     )
     .with_gc_imports(gc_host_imports);
-    let mut source = SourceFunctions::partition(script, audit)?;
+    let mut source = SourceFunctions::partition(script, audit.clone())?;
     let helper_emission =
         RuntimeHelperEmission::NONE.with(RuntimeHelperFact::UsesJsonStringify, uses_json_stringify);
     let helpers_of = |program_owned: bool| {
@@ -395,6 +395,7 @@ fn emit_script_module_with_factory(
         script.prepared_scripts.clone(),
         crate::planning::ModuleGraphPlan::from_script(script)?,
     )
+    .with_closed_script(audit.closed_script().cloned())
     .with_packed_hof_arrows(if compile_program && factory.is_none() {
         &source.program
     } else {

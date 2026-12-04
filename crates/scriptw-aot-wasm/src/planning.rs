@@ -3878,6 +3878,7 @@ pub(crate) enum ProgramPropertyAccess {
 }
 
 pub(crate) struct FunctionMetaRegistry {
+    closed_script: Option<Arc<crate::arguments_protocol::ClosedScript>>,
     packed_hof_arrows: BTreeMap<FunctionId, Arc<PackedHofArrowPlan>>,
     pub(crate) property_access: ProgramPropertyAccess,
     /// Immutable birth layouts share a slot across source bodies in this P.
@@ -4121,6 +4122,32 @@ impl FunctionMetaRegistry {
         self.module_import_bindings
     }
 
+    pub(crate) fn with_closed_script(
+        mut self,
+        script: Option<Arc<crate::arguments_protocol::ClosedScript>>,
+    ) -> Self {
+        self.closed_script = script;
+        self
+    }
+
+    pub(crate) fn stable_global_entry(
+        &self,
+        name: &str,
+    ) -> Option<&crate::function_entry::PlannedLocalArgumentsEntry> {
+        use crate::function_entry::LocalArgumentsArity;
+        let meta = self
+            .metas
+            .get(self.closed_script.as_ref()?.stable_global(name)?)?;
+        let entry = meta.entry.local_arguments()?;
+        (meta.name == name
+            && !meta.strict
+            && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
+            && entry.is_source()
+            && entry.arity() == LocalArgumentsArity::Narrow
+            && entry.counted_narrow_formals().is_none())
+        .then_some(entry)
+    }
+
     pub(crate) fn with_foreign_imports(mut self, plan: crate::foreign::ForeignImportPlan) -> Self {
         self.foreign_imports = plan;
         self
@@ -4164,6 +4191,7 @@ impl FunctionMetaRegistry {
         module_graph: Option<ModuleGraphPlan>,
     ) -> Self {
         Self {
+            closed_script: None,
             packed_hof_arrows: BTreeMap::new(),
             property_access: ProgramPropertyAccess::Inline,
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),

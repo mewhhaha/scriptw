@@ -17,6 +17,7 @@ impl Audit<'_> {
 
     fn vars(&mut self, vars: &[VarDeclaratorIr]) -> bool {
         vars.iter().all(|v| {
+            self.written_names.insert(v.name.clone());
             self.record(&v.name, Origin::Other);
             v.init.as_ref().is_none_or(|v| self.value(v))
         })
@@ -79,6 +80,7 @@ impl Audit<'_> {
                 body,
                 ..
             } => {
+                self.written_names.insert(binding.name.clone());
                 self.record(&binding.name, Origin::Other);
                 self.value(iterable) && self.statement(body)
             }

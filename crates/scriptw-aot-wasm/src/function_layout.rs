@@ -141,7 +141,7 @@ impl<'a> SourceFunctions<'a> {
         let activations = runtime_owned
             .iter()
             .map(|&function| (function, ProgramLegacyReflectionAudit::Observable))
-            .chain(program.iter().map(|&function| (function, audit)))
+            .chain(program.iter().map(|&function| (function, audit.clone())))
             .map(|(function, audit)| {
                 Ok((
                     function.id.clone(),

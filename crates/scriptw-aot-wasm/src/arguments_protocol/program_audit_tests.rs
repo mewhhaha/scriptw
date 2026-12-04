@@ -159,3 +159,29 @@ fn edge_programs_emit_no_legacy_activation_frame_writes() {
         .join()
         .unwrap();
 }
+#[test]
+fn program_audit_certifies_only_unmodified_global_function_declarations() {
+    fn stable(source: &str, name: &str, usage: ProgramUse) -> bool {
+        let program = script(source);
+        ProgramLegacyReflectionAudit::for_program(&program, usage)
+            .closed_script()
+            .and_then(|script| script.stable_global(name))
+            .is_some()
+    }
+    let unchanged =
+        "function f(x) { return x; } function invoke(x) { return f(x); } print(invoke(1));";
+    assert!(stable(unchanged, "f", ProgramUse::Standalone));
+    assert!(!stable(unchanged, "f", ProgramUse::Embeddable));
+    for (name, source) in [
+        ("f", "function f(x){return x;} function g(x){return x;} var f=g; print(f(1));"),
+        ("f", "function f(x){return x;} function g(x){return x;} f=g; print(f(1));"),
+        ("f", "function f(x){return x;} const o={}; function mutate(alias) { alias.f=1; } mutate(o); print(f(1));"),
+        ("f", "function f(x){return x;} const o={}; function mutate(alias,key) { alias[key]=1; } mutate(o,'f'); print(f(1));"),
+        ("f", "function f(x){return x;} for (f of [0]) {} print(f);"),
+        ("f", "function f(x){return x;} Object.defineProperty(globalThis,'f',{get:()=>42});"),
+        ("set", "function set(x){return x;} print(set(1));"),
+        ("length", "function length(x){return x;} print(length(1));"),
+    ] {
+        assert!(!stable(source, name, ProgramUse::Standalone), "{source}");
+    }
+}

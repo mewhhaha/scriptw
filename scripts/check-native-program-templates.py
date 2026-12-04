@@ -214,7 +214,8 @@ def check(sources):
     need('entry.code.as_ref()==code' in store and 'Arc::ptr_eq(&entry.authority,authority)' in store and
          'WasmtimeEngine::same(entry.module.engine(),engine)' in store and
          'module_image_bytes(&module).and_then(|bytes|bytes.checked_add(code.len()))' in store and
-         'self.limits.has_image_room(self.retained_bytes,bytes)' in store and
+         'self.limits.get_or_insert_with(MemoryModuleCacheLimits::from_env)' in store and
+         'limits.has_image_room(self.retained_bytes,bytes)' in store and
          '.native_template_instances.get(&key,template.bytes(),engine,&context.instance_authority)' in binder and
          'template.permits_instance_reuse()' in binder and
          '.is_some_and(|p|p.permits_instance_reuse())' in c[T + '/empty_direct_eval.rs'] and

@@ -86,6 +86,30 @@ fn precompiled_standalone_executes_on_an_engine_that_cannot_compile_wasm() {
     );
 }
 
+#[test]
+fn prepared_standard_linkage_instantiates_fresh_independent_stores() {
+    let artifact = script("globalThis.tenant = (globalThis.tenant || 0) + 1; tenant;");
+    assert!(artifact.runtime.is_some());
+    let image =
+        EmbeddedRuntime::precompile_native_only(&shared_wasm_engine().unwrap(), &artifact).unwrap();
+    let engine = compiler_disabled();
+    let runtime = EmbeddedRuntime::from_precompiled(&engine, &image).unwrap();
+    let other_runtime = EmbeddedRuntime::from_precompiled(&engine, &image).unwrap();
+    let prepared = runtime.prepare_standard().unwrap();
+    assert!(prepared.instantiate(&mut state(&other_runtime)).is_err());
+    let mut first = state(&runtime);
+    let mut second = state(&runtime);
+    let first_instance = prepared.instantiate(&mut first).unwrap();
+    let second_instance = prepared.instantiate(&mut second).unwrap();
+    assert!(prepared.instantiate(&mut first).is_err());
+    for (instance, store) in [(first_instance, &mut first), (second_instance, &mut second)] {
+        assert_eq!(
+            instance.evaluate(store).unwrap().completion,
+            ObservedCompletion::Normal(ObservedJsValue::Number(ObservedNumber::from_f64(1.0)))
+        );
+    }
+}
+
 #[cfg(all(unix, not(miri)))]
 #[test]
 fn precompiled_file_executes_from_the_admitted_inode_after_path_replacement() {
@@ -237,6 +261,7 @@ fn precompiled_linked_images_keep_foreign_metadata_retained_calls_throws_and_gc_
     drop(bytes);
     let engine = compiler_disabled();
     let runtime = EmbeddedRuntime::from_precompiled(&engine, &image).unwrap();
+    assert!(runtime.prepare_standard().is_err());
     drop(image);
     let mut missing_store = state(&runtime);
     let mut missing_linker = WasmtimeLinker::new(&engine);

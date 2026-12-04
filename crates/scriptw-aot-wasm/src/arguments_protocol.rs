@@ -13,7 +13,7 @@ pub(crate) enum ClosedSloppyTransport {
     Local { binds_this: bool },
 }
 
-pub(crate) use program_audit::{ProgramLegacyReflectionAudit, ProgramUse};
+pub(crate) use program_audit::{ClosedScript, ProgramLegacyReflectionAudit, ProgramUse};
 
 mod strict_projection;
 pub(crate) use strict_projection::{ArgumentsProjectionRead, StrictArgumentsProjection};
