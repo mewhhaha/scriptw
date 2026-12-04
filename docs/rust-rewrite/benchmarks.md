@@ -1,6 +1,59 @@
 # Benchmark details
 
-This page leads with the December 3 measurements for Scriptw `v0.1.0-preview.10` (`26f43c17d1a1`, Runtime ABI 119) with wtime `8029f2709ddd` on Linux, followed by the retained November 29–30 panels (Porffor Wasm/native, React SSR/Flight, and DD worker embeddings). Each table compares engines measured together on the same workload. The compressed data includes source and executable identities, output checks and individual timings. [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
+This page leads with the December 4 measurements for Scriptw `v0.1.0-preview.11` (`4280451929d9`, Runtime ABI 121) with wtime `8029f2709ddd` on Linux, followed by the retained December 3 (`v0.1.0-preview.10`) and November 29–30 panels (Porffor Wasm/native, React SSR/Flight, and DD worker embeddings). Each table compares engines measured together on the same workload. The compressed data includes source and executable identities, output checks and individual timings. [2026-12-04 data](assets/local-20261204/measurements.json.xz) · [2026-12-03 data](assets/local-20261203/measurements.json.xz) · [2026-11-29 data](assets/local-20261129/measurements.json.xz) · [Reproduction commands](../../CONTRIBUTING.md#benchmark-charts) · [Earlier benchmark campaigns](benchmark-archive.md)
+
+## Native cold start and edge (2026-12-04)
+
+Precompiled Scriptw (`scriptw-run` on `--native-only` speed images) completed all six edge workloads under 3 ms from process launch, with a **6.18× geometric mean speedup** over Node 26.13.1 (V8 14.6.202.34-node.40; **5.52×** with the full `scriptw` CLI, and **6.11×** against Node 24.19.0). With code already loaded, Scriptw won **all 6 of 6** fresh-tenant edge runs (**1.57×** geomean, **283.02 µs** vs **443.95 µs**), and took the geomean on first execution alone (**171.71 µs** vs **184.77 µs**). In 1-CPU warm steady-state execution (`run()`, 50 warmups / 500 timed calls), Scriptw reached **49.50 µs** geomean — **0.888×** Node 26 classic (**1.13×** faster; **4 of 6** wins plus a 0.04 µs virtual tie on `router`) and **0.871×** Node 26 CommonJS (**1.15×** faster; **5 of 6** wins).
+
+![Process launch, fresh tenant and warm execution medians on six edge workloads (2026-12-04)](assets/local-20261204/edge-latency.svg)
+
+### Process launch, footprint, and Peak RSS (2026-12-04)
+
+Each fresh-process timing ran from launch through exit with stdout capture and byte-exact verification on CPU 6 (27 interleaved rounds after 4 warmups, rotated and reversed engine order; Ryzen 7 7800X3D, warm file cache, host loadavg 8.2 → 4.1 during the run). Node ran with `NODE_DISABLE_COMPILE_CACHE=1` and ordinary flags. Peak RSS is the median of 15 `vfork` + `wait4` (`ru_maxrss`) launches. Stripped Linux x86-64 release binaries are **53.29 MB** for standalone `scriptw-run` (`53,293,552 B`) and **166.88 MB** for `scriptw` (`166,878,840 B`).
+
+| Workload | `scriptw-run` · ms | `scriptw run` · ms | Node 26 · ms | Node 24 · ms | `scriptw-run` RSS · MiB | Node 26 RSS · MiB | `--native-only` spd / size `.swep` · B |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| empty | **1.213** | 1.316 | 15.086 | 14.409 | **6.29** | 48.42 | 13,197 / — |
+| startup | **1.211** | 1.355 | 17.075 | 16.458 | **6.34** | 50.15 | 13,197 / 13,197 |
+| numeric-loop-50000 | **2.785** | 2.849 | 19.096 | 18.449 | **9.94** | 56.55 | 107,405 / 103,309 |
+| dynamic-string-4096 | **2.503** | 2.722 | 17.560 | 17.663 | **9.79** | 50.91 | 107,405 / 103,309 |
+| html | **2.987** | 3.314 | 18.238 | 17.296 | **11.10** | 50.91 | 201,613 / 185,229 |
+| json-api | **2.838** | 3.217 | 17.206 | 17.514 | **11.04** | 50.63 | 234,381 / 205,709 |
+| middleware | **2.767** | 3.084 | 17.258 | 17.323 | **10.80** | 50.38 | 213,901 / 193,421 |
+| nested-result | **2.809** | 3.244 | 17.034 | 16.942 | **11.00** | 50.61 | 283,533 / 250,765 |
+| query | **2.869** | 3.230 | 18.088 | 17.833 | **11.05** | 50.67 | 226,189 / 201,613 |
+| router | **2.908** | 3.148 | 18.335 | 18.021 | **10.77** | 50.49 | 213,901 / 193,421 |
+
+Replacing eager legacy activation frame allocation at Store bootstrap with a lazy depth stack reduced edge Peak RSS by **1.2–1.9 MiB** compared with `v0.1.0-preview.10` (down to **10.77–11.10 MiB**). All six edge programs emitted zero `$builtin-fallback` twins (`fb = 0`), `empty.js` emitted **125 B** of portable Wasm, and total 6-edge `--policy size --native-only` images occupied **1,230,158 B** (**1,373,518 B** under speed policy).
+
+### Loaded code: fresh tenant and first execution (2026-12-04)
+
+Both engines started with the program already attached to Scriptw’s `Engine` (`runtime_precompiled`) or compiled as a V8 `vm.Script`. Each cell is the median of 7 fresh processes on CPU 6, with 21 measured tenants per process after 5 Scriptw or 80 V8 warmups, checking exact output bytes outside the timer. Scriptw fresh-tenant times sum the four real tenant phases (`state_linker + register + instantiate + execution`), excluding `runtime_precompiled`’s two diagnostic `/proc` residency snapshots (the full raw rows including diagnostic snapshots are retained in `measurements.json.xz`).
+
+| Edge workload · µs | Scriptw fresh Store | Node 26 fresh context | Node 24 fresh context | Scriptw 1st execution | Node 26 1st execution |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| html | **375.74** | 710.23 | 678.71 | **274.22** | 447.76 |
+| json-api | **371.54** | 521.88 | 381.89 | 237.80 | **228.28** |
+| middleware | **202.64** | 346.43 | 349.19 | 98.77 | **87.47** |
+| nested-result | **307.71** | 354.82 | 416.87 | 203.23 | **164.73** |
+| query | **290.28** | 487.07 | 553.74 | **189.98** | 292.35 |
+| router | **203.39** | 345.02 | 343.76 | 103.09 | **92.42** |
+| **Geomean** | **283.02** | 443.95 | 439.24 | **171.71** | 184.77 |
+
+### Warm steady-state execution (`run()`, 2026-12-04)
+
+Each process warmed up `run()` 50 times and timed 500 consecutive `run()` calls in-process, verifying the final serialized JSON output byte-for-byte against Node on every round (24 interleaved rounds per regime). We report both **1-CPU pinned** (matching single-vCPU edge containers) and **unpinned multi-core** (where V8’s background TurboFan threads compile concurrently on additional cores during warmup):
+
+| Edge workload · µs/op | 1-CPU Scriptw | 1-CPU Node 26 classic | 1-CPU Node 26 CJS | 1-CPU vs classic / CJS | Unpinned Scriptw | Unpinned Node 26 classic | Unpinned Node 26 CJS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| html | **118.19** | 272.63 | 272.36 | **0.434×** / **0.434×** | **121.71** | 258.78 | 261.38 |
+| json-api | **50.35** | 65.03 | 62.92 | **0.774×** / **0.800×** | 53.19 | **51.53** | **50.16** |
+| middleware | 19.87 | **9.20** | **10.94** | 2.159× / 1.817× | 20.52 | **8.51** | **8.54** |
+| nested-result | **61.63** | 75.03 | 71.87 | **0.821×** / **0.858×** | 63.91 | **57.82** | **56.14** |
+| query | **81.70** | 99.10 | 96.52 | **0.824×** / **0.846×** | **84.44** | 91.34 | 89.75 |
+| router | 24.69 | **24.65** | 25.83 | 1.002× / **0.956×** | 26.12 | **13.29** | **14.03** |
+| **Geomean** | **49.50** | 55.71 | 56.80 | **0.888×** / **0.871×** | 51.53 | **44.69** | **44.64** |
 
 ## Native cold start and edge (2026-12-03)
 

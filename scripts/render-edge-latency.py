@@ -1,4 +1,4 @@
-"""Render the 2026-12-03 edge comparison from its published process samples."""
+"""Render the 2026-12-04 edge comparison from its published process samples."""
 
 import json
 import lzma
@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import MaxNLocator, StrMethodFormatter
 
 
-ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261203"
+ASSETS = Path(__file__).resolve().parents[1] / "docs/rust-rewrite/assets/local-20261204"
 COLORS = ("#006b70", "#a75119")
 
 
@@ -75,7 +75,7 @@ if __name__ == "__main__":
     with lzma.open(ASSETS / "measurements.json.xz", "rt") as source:
         data = json.load(source)
     with plt.rc_context({"font.family": "DejaVu Sans", "svg.fonttype": "none",
-                         "svg.hashsalt": "scriptw-edge-latency-20261203"}):
+                         "svg.hashsalt": "scriptw-edge-latency-20261204"}):
         figure = render(data)
         output = ASSETS / "edge-latency.svg"
         figure.savefig(output, metadata={"Date": None, "Title": "Edge workload latency"})
