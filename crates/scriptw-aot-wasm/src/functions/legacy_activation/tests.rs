@@ -50,7 +50,7 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
         .find(|body| body.name.starts_with("js::handle#"))
         .expect("handle has a canonical body")
         .wasm_index;
-    let wide = crate::StaticSignature::WideLocalArgumentsFunction.type_index();
+    let narrow = crate::StaticSignature::LocalArgumentsFunction.type_index();
     let types = RuntimeModuleTypes::register(crate::tests::standalone_kind()).finalize_globals(
         GlobalLedger::new(),
         false,
@@ -83,7 +83,7 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
             *function_index == body_index
         }
         Operator::CallRef { type_index } | Operator::ReturnCallRef { type_index } => {
-            *type_index == wide
+            *type_index == narrow
         }
         _ => false,
     };
@@ -96,11 +96,11 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
             continue;
         };
         let operators = crate::tests::emitted_operators(&body);
-        if index < 4 {
+        if index < 3 {
             let hit = operators
                 .iter()
                 .position(typed_call)
-                .expect("wide hit is emitted");
+                .expect("narrow hit is emitted");
             assert!(
                 !operators[..hit].iter().any(vector_allocation),
                 "{}",
@@ -108,12 +108,15 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
             );
         } else {
             assert!(
-                operators.iter().all(|op| !typed_call(op)),
-                "surplus actuals use argv"
+                operators.iter().all(|op| !matches!(op,
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index }
+                        if *function_index == body_index
+                )),
+                "surplus actuals cannot directly enter the counted body"
             );
         }
         checked[index] = true;
     }
     assert_eq!(checked, [true; 5]);
-    assert_eq!(LocalArgumentsArity::Wide.slot_count(), 6);
+    assert_eq!(LocalArgumentsArity::Narrow.slot_count(), 2);
 }

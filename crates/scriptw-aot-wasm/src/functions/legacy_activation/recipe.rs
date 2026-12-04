@@ -53,15 +53,14 @@ impl FunctionBuilder<'_> {
         }
         s.field(Frame::MAPPED_PACKED)
             .write(frame, GcOperand::i64(plan.packed_slots()), s, f);
-        s.field(Frame::MAPPED_COUNT)
-            .write(frame, GcOperand::i32(plan.param_count()), s, f);
 
         if let Some(actuals) = entry.counted_local_arguments() {
             let count = actuals.count();
-            let lanes: &[ValueLocals; LANES] = actuals
-                .lanes()
-                .try_into()
-                .expect("deferred legacy arguments use the wide counted entry");
+            let lanes = actuals.lanes();
+            assert!(
+                lanes.len() <= LANES,
+                "counted arguments fit the legacy frame"
+            );
             actuals.vector().load(s, f).is_null(f);
             f.instruction(&Instruction::If(BlockType::Empty));
             s.field(Frame::ARGC)
@@ -72,12 +71,14 @@ impl FunctionBuilder<'_> {
                 ($index:literal, $tag:ident, $scalar:ident, $reference:ident) => {{
                     // The live parameter cell already owns the value for a
                     // mapped index. Save original lanes only for unmapped ones.
-                    if (plan.packed_slots() >> ($index * 8)) & 0xff == 0 {
+                    if let Some(lane) = lanes
+                        .get($index)
+                        .filter(|_| (plan.packed_slots() >> ($index * 8)) & 0xff == 0)
+                    {
                         count.load(f);
                         f.instruction(&Instruction::I32Const($index));
                         f.instruction(&Instruction::I32LeU);
                         f.branch_if_to_label(done);
-                        let lane = &lanes[$index];
                         s.field(Frame::$tag)
                             .write(frame, GcOperand::i32_local(lane.tag()), s, f);
                         s.field(Frame::$scalar).write(
@@ -138,7 +139,13 @@ impl FunctionBuilder<'_> {
         {
             actuals.vector().load(s, f).is_null(f);
             f.instruction(&Instruction::If(BlockType::Empty));
-            self.emit_clear_legacy_lanes(frame, plan.packed_slots(), actuals.count(), f);
+            self.emit_clear_legacy_lanes(
+                frame,
+                plan.packed_slots(),
+                actuals.count(),
+                actuals.lanes().len(),
+                f,
+            );
             f.instruction(&Instruction::Else);
             s.field(Frame::VECTOR)
                 .write(frame, GcOperand::null(s), s, f);
@@ -169,7 +176,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::If(BlockType::Empty));
         let count = s.reserve_i32_local(f);
         s.field(Frame::ARGC).read(frame, s, f).store(count, f);
-        self.emit_clear_legacy_lanes(frame, 0, count, f);
+        self.emit_clear_legacy_lanes(frame, 0, count, LANES, f);
         s.release_i32_local(count, f);
         f.instruction(&Instruction::Else);
         s.field(Frame::VECTOR)
@@ -182,6 +189,7 @@ impl FunctionBuilder<'_> {
         frame: &GcLocal<LegacyActivationFrame>,
         mapped: i64,
         count: I32Local,
+        lane_count: usize,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
@@ -195,6 +203,7 @@ impl FunctionBuilder<'_> {
         ];
         let mut unmapped = fields
             .into_iter()
+            .take(lane_count)
             .enumerate()
             .filter(|(index, _)| (mapped >> (index * 8)) & 0xff == 0);
         let Some((first, field)) = unmapped.next() else {
@@ -227,9 +236,16 @@ impl FunctionBuilder<'_> {
         s.field(Frame::MAPPED_PACKED)
             .read(frame, s, f)
             .store_i64(mapped, f);
-        s.field(Frame::MAPPED_COUNT)
-            .read(frame, s, f)
-            .store(mapped_count, f);
+        // The materializer only visits nonzero mapping bytes. Count the
+        // bytes through the last occupied lane, including any holes before it.
+        f.instruction(&Instruction::I32Const(i64::BITS as i32 + 7));
+        mapped.load(f);
+        f.instruction(&Instruction::I64Clz);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32ShrU);
+        mapped_count.store(f);
         let environment = self.emit_take_legacy_parameter_environment(frame, mapped, f)?;
         let vector = s
             .reserve_gc_local::<ValueArray, Nullable>(f)

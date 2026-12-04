@@ -48,10 +48,11 @@ fn publishes_narrow_entry(bytes: &[u8], code_type: u32, ordinary: u32, local: u3
                         matches!(op,
                             Operator::LocalGet { local_index } if *local_index == ordinary_local)
                     });
-                    let local_tail = record.windows(4).any(|ops| {
+                    let local_tail = record.windows(6).any(|ops| {
                         matches!(ops,
                         [Operator::LocalGet { local_index }, Operator::RefNull { .. },
-                            Operator::RefNull { .. }, Operator::StructNew { struct_type_index }]
+                            Operator::RefNull { .. }, Operator::RefNull { .. },
+                            Operator::I32Const { value: 0 }, Operator::StructNew { struct_type_index }]
                             if *local_index == local_arguments_local && *struct_type_index == code_type)
                     });
                     if ordinary_entry && local_tail {
@@ -147,7 +148,7 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             else {
                 panic!("ExecutableCode is the published GC record");
             };
-            assert_eq!(code_layout.fields.len(), 14);
+            assert_eq!(code_layout.fields.len(), 16);
             let published_signature = |field: usize| {
                 let StorageType::Val(ValType::Ref(reference)) =
                     &code_layout.fields[field].element_type
@@ -170,6 +171,9 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
                 "ExecutableCode ordinary field publishes the argv adapter");
             assert_eq!(published_signature(11), canonical_type,
                 "ExecutableCode local field publishes the canonical narrow body");
+            assert_eq!(published_signature(14), canonical_type,
+                "the counted narrow field shares the physical Wasm signature");
+            assert_eq!(code_layout.fields[15].element_type, StorageType::Val(ValType::I32));
             let program_imports =
                 crate::linked_bodies::runtime_function_imports(&artifact.bytes, runtime_bytes);
             let program_adapter = program_imports
@@ -195,7 +199,7 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             };
             assert!(
                 runtime_publication || program_publication,
-                "one actual ExecutableCode construction loads the argv entry and canonical local entry into their declared fields, then nulls the unsupported wide and extended fields"
+                "one actual ExecutableCode construction loads the argv entry and canonical local entry into their declared fields, then leaves the wide, extended and counted fields empty"
             );
         })
         .expect("compiler worker starts")

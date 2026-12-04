@@ -16,31 +16,56 @@ pub(super) fn compile(
     let vector = schema.parameter_gc::<ValueArray, Nullable>(8, &mut function);
     let caller_realm = schema.parameter_gc::<RealmRecord, NonNullable>(9, &mut function);
     let program = schema.parameter_gc::<ProgramInstance, NonNullable>(10, &mut function);
-    match source.source_body_owner() {
-        Some(crate::function_layout::SourceBodyOwner::Program) => {
-            // Both signatures start with callable, this and new.target. The
-            // adapter never modifies them, so forward the parameters in place.
-            let prefix = 0..7;
-            assert_eq!(
-                schema.signature(source.signature()).parameters()[prefix.clone()],
-                schema.signature(entry.signature()).parameters()[prefix.clone()]
-            );
-            for parameter in prefix {
-                function.instruction(&Instruction::LocalGet(parameter as u32));
-            }
-            emit_program_arguments(entry.slot_count(), count, &vector, schema, &mut function);
+    if entry.counted_narrow_formals().is_some() {
+        for parameter in 0..4 {
+            function.instruction(&Instruction::LocalGet(parameter));
         }
-        Some(crate::function_layout::SourceBodyOwner::Runtime) | None => {
-            let callable = schema.parameter_gc::<FunctionObject, NonNullable>(0, &mut function);
-            let this_value = schema.parameter_value(1, &mut function);
-            let new_target = schema.parameter_value(4, &mut function);
-            let arguments =
-                unpack_runtime_arguments(entry.slot_count(), count, &vector, schema, &mut function);
-            callable.load(schema, &mut function);
-            this_value.emit(&mut function);
-            new_target.emit(&mut function);
-            for argument in &arguments {
-                argument.emit(&mut function);
+        function.instruction(&Instruction::I32Const(
+            crate::function_entry::PlannedLocalArgumentsEntry::COUNTED_NARROW_VECTOR,
+        ));
+        count.load(&mut function);
+        vector.load(schema, &mut function);
+        for parameter in 4..7 {
+            function.instruction(&Instruction::LocalGet(parameter));
+        }
+        function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag()));
+        function.instruction(&Instruction::I64Const(0));
+        function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+            shared: false,
+            ty: wasm_encoder::AbstractHeapType::Eq,
+        }));
+    } else {
+        match source.source_body_owner() {
+            Some(crate::function_layout::SourceBodyOwner::Program) => {
+                // Both signatures start with callable, this and new.target. The
+                // adapter never modifies them, so forward the parameters in place.
+                let prefix = 0..7;
+                assert_eq!(
+                    schema.signature(source.signature()).parameters()[prefix.clone()],
+                    schema.signature(entry.signature()).parameters()[prefix.clone()]
+                );
+                for parameter in prefix {
+                    function.instruction(&Instruction::LocalGet(parameter as u32));
+                }
+                emit_program_arguments(entry.slot_count(), count, &vector, schema, &mut function);
+            }
+            Some(crate::function_layout::SourceBodyOwner::Runtime) | None => {
+                let callable = schema.parameter_gc::<FunctionObject, NonNullable>(0, &mut function);
+                let this_value = schema.parameter_value(1, &mut function);
+                let new_target = schema.parameter_value(4, &mut function);
+                let arguments = unpack_runtime_arguments(
+                    entry.slot_count(),
+                    count,
+                    &vector,
+                    schema,
+                    &mut function,
+                );
+                callable.load(schema, &mut function);
+                this_value.emit(&mut function);
+                new_target.emit(&mut function);
+                for argument in &arguments {
+                    argument.emit(&mut function);
+                }
             }
         }
     }
@@ -188,7 +213,7 @@ mod tests {
     #[test]
     fn deferred_legacy_adapter_reads_only_present_lanes_and_forwards_the_original_vector() {
         let parsed = parse(
-            "function make(next, row) { return next(row); } globalThis.make = make;",
+            "function make(next, row, third) { return next(row); } globalThis.make = make;",
             ParseOptions::script(),
         )
         .unwrap();

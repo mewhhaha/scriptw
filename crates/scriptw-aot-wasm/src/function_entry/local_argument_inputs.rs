@@ -2,8 +2,8 @@
 use super::runtime_dispatch::{emit_callable_code, emit_native_code_i32, NativeCallerBoundary};
 use super::*;
 use crate::gc_types::{
-    ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionLocal,
-    FunctionObject, GcCallResult, GcEntryFunctionRole, GcLocal, GcNullability,
+    CountedNarrowCallable, ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable,
+    FunctionLocal, FunctionObject, GcCallResult, GcEntryFunctionRole, GcLocal, GcNullability,
     LocalArgumentsCallable, Nullable, ProgramInstanceLocals, RealmRecord, RuntimeSchema,
     ValueArray, ValueLocals, WideLocalArgumentsCallable,
 };
@@ -11,6 +11,7 @@ use crate::gc_types::{
 /// Each typed role owns the matching physical entry field and argument extent.
 pub(crate) trait LocalArgumentsCallableRole: GcEntryFunctionRole + Sized {
     const ARITY: LocalArgumentsArity;
+    const COUNTED_NARROW: bool;
     fn load_optional_entry(
         code: &GcLocal<ExecutableCode>,
         schema: &RuntimeSchema,
@@ -19,9 +20,10 @@ pub(crate) trait LocalArgumentsCallableRole: GcEntryFunctionRole + Sized {
 }
 
 macro_rules! local_arguments_role {
-    ($role:ident, $arity:ident, $field:ident) => {
+    ($role:ident, $arity:ident, $field:ident, $counted:expr) => {
         impl LocalArgumentsCallableRole for $role {
             const ARITY: LocalArgumentsArity = LocalArgumentsArity::$arity;
+            const COUNTED_NARROW: bool = $counted;
             fn load_optional_entry(
                 code: &GcLocal<ExecutableCode>,
                 schema: &RuntimeSchema,
@@ -40,12 +42,19 @@ macro_rules! local_arguments_role {
         }
     };
 }
-local_arguments_role!(LocalArgumentsCallable, Narrow, LOCAL_ARGUMENTS_ENTRY);
-local_arguments_role!(WideLocalArgumentsCallable, Wide, WIDE_LOCAL_ARGUMENTS_ENTRY);
+local_arguments_role!(LocalArgumentsCallable, Narrow, LOCAL_ARGUMENTS_ENTRY, false);
+local_arguments_role!(CountedNarrowCallable, Narrow, COUNTED_NARROW_ENTRY, true);
+local_arguments_role!(
+    WideLocalArgumentsCallable,
+    Wide,
+    WIDE_LOCAL_ARGUMENTS_ENTRY,
+    false
+);
 local_arguments_role!(
     ExtendedLocalArgumentsCallable,
     Extended,
-    EXTENDED_LOCAL_ARGUMENTS_ENTRY
+    EXTENDED_LOCAL_ARGUMENTS_ENTRY,
+    false
 );
 
 /// Local callers pass the actual values only. Missing lanes are padded while
@@ -87,6 +96,7 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         caller_realm: &'a GcLocal<RealmRecord>,
         calling_program: &'a ProgramInstanceLocals,
     ) -> Self {
+        assert!(!R::COUNTED_NARROW, "counted narrow construction keeps argv");
         let mut inputs = Self::call(receiver, arguments, caller_realm, calling_program);
         inputs.new_target = Some(new_target);
         inputs
@@ -113,11 +123,13 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcCallResult {
-        let boundary =
-            NativeCallerBoundary::enter_published_local(callable, code, schema, function);
+        let boundary = (!R::COUNTED_NARROW)
+            .then(|| NativeCallerBoundary::enter_published_local(callable, code, schema, function));
         self.emit(callable, schema, function);
         let result = schema.call_reference(entry, function);
-        boundary.restore(schema, function);
+        if let Some(boundary) = boundary {
+            boundary.restore(schema, function);
+        }
         result
     }
 
@@ -129,23 +141,25 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        // Every native typed-local entry is opaque. Source entries own their
-        // activations and can still be entered via a proper tail call.
-        emit_native_code_i32(code, schema, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let previous = schema
-            .reserve_gc_local(function)
-            .initialize(schema.load_active_source_function(function), function);
-        schema.replace_active_source_function(callable, function);
-        self.emit(callable, schema, function);
-        let completion = schema.reserve_completion(function);
-        completion.store_call(schema.call_reference(entry, function), function);
-        schema.replace_active_source_function(&previous, function);
-        previous.clear(function);
-        completion.emit(function);
-        completion.clear(function);
-        function.instruction(&Instruction::Return);
-        function.instruction(&Instruction::End);
+        if !R::COUNTED_NARROW {
+            // Every native typed-local entry is opaque. Source entries own their
+            // activations and can still be entered via a proper tail call.
+            emit_native_code_i32(code, schema, function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            let previous = schema
+                .reserve_gc_local(function)
+                .initialize(schema.load_active_source_function(function), function);
+            schema.replace_active_source_function(callable, function);
+            self.emit(callable, schema, function);
+            let completion = schema.reserve_completion(function);
+            completion.store_call(schema.call_reference(entry, function), function);
+            schema.replace_active_source_function(&previous, function);
+            previous.clear(function);
+            completion.emit(function);
+            completion.clear(function);
+            function.instruction(&Instruction::Return);
+            function.instruction(&Instruction::End);
+        }
         self.emit(callable, schema, function);
         entry.load(function);
         function.instruction(&Instruction::ReturnCallRef(R::SIGNATURE.type_index()));
@@ -163,6 +177,7 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
             R::ARITY,
             "direct local entry has the validated argument extent"
         );
+        assert_eq!(entry.counted_narrow_formals().is_some(), R::COUNTED_NARROW);
         self.emit(callable, schema, function);
         schema.call_local_arguments_entry(entry, function)
     }
@@ -179,6 +194,7 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
             R::ARITY,
             "direct local tail entry has the validated argument extent"
         );
+        assert_eq!(entry.counted_narrow_formals().is_some(), R::COUNTED_NARROW);
         self.emit(callable, schema, function);
         entry.emit_return_call_instruction(function);
     }
@@ -191,9 +207,18 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
     ) {
         callable.load(schema, function);
         self.receiver.emit(function);
-        match self.new_target {
-            Some(new_target) => new_target.emit(function),
-            None => emit_undefined_argument(function),
+        if R::COUNTED_NARROW {
+            function.instruction(&Instruction::I32Const(self.arguments.len() as i32));
+            function.instruction(&Instruction::I64Const(0));
+            function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Eq,
+            }));
+        } else {
+            match self.new_target {
+                Some(new_target) => new_target.emit(function),
+                None => emit_undefined_argument(function),
+            }
         }
         for argument in self.arguments {
             argument.emit(function);

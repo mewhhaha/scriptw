@@ -250,7 +250,8 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 // ABI 118 adds the shared legacy activation stack and cold property resolver.
 // ABI 119 adds reusable mapping-only parameter environments to depth slots.
 // ABI 120 allocates legacy reflection frames and parameter records on demand.
-const LAYOUT_VERSION: u32 = 120;
+// ABI 121 publishes a distinct counted narrow entry on executable code.
+const LAYOUT_VERSION: u32 = 121;
 
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.

@@ -5,8 +5,8 @@ use scriptw_aot_wasm::WasmArtifact;
 use scriptw_front::{parse, ParseOptions};
 use scriptw_ir::{lower_with_host_surface_policy, HostSurfacePolicy};
 use wasmparser::{
-    CompositeInnerType, HeapType, Operator, Parser, Payload, StorageType, UnpackedIndex, ValType,
-    Validator, WasmFeatures,
+    CompositeInnerType, HeapType, Operator, Parser, Payload, StorageType, SubType, TypeRef,
+    UnpackedIndex, ValType, Validator, WasmFeatures,
 };
 
 fn compile_fixture(source: &'static str) -> WasmArtifact {
@@ -271,4 +271,127 @@ fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
         "a cold read skips a depth that has no frame"
     );
     assert!(resolver.calls().contains(&allocate_pool.index));
+}
+
+#[test]
+fn counted_narrow_calls_keep_one_source_body_and_a_full_vector_adapter() {
+    let artifact = compile_fixture(include_str!(
+        "../emission/fixtures/counted_narrow_activation.js"
+    ));
+    let bodies = linked_bodies(&artifact);
+    let mut types = Vec::<SubType>::new();
+    let mut functions = Vec::new();
+    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        match payload.expect("P decodes") {
+            Payload::TypeSection(reader) => types.extend(
+                reader
+                    .into_iter()
+                    .flat_map(|group| group.expect("type group").into_types()),
+            ),
+            Payload::ImportSection(reader) => {
+                for import in reader.into_imports() {
+                    if let TypeRef::Func(index) | TypeRef::FuncExact(index) = import.unwrap().ty {
+                        functions.push(index);
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                functions.extend(reader.into_iter().map(Result::unwrap));
+            }
+            _ => {}
+        }
+    }
+
+    let source_body = |name| {
+        let prefix = format!("js::{name}#");
+        bodies
+            .program
+            .iter()
+            .find(|body| body.name.starts_with(&prefix))
+            .unwrap_or_else(|| panic!("missing source body for {name}"))
+    };
+    let signature = |body: &EncodedBody<'_>| {
+        let index = functions[body.index as usize];
+        let CompositeInnerType::Func(signature) = &types[index as usize].composite_type.inner
+        else {
+            panic!("body {} has a function signature", body.name);
+        };
+        (index, signature)
+    };
+    for (name, calls) in [
+        (
+            "pair",
+            &[
+                ("directPair0", true),
+                ("directPair1", true),
+                ("directPair2", true),
+                ("directPair3", false),
+                ("directPair6", false),
+                ("directPair7", false),
+            ][..],
+        ),
+        (
+            "single",
+            &[
+                ("directSingle0", true),
+                ("directSingle1", true),
+                ("directSingle2", false),
+            ][..],
+        ),
+    ] {
+        let target = source_body(name);
+        let id = target.name.strip_prefix("js::").unwrap();
+        let adapter = bodies.unique(&format!("js-arguments-adapter::{id}"));
+        let (_, narrow_signature) = signature(target);
+        let (_, vector_signature) = signature(adapter);
+        assert_eq!(
+            narrow_signature.params().len(),
+            15,
+            "{name} uses the narrow ABI"
+        );
+        assert_eq!(
+            vector_signature.params().len(),
+            11,
+            "{name} keeps the ordinary adapter"
+        );
+        assert_eq!(vector_signature.results(), narrow_signature.results());
+        assert!(
+            adapter.calls().contains(&target.index),
+            "{name} routes vector calls to the one source body"
+        );
+        let ValType::Ref(argv) = vector_signature.params()[8] else {
+            panic!("{name} adapter accepts the original argument vector");
+        };
+        let HeapType::Concrete(UnpackedIndex::Module(argv)) = argv.heap_type() else {
+            panic!("{name} adapter names the concrete argument vector");
+        };
+        assert!(matches!(
+            types[argv as usize].composite_type.inner,
+            CompositeInnerType::Array(_)
+        ));
+
+        for &(caller, fits_formals) in calls {
+            let ops = source_body(caller).operators();
+            // The uncounted role shares the same Wasm signature and may be
+            // probed on an identity miss for a replaced source binding.
+            let hit = ops.iter().position(|op| {
+                matches!(op,
+                    Operator::Call { function_index } | Operator::ReturnCall { function_index }
+                        if *function_index == target.index
+                )
+            });
+            assert_eq!(
+                hit.is_some(),
+                fits_formals,
+                "{caller} selects the correct transport"
+            );
+            if let Some(hit) = hit {
+                assert!(!ops[..hit].iter().any(|op| matches!(
+                    op, Operator::ArrayNew { array_type_index }
+                        | Operator::ArrayNewDefault { array_type_index }
+                        | Operator::ArrayNewFixed { array_type_index, .. } if *array_type_index == argv
+                )), "{caller} reaches the narrow body without boxing its actuals");
+            }
+        }
+    }
 }

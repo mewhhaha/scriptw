@@ -568,6 +568,7 @@ macro_rules! callable_roles {
 callable_roles!(OrdinaryCallable => JavaScriptFunction, GeneratorCallable => GeneratorFunction,
     AsyncCallable => AsyncFunction, AsyncGeneratorCallable => AsyncGeneratorFunction,
     LocalArgumentsCallable => LocalArgumentsFunction,
+    CountedNarrowCallable => LocalArgumentsFunction,
     WideLocalArgumentsCallable => WideLocalArgumentsFunction,
     ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction);
 
@@ -982,8 +983,8 @@ gc_layout_registry! {
             ARG1_SCALAR: I64Value, Immutable, NonNullable;
             ARG1_REF: AnyGcRef, Mutable, Nullable;
         }
-        // One reusable GC frame per admitted source depth. No frame or
-        // argument wrapper is allocated by reflection during source entry.
+        // A sloppy source depth allocates a frame on first use and reuses it.
+        // The deferred arguments recipe materializes only on observation.
         struct LegacyActivationFrame => LegacyActivationFrameSchema {
             CALLEE: GcRef<FunctionObject>, Mutable, Nullable;
             CALLER: GcRef<FunctionObject>, Mutable, Nullable;
@@ -993,7 +994,6 @@ gc_layout_registry! {
             // The pool owns this record only until its cells are exposed.
             REUSABLE_PARAMETER_ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
             MAPPED_PACKED: I64Value, Mutable, NonNullable;
-            MAPPED_COUNT: I32Value, Mutable, NonNullable;
             HAS_RECIPE: bool, Mutable, NonNullable;
             ARGC: I32Value, Mutable, NonNullable;
             ARG0_TAG: I32Value, Mutable, NonNullable;
@@ -1287,6 +1287,8 @@ gc_layout_registry! {
             LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<LocalArgumentsCallable>, Immutable, Nullable;
             WIDE_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<WideLocalArgumentsCallable>, Immutable, Nullable;
             EXTENDED_LOCAL_ARGUMENTS_ENTRY: GcFunctionRef<ExtendedLocalArgumentsCallable>, Immutable, Nullable;
+            COUNTED_NARROW_ENTRY: GcFunctionRef<CountedNarrowCallable>, Immutable, Nullable;
+            COUNTED_NARROW_FORMALS: I32Value, Immutable, NonNullable;
         }
         struct FunctionObject: JavaScriptObject => FunctionObjectSchema {
             OBJECT: GcRef<OrdinaryObject>, Immutable, NonNullable;

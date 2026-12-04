@@ -53,6 +53,7 @@ mod forwarded_call;
 mod guarded_builtin_call;
 mod guarded_string_call;
 mod native_call_guard;
+mod packed_hof_call;
 mod packed_join_call;
 mod packed_push_call;
 mod plain_call;

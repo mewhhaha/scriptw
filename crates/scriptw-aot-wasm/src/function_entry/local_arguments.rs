@@ -63,8 +63,8 @@ impl LocalArgumentsArity {
 }
 
 /// The unobserved proof permits the small ABI to omit the actual count and
-/// extra values. Strict projection and deferred legacy reflection use the wide
-/// ABI to retain the actual count, including arguments beyond the formals.
+/// extra values. Counted entries keep the original argc and retain argv on
+/// the vector route, including arguments beyond the formals.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalArgumentsPlan {
     source: FunctionId,
@@ -118,6 +118,10 @@ impl LocalArgumentsObservation {
 
     fn needs_argument_snapshot(self) -> bool {
         !matches!(self, Self::Unobserved)
+    }
+
+    fn admits_counted_narrow(self) -> bool {
+        matches!(self, Self::DeferredLegacy { .. })
     }
 
     fn binds_sloppy_this(self) -> bool {
@@ -177,7 +181,15 @@ mod tests {
         ] {
             let function = sloppy_function(source);
             let plan = LocalArgumentsPlan::for_function(&function).expect(source);
-            assert_eq!(plan.arity, LocalArgumentsArity::Wide, "{source}");
+            assert_eq!(
+                plan.arity,
+                if function.params.len() <= 2 {
+                    LocalArgumentsArity::Narrow
+                } else {
+                    LocalArgumentsArity::Wide
+                },
+                "{source}"
+            );
             assert!(plan.needs_argument_snapshot, "{source}");
             assert!(plan.projects_arguments(), "{source}");
             assert_eq!(plan.binds_sloppy_this, binds_this, "{source}");
@@ -226,6 +238,8 @@ mod tests {
         });
         for body in [&guarded, &fallback] {
             let plan = LocalArgumentsPlan::for_function(body).expect("paired plan");
+            // The narrower counted route requires both twins to have a
+            // deferred legacy recipe. The unobservable guard body does not.
             assert_eq!(plan.arity, LocalArgumentsArity::Wide);
             assert!(plan.needs_argument_snapshot);
             assert!(plan.binds_sloppy_this);
@@ -426,7 +440,14 @@ impl LocalArgumentsPlan {
             if formal_arity == LocalArgumentsArity::Extended {
                 return None;
             }
-            LocalArgumentsArity::Wide
+            if formal_arity == LocalArgumentsArity::Narrow
+                && observation.admits_counted_narrow()
+                && partner_observation.admits_counted_narrow()
+            {
+                LocalArgumentsArity::Narrow
+            } else {
+                LocalArgumentsArity::Wide
+            }
         } else {
             // Preserve the existing admission decisions for shorter bodies.
             if parameter_count == 6 {
@@ -751,6 +772,23 @@ impl PlannedLocalArgumentsEntry {
             LocalArgumentsOwner::Native(_) => false,
         }
     }
+
+    pub(crate) fn counted_narrow_formals(&self) -> Option<usize> {
+        match &self.owner {
+            LocalArgumentsOwner::Source { proof, .. }
+                if proof.arity == LocalArgumentsArity::Narrow && proof.needs_argument_snapshot =>
+            {
+                Some(proof.parameter_count)
+            }
+            _ => None,
+        }
+    }
+
+    // Both narrow roles use the same physical Wasm signature. In the counted
+    // role operands 4..7 are the argument transport, not a JS value triple.
+    // Inline calls set operand 4 to argc. The argv adapter uses this sentinel,
+    // passes the full count and vector in 5 and 6, and passes new.target at 7.
+    pub(crate) const COUNTED_NARROW_VECTOR: i32 = -1;
 
     pub(crate) fn binds_sloppy_this(&self) -> bool {
         match &self.owner {

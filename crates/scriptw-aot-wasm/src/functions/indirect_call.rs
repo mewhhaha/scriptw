@@ -17,7 +17,7 @@ use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects, SmallInlineInitializatio
 /// Indexed member-call callees per body that get the inline probe.
 const INLINE_INDEXED_CALLEE_SITES: u32 = 32;
 /// Source bodies and indexed callee probes share the per-body code-size budget.
-const INLINE_SMALL_SOURCE_SITES: u32 = 8;
+pub(super) const INLINE_SMALL_SOURCE_SITES: u32 = 8;
 const INLINE_SMALL_SOURCE_MAX_ARGUMENTS: usize = 6;
 
 impl FunctionBuilder<'_> {
@@ -93,9 +93,6 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
-        let schema = self.runtime_schema();
-        let callee = schema.reserve_value_local(function);
-        let receiver = schema.reserve_value_local(function);
         let fixed_member = matches!(continuation, CallContinuation::Continue)
             && this_expression.is_some()
             && arguments.iter().all(|arg| {
@@ -104,6 +101,29 @@ impl FunctionBuilder<'_> {
                     ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
                 )
             });
+        if let (true, Some(this), Some((target, name))) = (
+            fixed_member,
+            this_expression,
+            static_member(callee_expression),
+        ) {
+            if let Some(kind) = super::packed_hof_call::PackedHof::named(name) {
+                if self.try_emit_packed_array_hof_call(
+                    kind,
+                    name,
+                    target,
+                    this,
+                    callee_expression,
+                    arguments,
+                    output,
+                    function,
+                )? {
+                    return Ok(());
+                }
+            }
+        }
+        let schema = self.runtime_schema();
+        let callee = schema.reserve_value_local(function);
+        let receiver = schema.reserve_value_local(function);
         let guarded_method = fixed_member
             .then(|| GuardedStaticMethod::of(callee_expression, arguments.len()))
             .flatten();

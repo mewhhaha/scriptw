@@ -59,7 +59,10 @@ impl PlannedFunctionEntry {
         });
         let local_arguments = self
             .local_arguments()
-            .filter(|entry| entry.arity() == LocalArgumentsArity::Narrow)
+            .filter(|entry| {
+                entry.arity() == LocalArgumentsArity::Narrow
+                    && entry.counted_narrow_formals().is_none()
+            })
             .map(|entry| {
                 schema
                     .reserve_function_local::<LocalArgumentsCallable, _>(function)
@@ -90,6 +93,16 @@ impl PlannedFunctionEntry {
                         function,
                     )
             });
+        let counted_narrow = self.local_arguments().and_then(|entry| {
+            let formals = entry.counted_narrow_formals()?;
+            let reference = schema
+                .reserve_function_local::<crate::gc_types::CountedNarrowCallable, _>(function)
+                .initialize(
+                    schema.reference_local_arguments_entry(entry, function),
+                    function,
+                );
+            Some((reference, formals))
+        });
         macro_rules! publish {
             ($role:ident, $variant:ident) => {{
                 let entry = schema
@@ -101,6 +114,9 @@ impl PlannedFunctionEntry {
                     local_arguments.as_ref(),
                     wide_local_arguments.as_ref(),
                     extended_local_arguments.as_ref(),
+                    counted_narrow
+                        .as_ref()
+                        .map(|(entry, count)| (entry, *count)),
                     metadata,
                     function,
                 )?;
@@ -127,6 +143,9 @@ impl PlannedFunctionEntry {
             entry.clear(function);
         }
         if let Some(entry) = extended_local_arguments {
+            entry.clear(function);
+        }
+        if let Some((entry, _)) = counted_narrow {
             entry.clear(function);
         }
         Ok(published)

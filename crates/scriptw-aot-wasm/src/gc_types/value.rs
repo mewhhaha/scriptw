@@ -1071,6 +1071,7 @@ impl GcStructType<ExecutableCode> {
         local_arguments: Option<&FunctionLocal<LocalArgumentsCallable>>,
         wide_local_arguments: Option<&FunctionLocal<WideLocalArgumentsCallable>>,
         extended_local_arguments: Option<&FunctionLocal<ExtendedLocalArgumentsCallable>>,
+        counted_narrow: Option<(&FunctionLocal<CountedNarrowCallable>, usize)>,
         metadata: ExecutableCodeMetadata,
         function: &mut Function,
     ) -> Result<GcStackReference<ExecutableCode>, crate::EmitError> {
@@ -1098,9 +1099,19 @@ impl GcStructType<ExecutableCode> {
             local_arguments.is_some(),
             wide_local_arguments.is_some(),
             extended_local_arguments.is_some(),
+            counted_narrow,
         ) {
-            (false, false, false) => true,
-            (true, false, false) | (false, true, false) | (false, false, true) => {
+            (false, false, false, None) => true,
+            (false, false, false, Some((_, 0..=2))) => {
+                metadata.kind == ExecutableCodeKind::JavaScript
+                    && entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
+                    && metadata.class_element_execution
+                        == scriptw_ir::ClassElementExecutionKind::None
+                    && metadata.protocol == scriptw_ir::FunctionProtocolIr::OrdinaryCallAndConstruct
+            }
+            (true, false, false, None)
+            | (false, true, false, None)
+            | (false, false, true, None) => {
                 entry_execution == scriptw_ir::FunctionExecutionKind::Ordinary
                     && metadata.class_element_execution
                         == scriptw_ir::ClassElementExecutionKind::None
@@ -1200,6 +1211,11 @@ impl GcStructType<ExecutableCode> {
                     Some(entry) => GcOperand::function_reference(entry),
                     None => GcOperand::null_function(),
                 },
+                match counted_narrow {
+                    Some((entry, _)) => GcOperand::function_reference(entry),
+                    None => GcOperand::null_function(),
+                },
+                GcOperand::i32(counted_narrow.map_or(0, |(_, count)| count as i32)),
             ),
             function,
         ))
@@ -2735,7 +2751,9 @@ impl RuntimeSchema {
         FunctionStackReference { shape: PhantomData }
     }
 
-    pub(crate) fn reference_local_arguments_entry<R: GcEntryFunctionRole>(
+    pub(crate) fn reference_local_arguments_entry<
+        R: crate::function_entry::LocalArgumentsCallableRole,
+    >(
         &self,
         entry: &crate::function_entry::PlannedLocalArgumentsEntry,
         function: &mut Function,
@@ -2744,6 +2762,11 @@ impl RuntimeSchema {
             GcFunctionSignature::Entry(entry.signature()),
             R::SIGNATURE,
             "local argument callable role matches the source-bound signature"
+        );
+        assert_eq!(
+            entry.counted_narrow_formals().is_some(),
+            R::COUNTED_NARROW,
+            "the callable role selects the source-bound argument transport"
         );
         entry.emit_ref_func(function);
         FunctionStackReference { shape: PhantomData }
@@ -3057,6 +3080,22 @@ impl RuntimeSchema {
     ) -> GcStackReference<T, N> {
         self.assert_gc_parameter_type::<T, N>(index, function);
         function.instruction(&Instruction::LocalGet(index));
+        GcStackReference::new()
+    }
+
+    /// The counted narrow entry's vector route shares a physical eqref
+    /// operand with the ordinary narrow signature.
+    pub(crate) fn load_counted_narrow_vector(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<ValueArray, Nullable> {
+        let vector = self.parameter_eqref(6, function);
+        vector.load(function);
+        function.instruction(&Instruction::RefCastNullable(
+            self.reference_type::<ValueArray>(GcNullability::Nullable)
+                .heap_type,
+        ));
+        vector.clear(function);
         GcStackReference::new()
     }
 
