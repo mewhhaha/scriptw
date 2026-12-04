@@ -49,7 +49,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I64LtU);
         self.emit_branch_if_to_target(miss, f);
-        let (prototype, builtin) = self.emit_packed_hof_method(kind, &array, property, miss, f);
+        let prototype = self.emit_packed_hof_method(kind, &array, property, miss, f)?;
         s.emit_source_activation_admission_test(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
@@ -60,8 +60,13 @@ impl FunctionBuilder<'_> {
         let previous = s
             .reserve_gc_local(f)
             .initialize(s.load_active_source_function(f), f);
-        s.replace_active_source_function(&builtin, f);
-        builtin.clear(f);
+        // Legacy caller reflection exposes neither native functions nor
+        // arrows. Publish its hidden (null) result without materializing either.
+        let hidden = s
+            .reserve_gc_local::<FunctionObject, Nullable>(f)
+            .initialize_null(s, f);
+        s.replace_active_source_function(&hidden, f);
+        hidden.clear(f);
         let cleanup = self.open_frame(ControlFrameKind::Block, f);
         self.throw_handler_stack.push(cleanup);
         let iterator_length = s.reserve_i32_local(f);

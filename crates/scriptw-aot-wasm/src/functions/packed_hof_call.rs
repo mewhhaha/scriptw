@@ -1,8 +1,9 @@
 //! An untouched Array prototype and empty own property table prove the
-//! method Get. The ordinary call owns every miss, including lazy method resolution.
+//! method Get. The ordinary call owns every miss.
 use super::*;
 use crate::function_layout::SourceBodyOwner;
 use crate::gc_types::ValueLocals;
+use crate::intrinsics::IntrinsicPropertyLayoutId;
 
 mod body;
 mod callback;
@@ -50,22 +51,33 @@ impl FunctionBuilder<'_> {
             || !base.contains(scriptw_ir::PRIVATE_BINDING_NAME_MARK)
             || self.private_local_binding(base).is_none()
             || !self.functions.allows_cached_executable_code_globals()
-            || self.inline_indexed_callee_sites >= super::indirect_call::INLINE_SMALL_SOURCE_SITES
         {
             return Ok(false);
         }
-        let Some(property) = self.strings.intrinsic_named_data_property(
-            crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
-            name,
-        ) else {
+        let Some(property) = self
+            .strings
+            .intrinsic_named_data_property(IntrinsicPropertyLayoutId::ArrayPrototype, name)
+        else {
             return Ok(false);
         };
+        if kind != PackedHof::Find
+            && !self
+                .strings
+                .has_intrinsic_property_layout(IntrinsicPropertyLayoutId::ArrayConstructor)?
+        {
+            return Ok(false);
+        }
         let [argument] = arguments else {
             return Ok(false);
         };
         let ExprIr::FunctionValue(id) = &argument.expr else {
             return Ok(false);
         };
+        if self.inline_indexed_callee_sites >= super::indirect_call::INLINE_SMALL_SOURCE_SITES
+            && !self.has_virtual_hof_parent(id)
+        {
+            return Ok(false);
+        }
         let Some(meta) = self.functions.get(id) else {
             return Ok(false);
         };
@@ -79,7 +91,7 @@ impl FunctionBuilder<'_> {
         {
             return Ok(false);
         }
-        let Some(body) = HofCallbackPlan::for_literal(self, meta) else {
+        let Some(body) = HofCallbackPlan::for_literal(self, id, meta) else {
             return Ok(false);
         };
         self.inline_indexed_callee_sites += 1;
@@ -97,14 +109,16 @@ impl FunctionBuilder<'_> {
         let callee = s.reserve_value_local(f);
         self.compile_expr_to_value(callee_expression, &callee, f)?;
         self.emit_propagate_current_throw_if_needed(f);
-        self.emit_indirect_call_from_locals(
-            &callee,
-            Some(&receiver),
-            arguments,
-            &CallContinuation::Continue,
-            output,
-            f,
-        )?;
+        if !self.emit_virtual_hof_miss_from_locals(&callee, &receiver, arguments, output, f)? {
+            self.emit_indirect_call_from_locals(
+                &callee,
+                Some(&receiver),
+                arguments,
+                &CallContinuation::Continue,
+                output,
+                f,
+            )?;
+        }
         callee.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);

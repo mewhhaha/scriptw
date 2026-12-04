@@ -13,16 +13,21 @@ pub(super) enum HofCallbackPlan<'a> {
 impl<'a> HofCallbackPlan<'a> {
     pub(super) fn for_literal(
         builder: &FunctionBuilder<'_>,
+        id: &FunctionId,
         meta: &'a WasmFunctionMeta,
     ) -> Option<Self> {
+        if let Some(plan) = builder.functions.packed_hof_arrow(id) {
+            let body = PackedHofBody::Captured(plan.clone());
+            if body.can_inline(builder) {
+                return Some(Self::Inline(body));
+            }
+        }
         if let Some(body) =
             PackedHofBody::from_small_source(meta).filter(|body| body.can_inline(builder))
         {
             return Some(Self::Inline(body));
         }
-        // An arrow that owns a captured parameter (e.g. a map containing a
-        // nested find) keeps its real activation and environment. Its literal
-        // identity still permits a direct call to its P-local typed entry.
+        // Other arrows keep their activation and call their P-local typed entry.
         let entry = meta.entry.local_arguments()?;
         (entry.arity() == LocalArgumentsArity::Narrow && (1..=2).contains(&meta.length))
             .then_some(Self::Direct(meta, entry))

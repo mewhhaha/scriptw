@@ -232,25 +232,176 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let prepared = self.emit_collection_prepare_key(key, f);
         let s = self.runtime_schema();
-        let result = self.emit_probe_prepared_map(
-            record,
-            &prepared,
-            |entry, _, f| {
-                let stored = s.reserve_gc_local(f).initialize(
-                    s.field(MapEntrySchema::VALUE).read(entry, s, f).reference(),
-                    f,
-                );
-                s.struct_type::<StoredValue>()
-                    .read_into(&stored, value, s, f);
-                stored.clear(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let prepared = PreparedCollectionKey {
+            value: s.reserve_value_local(f),
+            hash: s.reserve_i64_local(f),
+        };
+        prepared.value.copy_from(key, f);
+        self.emit_collection_key_hash_with_string(
+            &prepared.value,
+            prepared.hash,
+            |builder, text, hash, f| {
+                // A cached hash can go straight to the original bucket probe.
+                s.field(StringValueSchema::RAW_KEY_HASH)
+                    .read(text, s, f)
+                    .store_i64(hash, f);
+                hash.load(f);
+                f.instruction(&Instruction::I64Eqz);
+                builder.open_frame(ControlFrameKind::If, f);
+                let hashed = builder.open_frame(ControlFrameKind::Block, f);
+                builder.emit_small_string_map_get(record, text, value, done, hashed, f);
+                builder.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                builder.emit_string_key_hash(text, hash, f);
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
             },
-            |f| value.set_undefined(f),
             f,
         );
+        self.emit_probe_prepared_map(
+            record,
+            &prepared,
+            |entry, _, f| Self::emit_map_entry_value(entry, value, s, f),
+            |f| value.set_undefined(f),
+            f,
+        )?;
         prepared.release(self, f);
-        result
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
+    fn emit_map_entry_value(
+        entry: &GcLocal<MapEntry>,
+        value: &ValueLocals,
+        schema: &RuntimeSchema,
+        f: &mut Function,
+    ) {
+        let stored = schema.reserve_gc_local(f).initialize(
+            schema
+                .field(MapEntrySchema::VALUE)
+                .read(entry, schema, f)
+                .reference(),
+            f,
+        );
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, value, schema, f);
+        stored.clear(f);
+    }
+
+    /// Two physical slots bound the work even when deletes left holes. A
+    /// fresh short String costs less to compare directly than to hash and
+    /// then compare. The existing index still handles cached and longer keys.
+    fn emit_small_string_map_get(
+        &mut self,
+        record: &GcLocal<MapObject>,
+        needle: &GcLocal<StringValue>,
+        value: &ValueLocals,
+        done: ControlTarget,
+        hashed: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let history = s.reserve_i64_local(f);
+        s.field(MapObjectSchema::HISTORY_LENGTH)
+            .read(record, s, f)
+            .store_i64(history, f);
+        history.load(f);
+        f.instruction(&Instruction::I64Const(2));
+        f.instruction(&Instruction::I64GtU);
+        self.emit_branch_if_to_target(hashed, f);
+        let absent = self.open_frame(ControlFrameKind::Block, f);
+        history.load(f);
+        f.instruction(&Instruction::I64Eqz);
+        self.emit_branch_if_to_target(absent, f);
+
+        let needle_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(needle, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        let units = s.array_type::<CodeUnitArray>();
+        units.length(&needle_units, s, f);
+        length.store(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(hashed, f);
+
+        let entries = s.reserve_gc_local(f).initialize(
+            s.field(MapObjectSchema::ENTRIES)
+                .read(record, s, f)
+                .reference(),
+            f,
+        );
+        let position = s.reserve_i32_local(f);
+        position.set_constant(0, f);
+        let again = self.open_frame(ControlFrameKind::Loop, f);
+        let next = self.open_frame(ControlFrameKind::Block, f);
+        let entry = s.reserve_gc_local(f).initialize(
+            s.array_type::<MapEntryTable>()
+                .read(&entries, position, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(next), f),
+            f,
+        );
+        let stored_key = s.reserve_gc_local(f).initialize(
+            s.field(MapEntrySchema::KEY).read(&entry, s, f).reference(),
+            f,
+        );
+        s.field(StoredValueSchema::TAG).read(&stored_key, s, f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(next, f);
+        let candidate = s
+            .field(StoredValueSchema::REFERENCE)
+            .read(&stored_key, s, f)
+            .cast_reference::<StringValue>(s, f);
+        stored_key.clear(f);
+        let candidate_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read_top(candidate, f)
+                .reference(),
+            f,
+        );
+        units.length(&candidate_units, s, f);
+        length.load(f);
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(next, f);
+        crate::gc_types::emit_code_unit_equal_kernel(&candidate_units, &needle_units, length, s, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(next, f);
+        candidate_units.clear(f);
+        Self::emit_map_entry_value(&entry, value, s, f);
+        entry.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        position.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        position.store(f);
+        position.load(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        history.load(f);
+        f.instruction(&Instruction::I64LtU);
+        self.emit_branch_if_to_target(again, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(position, f);
+        entries.clear(f);
+        s.release_i32_local(length, f);
+        needle_units.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i64_local(history, f);
+        value.set_undefined(f);
+        self.emit_branch_to_target(done, f);
     }
 
     pub(super) fn emit_collection_find_map(

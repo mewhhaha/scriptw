@@ -7,6 +7,7 @@ use crate::gc_types::{
     FunctionObject, FunctionObjectSchema, GcI32Constant, GcNullability, SourceDepthOverflow,
     ValueLocals,
 };
+use crate::planning::static_member;
 use crate::runtime_helpers::{
     JsonParseGuarded1Arguments, JsonStringifyGuarded1Arguments, MapGetGuardedArguments,
     MapSetGuardedArguments, NumberIsFiniteGuarded1Arguments, NumberIsIntegerGuarded1Arguments,
@@ -179,6 +180,15 @@ impl FunctionBuilder<'_> {
                 self.emit_propagate_current_throw_if_needed(function);
             }
             None => receiver.set_undefined(function),
+        }
+        if fixed_member
+            && self.emit_virtual_hof_miss_from_locals(
+                &callee, &receiver, arguments, output, function,
+            )?
+        {
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
         }
         if this_expression.is_none()
             && self.try_emit_decode_uri_component_plus_to_space(
@@ -996,28 +1006,6 @@ fn callee_nominates_identifier(callee: &TypedExpr, expected: &str) -> bool {
                 )
         }
         _ => callee_reads_static_property(callee, expected),
-    }
-}
-
-fn static_member(callee: &TypedExpr) -> Option<(&TypedExpr, &str)> {
-    match &callee.expr {
-        ExprIr::PropertyRead {
-            target,
-            key: PropertyKeyIr::StaticString(name),
-        } => Some((target, name)),
-        ExprIr::SpecOperation {
-            operation: scriptw_ir::SpecOperationIr::GetV,
-            operands,
-        } => {
-            let [target, key] = operands.as_slice() else {
-                return None;
-            };
-            let ExprIr::String(name) = &key.expr else {
-                return None;
-            };
-            Some((target, name))
-        }
-        _ => None,
     }
 }
 

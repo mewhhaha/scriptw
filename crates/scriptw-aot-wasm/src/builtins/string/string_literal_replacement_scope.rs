@@ -807,8 +807,8 @@ impl FunctionBuilder<'_> {
         let input_len32 = s.reserve_i32_local(f);
         s.array_type::<CodeUnitArray>().length(&input_units, s, f);
         input_len32.store(f);
-        // The one-unit search and its exact singleton miss use the backing
-        // directly, deferring the wider indices to the general split below.
+        // Scan one-unit separators within split so short segments do not
+        // need separate calls to CodeUnitFind. A miss can reuse the input.
         let needle_len32 = s.reserve_i32_local(f);
         s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
         needle_len32.store(f);
@@ -816,7 +816,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
-        let helper_base = self.runtime_helper_base()?;
         let sep_unit = s.reserve_i32_local(f);
         let last_end32 = s.reserve_i32_local(f);
         let pos32 = s.reserve_i32_local(f);
@@ -824,17 +823,20 @@ impl FunctionBuilder<'_> {
         s.array_type::<CodeUnitArray>()
             .read(&needle_units, last_end32, s, f)
             .store(sep_unit, f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
+        let find_separator = |f: &mut Function| {
+            last_end32.load(f);
+            pos32.store(f);
+            crate::gc_types::emit_code_unit_find_kernel(
                 &input_units,
-                last_end32,
+                pos32,
                 input_len32,
                 sep_unit,
-            ),
-            helper_base,
-            f,
-        )
-        .store(pos32, f);
+                s,
+                f,
+            );
+            pos32.store(f);
+        };
+        find_separator(f);
         pos32.load(f);
         input_len32.load(f);
         f.instruction(&Instruction::I32GeU);
@@ -849,7 +851,7 @@ impl FunctionBuilder<'_> {
         remaining.store(f);
         let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
         let fast_next = self.open_frame(ControlFrameKind::Loop, f);
-        // CodeUnitFind returns input_len32 on a miss, so the final slice
+        // A miss leaves input_len32 in pos32, so the final slice
         // uses the same append as every match (including a trailing empty).
         self.emit_code_units_slice_to_value(&input_units, last_end32, pos32, &value, f)?;
         fast_list.append(&value, s, f);
@@ -868,17 +870,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
         last_end32.store(f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
-                &input_units,
-                last_end32,
-                input_len32,
-                sep_unit,
-            ),
-            helper_base,
-            f,
-        )
-        .store(pos32, f);
+        find_separator(f);
         self.emit_branch_to_target(fast_next, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
@@ -1150,6 +1142,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         use crate::runtime_helpers::SPLIT_JOIN_CHAIN_LIMIT;
+        const { assert!(SPLIT_JOIN_CHAIN_LIMIT <= 8) };
         let s = self.runtime_schema();
         let plan = s.array_type::<PooledStringTable>();
         let code_units = s.array_type::<CodeUnitArray>();
@@ -1162,40 +1155,14 @@ impl FunctionBuilder<'_> {
         let count = s.reserve_i32_local(f);
         let delta = s.reserve_i64_local(f);
         let matched = s.reserve_i32_local(f);
-        let low_mask = s.reserve_i64_local(f);
-        let high_mask = s.reserve_i64_local(f);
-        let emit_high_bucket = |unit: I32Local, f: &mut Function| {
-            unit.load(f);
-            f.instruction(&Instruction::I32Const(64));
-            f.instruction(&Instruction::I32And);
-        };
-        let emit_unit_bit = |unit: I32Local, f: &mut Function| {
-            f.instruction(&Instruction::I64Const(1));
-            unit.load(f);
-            f.instruction(&Instruction::I64ExtendI32U);
-            f.instruction(&Instruction::I64Shl);
-        };
-        let separators: [_; SPLIT_JOIN_CHAIN_LIMIT] =
-            std::array::from_fn(|_| s.reserve_i32_local(f));
+        let separators = f.reserve_typed_local(wasm_encoder::ValType::V128);
         let increment = |local: I32Local, f: &mut Function| {
             local.load(f);
             f.instruction(&Instruction::I32Const(1));
             f.instruction(&Instruction::I32Add);
             local.store(f);
         };
-        code_units.length(units, s, f);
-        length.store(f);
-        plan.length(chain, s, f);
-        plan_length.store(f);
-        low_mask.set_constant(0, f);
-        high_mask.set_constant(0, f);
-        for (index, separator) in separators.iter().enumerate() {
-            let field = 2 * index as u32;
-            separator.set_constant(-1, f);
-            plan_length.load(f);
-            f.instruction(&Instruction::I32Const(field as i32));
-            f.instruction(&Instruction::I32GtU);
-            self.open_frame(ControlFrameKind::If, f);
+        let emit_separator = |field, f: &mut Function| {
             let text = plan
                 .read(chain, crate::gc_types::GcIndex::Constant(field), s, f)
                 .reference()
@@ -1204,50 +1171,40 @@ impl FunctionBuilder<'_> {
                 .field(StringValueSchema::CODE_UNITS)
                 .read_top(text, f)
                 .reference();
-            code_units
-                .read_top(data, crate::gc_types::GcIndex::Constant(0), f)
-                .store(*separator, f);
-            emit_high_bucket(*separator, f);
-            self.open_frame(ControlFrameKind::If, f);
-            high_mask.load(f);
-            emit_unit_bit(*separator, f);
-            f.instruction(&Instruction::I64Or);
-            high_mask.store(f);
-            f.instruction(&Instruction::Else);
-            low_mask.load(f);
-            emit_unit_bit(*separator, f);
-            f.instruction(&Instruction::I64Or);
-            low_mask.store(f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+            let _ = code_units.read_top(data, crate::gc_types::GcIndex::Constant(0), f);
+        };
+        code_units.length(units, s, f);
+        length.store(f);
+        plan.length(chain, s, f);
+        plan_length.store(f);
+        // Fill unused lanes with the first separator. The first matching lane
+        // then always names a real stage, even for code unit U+FFFF.
+        emit_separator(0, f);
+        f.instruction(&Instruction::I16x8Splat);
+        f.instruction(&Instruction::LocalSet(separators));
+        let packed = self.open_frame(ControlFrameKind::Block, f);
+        for index in 1..SPLIT_JOIN_CHAIN_LIMIT {
+            let field = 2 * index as u32;
+            plan_length.load(f);
+            f.instruction(&Instruction::I32Const(field as i32));
+            f.instruction(&Instruction::I32LeU);
+            self.emit_branch_if_to_target(packed, f);
+            f.instruction(&Instruction::LocalGet(separators));
+            emit_separator(field, f);
+            f.instruction(&Instruction::I16x8ReplaceLane(index as u8));
+            f.instruction(&Instruction::LocalSet(separators));
         }
-        let emit_match = |builder: &mut Self, f: &mut Function| {
-            let selected = builder.open_frame(ControlFrameKind::Block, f);
-            arm.set_constant(-1, f);
-            // Exact for ASCII separators and input. For other UTF-16 units,
-            // a bucket hit still requires a full code-unit comparison.
-            high_mask.load(f);
-            low_mask.load(f);
-            emit_high_bucket(unit, f);
-            f.instruction(&Instruction::Select);
-            emit_unit_bit(unit, f);
-            f.instruction(&Instruction::I64And);
-            f.instruction(&Instruction::I64Eqz);
-            builder.emit_branch_if_to_target(selected, f);
-            for (index, separator) in separators.iter().enumerate() {
-                unit.load(f);
-                separator.load(f);
-                f.instruction(&Instruction::I32Eq);
-                builder.open_frame(ControlFrameKind::If, f);
-                arm.set_constant(index as i32, f);
-                builder.emit_branch_to_target(selected, f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-            }
-            builder.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let emit_match = |f: &mut Function| {
+            f.instruction(&Instruction::LocalGet(separators));
+            unit.load(f);
+            f.instruction(&Instruction::I16x8Splat);
+            f.instruction(&Instruction::I16x8Eq);
+            f.instruction(&Instruction::I16x8Bitmask);
+            // ctz(0) is 32, past the last stage.
+            f.instruction(&Instruction::I32Ctz);
+            arm.store(f);
         };
         let replacement_units = |field: I32Local, f: &mut Function| {
             let text = plan
@@ -1292,10 +1249,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(counted, f);
         code_units.read(units, pos, s, f).store(unit, f);
-        emit_match(self, f);
+        emit_match(f);
         arm.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
+        f.instruction(&Instruction::I32LtU);
         self.open_frame(ControlFrameKind::If, f);
         select_replacement(f);
         delta.load(f);
@@ -1337,10 +1294,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(written, f);
         code_units.read(units, pos, s, f).store(unit, f);
-        emit_match(self, f);
+        emit_match(f);
         arm.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32LtS);
+        f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
+        f.instruction(&Instruction::I32GeU);
         self.open_frame(ControlFrameKind::If, f);
         construction.write(dest, unit, s, f);
         increment(dest, f);
@@ -1362,10 +1319,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         result.replace(construction.publish(s, f).nullable(), f);
-        s.release_i64_local(high_mask, f);
-        s.release_i64_local(low_mask, f);
+        f.release_typed_local(separators);
         s.release_i64_local(delta, f);
-        for local in separators.into_iter().chain([
+        for local in [
             dest,
             count,
             field,
@@ -1375,7 +1331,7 @@ impl FunctionBuilder<'_> {
             plan_length,
             length,
             matched,
-        ]) {
+        ] {
             s.release_i32_local(local, f);
         }
     }

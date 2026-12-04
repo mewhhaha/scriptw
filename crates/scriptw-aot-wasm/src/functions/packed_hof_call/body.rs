@@ -1,11 +1,17 @@
 //! A literal arrow whose result can use the enclosing emitter's live bindings.
 use super::super::*;
 use crate::gc_types::{I32Local, SourceDepthOverflow, ValueLocals};
+use crate::planning::PackedHofArrowPlan;
 use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects};
+use std::sync::Arc;
 
+mod captures;
 mod expression;
 
-pub(super) struct PackedHofBody(SmallInlineBodyIr);
+pub(super) enum PackedHofBody {
+    Small(SmallInlineBodyIr),
+    Captured(Arc<PackedHofArrowPlan>),
+}
 
 impl PackedHofBody {
     pub(super) fn from_small_source(meta: &WasmFunctionMeta) -> Option<Self> {
@@ -19,12 +25,33 @@ impl PackedHofBody {
         // The small-body plan retains no capture addresses. Only parameter
         // reads and temporaries materialized by the expression itself qualify.
         let mut names = source.parameters().iter().map(String::as_str).collect();
-        expression::uses_only_bindings(source.result(), &mut names).then(|| Self(source.clone()))
+        expression::uses_only_bindings(source.result(), &mut names)
+            .then(|| Self::Small(source.clone()))
+    }
+
+    fn parameters(&self) -> &[String] {
+        match self {
+            Self::Small(body) => body.parameters(),
+            Self::Captured(plan) => &plan.parameters,
+        }
+    }
+
+    fn result(&self) -> &TypedExpr {
+        match self {
+            Self::Small(body) => body.result(),
+            Self::Captured(plan) => &plan.result,
+        }
+    }
+
+    fn needs_activation(&self) -> bool {
+        match self {
+            Self::Small(body) => body.effects() == SmallInlineEffects::StrictActivation,
+            Self::Captured(_) => true,
+        }
     }
 
     pub(super) fn can_inline(&self, builder: &FunctionBuilder<'_>) -> bool {
-        self.0.effects() == SmallInlineEffects::Closed
-            || builder.return_abi() == crate::emit::ReturnAbi::MultiValue
+        !self.needs_activation() || builder.return_abi() == crate::emit::ReturnAbi::MultiValue
     }
 
     pub(super) fn emit(
@@ -38,7 +65,7 @@ impl PackedHofBody {
         let s = builder.runtime_schema();
         // The loop's native caller barrier already hides this arrow from
         // legacy reflection. Only the callback contributes source depth.
-        let depth = if self.0.effects() == SmallInlineEffects::StrictActivation {
+        let depth = if self.needs_activation() {
             Some(s.enter_source_activation_depth(f, |f| {
                 let realm = builder.load_current_realm(f);
                 let tail =
@@ -50,10 +77,13 @@ impl PackedHofBody {
             None
         };
         builder.push_scope();
+        if let Self::Captured(plan) = self {
+            captures::bind_captures(builder, plan);
+        }
         let element_binding = builder
-            .retain_expression_operand(&self.0.parameters()[0], element, f)
+            .retain_expression_operand(&self.parameters()[0], element, f)
             .1;
-        let index_binding = self.0.parameters().get(1).map(|name| {
+        let index_binding = self.parameters().get(1).map(|name| {
             let value = s.reserve_value_local(f);
             index.load(f);
             f.instruction(&Instruction::F64ConvertI32U);
@@ -64,11 +94,14 @@ impl PackedHofBody {
             value.clear(f);
             binding
         });
+        if let Self::Captured(plan) = self {
+            captures::bind_nested_parent(builder, plan);
+        }
         if depth.is_some() {
             let cleanup = builder.open_frame(ControlFrameKind::Block, f);
             builder.throw_handler_stack.push(cleanup);
         }
-        builder.compile_expr_to_value(self.0.result(), result, f)?;
+        builder.compile_expr_to_value(self.result(), result, f)?;
         if depth.is_some() {
             builder.throw_handler_stack.pop();
             builder.pop_control(ControlFrameKind::Block);
