@@ -2,9 +2,9 @@
 
 **JavaScript compiled ahead of time to WebAssembly.** No interpreter, no JIT warmup: a precompiled program starts in a few milliseconds.
 
-![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261204/edge-latency.svg)
+![Scriptw and Node 26 latency across six edge workloads: process launch, fresh tenant and warm execution](docs/rust-rewrite/assets/local-20261204-p12/edge-latency.svg)
 
-From process launch, precompiled Scriptw (`scriptw-run`) finished six edge workloads **6.18× faster than Node 26** (geometric mean, 2026-12-04), won **all 6 of 6** loaded fresh-tenant runs (**1.57×** geomean), and beat Node 26 in 1-CPU warm execution (**0.888×** classic / **0.871×** CommonJS geomean, **49.5 µs** vs 55.7 / 56.8 µs).
+From process launch, precompiled Scriptw (`scriptw-run`) finished six edge workloads **6.13× faster than Node 26** (geometric mean, 2026-12-04), won **all 6 of 6** loaded fresh-tenant runs (**1.75×** geomean), and beat Node 26 on **5 of 6** classic and **5 of 6** CommonJS workloads in 1-CPU warm execution (**0.832×** / **0.788×** geomean, **48.2 µs** vs 57.9 / 61.2 µs).
 
 ## What it is
 
@@ -17,7 +17,7 @@ Scriptw is pre-1.0. Its CLI and Rust API run Wasm on wtime's native AOT host wit
 
 ## Get started
 
-You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.11).
+You need Rust 1.99 or newer. Build from this checkout or from the [tagged preview source](https://github.com/mewhhaha/scriptw/releases/tag/v0.1.0-preview.12).
 
 ```sh
 cargo build --locked --release -p scriptw-cli --bin scriptw
@@ -62,20 +62,20 @@ Going further:
 
 ## Compared with Node
 
-Measured 2026-12-04 (`v0.1.0-preview.11`, Runtime ABI 121) on a Ryzen 7 7800X3D with a warm file cache against Node 26.13.1 (V8 14.6.202.34-node.40). Scriptw ran `--native-only` precompiled images with `scriptw-run`; Node ran the same JavaScript with its disk compile cache disabled. React SSR and Flight rows retain the 2026-11-29 panel.
+Measured 2026-12-04 (`v0.1.0-preview.12`, Runtime ABI 121, `wtime v0.4.0`) on a Ryzen 7 7800X3D with a warm file cache against Node 26.13.1 (V8 14.6.202.34-node.40). Scriptw ran `--standalone --native-only` precompiled images with `scriptw-run`; Node ran the same JavaScript with its disk compile cache disabled. React SSR and Flight rows retain the 2026-11-29 panel.
 
 | | Scriptw | Node |
 | --- | ---: | ---: |
-| Empty program, launch to exit | **1.21 ms** (6.3 MiB RSS) | 15.09 ms (48.4 MiB RSS) |
-| Six edge workloads, launch to exit | **2.77–2.99 ms** (10.8–11.1 MiB RSS) | 17.03–18.34 ms (50.4–50.9 MiB RSS) |
-| Six edge workloads, fresh tenant (geomean) | **283 µs** (6/6 wins) | 444 µs |
-| Six edge workloads, warm `run()`, 1 CPU (geomean) | **49.5 µs** (4/6 classic, 5/6 CJS wins) | 55.7 µs classic / 56.8 µs CJS |
-| Six edge workloads, warm `run()`, unpinned (geomean) | 51.5 µs (2/6 wins) | **44.7 µs** classic / **44.6 µs** CJS |
+| Empty program, launch to exit | **1.29 ms** (4.6 MiB RSS) | 15.98 ms (48.5 MiB RSS) |
+| Six edge workloads, launch to exit | **2.83–3.45 ms** (9.2–11.5 MiB RSS) | 17.31–20.97 ms (48.6–50.6 MiB RSS) |
+| Six edge workloads, fresh tenant (geomean) | **383 µs** (6/6 wins) | 670 µs |
+| Six edge workloads, warm `run()`, 1 CPU (geomean) | **48.2 µs** (5/6 classic, 5/6 CJS wins) | 57.9 µs classic / 61.2 µs CJS |
+| Six edge workloads, warm `run()`, unpinned (geomean)* | **103.4 µs** (4/6 classic, 3/6 CJS wins) | 106.6 µs classic / **103.2 µs** CJS |
 | React SSR, launch to first HTML (2026-11-29) | **35.4 ms** | 70.8 ms |
 | React SSR, code loaded, fresh tenant to HTML (2026-11-29) | 4.4 ms | **2.6 ms** |
 | React Flight request, warmed up median (2026-11-29) | 405 µs | **283 µs** |
 
-Scriptw leads across fresh-process launches (**6.18×** geomean on the six edge apps; **5.52×** with the full `scriptw` CLI), resident fresh-tenant creation (**1.57×** geomean, **6 of 6** wins), memory footprint (**~4.6–7.7×** lower Peak RSS), and 1-CPU warm steady-state execution (**0.888×** Node 26 classic, **0.871×** CJS). When unpinned across multiple cores so V8's background TurboFan threads compile in parallel during warmup, Node 26 still leads overall warm throughput (**1.15×** geomean), though Scriptw stays faster on `edge-html` and `edge-query`. [Full results and methods](docs/rust-rewrite/benchmarks.md)
+Scriptw leads across fresh-process launches (**6.13×** geomean on the six edge apps; **5.30×** with the full `scriptw` CLI), loaded fresh-tenant creation (**1.75×** geomean, **6 of 6** wins), memory footprint (**~4.4–10.5×** lower Peak RSS, down to **4.6 MiB** on empty and **9.2–9.6 MiB** on four of six edge apps), and 1-CPU warm steady-state execution (**0.832×** Node 26 classic, **0.788×** CJS, **5 of 6** wins on both). *An external CPU burst (`loadavg 5.2 → 39.8`) inflated both engines during the unpinned multi-core panel; on an idle multi-core host V8's parallel TurboFan warmup retains a small unpinned lead. [Full results and methods](docs/rust-rewrite/benchmarks.md)
 
 On the November 30 JSON benchmark, Scriptw materialized 128 repeated-key records in **77.5 ns per record**, compared with **88.5 ns** in Node 24.12.0. Node still led on escape-heavy strings and the larger CLDR document. [JSON parsing results](docs/rust-rewrite/benchmarks.md#json-parsing-and-materialization-2026-11-30)
 
