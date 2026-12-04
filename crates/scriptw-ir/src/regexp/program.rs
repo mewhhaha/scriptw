@@ -652,6 +652,16 @@ fn has_non_consuming_cycle(program: &RegExpProgram) -> bool {
                 // surrounding cycle that reactivates and resets the counter.
                 let guard = instructions[instruction.operand0 as usize + 1];
                 [Some(guard.operand0 as usize + 1), None]
+            } else if opcode == RegExpOpcode::RepeatGuard {
+                let slot = (instruction.operand1 >> 1) as usize;
+                if program.repeat_bounds[slot].minimum().is_zero() {
+                    opcode.successors(instruction, *pc, instructions.len())
+                } else {
+                    // A positive minimum cannot skip the body on entry; if the
+                    // body can finish without consuming, RepeatEnd bridges to
+                    // RepeatExit.
+                    [Some(*pc + 1), None]
+                }
             } else {
                 opcode.successors(instruction, *pc, instructions.len())
             };

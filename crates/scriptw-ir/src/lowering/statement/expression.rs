@@ -61,18 +61,14 @@ impl<'a> ScriptLowerer<'a> {
             Expression::Assign(assignment)
                 if self.current_async_resume_state.is_some()
                     && assignment.op() == AssignOp::Assign
-                    && !matches!(
-                        assignment.lhs(),
-                        AssignTarget::Access(PropertyAccess::Simple(_))
-                    )
+                    && matches!(assignment.lhs(), AssignTarget::Identifier(_))
                     && matches!(assignment.rhs(), Expression::Await(_)) =>
             {
                 let Expression::Await(await_expression) = assignment.rhs() else {
                     unreachable!()
                 };
                 let AssignTarget::Identifier(identifier) = assignment.lhs() else {
-                    self.unsupported("async await assignment target");
-                    return (StatementIr::Empty, ValueKind::Undefined);
+                    unreachable!("guarded Identifier assignment target")
                 };
                 let name = self.interner.resolve_expect(identifier.sym()).to_string();
                 let mode = if let Some(binding) = self.lookup_binding(&name) {
