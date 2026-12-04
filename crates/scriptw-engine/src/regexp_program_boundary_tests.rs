@@ -97,16 +97,48 @@ fn replace_gc_program(bytes: &[u8], original: &[u8], replacement: &[u8]) -> Vec<
                 }
             }
         }
-        for (index, window) in operators.windows(4).enumerate() {
-            let [Operator::I32Const { value: start }, Operator::LocalSet { .. }, Operator::I32Const { value: length }, Operator::LocalSet { .. }] =
-                window
-            else {
-                continue;
+        for index in 0..operators.len() {
+            let copy_start = match operators.get(index..index + 5) {
+                Some(
+                    [Operator::I32Const { value: start }, Operator::LocalSet { .. }, Operator::I32Const { value: length }, Operator::LocalSet { .. }, _]
+                    | [Operator::I32Const { value: start }, Operator::I64ExtendI32U, Operator::I32Const { value: length }, Operator::I64ExtendI32U, Operator::I64Add],
+                ) if *start as u32 as usize == span_start
+                    && *length as u32 as usize == original.len() =>
+                {
+                    index + 4
+                }
+                _ => match operators.get(index..index + 2) {
+                    Some(
+                        [Operator::I32Const { value: length }, Operator::LocalSet {
+                            local_index: len_local,
+                        }],
+                    ) if span_start == 0 && *length as u32 as usize == original.len() => {
+                        // Wasm locals default to 0, so `code_sink` elides
+                        // `i32.const 0; local.set $start` for offset-0 spans.
+                        // Verify the matching `0u64 + u64(len_local)` bounds check.
+                        let check_end = (index + 20).min(operators.len());
+                        let has_zero_start_bounds =
+                            operators[index + 2..check_end].windows(5).any(|window| {
+                                matches!(
+                                    window,
+                                    [
+                                        Operator::I32Const { value: 0 },
+                                        Operator::I64ExtendI32U,
+                                        Operator::LocalGet { local_index },
+                                        Operator::I64ExtendI32U,
+                                        Operator::I64Add,
+                                    ] if local_index == len_local
+                                )
+                            });
+                        if !has_zero_start_bounds {
+                            continue;
+                        }
+                        index + 2
+                    }
+                    _ => continue,
+                },
             };
-            if *start as u32 as usize != span_start || *length as u32 as usize != original.len() {
-                continue;
-            }
-            let copy = &operators[index + 4..];
+            let copy = &operators[copy_start..];
             for operator in copy {
                 if let Operator::ArrayGetU { array_type_index } = operator {
                     if byte_array_types.contains(array_type_index)

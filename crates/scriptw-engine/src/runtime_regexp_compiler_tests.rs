@@ -619,6 +619,9 @@ fn runtime_workspace_memory_growth_failure_is_a_typed_rollback_not_a_trap() {
         runtime.store.data_mut().limits = WasmtimeStoreLimitsBuilder::new()
             .memory_size(physical)
             .build();
+        // `wtime-aot-host` applies `StoreLimits` eagerly when `Store::limiter`
+        // is registered rather than re-invoking the closure on every `memory.grow`.
+        runtime.store.limiter(|state| &mut state.limits);
         let (handle, status, _, detail) = runtime.compile_strings(source, flags);
         assert!(handle.is_none());
         assert_eq!((status, detail), (3, 2));
