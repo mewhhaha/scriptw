@@ -4578,19 +4578,17 @@ impl<'a> ScriptLowerer<'a> {
         if let Some(Expression::ObjectLiteral(object)) =
             ret.target().map(Self::unwrap_parenthesized_expr)
         {
-            if object
-                .properties()
-                .iter()
-                .any(|property| matches!(property, PropertyDefinition::SpreadObject(_)))
+            if !object.properties().is_empty()
+                && object
+                    .properties()
+                    .iter()
+                    .all(|property| matches!(property, PropertyDefinition::SpreadObject(_)))
             {
-                let Some((mut statements, value)) = self.lower_returned_object_spread(object)
-                else {
-                    self.unsupported("returned object literal spread");
-                    return (StatementIr::Empty, ValueKind::Undefined);
-                };
-                self.record_return_expression(&value);
-                statements.push(StatementIr::Return(value));
-                return (StatementIr::LexicalBlock(statements), ValueKind::Object);
+                if let Some((mut statements, value)) = self.lower_returned_object_spread(object) {
+                    self.record_return_expression(&value);
+                    statements.push(StatementIr::Return(value));
+                    return (StatementIr::LexicalBlock(statements), ValueKind::Object);
+                }
             }
         }
         let value = ret

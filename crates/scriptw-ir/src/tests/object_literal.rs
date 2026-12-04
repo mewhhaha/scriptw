@@ -91,6 +91,14 @@ fn lowers_object_spreads_in_property_evaluation_order() {
 }
 
 #[test]
+fn lowers_returned_object_literal_with_mixed_spread_and_properties() {
+    let program = lower_script(
+        "function wrap(source) { return { before: 1, ...source, after: 3 }; } wrap({ copied: 2 });",
+    );
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+}
+
+#[test]
 fn lowers_fractional_array_keys_as_named_properties() {
     let program = lower_script("const arr = [39, 42]; arr[1.1] = 'other prop'; arr[1.1];");
     assert!(program.is_wasm_supported());
