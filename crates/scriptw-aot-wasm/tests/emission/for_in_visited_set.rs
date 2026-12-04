@@ -118,7 +118,7 @@ fn for_in_defers_the_canonical_set_until_compact_keys_need_generic_observation()
         structure(&runtime, compact).fields[0].element_type,
     ));
     let shape = structure(&runtime, shape);
-    assert_eq!(shape.fields.len(), 6);
+    assert_eq!(shape.fields.len(), 7);
     assert!(
         !shape.fields[2].mutable,
         "OwnKeys order is proven once at shape creation"

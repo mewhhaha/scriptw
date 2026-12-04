@@ -4,6 +4,66 @@ use crate::gc_types::{
 };
 
 impl FunctionBuilder<'_> {
+    /// ToIntegerOrInfinity followed by clamping to [0, length]. Array-like
+    /// lengths fit in 53 bits, so saturating to i64 before clamping keeps
+    /// infinities and out-of-range numbers on the correct side of each bound.
+    pub(super) fn emit_array_slice_bound(
+        &mut self,
+        argument: &ValueLocals,
+        pending: &CompletionLocals,
+        length: I64Local,
+        index: I64Local,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        argument.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_value_to_number_payload(argument, pending, f)?;
+        self.emit_array_native_propagate(pending, f);
+        pending.value().scalar().load(f);
+        index.store(f);
+        f.instruction(&Instruction::Else);
+        argument.scalar().load(f);
+        index.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        index.load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        f.instruction(&Instruction::I64TruncSatF64S);
+        index.store(f);
+        // An unsigned comparison accepts every already-clamped index and
+        // sends both negative offsets and indices beyond length here.
+        index.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I64GtU);
+        self.open_frame(ControlFrameKind::If, f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(0));
+        f.instruction(&Instruction::I64LtS);
+        self.open_frame(ControlFrameKind::If, f);
+        length.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I64Add);
+        index.store(f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(0));
+        index.load(f);
+        f.instruction(&Instruction::I64Const(0));
+        f.instruction(&Instruction::I64GeS);
+        f.instruction(&Instruction::Select);
+        index.store(f);
+        f.instruction(&Instruction::Else);
+        length.load(f);
+        index.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        Ok(())
+    }
+
     /// Once the coercions and the species proof have run, no JavaScript can
     /// intervene between reading the live backing and publishing the copy.
     pub(super) fn emit_packed_array_slice(

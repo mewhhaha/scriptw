@@ -190,7 +190,7 @@ impl FunctionBuilder<'_> {
             self.current_program(),
         );
         result.store_call(
-            inputs.emit_call(&callable, &entry, schema, function),
+            inputs.emit_call_with_code(&callable, &code, &entry, schema, function),
             function,
         );
         self.replace_current_realm(&caller_realm, function);
@@ -589,7 +589,10 @@ impl FunctionBuilder<'_> {
             .initialize(optional.load(function).require_non_null(function), function);
         self.emit_entered_local_argument_call::<R>(
             target,
-            LocalCallEntry::Published(&entry),
+            LocalCallEntry::Published {
+                entry: &entry,
+                code,
+            },
             continuation,
             result,
             function,
@@ -622,7 +625,10 @@ impl FunctionBuilder<'_> {
             };
             self.emit_entered_local_argument_call::<LocalArgumentsCallable>(
                 &narrow_target,
-                LocalCallEntry::Published(&narrow_entry),
+                LocalCallEntry::Published {
+                    entry: &narrow_entry,
+                    code,
+                },
                 continuation,
                 result,
                 function,
@@ -650,7 +656,10 @@ impl FunctionBuilder<'_> {
                 );
             self.emit_entered_local_argument_call::<WideLocalArgumentsCallable>(
                 target,
-                LocalCallEntry::Published(&wide_entry),
+                LocalCallEntry::Published {
+                    entry: &wide_entry,
+                    code,
+                },
                 continuation,
                 result,
                 function,
@@ -715,9 +724,13 @@ impl FunctionBuilder<'_> {
                         LocalCallEntry::Planned { entry: planned, .. } => {
                             inputs.emit_planned_call(target.callable, planned, schema, function)
                         }
-                        LocalCallEntry::Published(published) => {
-                            inputs.emit_call(target.callable, published, schema, function)
-                        }
+                        LocalCallEntry::Published { entry, code } => inputs.emit_call_with_code(
+                            target.callable,
+                            code,
+                            entry,
+                            schema,
+                            function,
+                        ),
                     },
                     function,
                 );
@@ -747,8 +760,8 @@ impl FunctionBuilder<'_> {
                     LocalCallEntry::Planned { entry: planned, .. } => {
                         inputs.emit_planned_return_call(target.callable, planned, schema, function)
                     }
-                    LocalCallEntry::Published(published) => {
-                        inputs.emit_return_call(target.callable, published, schema, function)
+                    LocalCallEntry::Published { entry, code } => {
+                        inputs.emit_return_call(target.callable, code, entry, schema, function)
                     }
                 }
             }
@@ -796,7 +809,10 @@ enum LocalCallEntry<'a, R: LocalArgumentsCallableRole> {
         strict: bool,
     },
     /// Read from the actual code record and checked non-null.
-    Published(&'a FunctionLocal<R>),
+    Published {
+        entry: &'a FunctionLocal<R>,
+        code: &'a GcLocal<ExecutableCode>,
+    },
 }
 
 /// Each arity's signature carries only the evaluated actual operands. The shared

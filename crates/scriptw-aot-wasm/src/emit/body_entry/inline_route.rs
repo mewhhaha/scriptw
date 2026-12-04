@@ -231,6 +231,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::WellKnownSymbolResolve
             | RuntimeHelperId::IntegerDecimalString
             | RuntimeHelperId::LegacyReflectionResolve
+            | RuntimeHelperId::LegacyParameterEnvironmentAllocate
             | RuntimeHelperId::ActivationEnvironment2
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree

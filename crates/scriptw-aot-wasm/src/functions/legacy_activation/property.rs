@@ -187,11 +187,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Sub);
         index.store(&mut f);
+        // A strict or non-ordinary activation can leave this depth unused.
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let skip = f.label_depth();
         let frame = s.reserve_gc_local(&mut f).initialize(
             s.array_type::<LegacyActivationStack>()
                 .read(&stack, index, s, &mut f)
                 .reference()
-                .require_non_null(&mut f),
+                .non_null_or_branch(skip, &mut f),
             &mut f,
         );
         let owner = s.reserve_gc_local(&mut f).initialize(
@@ -214,6 +217,7 @@ impl FunctionBuilder<'_> {
         f.branch_to_label(done);
         f.instruction(&Instruction::End);
         frame.clear(&mut f);
+        f.instruction(&Instruction::End);
         index.load(&mut f);
         f.branch_if_to_label(next);
         f.instruction(&Instruction::End);

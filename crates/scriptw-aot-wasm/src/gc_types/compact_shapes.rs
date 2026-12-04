@@ -50,6 +50,7 @@ impl CompactShapeGlobals {
                 Instruction::I32Const(1),
                 null(CompactShapeTable::LAYOUT),
                 null(OrdinaryPropertyIndex::LAYOUT),
+                null(CompactScalarArray::LAYOUT),
                 Instruction::StructNew(
                     layouts.struct_type::<CompactDataShape>().type_index().raw(),
                 ),

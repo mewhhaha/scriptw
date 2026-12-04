@@ -4,6 +4,7 @@
 //! necessarily exceeds the depth bound and is diagnosed by the ordinary walk.
 use super::*;
 
+mod key;
 mod publish;
 mod quote;
 mod replay;
@@ -180,8 +181,16 @@ impl FunctionBuilder<'_> {
         let index = s.reserve_i32_local(f);
         let depth = s.reserve_i32_local(f);
         depth.set_constant(0, f);
-        let parents: [_; (JSON_INITIAL_PATH_CAPACITY - 1) as usize] =
-            std::array::from_fn(|_| (JsonContainerSnapshot::new(s, f), s.reserve_i32_local(f)));
+        let fragments = s
+            .reserve_gc_local::<CompactScalarArray, Nullable>(f)
+            .initialize_null(s, f);
+        let parents: [_; (JSON_INITIAL_PATH_CAPACITY - 1) as usize] = std::array::from_fn(|_| {
+            (
+                JsonContainerSnapshot::new(s, f),
+                s.reserve_i32_local(f),
+                s.reserve_gc_local(f).initialize_null(s, f),
+            )
+        });
         let offset = s.reserve_i32_local(f);
         // The private arena is shared with nested native operations. Lease
         // only already-mapped space, and leave the cursor intact on a miss.
@@ -253,6 +262,13 @@ impl FunctionBuilder<'_> {
         offset.load(f);
         leaf.start.store(f);
         output.delimiter(&current, b'{', b'[', s, f);
+        fragments.set_null(s, f);
+        let uncached = self.open_frame(ControlFrameKind::Block, f);
+        let cache = self.emit_json_key_cache_or_branch(&current.shape, uncached, f);
+        fragments.replace(cache.load(s, f).nullable(), f);
+        cache.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         index.set_constant(0, f);
 
         let next = self.open_frame(ControlFrameKind::Loop, f);
@@ -283,11 +299,17 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Sub);
         depth.store(f);
-        self.emit_json_parent_at_depth(&parents, depth, f, |(parent, saved_index), f| {
-            current.copy_from(parent, s, f);
-            saved_index.load(f);
-            index.store(f);
-        });
+        self.emit_json_parent_at_depth(
+            &parents,
+            depth,
+            f,
+            |(parent, saved_index, saved_fragments), f| {
+                current.copy_from(parent, s, f);
+                fragments.replace(saved_fragments.load(s, f), f);
+                saved_index.load(f);
+                index.store(f);
+            },
+        );
         self.emit_branch_to_target(next, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -301,6 +323,12 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_json_packed_element(&current, index, &entry, decline, decline, f);
         f.instruction(&Instruction::Else);
+        let key_done = self.open_frame(ControlFrameKind::Block, f);
+        let quote_key = self.open_frame(ControlFrameKind::Block, f);
+        output.cached_key(self, &fragments, index, quote_key, f);
+        self.emit_branch_to_target(key_done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let keys = s
             .field(CompactDataShapeSchema::KEYS)
             .read(&current.shape, s, f)
@@ -313,6 +341,8 @@ impl FunctionBuilder<'_> {
         );
         output.quote(self, &key, 1, decline, f);
         key.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let storage = s
             .reserve_gc_local(f)
             .initialize(current.storage.load(s, f).require_non_null(f), f);
@@ -396,11 +426,17 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         s.release_i32_local(source, f);
         s.release_i32_local(length, f);
-        self.emit_json_parent_at_depth(&parents, depth, f, |(parent, saved_index), f| {
-            parent.copy_from(&current, s, f);
-            index.load(f);
-            saved_index.store(f);
-        });
+        self.emit_json_parent_at_depth(
+            &parents,
+            depth,
+            f,
+            |(parent, saved_index, saved_fragments), f| {
+                parent.copy_from(&current, s, f);
+                saved_fragments.replace(fragments.load(s, f), f);
+                index.load(f);
+                saved_index.store(f);
+            },
+        );
         Self::emit_json_advance_member(depth, f);
         self.emit_json_capture_container(&entry, &prototypes, &current, decline, f);
         leaf.value.copy_from(&entry, f);
@@ -435,7 +471,9 @@ impl FunctionBuilder<'_> {
         }
         leaf.clear(s, f);
         entry.clear(f);
-        for (frame, i) in parents {
+        fragments.clear(f);
+        for (frame, i, saved_fragments) in parents {
+            saved_fragments.clear(f);
             frame.clear(s, f);
             s.release_i32_local(i, f);
         }

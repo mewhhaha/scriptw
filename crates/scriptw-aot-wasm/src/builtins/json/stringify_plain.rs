@@ -17,6 +17,8 @@ use crate::objects::{ChainAnswer, ChainKey};
 use crate::runtime_helpers::{JsonStringifyPlainValueArguments, JsonStringifyPlainValueParameters};
 
 mod compact_root;
+mod key_cache;
+mod key_output;
 mod traversal;
 
 impl FunctionBuilder<'_> {
@@ -603,15 +605,17 @@ impl FunctionBuilder<'_> {
         prototype.clear(f);
         let (storage, shape) = self.emit_json_ordered_compact_storage(&header, general, f);
         header.clear(f);
-        let keys = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataShapeSchema::KEYS)
-                .read(&shape, s, f)
-                .reference(),
-            f,
-        );
+        let cache = self.emit_json_key_cache_or_branch(&shape, general, f);
         shape.clear(f);
+        let prefix = s.reserve_i64_local(f);
+        s.array_type::<CompactScalarArray>()
+            .read(&cache, GcIndex::Constant(0), s, f)
+            .store_i64(prefix, f);
         let count = s.reserve_i32_local(f);
-        s.array_type::<CompactShapeKeys>().length(&keys, s, f);
+        prefix.load(f);
+        f.instruction(&Instruction::I64Const(32));
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I32WrapI64);
         count.store(f);
         count.load(f);
         f.instruction(&Instruction::I32Const(COMPACT_ROOT_MAX_MEMBERS));
@@ -620,7 +624,9 @@ impl FunctionBuilder<'_> {
 
         let done = self.open_frame(ControlFrameKind::Block, f);
         let growable = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_json_exact_compact_root(&storage, &keys, count, result, growable, general, f);
+        self.emit_json_exact_compact_root(
+            &storage, &cache, count, prefix, result, growable, general, f,
+        );
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -662,21 +668,21 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Or);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(general, f);
-        let key = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactShapeKeys>()
-                .read(&keys, index, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_json_quote_into_cursor(
-            &accumulator,
-            &output,
-            &key,
-            Some(emitted),
-            overflow_label,
-            f,
-        );
-        key.clear(f);
+        emitted.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        output.push_literal(&accumulator, ",", overflow_label, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let fragment = key_cache::JsonKeyFragment::read(&cache, index, s, f);
+        let reservation = s.reserve_i32_local(f);
+        fragment.length().load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
+        reservation.store(f);
+        output.reserve(&accumulator, reservation, overflow_label, s, f);
+        key_output::KeyOutput::Growable(&output).write(self, &cache, &fragment, output.length(), f);
+        s.release_i32_local(reservation, f);
+        fragment.clear(s, f);
         primitive.load(f);
         s.release_i32_local(primitive, f);
         self.open_frame(ControlFrameKind::If, f);
@@ -714,7 +720,8 @@ impl FunctionBuilder<'_> {
         accumulator.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        keys.clear(f);
+        cache.clear(f);
+        s.release_i64_local(prefix, f);
         storage.clear(f);
         s.release_i32_local(count, f);
         Ok(())

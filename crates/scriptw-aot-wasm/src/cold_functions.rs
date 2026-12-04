@@ -22,6 +22,7 @@ fn is_cold(identity: &FunctionIdentity) -> bool {
                 | H::ForOfAbruptClose
                 | H::ModuleRejected
                 | H::LegacyReflectionResolve
+                | H::LegacyParameterEnvironmentAllocate
                 | H::ProxyCall
                 | H::ProxyConstruct
                 | H::ObjectReadProxy

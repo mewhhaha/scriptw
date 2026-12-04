@@ -1,5 +1,5 @@
 //! Published local entries consume borrowed rooted value triples without an argv.
-use super::runtime_dispatch::{emit_opaque_native_caller, NativeCallerBoundary};
+use super::runtime_dispatch::{emit_callable_code, emit_native_code_i32, NativeCallerBoundary};
 use super::*;
 use crate::gc_types::{
     ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionLocal,
@@ -99,7 +99,22 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcCallResult {
-        let boundary = NativeCallerBoundary::enter(callable, schema, function);
+        let code = emit_callable_code(callable, schema, function);
+        let completion = self.emit_call_with_code(callable, &code, entry, schema, function);
+        code.clear(function);
+        completion
+    }
+
+    pub(crate) fn emit_call_with_code(
+        &self,
+        callable: &GcLocal<FunctionObject>,
+        code: &GcLocal<ExecutableCode>,
+        entry: &FunctionLocal<R>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcCallResult {
+        let boundary =
+            NativeCallerBoundary::enter_published_local(callable, code, schema, function);
         self.emit(callable, schema, function);
         let result = schema.call_reference(entry, function);
         boundary.restore(schema, function);
@@ -109,17 +124,24 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
     pub(crate) fn emit_return_call(
         &self,
         callable: &GcLocal<FunctionObject>,
+        code: &GcLocal<ExecutableCode>,
         entry: &FunctionLocal<R>,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        emit_opaque_native_caller(callable, schema, function);
+        // Every native typed-local entry is opaque. Source entries own their
+        // activations and can still be entered via a proper tail call.
+        emit_native_code_i32(code, schema, function);
         function.instruction(&Instruction::If(BlockType::Empty));
-        let boundary = NativeCallerBoundary::enter(callable, schema, function);
+        let previous = schema
+            .reserve_gc_local(function)
+            .initialize(schema.load_active_source_function(function), function);
+        schema.replace_active_source_function(callable, function);
         self.emit(callable, schema, function);
         let completion = schema.reserve_completion(function);
         completion.store_call(schema.call_reference(entry, function), function);
-        boundary.restore(schema, function);
+        schema.replace_active_source_function(&previous, function);
+        previous.clear(function);
         completion.emit(function);
         completion.clear(function);
         function.instruction(&Instruction::Return);

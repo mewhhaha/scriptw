@@ -2,10 +2,14 @@
 
 use super::*;
 use crate::gc_types::{
-    BindingCell, BindingCellSchema, BindingCellTable, DeclarativeEnvironmentSchema,
+    BindingCell, BindingCellSchema, BindingCellTable, DeclarativeEnvironmentSchema, Environment,
     EnvironmentSchema, GcIndex, RealmRecord,
 };
 
+use crate::runtime_helpers::{
+    HelperParameters, LegacyParameterEnvironmentAllocateArguments,
+    LegacyParameterEnvironmentAllocateParameters, RuntimeHelperFunctionBase, RuntimeHelperId,
+};
 use LegacyActivationFrameSchema as Frame;
 
 /// All slots of the validated record are writable simple formals.
@@ -25,65 +29,95 @@ impl FunctionBuilder<'_> {
             .map(ReusableParameterSlots)
     }
 
-    /// The same producer is used by R bootstrap and by the cold detachment
-    /// path. The replacement has no edges into the departing activation.
-    pub(crate) fn emit_replenish_mapped_parameter_environment(
+    pub(crate) fn compile_legacy_parameter_environment_allocate_helper(
         &mut self,
-        frame: &GcLocal<LegacyActivationFrame>,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::LegacyParameterEnvironmentAllocate);
+        let parameters =
+            self.helper_parameters::<LegacyParameterEnvironmentAllocateParameters>(&mut f);
         let s = self.runtime_schema();
-        let undefined = s.reserve_value_local(f);
-        undefined.set_undefined(f);
+        let undefined = s.reserve_value_local(&mut f);
+        undefined.set_undefined(&mut f);
         let cells = std::array::from_fn::<_, 8, _>(|_| {
-            self.emit_allocate_environment_cell(&undefined, false, true, true, f)
+            self.emit_allocate_environment_cell(&undefined, false, true, true, &mut f)
         });
-        let table = s.reserve_gc_local(f).initialize(
-            s.array_type::<BindingCellTable>()
-                .fixed(cells.iter().map(|cell| GcOperand::reference(cell, s)), f),
-            f,
+        let table = s.reserve_gc_local(&mut f).initialize(
+            s.array_type::<BindingCellTable>().fixed(
+                cells.iter().map(|cell| GcOperand::reference(cell, s)),
+                &mut f,
+            ),
+            &mut f,
         );
         for cell in cells.into_iter().rev() {
-            cell.clear(f);
+            cell.clear(&mut f);
         }
-        undefined.clear(f);
-        let parent = s.reserve_gc_local(f).initialize_null(s, f);
+        undefined.clear(&mut f);
+        let parent = s.reserve_gc_local(&mut f).initialize_null(s, &mut f);
         let environment =
-            self.emit_initialize_named_environment_header(&parent, &table, None, f)?;
+            self.emit_initialize_named_environment_header(&parent, &table, None, &mut f)?;
+        environment.load(s, &mut f);
+        environment.clear(&mut f);
+        parent.clear(&mut f);
+        table.clear(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// First borrow and observation both install a fresh, empty record.
+    fn emit_replenish_mapped_parameter_environment(
+        &self,
+        frame: &GcLocal<LegacyActivationFrame>,
+        base: RuntimeHelperFunctionBase,
+        f: &mut Function,
+    ) -> GcLocal<Environment> {
+        let s = self.runtime_schema();
+        let result = s.call_helper(LegacyParameterEnvironmentAllocateArguments::new(), base, f);
+        let environment = s
+            .reserve_gc_local(f)
+            .initialize(s.helper_reference_on_stack(result), f);
         s.field(Frame::REUSABLE_PARAMETER_ENVIRONMENT).write(
             frame,
             GcOperand::nullable_reference(&environment, s),
             s,
             f,
         );
-        environment.clear(f);
-        parent.clear(f);
-        table.clear(f);
-        Ok(())
+        environment
     }
 
     pub(crate) fn emit_borrow_mapped_parameter_environment(
         &mut self,
         slots: ReusableParameterSlots,
         f: &mut Function,
-    ) {
+    ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let owner = self
-            .source_activation
+        self.source_activation
             .as_mut()
-            .expect("admitted source activation");
-        owner.reusable_parameters = Some(slots);
-        let frame = owner
-            .reflection
+            .expect("admitted source activation")
+            .reusable_parameters = Some(slots);
+        let frame = self
+            .source_activation
             .as_ref()
+            .and_then(|owner| owner.reflection.as_ref())
             .expect("mapped activation owns a legacy slot");
-        let environment = s.reserve_gc_local(f).initialize(
+        let base = self.runtime_helper_base()?;
+        let spare = s.reserve_gc_local(f).initialize(
             s.field(Frame::REUSABLE_PARAMETER_ENVIRONMENT)
                 .read(frame, s, f)
-                .reference()
-                .require_non_null(f),
+                .reference(),
             f,
         );
+        let environment = s.reserve_gc_local(f).initialize(
+            spare.non_null_or_else(s, f, |f| {
+                f.rarely_reached();
+                let fresh = self.emit_replenish_mapped_parameter_environment(frame, base, f);
+                let reference = fresh.load(s, f);
+                fresh.clear(f);
+                reference
+            }),
+            f,
+        );
+        spare.clear(f);
         let parent = self.current_environment();
         s.field(EnvironmentSchema::PARENT).write(
             &environment,
@@ -112,6 +146,7 @@ impl FunctionBuilder<'_> {
         self.replace_current_environment(environment.load(s, f).nullable(), f);
         realm.clear(f);
         environment.clear(f);
+        Ok(())
     }
 
     pub(super) fn emit_return_mapped_parameter_environment(
@@ -163,29 +198,35 @@ impl FunctionBuilder<'_> {
         cells.clear(f);
     }
 
-    pub(super) fn emit_detach_observed_parameter_environment(
-        &mut self,
+    pub(super) fn emit_take_legacy_parameter_environment(
+        &self,
         frame: &GcLocal<LegacyActivationFrame>,
+        mapped: crate::gc_types::I64Local,
         f: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> Result<GcLocal<Environment, Nullable>, EmitError> {
         let s = self.runtime_schema();
         let actual = s
             .reserve_gc_local(f)
             .initialize(s.field(Frame::ENVIRONMENT).read(frame, s, f).reference(), f);
-        let spare = s.reserve_gc_local(f).initialize(
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let done = f.label_depth();
+        mapped.load(f);
+        f.instruction(&Instruction::I64Eqz);
+        f.branch_if_to_label(done);
+        actual.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        f.branch_if_to_label(done);
+        // A nonempty map with no separate environment borrows this depth's
+        // record. Keep it alive while installing the spare before publication.
+        actual.replace(
             s.field(Frame::REUSABLE_PARAMETER_ENVIRONMENT)
                 .read(frame, s, f)
                 .reference(),
             f,
         );
-        actual.load(s, f);
-        spare.load(s, f);
-        f.instruction(&Instruction::RefEq);
-        spare.clear(f);
-        actual.clear(f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_replenish_mapped_parameter_environment(frame, f)?;
+        self.emit_replenish_mapped_parameter_environment(frame, self.runtime_helper_base()?, f)
+            .clear(f);
         f.instruction(&Instruction::End);
-        Ok(())
+        Ok(actual)
     }
 }

@@ -242,6 +242,12 @@ waiter queues, resolve uncached object literal shapes, and close synchronous
 the normal iteration path. Embedding checkpoints continue to poll without
 sleeping.
 
+ABI 120 initializes the legacy activation stack with one nullable array.
+Each slot allocates its reusable reflection frame on the first eligible entry
+at that depth. A depth allocates a parameter environment only when an
+activation first borrows one. Reflection skips unused slots, and pooled
+activations use the borrowed record directly when resolving mapped arguments.
+
 ABI 119 lets eligible sloppy activations borrow a parameter environment
 from their depth slot. Observing mapped arguments detaches that environment
 before its cells can escape. Activation exit clears the pooled record's
