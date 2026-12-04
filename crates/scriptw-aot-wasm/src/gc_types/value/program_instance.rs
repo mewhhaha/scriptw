@@ -622,7 +622,9 @@ impl ProgramInstanceLocals {
             function.instruction(&Instruction::ArrayGet(
                 schema.array_type::<PooledStringTable>().type_index().raw(),
             ));
-            function.instruction(&Instruction::RefAsNonNull);
+            // The initializer populated this eager slot. Only consumers that
+            // require a non-null Wasm operand need an explicit refinement.
+            function.refine_non_null();
             return GcStackReference::new();
         }
         self.read_literal(schema, GcIndex::Literal(index), base, function)

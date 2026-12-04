@@ -20,10 +20,41 @@ pub(crate) struct UserFunctionActivationPlan<'a> {
 }
 
 impl<'a> UserFunctionActivationPlan<'a> {
+    #[cfg(test)]
     pub(crate) fn for_function(function: &'a FunctionIr) -> Result<Self, EmitError> {
+        Self::in_program(function, ProgramLegacyReflectionAudit::Observable)
+    }
+
+    pub(crate) fn in_program(
+        function: &'a FunctionIr,
+        audit: ProgramLegacyReflectionAudit,
+    ) -> Result<Self, EmitError> {
         // Validate the ORIGINAL mapped slots before considering their elision.
         // An optimization must never admit malformed mapped-arguments IR.
         let arguments = FunctionArgumentsProtocol::for_user_function(function)?;
+        if audit.is_unobservable()
+            && !function.strict
+            && function.protocol == FunctionProtocolIr::OrdinaryCallAndConstruct
+        {
+            if let Some(proof) = UnobservedSloppyArguments::admit(function)
+                .filter(|_| function.eval_environment.is_none())
+            {
+                return Ok(proof.consume_closed(arguments));
+            }
+            // Source arguments and parameter initializers still see the exact
+            // original mapped/unmapped object, including its aliased cells.
+            let FunctionArgumentsState::Pending(FunctionArgumentsKind::Present(original)) =
+                arguments.0
+            else {
+                return Err(EmitError::unsupported(
+                    "compiler invariant: ordinary sloppy callable missing its arguments protocol",
+                ));
+            };
+            let arguments = FunctionArgumentsProtocol(FunctionArgumentsState::Pending(
+                FunctionArgumentsKind::ClosedSloppyPresent(original),
+            ));
+            return Ok(Self::retaining_storage(function, arguments));
+        }
         Ok(match UnobservableLeafActivation::admit(function) {
             Some(leaf) => leaf.consume(arguments),
             None => match super::unobserved_strict::UnobservedStrictArguments::admit(function) {
@@ -58,6 +89,36 @@ impl<'a> UserFunctionActivationPlan<'a> {
             arguments,
             owned_bindings: &[],
         }
+    }
+
+    pub(crate) fn closed_sloppy_transport(&self) -> ClosedSloppyTransport {
+        match self.arguments.0 {
+            FunctionArgumentsState::Pending(FunctionArgumentsKind::ClosedSloppy { binds_this }) => {
+                ClosedSloppyTransport::Local { binds_this }
+            }
+            FunctionArgumentsState::Pending(FunctionArgumentsKind::ClosedSloppyPresent(_)) => {
+                ClosedSloppyTransport::Vector
+            }
+            FunctionArgumentsState::Pending(
+                FunctionArgumentsKind::Absent
+                | FunctionArgumentsKind::EmptyStrictBody(_)
+                | FunctionArgumentsKind::UnobservableLeaf
+                | FunctionArgumentsKind::UnobservedStrict
+                | FunctionArgumentsKind::DeferredLegacy(_)
+                | FunctionArgumentsKind::Present(_),
+            ) => ClosedSloppyTransport::Unaudited,
+            FunctionArgumentsState::BoundAbsent | FunctionArgumentsState::BoundPresent => {
+                unreachable!("entry planning precedes binding")
+            }
+        }
+    }
+
+    pub(crate) fn source(&self) -> &'a FunctionIr {
+        self.function
+    }
+
+    pub(crate) fn binding_storage(&self) -> (&'a [OwnedEnvBindingIr], bool) {
+        (self.owned_bindings, self.arguments.present().is_some())
     }
 
     pub(crate) fn into_parts(
@@ -489,3 +550,7 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "program_audit_tests.rs"]
+mod program_audit_tests;

@@ -153,6 +153,7 @@ pub use emit::{
     emit_compact_program_with_runtime_inputs, emit_with_intl_profile_and_runtime_cache,
     emit_with_intl_profile_and_runtime_inputs,
 };
+pub use emit::{emit_standalone_with_runtime_inputs, STANDALONE_MAIN_EXPORT};
 pub use emit::{
     emit_with_rooted_snapshot_and_runtime_cache, emit_with_rooted_snapshot_and_runtime_inputs,
 };

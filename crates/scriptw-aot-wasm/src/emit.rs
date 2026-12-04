@@ -503,56 +503,42 @@ pub(crate) struct FunctionBuilder<'a> {
 }
 
 pub fn emit(program: &ProgramIr) -> Result<WasmArtifact, EmitError> {
-    emit_with_intl_profile_and_runtime_inputs(
-        program,
-        PromiseRejectionPolicy::default(),
-        &scriptw_intl::IntlCompilationProfile::default(),
-        crate::RuntimeArtifactInputs::new(None),
-        crate::ProfileMode::None,
-    )
+    emit_with_promise_rejection_policy(program, PromiseRejectionPolicy::default())
 }
 
 pub fn emit_with_promise_rejection_policy(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
+    policy: PromiseRejectionPolicy,
 ) -> Result<WasmArtifact, EmitError> {
-    emit_with_intl_profile_and_runtime_inputs(
+    emit_with_intl_profile(
         program,
-        promise_rejection_policy,
+        policy,
         &scriptw_intl::IntlCompilationProfile::default(),
-        crate::RuntimeArtifactInputs::new(None),
-        crate::ProfileMode::None,
     )
 }
 
 /// Compile with one immutable Intl data selection for all emission retries.
-/// Programs without Intl or system-zone consumers leave its images unresolved.
 pub fn emit_with_intl_profile(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
+    policy: PromiseRejectionPolicy,
     intl_profile: &scriptw_intl::IntlCompilationProfile,
 ) -> Result<WasmArtifact, EmitError> {
-    emit_with_intl_profile_and_runtime_inputs(
-        program,
-        promise_rejection_policy,
-        intl_profile,
-        crate::RuntimeArtifactInputs::new(None),
-        crate::ProfileMode::None,
-    )
+    emit_with_intl_profile_and_runtime_cache(program, policy, intl_profile, None)
 }
 
 /// Compile with optional bounded persistence of the program-independent runtime.
 pub fn emit_with_intl_profile_and_runtime_cache(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
+    policy: PromiseRejectionPolicy,
     intl_profile: &scriptw_intl::IntlCompilationProfile,
     cache: Option<&dyn crate::RuntimeArtifactCache>,
 ) -> Result<WasmArtifact, EmitError> {
+    let inputs = crate::RuntimeArtifactInputs::new(cache);
     emit_with_intl_profile_and_runtime_inputs(
         program,
-        promise_rejection_policy,
+        policy,
         intl_profile,
-        crate::RuntimeArtifactInputs::new(cache),
+        inputs,
         crate::ProfileMode::None,
     )
 }
@@ -561,48 +547,41 @@ pub fn emit_with_intl_profile_and_runtime_cache(
 /// `profile` specialises the program's P; R never depends on it.
 pub fn emit_with_intl_profile_and_runtime_inputs(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
-    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
 ) -> Result<WasmArtifact, EmitError> {
+    let mode = ProgramPropertyAccess::Inline;
     emit_with_observation_mode(
         program,
-        promise_rejection_policy,
-        intl_profile,
-        false,
+        policy,
+        intl,
+        ProgramUse::Embeddable,
         inputs,
         profile,
-        ProgramPropertyAccess::Inline,
+        mode,
     )
 }
 
 /// Emit a portable program with shared runtime property access outside loops
-/// and compact passive literal storage. Applied read profiles can still
-/// specialise individual sites. NativeHost requires the ordinary emitter.
+/// and compact passive literal storage. NativeHost requires the ordinary emitter.
 pub fn emit_compact_program_with_runtime_inputs(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
-    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
 ) -> Result<WasmArtifact, EmitError> {
-    match inputs.source_compilation_profile() {
-        crate::RuntimeSourceCompilationProfile::Portable => {}
-        crate::RuntimeSourceCompilationProfile::NativeHost => {
-            return Err(EmitError::unsupported(
-                "compact program emission requires the Portable source compilation profile",
-            ));
-        }
-    }
+    let mode = ProgramPropertyAccess::SharedOutsideLoops;
     emit_with_observation_mode(
         program,
-        promise_rejection_policy,
-        intl_profile,
-        false,
+        policy,
+        intl,
+        ProgramUse::Embeddable,
         inputs,
         profile,
-        ProgramPropertyAccess::SharedOutsideLoops,
+        mode,
     )
 }
 
@@ -610,14 +589,15 @@ pub fn emit_compact_program_with_runtime_inputs(
 /// solely by the native host graph adapter.
 pub fn emit_with_rooted_snapshot(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
-    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
 ) -> Result<WasmArtifact, EmitError> {
+    let inputs = crate::RuntimeArtifactInputs::new(None);
     emit_with_rooted_snapshot_and_runtime_inputs(
         program,
-        promise_rejection_policy,
-        intl_profile,
-        crate::RuntimeArtifactInputs::new(None),
+        policy,
+        intl,
+        inputs,
         crate::ProfileMode::None,
     )
 }
@@ -625,15 +605,16 @@ pub fn emit_with_rooted_snapshot(
 /// Snapshot emission uses the same checked runtime cache as ordinary emission.
 pub fn emit_with_rooted_snapshot_and_runtime_cache(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
-    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
     cache: Option<&dyn crate::RuntimeArtifactCache>,
 ) -> Result<WasmArtifact, EmitError> {
+    let inputs = crate::RuntimeArtifactInputs::new(cache);
     emit_with_rooted_snapshot_and_runtime_inputs(
         program,
-        promise_rejection_policy,
-        intl_profile,
-        crate::RuntimeArtifactInputs::new(cache),
+        policy,
+        intl,
+        inputs,
         crate::ProfileMode::None,
     )
 }
@@ -641,57 +622,90 @@ pub fn emit_with_rooted_snapshot_and_runtime_cache(
 /// Rooted observation shares the same checked build-package/runtime cache owner.
 pub fn emit_with_rooted_snapshot_and_runtime_inputs(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
-    intl_profile: &scriptw_intl::IntlCompilationProfile,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
 ) -> Result<WasmArtifact, EmitError> {
+    let mode = ProgramPropertyAccess::Inline;
     emit_with_observation_mode(
         program,
-        promise_rejection_policy,
-        intl_profile,
-        true,
+        policy,
+        intl,
+        ProgramUse::RootedSnapshot,
         inputs,
         profile,
-        ProgramPropertyAccess::Inline,
+        mode,
     )
 }
 
+/// Emit for one synchronous evaluation in a fresh Realm; admitted programs
+/// carry a main export alias so retained embedding rejects them before entry.
+pub fn emit_standalone_with_runtime_inputs(
+    program: &ProgramIr,
+    policy: PromiseRejectionPolicy,
+    intl: &scriptw_intl::IntlCompilationProfile,
+    inputs: crate::RuntimeArtifactInputs<'_>,
+    profile: crate::ProfileMode<'_>,
+    compact: bool,
+) -> Result<WasmArtifact, EmitError> {
+    let mode = if compact {
+        ProgramPropertyAccess::SharedOutsideLoops
+    } else {
+        ProgramPropertyAccess::Inline
+    };
+    emit_with_observation_mode(
+        program,
+        policy,
+        intl,
+        ProgramUse::Standalone,
+        inputs,
+        profile,
+        mode,
+    )
+}
+
+pub const STANDALONE_MAIN_EXPORT: &str = "scriptw.standalone.main";
+
 fn emit_with_observation_mode(
     program: &ProgramIr,
-    promise_rejection_policy: PromiseRejectionPolicy,
+    policy: PromiseRejectionPolicy,
     intl_profile: &scriptw_intl::IntlCompilationProfile,
-    snapshot: bool,
+    usage: ProgramUse,
     inputs: crate::RuntimeArtifactInputs<'_>,
     profile: crate::ProfileMode<'_>,
     property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
+    if matches!(property_access, ProgramPropertyAccess::SharedOutsideLoops)
+        && matches!(
+            inputs.source_compilation_profile(),
+            crate::RuntimeSourceCompilationProfile::NativeHost
+        )
+    {
+        return Err(EmitError::unsupported(
+            "compact program emission requires the Portable source compilation profile",
+        ));
+    }
+    let snapshot = matches!(usage, ProgramUse::RootedSnapshot);
     let profile = crate::profile::ProfileUse::of(profile);
-    // Diagnostics are scanned *before* `program.script`: a stage that reports a
-    // reason for failing also declines to produce a script, so checking the
-    // script first replaces every honest diagnostic with the generic "no
-    // lowered script ir". Module linking is the case that made this visible —
-    // an unresolved specifier is a `LinkError`, not `Unsupported`, and used to
-    // reach the backend as nothing at all.
     if let Some(diagnostic) = program.wasm_blocking_diagnostic() {
         return Err(EmitError::unsupported(diagnostic.message.clone()));
     }
     let script = program.script.as_ref().ok_or_else(|| {
         EmitError::unsupported("unsupported in scriptw wasm-aot first slice: no lowered script ir")
     })?;
-    let is_module_entry = program
-        .modules
-        .as_ref()
-        .is_some_and(|graph| !graph.entry_is_script);
+    let is_module_entry = program.modules.as_ref().is_some_and(|g| !g.entry_is_script);
     if is_module_entry != script.module_entry_evaluation().is_some() {
         return Err(EmitError::unsupported(
             "compiler invariant violated: Module entry and trusted evaluation-completion operation must have the same owner",
         ));
     }
     let intl_selection = inputs.intl_selection(intl_profile)?;
+    let audit = ProgramLegacyReflectionAudit::for_program(program, usage);
     emit_script(
         script,
-        promise_rejection_policy,
+        audit,
+        policy,
         &intl_selection,
         snapshot,
         inputs,
@@ -702,6 +716,7 @@ fn emit_with_observation_mode(
 
 fn emit_script(
     script: &ScriptIr,
+    audit: ProgramLegacyReflectionAudit,
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &scriptw_intl::IntlDataSelection,
     snapshot: bool,
@@ -721,6 +736,7 @@ fn emit_script(
         if let Some(standalone) = runtime_requirement::StandaloneAdmission::new(script) {
             return Ok(module_assembly::emit_script_module(
                 standalone.script(),
+                audit,
                 ModuleKind::Standalone(&standalone),
                 promise_rejection_policy,
                 intl_selection,
@@ -752,6 +768,7 @@ fn emit_script(
     let runtime = crate::runtime_artifact_with_inputs(intl_selection, inputs)?;
     Ok(module_assembly::emit_script_module(
         script,
+        audit,
         ModuleKind::Program(&runtime),
         promise_rejection_policy,
         intl_selection,
@@ -833,6 +850,7 @@ pub(crate) fn emit_runtime_module(
     super::builtins::append_empty_dynamic_function_bodies(&mut script);
     module_assembly::emit_script_module(
         &script,
+        ProgramLegacyReflectionAudit::Observable,
         ModuleKind::Runtime(source_compilation_profile),
         PromiseRejectionPolicy::default(),
         intl_selection,
@@ -1947,7 +1965,7 @@ impl<'a> FunctionBuilder<'a> {
     #[allow(clippy::too_many_arguments)]
     fn new_function(
         schema: &'a RuntimeSchema,
-        function: &'a FunctionIr,
+        activation: UserFunctionActivationPlan<'a>,
         global_bindings: &'a GlobalBindingPlan,
         strings: &'a StringPool,
         functions: &'a FunctionMetaRegistry,
@@ -1956,8 +1974,7 @@ impl<'a> FunctionBuilder<'a> {
         runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
     ) -> Result<Self, EmitError> {
-        let (function, arguments_protocol, owned_env_bindings) =
-            UserFunctionActivationPlan::for_function(function)?.into_parts();
+        let (function, arguments_protocol, owned_env_bindings) = activation.into_parts();
         let owned_env_bindings = body_chunk_plan.map_or(
             owned_env_bindings,
             body_chunks::AssignedSplitBodyPlan::owned_env_bindings,

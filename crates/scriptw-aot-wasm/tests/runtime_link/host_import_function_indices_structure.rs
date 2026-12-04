@@ -538,7 +538,7 @@ fn sole_producer_builds_every_typed_role_and_registry_stores_authority_intact() 
     let producer = rust_code(bounded(
         EMIT_SOURCE,
         "let host_import_function_indices = HostImportFunctionIndices::new(",
-        "    let source = SourceFunctions::partition(script);",
+        "    let mut source = SourceFunctions::partition(",
     ));
     for (role, _, source_variable, _) in ROLES {
         assert_eq!(

@@ -663,3 +663,27 @@ fn embedder_fuel_limit_is_not_reset_and_different_foreign_programs_share_unchang
     assert_eq!(store.get_fuel().unwrap(), 0);
     assert_eq!(store.data().user_data::<UserData>().unwrap().calls, 0);
 }
+
+#[test]
+fn standalone_main_excludes_retained_embedding_and_snapshot_access() {
+    let compiler = Engine::new(RealmBuilder::new().build());
+    let unit = compiler
+        .compile_script(
+            "function twice(x) { return x.value + x.value; } print(twice({value: 21}));",
+            CompileOptions::default(),
+        )
+        .unwrap();
+    let artifact = compiler.emit_wasm_standalone(&unit, false).unwrap();
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &artifact).unwrap();
+    let mut store = store(&runtime, 0.0);
+    let mut linker = WasmtimeLinker::new(&runtime.engine);
+    runtime.register(&mut store, &mut linker).unwrap();
+    let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+    assert!(instance
+        .initialize(&mut store)
+        .err()
+        .unwrap()
+        .to_string()
+        .contains("one-shot evaluate"));
+    assert_output(instance.evaluate(&mut store).unwrap(), "42");
+}

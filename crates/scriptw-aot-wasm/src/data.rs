@@ -4814,16 +4814,23 @@ impl StringPool {
         scriptw_ir::decode_js_string_utf16(value)
     }
 
-    /// The UTF-16 units the passive image holds for an interned string.
+    /// Validated semantic code units of a collected literal, in wire byte order.
+    pub(crate) fn pooled_utf16(&self, value: &str) -> Result<&[[u8; 2]], EmitError> {
+        let span = self.pooled_code_units(value)?;
+        let start = span.byte_offset as usize;
+        let bytes = &self.pooled_code_unit_bytes[start..start + span.length as usize * 2];
+        let (units, remainder) = bytes.as_chunks::<2>();
+        debug_assert!(remainder.is_empty());
+        Ok(units)
+    }
+
     #[cfg(test)]
     pub(crate) fn pooled_utf16_for_test(&self, value: &str) -> Vec<u16> {
-        let units = self
-            .pooled_code_units(value)
-            .unwrap_or_else(|error| panic!("string `{value}` must exist in pool: {error:?}"));
-        let start = units.byte_offset as usize;
-        self.pooled_code_unit_bytes[start..start + units.length as usize * 2]
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        self.pooled_utf16(value)
+            .unwrap_or_else(|error| panic!("string `{value}` must exist in pool: {error:?}"))
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect()
     }
 

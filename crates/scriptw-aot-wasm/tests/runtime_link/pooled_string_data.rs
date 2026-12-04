@@ -249,9 +249,9 @@ fn speed_literal_reads_follow_their_descriptor_slots() {
     assert!(
         ops.windows(4).any(|w| matches!(w, [
         Operator::StructGet { .. }, Operator::I32Const { value },
-        Operator::ArrayGet { .. }, Operator::RefAsNonNull,
+        Operator::ArrayGet { .. }, Operator::LocalSet { .. } | Operator::LocalTee { .. },
     ] if *value == hot)),
-        "eager read has no call or branch"
+        "an eager read stores the initialized slot without a null check"
     );
     assert!(
         ops.windows(5).any(|w| matches!(w, [

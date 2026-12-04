@@ -34,7 +34,7 @@ impl<'a> UnobservedStrictArguments<'a> {
         // A default can create a closure before the body environment is installed.
         // Leave those initializer captures to the ordinary arguments protocol.
         let initializer_walk = BodyWalk {
-            child_callables: ChildCallables::MayNameArguments,
+            environment: EnvironmentUse::MayNameArguments,
             reject_this: false,
         };
         if !protocol_admitted
@@ -98,11 +98,7 @@ impl<'a> UnobservedSloppyArguments<'a> {
             || function.is_derived_constructor
             || function.generator_plan.is_some()
             || function.resumable_plan.is_some()
-            || function.params.len() > 8
-            || function
-                .params
-                .iter()
-                .any(|parameter| parameter.is_rest || parameter.default_init.is_some())
+            || !has_simple_parameter_list(function)
             || function.captures_lexical_arguments
             || function
                 .captured_bindings
@@ -113,6 +109,38 @@ impl<'a> UnobservedSloppyArguments<'a> {
             return None;
         }
         Some(Self(function))
+    }
+
+    pub(super) fn consume_closed(
+        self,
+        mut arguments: FunctionArgumentsProtocol,
+    ) -> UserFunctionActivationPlan<'a> {
+        arguments.0 = FunctionArgumentsState::Pending(FunctionArgumentsKind::ClosedSloppy {
+            binds_this: self.binds_this(),
+        });
+        // Keep physical environment hops for captures in either direction.
+        // In the remaining bodies, the only possible users of parameter cells
+        // were the now-unreachable legacy or local arguments objects.
+        let function = self.0;
+        if function.captured_bindings.is_empty()
+            && function.body.lexical_environment.is_none()
+            && function.owned_env_bindings.iter().all(|binding| {
+                binding.mutability == scriptw_ir::EnvironmentBindingMutabilityIr::Mutable
+                    && function
+                        .params
+                        .iter()
+                        .any(|param| param.name == binding.name)
+            })
+            && (BodyWalk {
+                environment: EnvironmentUse::ElideParameterSlots,
+                reject_this: false,
+            })
+            .block(&function.body)
+        {
+            UserFunctionActivationPlan::without_parameter_environment(function, arguments)
+        } else {
+            UserFunctionActivationPlan::retaining_storage(function, arguments)
+        }
     }
 
     /// Local transport can preserve deferred legacy reflection only if the
@@ -205,7 +233,7 @@ impl FunctionArgumentsProtocol {
     ) -> Option<u32> {
         let count = full_mapping_count(self.pending_legacy_arguments()?, params, owned)?;
         (BodyWalk {
-            child_callables: ChildCallables::MayNameArguments,
+            environment: EnvironmentUse::MayNameArguments,
             reject_this: false,
         })
         .block(body)
@@ -245,16 +273,19 @@ struct BodyWalk {
     /// this activation's binding only through an environment slot, which
     /// capture analysis gives the activation whenever a nested function
     /// names `arguments` or holds a direct eval.
-    child_callables: ChildCallables,
+    environment: EnvironmentUse,
     reject_this: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ChildCallables {
+enum EnvironmentUse {
     /// No environment slot holds the binding, so no closure created here,
     /// and no direct eval running in one, can name it.
     CannotNameArguments,
     MayNameArguments,
+    /// Neither a child callable nor a dynamic or slot-based identifier
+    /// reference may depend on the existence of this activation record.
+    ElideParameterSlots,
 }
 
 impl BodyWalk {
@@ -273,10 +304,10 @@ impl BodyWalk {
                     scriptw_ir::EvalEnvironmentRoleIr::WithObject { .. } => true,
                 });
         Self {
-            child_callables: if named {
-                ChildCallables::MayNameArguments
+            environment: if named {
+                EnvironmentUse::MayNameArguments
             } else {
-                ChildCallables::CannotNameArguments
+                EnvironmentUse::CannotNameArguments
             },
             reject_this: false,
         }
@@ -287,7 +318,9 @@ impl BodyWalk {
     }
 
     fn block(self, body: &BlockIr) -> bool {
-        body.statements.iter().all(|value| self.statement(value))
+        (self.environment != EnvironmentUse::ElideParameterSlots
+            || body.lexical_environment.is_none())
+            && body.statements.iter().all(|value| self.statement(value))
     }
 
     fn statement(self, source: &StatementIr) -> bool {
@@ -498,7 +531,8 @@ impl BodyWalk {
             | ExprIr::TypeOfUnresolvedIdentifier { name }
             | ExprIr::UpdateIdentifier { name, .. } => self.unobserved_name(name),
             ExprIr::EnvironmentIdentifier(reference) => {
-                self.unobserved_name(&reference.name)
+                self.environment != EnvironmentUse::ElideParameterSlots
+                    && self.unobserved_name(&reference.name)
                     && !matches!(
                         &reference.operation,
                         EnvironmentIdentifierOperationIr::Call {
@@ -623,7 +657,7 @@ impl BodyWalk {
             // A function value closes over this activation's environment
             // and nothing else of the invocation, and that environment has
             // no slot for the binding.
-            ExprIr::FunctionValue(_) => self.child_callables == ChildCallables::CannotNameArguments,
+            ExprIr::FunctionValue(_) => self.environment == EnvironmentUse::CannotNameArguments,
             // No source arguments reads, direct eval, class execution or
             // uninspected child plan may authorize elision.
             _ => false,

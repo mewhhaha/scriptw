@@ -194,9 +194,10 @@ Commands:
                                         `--module`, `--intl-*`, and non-default
                                         `--host-surface` are rejected (baked at
                                         `scriptw precompile` time)
-  build wasm [--module] <file>          compile JavaScript directly to Wasm (`.mjs` or
+  build wasm [--module] [--standalone] <file>
+                                        compile JavaScript directly to Wasm (`.mjs` or
                                         `--module` selects the ES module goal)
-  precompile [--policy speed|fast|size] [--module] [--native-only]
+  precompile [--policy speed|fast|size] [--module] [--standalone] [--native-only]
              [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
              [--native-outline PATH] [--native-startup PATH] [--native-startup-map PATH]
              <file> -o <image>
@@ -206,6 +207,8 @@ Commands:
                                         writes a read-only file by atomic rename.
                                         The size policy optimizes native code size and
                                         shares the runtime's generic property paths.
+                                        --standalone (also available for build wasm) targets
+                                        execution through the program entry point only.
                                         --native-only omits the portable program Wasm
                                         from the image to reduce its size.
                                         --size-optimizer uses a trusted wasm-opt on the
@@ -362,10 +365,9 @@ types options:
 
 /// Half the logical CPUs (respecting affinity and CPU quotas), at least one.
 fn cli_default_compilation_jobs() -> std::num::NonZeroUsize {
-    std::thread::available_parallelism()
-        .map_or(std::num::NonZeroUsize::MIN, |cpus| {
-            std::num::NonZeroUsize::new(cpus.get().div_ceil(2)).unwrap_or(cpus)
-        })
+    std::thread::available_parallelism().map_or(std::num::NonZeroUsize::MIN, |cpus| {
+        std::num::NonZeroUsize::new(cpus.get().div_ceil(2)).unwrap_or(cpus)
+    })
 }
 
 fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), String> {
@@ -492,8 +494,11 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
             if format != "wasm" {
                 return Err(format!("unknown build target: {format}"));
             }
-            let ParsedBuildWasmArgs { path, force_module } =
-                parse_build_wasm_args(&args.collect::<Vec<_>>())?;
+            let ParsedBuildWasmArgs {
+                path,
+                force_module,
+                standalone,
+            } = parse_build_wasm_args(&args.collect::<Vec<_>>())?;
             let source = read_source(&path)?;
             let is_module = force_module || is_module_path(&path);
             let options = CompileOptions {
@@ -503,11 +508,19 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
                 ..CompileOptions::default()
             };
             let engine = cli_engine(stdout);
-            let artifact = if is_module {
-                let unit = engine
-                    .compile_module(&source, options)
-                    .map_err(|err| err.to_string())?;
-                engine.emit_wasm(&unit).map_err(|err| err.to_string())?
+            let artifact = if standalone || is_module {
+                let unit = if is_module {
+                    engine.compile_module(&source, options)
+                } else {
+                    engine.compile_script(&source, options)
+                }
+                .map_err(|err| err.to_string())?;
+                if standalone {
+                    engine.emit_wasm_standalone(&unit, false)
+                } else {
+                    engine.emit_wasm(&unit)
+                }
+                .map_err(|err| err.to_string())?
             } else {
                 engine
                     .compile_script_to_wasm(source, options)
@@ -3626,13 +3639,17 @@ struct ParsedBuildWasmArgs {
     path: String,
     /// `--module`: force `ParseGoal::Module` regardless of the file extension.
     force_module: bool,
+    standalone: bool,
 }
 
 fn parse_build_wasm_args(args: &[String]) -> Result<ParsedBuildWasmArgs, String> {
     let mut path = None;
     let mut force_module = false;
+    let mut standalone = false;
     for arg in args {
         match arg.as_str() {
+            "--standalone" if !standalone => standalone = true,
+            "--standalone" => return Err("--standalone may only be specified once".into()),
             "--module" if !force_module => force_module = true,
             "--module" => return Err("--module may only be specified once".into()),
             value if !value.starts_with('-') && path.is_none() => {
@@ -3645,7 +3662,11 @@ fn parse_build_wasm_args(args: &[String]) -> Result<ParsedBuildWasmArgs, String>
         }
     }
     let path = path.ok_or_else(|| "build needs a source file".to_string())?;
-    Ok(ParsedBuildWasmArgs { path, force_module })
+    Ok(ParsedBuildWasmArgs {
+        path,
+        force_module,
+        standalone,
+    })
 }
 
 fn validate_precompiled_run_options(
@@ -5623,6 +5644,7 @@ mod tests {
             parse_build_wasm_args(&["app.js".to_string()]).unwrap(),
             ParsedBuildWasmArgs {
                 path: "app.js".to_string(),
+                standalone: false,
                 force_module: false,
             }
         );
@@ -5630,6 +5652,7 @@ mod tests {
             parse_build_wasm_args(&["--module".to_string(), "app.js".to_string()]).unwrap(),
             ParsedBuildWasmArgs {
                 path: "app.js".to_string(),
+                standalone: false,
                 force_module: true,
             }
         );
@@ -5637,6 +5660,7 @@ mod tests {
             parse_build_wasm_args(&["app.mjs".to_string(), "--module".to_string()]).unwrap(),
             ParsedBuildWasmArgs {
                 path: "app.mjs".to_string(),
+                standalone: false,
                 force_module: true,
             }
         );
@@ -5648,6 +5672,17 @@ mod tests {
             "--module".to_string(),
             "--module".to_string(),
             "app.js".to_string()
+        ])
+        .is_err());
+        assert!(
+            parse_build_wasm_args(&["app.js".into(), "--standalone".into()])
+                .unwrap()
+                .standalone
+        );
+        assert!(parse_build_wasm_args(&[
+            "app.js".into(),
+            "--standalone".into(),
+            "--standalone".into()
         ])
         .is_err());
         assert!(parse_build_wasm_args(&["--unknown".to_string(), "app.js".to_string()]).is_err());

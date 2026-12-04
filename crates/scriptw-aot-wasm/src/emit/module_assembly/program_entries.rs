@@ -3,12 +3,10 @@ use super::*;
 use crate::function_layout::ProgramInitializeIndex;
 use crate::gc_types::RuntimeSchema;
 
-/// Emits one module. A heap-backed script is split at the runtime/program
-/// boundary of the function space (see [`FunctionIndexLayout`]): the runtime
-/// module compiles every standard and host builtin and runtime helper, and a
-/// program module compiles only what the script owns, importing the rest.
+/// Emits one module, splitting heap-backed scripts at the runtime/program boundary.
 pub(crate) fn emit_script_module(
     script: &ScriptIr,
+    audit: ProgramLegacyReflectionAudit,
     kind: ModuleKind<'_>,
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &IntlDataSelection,
@@ -17,6 +15,7 @@ pub(crate) fn emit_script_module(
 ) -> Result<EmittedModule, EmitError> {
     emit_script_module_with_factory(
         script,
+        audit,
         kind,
         promise_rejection_policy,
         intl_selection,
@@ -35,6 +34,7 @@ pub(crate) fn emit_runtime_function_module(
     let script = super::native_program::prepare_native_program_script(program.program())?;
     emit_script_module_with_factory(
         &script,
+        ProgramLegacyReflectionAudit::Observable,
         ModuleKind::Program(validated.runtime()),
         PromiseRejectionPolicy::default(),
         validated.selection(),

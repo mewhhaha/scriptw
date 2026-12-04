@@ -705,6 +705,17 @@ impl EmbeddedRuntime {
                 self.prepared_linkage
                     .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules))
             });
+        if prepared.is_none()
+            && self
+                .modules
+                .program
+                .get_export_index(scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
+                .is_some()
+        {
+            return Err(EngineError::new(
+                "standalone program requires the standard unshadowed host linker",
+            ));
+        }
         let (program, roots) =
             wasm_runtime_link::instantiate_with_linkage(linker, store, &self.modules, prepared)?;
         let base_instance_count = store.instance_count();
@@ -836,6 +847,7 @@ impl EmbeddedRuntime {
             let mut store = restored.store;
             let mut instance =
                 self.bind_instance(&mut store, restored.last, restored.first, count)?;
+            instance.require_retained_entry(&mut store)?;
             let values = instance.bind_restored_snapshot(&mut store, snapshot, &restored.roots)?;
             Ok((store, instance, values))
         })
@@ -1052,6 +1064,22 @@ impl EmbeddedSnapshot {
 }
 
 impl EmbeddedInstance {
+    fn require_retained_entry(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<(), EngineError> {
+        if self
+            .program
+            .get_func(store, scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
+            .is_some()
+        {
+            return Err(EngineError::new(
+                "standalone program requires one-shot evaluate in a fresh Store",
+            ));
+        }
+        Ok(())
+    }
+
     /// Captures a shareable binary snapshot of this initialized instance's Store
     /// plus `values` (compacting the GC heap via Major GC first).
     pub fn capture_snapshot(
@@ -1114,6 +1142,7 @@ impl EmbeddedInstance {
         store: &mut WasmtimeStore<WasmStoreState>,
         snapshot: &EmbeddedSnapshot,
     ) -> Result<Vec<JsValue>, EngineError> {
+        self.require_retained_entry(store)?;
         {
             let state = store
                 .data()
@@ -1268,6 +1297,9 @@ impl EmbeddedInstance {
         store: &mut WasmtimeStore<WasmStoreState>,
         retain_entry_context: bool,
     ) -> Result<EmbeddedEvaluation, EngineError> {
+        if retain_entry_context {
+            self.require_retained_entry(store)?;
+        }
         let state = store
             .data_mut()
             .embedding

@@ -32,4 +32,38 @@ pub const CASES: &[ProductProgram] = &[
         source: "const value = 12345678901234567890n + 1n; print(String(value)); print('x😀'.length);",
         expected_stdout: "12345678901234567891\n3\n",
     },
+    ProductProgram {
+        name: "sloppy-formals",
+        source: r#"
+            function mapped(value) { value = 5; print(arguments[0]); arguments[0] = 9; return value; }
+            print(mapped(2));
+        "#,
+        expected_stdout: "5\n9\n",
+    },
+    ProductProgram {
+        name: "sloppy-receiver",
+        source: r#"
+            function unmapped(value = 1) { value = 5; return arguments[0]; }
+            function receiver() { return this; }
+            print(unmapped(2));
+            print(receiver() === globalThis);
+            print(typeof receiver.call(7));
+        "#,
+        expected_stdout: "2\ntrue\nobject\n",
+    },
+    ProductProgram {
+        name: "indirect-legacy-reflection",
+        source: r#"
+            function outer(n) { return inner(n); }
+            function inner(n) { return inspect(); }
+            function inspect() {
+                const key = ["arg", "uments"].join("");
+                print(inner[key][0]);
+                print(Object.getOwnPropertyDescriptor(inner, key).value[0]);
+                print(Reflect.get(inner, "caller") === outer);
+            }
+            outer(42);
+        "#,
+        expected_stdout: "42\n42\ntrue\n",
+    },
 ];

@@ -2124,6 +2124,7 @@ pub struct CompilationUnit {
 }
 
 enum WasmEmission {
+    Standalone { compact: bool },
     Ordinary,
     Compact,
 }
@@ -3479,10 +3480,11 @@ impl Engine {
     ) -> Result<ProgramWasmArtifact, EngineError> {
         let unit = self.compile_prepared_on_current_thread(prepared)?;
         let emit_started = std::time::Instant::now();
-        let artifact = self.emit_wasm_with_cache_on_current_thread(
+        let artifact = self.emit_wasm_with_policy_on_current_thread(
             &unit,
             cache.as_deref(),
             scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost,
+            WasmEmission::Standalone { compact: false },
         )?;
         if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
             eprintln!(
@@ -3522,6 +3524,23 @@ impl Engine {
 
     pub fn emit_wasm(&self, unit: &CompilationUnit) -> Result<Artifact, EngineError> {
         run_on_sized_stack(|| self.emit_wasm_on_current_thread(unit))
+    }
+
+    /// Emit for one-shot execution in a fresh Realm. Reflection-elided images
+    /// support evaluate but cannot retain entry context for later JS calls.
+    pub fn emit_wasm_standalone(
+        &self,
+        unit: &CompilationUnit,
+        compact: bool,
+    ) -> Result<Artifact, EngineError> {
+        run_on_sized_stack(|| {
+            self.emit_wasm_with_policy_on_current_thread(
+                unit,
+                program_wasm_cache().as_deref(),
+                scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,
+                WasmEmission::Standalone { compact },
+            )
+        })
     }
 
     /// Emit Portable Wasm for a size-sensitive deployment. Static property sites
@@ -3631,22 +3650,39 @@ impl Engine {
         emission: WasmEmission,
     ) -> Result<Artifact, EngineError> {
         let runtime_cache = cache.map(wasm_runtime_link::RuntimeWasmCache::new);
-        let emit = match emission {
-            WasmEmission::Ordinary => scriptw_aot_wasm::emit_with_intl_profile_and_runtime_inputs,
-            WasmEmission::Compact => scriptw_aot_wasm::emit_compact_program_with_runtime_inputs,
+        let inputs = embedded_runtime::inputs(
+            runtime_cache
+                .as_ref()
+                .map(|cache| cache as &dyn scriptw_aot_wasm::RuntimeArtifactCache),
+            source_compilation_profile,
+        );
+        let artifact = match emission {
+            WasmEmission::Standalone { compact } => {
+                scriptw_aot_wasm::emit_standalone_with_runtime_inputs(
+                    &unit.ir,
+                    unit.promise_rejection_policy,
+                    &unit.intl_profile,
+                    inputs,
+                    unit.execution_profile.mode(),
+                    compact,
+                )
+            }
+            WasmEmission::Ordinary | WasmEmission::Compact => {
+                let emit = if matches!(emission, WasmEmission::Compact) {
+                    scriptw_aot_wasm::emit_compact_program_with_runtime_inputs
+                } else {
+                    scriptw_aot_wasm::emit_with_intl_profile_and_runtime_inputs
+                };
+                emit(
+                    &unit.ir,
+                    unit.promise_rejection_policy,
+                    &unit.intl_profile,
+                    inputs,
+                    unit.execution_profile.mode(),
+                )
+            }
         };
-        match emit(
-            &unit.ir,
-            unit.promise_rejection_policy,
-            &unit.intl_profile,
-            embedded_runtime::inputs(
-                runtime_cache
-                    .as_ref()
-                    .map(|cache| cache as &dyn scriptw_aot_wasm::RuntimeArtifactCache),
-                source_compilation_profile,
-            ),
-            unit.execution_profile.mode(),
-        ) {
+        match artifact {
             Ok(wasm) => {
                 // `scriptw build wasm` and the Test262 wasm-aot backend both reach
                 // emission through here and never through
@@ -4096,7 +4132,7 @@ impl Engine {
         let runtime_cache = cache
             .as_deref()
             .map(wasm_runtime_link::RuntimeWasmCache::new);
-        let artifact = scriptw_aot_wasm::emit_with_intl_profile_and_runtime_inputs(
+        let artifact = scriptw_aot_wasm::emit_standalone_with_runtime_inputs(
             &unit.ir,
             unit.promise_rejection_policy,
             &unit.intl_profile,
@@ -4107,6 +4143,7 @@ impl Engine {
                 scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost,
             ),
             unit.execution_profile.mode(),
+            false,
         )
         .map_err(|err| EngineError::from_wasm_emit_error(&unit.ir, err))?;
         if std::env::var_os("SCRIPTW_WASM_TRACE_DUMP").is_some() {

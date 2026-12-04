@@ -30,6 +30,7 @@ use program_entries::ProgramExports;
 #[allow(clippy::too_many_arguments)]
 fn emit_script_module_with_factory(
     script: &ScriptIr,
+    audit: ProgramLegacyReflectionAudit,
     kind: ModuleKind<'_>,
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &IntlDataSelection,
@@ -330,7 +331,7 @@ fn emit_script_module_with_factory(
         ),
     )
     .with_gc_imports(gc_host_imports);
-    let source = SourceFunctions::partition(script);
+    let mut source = SourceFunctions::partition(script, audit)?;
     let helper_emission =
         RuntimeHelperEmission::NONE.with(RuntimeHelperFact::UsesJsonStringify, uses_json_stringify);
     let helpers_of = |program_owned: bool| {
@@ -570,7 +571,10 @@ fn emit_script_module_with_factory(
                 .flatten();
             let mut builder = FunctionBuilder::new_function(
                 module_package.schema(),
-                function,
+                source
+                    .activations
+                    .remove(&function.id)
+                    .expect("one activation plan per source body"),
                 script
                     .prepared_script_units()
                     .find(|unit| unit.function_ids.contains(&function.id))
@@ -1635,6 +1639,11 @@ fn emit_script_module_with_factory(
     // derives each matching declaration from the body identity at the push;
     // helper-index accessors and attribution use the same closed helper domain.
     let mut exports = ExportSection::new();
+    if audit.is_unobservable() {
+        if let Some(main) = layout.main_index() {
+            exports.export(crate::STANDALONE_MAIN_EXPORT, ExportKind::Func, main);
+        }
+    }
     entry_exports.append(
         module_package.schema(),
         module_package.global_prelude_phase(),

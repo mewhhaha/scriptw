@@ -297,6 +297,7 @@ fn portable_program_bytes_match_with_and_without_the_cargo_prefix() {
     let emit = |runtime: &Arc<RuntimeArtifact>, selection: &IntlDataSelection| {
         crate::emit::emit_script_module(
             &script,
+            crate::arguments_protocol::ProgramLegacyReflectionAudit::Observable,
             crate::runtime_artifact::ModuleKind::Program(runtime),
             crate::PromiseRejectionPolicy::default(),
             selection,

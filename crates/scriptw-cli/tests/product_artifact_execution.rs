@@ -492,3 +492,67 @@ fn cli_build_wasm_supports_module_flag_and_mjs_extension() {
         "building a `.js` file containing `export` without `--module` must fail"
     );
 }
+
+#[test]
+fn standalone_cli_artifacts_use_the_one_shot_entry() {
+    let directory = Directory::new();
+    let cache = directory.0.join("cache");
+    let source = directory.0.join("closed.js");
+    fs::write(&source, "function f(x) { return x + 1; } print(f(41));").unwrap();
+    let path = source.to_str().unwrap();
+    let marker = b"scriptw.standalone.main";
+    for standalone in [false, true] {
+        let dump = directory.0.join("program.wasm");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_scriptw"));
+        command.args(["--jobs", "1", "build", "wasm"]);
+        if standalone {
+            command.arg("--standalone");
+        }
+        let output = command
+            .arg(path)
+            .env("SCRIPTW_CACHE_DIR", &cache)
+            .env("SCRIPTW_WASM_DUMP", &dump)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(dump).unwrap();
+        assert_eq!(
+            bytes.windows(marker.len()).any(|window| window == marker),
+            standalone
+        );
+    }
+
+    let image = directory.0.join("closed.swep");
+    let output = run_scriptw_cli(
+        &[
+            "--jobs",
+            "1",
+            "precompile",
+            "--standalone",
+            "--native-only",
+            path,
+            "-o",
+            image.to_str().unwrap(),
+        ],
+        &cache,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let executed = run_scriptw_cli(&["run", image.to_str().unwrap()], &cache);
+    assert!(
+        execution_matches(
+            executed.status.success(),
+            &String::from_utf8_lossy(&executed.stdout),
+            "42\n"
+        ),
+        "{}",
+        String::from_utf8_lossy(&executed.stderr)
+    );
+}

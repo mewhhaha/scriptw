@@ -44,6 +44,7 @@ struct PrecompileArgs {
     policy: PrecompilePolicy,
     source: String,
     module: bool,
+    standalone: bool,
     native_only: bool,
     size_optimizer: Option<PathBuf>,
     native_layout: Option<PathBuf>,
@@ -62,6 +63,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     let mut policy = None;
     let mut source = None;
     let mut force_module = false;
+    let mut standalone = false;
     let mut native_only = false;
     let mut size_optimizer = None;
     let mut native_layout = None;
@@ -126,11 +128,13 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
                 native_startup_map = Some(layout_path(argument, args.next())?);
             }
             "--module" if !force_module => force_module = true,
+            "--standalone" if !standalone => standalone = true,
             "--native-only" if !native_only => native_only = true,
             "--policy"
             | "-o"
             | "--output"
             | "--module"
+            | "--standalone"
             | "--native-only"
             | "--size-optimizer"
             | "--native-layout"
@@ -152,6 +156,7 @@ fn parse(args: &[String]) -> Result<PrecompileArgs, String> {
     Ok(PrecompileArgs {
         policy: policy.unwrap_or_default(),
         module: force_module || super::is_module_path(&source),
+        standalone,
         native_only,
         size_optimizer,
         native_layout,
@@ -313,6 +318,7 @@ pub(super) fn command(
         policy,
         source: path,
         module,
+        standalone,
         native_only,
         size_optimizer,
         native_layout,
@@ -326,11 +332,15 @@ pub(super) fn command(
     if native_layout_map.is_some() && (native_startup.is_some() || native_startup_map.is_some()) {
         return Err("use --native-startup-map to record ranges for a startup layout".into());
     }
-    if native_layout_map.as_ref().or(native_startup_map.as_ref()).is_some_and(|map| {
-        map == &output
-            || publication_location(map)
-                .is_some_and(|location| Some(location) == publication_location(&output))
-    }) {
+    if native_layout_map
+        .as_ref()
+        .or(native_startup_map.as_ref())
+        .is_some_and(|map| {
+            map == &output
+                || publication_location(map)
+                    .is_some_and(|location| Some(location) == publication_location(&output))
+        })
+    {
         return Err("the native layout map and image need distinct output paths".into());
     }
     let placement = native_layout
@@ -357,6 +367,7 @@ pub(super) fn command(
     }
     .map_err(|error| error.to_string())?;
     let artifact = match policy {
+        _ if standalone => compiler.emit_wasm_standalone(&unit, policy == PrecompilePolicy::Size),
         PrecompilePolicy::Size => compiler.emit_wasm_compact(&unit),
         PrecompilePolicy::Speed | PrecompilePolicy::Fast => compiler.emit_wasm(&unit),
     }
@@ -545,6 +556,7 @@ mod tests {
                 policy: PrecompilePolicy::Speed,
                 source: "app.js".into(),
                 module: false,
+                standalone: false,
                 native_only: false,
                 size_optimizer: None,
                 native_layout: None,
@@ -578,7 +590,13 @@ mod tests {
             parse(&strings(&["--policy", "size", "app.js", "-o", "a"])).map(|args| args.policy),
             Ok(PrecompilePolicy::Size)
         );
+        assert!(
+            parse(&strings(&["--standalone", "app.js", "-o", "a"]))
+                .unwrap()
+                .standalone
+        );
         for invalid in [
+            &["--standalone", "--standalone", "app.js", "-o", "a"][..],
             &["app.js"][..],
             &["-o", "a"],
             &["app.js", "-o"],

@@ -41,6 +41,7 @@ cargo build --locked --release -p scriptw-run --bin scriptw-run
 ```
 
 A precompiled image runs on the same Scriptw build and CPU features that produced it.
+One-shot script execution can omit legacy `caller` and `arguments` bookkeeping when the compiler proves the whole script cannot observe them. Use `--standalone` with `build wasm` or `precompile` to enable this proof for an artifact used solely through its entry point.
 For edge deployment, add `--native-only` to `precompile` to omit the portable Wasm copy from the image.
 Add `--policy size` to use the shared ECMAScript runtime for generic property access paths and optimize native code for size (`OptLevel::SpeedAndSize`).
 With an execution profile, the size policy also moves first-use cache setup for property reads that never ran during training into the shared runtime. [Profile-guided lowering results](docs/rust-rewrite/benchmarks.md#profile-guided-lowering)

@@ -20,6 +20,7 @@
 use scriptw_ir::{FunctionId, FunctionIr, ScriptIr};
 use std::collections::BTreeMap;
 
+use crate::arguments_protocol::{ProgramLegacyReflectionAudit, UserFunctionActivationPlan};
 use crate::runtime_artifact::ModuleKind;
 use crate::runtime_helpers::RuntimeHelperFunctionBase;
 
@@ -95,6 +96,7 @@ pub(crate) enum SourceBodyOwner {
 pub(crate) struct SourceFunctions<'a> {
     pub(crate) runtime_owned: Vec<&'a FunctionIr>,
     pub(crate) program: Vec<&'a FunctionIr>,
+    pub(crate) activations: BTreeMap<FunctionId, UserFunctionActivationPlan<'a>>,
     numeric_leaves: BTreeMap<FunctionId, crate::functions::NumericLeafPlan>,
     binary_numeric: Vec<BinaryNumericSource<'a>>,
     local_arguments: Vec<LocalArgumentsSource<'a>>,
@@ -111,8 +113,11 @@ struct LocalArgumentsSource<'a> {
 }
 
 impl<'a> SourceFunctions<'a> {
-    pub(crate) fn partition(script: &'a ScriptIr) -> Self {
-        let (runtime_owned, program): (Vec<_>, Vec<_>) = script
+    pub(crate) fn partition(
+        script: &'a ScriptIr,
+        audit: ProgramLegacyReflectionAudit,
+    ) -> Result<Self, crate::EmitError> {
+        let (runtime_owned, program): (Vec<&FunctionIr>, Vec<&FunctionIr>) = script
             .functions
             .iter()
             .partition(|function| crate::builtins::is_empty_dynamic_function_body(function));
@@ -133,20 +138,56 @@ impl<'a> SourceFunctions<'a> {
                     .map(|proof| BinaryNumericSource { function, proof })
             })
             .collect();
+        let activations = runtime_owned
+            .iter()
+            .map(|&function| (function, ProgramLegacyReflectionAudit::Observable))
+            .chain(program.iter().map(|&function| (function, audit)))
+            .map(|(function, audit)| {
+                Ok((
+                    function.id.clone(),
+                    UserFunctionActivationPlan::in_program(function, audit)?,
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>, crate::EmitError>>()?;
+        // A guarded body tail-calls the actual emitted partner by identity.
+        // Validate that identity before consulting either activation plan.
+        for function in &program {
+            if let Some(role) = &function.builtin_entry {
+                let partner_id = &role.partner().id;
+                let partner = activations
+                    .get(partner_id)
+                    .map(UserFunctionActivationPlan::source);
+                if !partner.is_some_and(|other| {
+                    other.id != function.id
+                        && other.strict == function.strict
+                        && other.params.len() == function.params.len()
+                        && other.protocol == function.protocol
+                        && other.builtin_entry.as_ref().is_some_and(|other_role| {
+                            std::mem::discriminant(role) != std::mem::discriminant(other_role)
+                                && other_role.partner().id == function.id
+                        })
+                }) {
+                    return Err(crate::EmitError::unsupported(format!(
+                        "compiler invariant: builtin entry guard `{}` requires a matching emitted partner `{partner_id}`", function.id
+                    )));
+                }
+            }
+        }
         let local_arguments = program
             .iter()
             .filter_map(|function| {
-                crate::function_entry::LocalArgumentsPlan::for_function(function)
+                crate::function_entry::LocalArgumentsPlan::with_activations(function, &activations)
                     .map(|proof| LocalArgumentsSource { function, proof })
             })
             .collect();
-        Self {
+        Ok(Self {
+            activations,
             runtime_owned,
             program,
             numeric_leaves,
             binary_numeric,
             local_arguments,
-        }
+        })
     }
 
     pub(crate) fn numeric_leaf(

@@ -4,6 +4,17 @@ use scriptw_ir::{
 
 use crate::EmitError;
 
+mod program_audit;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ClosedSloppyTransport {
+    Unaudited,
+    Vector,
+    Local { binds_this: bool },
+}
+
+pub(crate) use program_audit::{ProgramLegacyReflectionAudit, ProgramUse};
+
 mod strict_projection;
 pub(crate) use strict_projection::{ArgumentsProjectionRead, StrictArgumentsProjection};
 
@@ -30,6 +41,8 @@ enum FunctionArgumentsKind {
     Absent,
     EmptyStrictBody(EmptyStrictBody),
     UnobservableLeaf,
+    ClosedSloppy { binds_this: bool },
+    ClosedSloppyPresent(PresentArgumentsObjectProtocol),
     UnobservedStrict,
     DeferredLegacy(DeferredLegacyArgumentsPlan),
     Present(PresentArgumentsObjectProtocol),
@@ -160,6 +173,7 @@ impl FunctionArgumentsProtocol {
                 FunctionArgumentsKind::Absent
                 | FunctionArgumentsKind::EmptyStrictBody(_)
                 | FunctionArgumentsKind::UnobservableLeaf
+                | FunctionArgumentsKind::ClosedSloppy { .. }
                 | FunctionArgumentsKind::UnobservedStrict,
             ) => Ok(ArgumentsBindingProtocol(ArgumentsBindingAction::None)),
             FunctionArgumentsState::Pending(FunctionArgumentsKind::DeferredLegacy(plan)) => {
@@ -168,7 +182,10 @@ impl FunctionArgumentsProtocol {
                     ArgumentsBindingAction::DeferredLegacy(plan),
                 ))
             }
-            FunctionArgumentsState::Pending(FunctionArgumentsKind::Present(protocol)) => {
+            FunctionArgumentsState::Pending(
+                FunctionArgumentsKind::Present(protocol)
+                | FunctionArgumentsKind::ClosedSloppyPresent(protocol),
+            ) => {
                 self.0 = FunctionArgumentsState::BoundPresent;
                 Ok(ArgumentsBindingProtocol(ArgumentsBindingAction::Present(
                     protocol,
@@ -203,7 +220,11 @@ impl FunctionArgumentsProtocol {
     pub(crate) fn omits_legacy_reflection(&self) -> bool {
         matches!(
             self.0,
-            FunctionArgumentsState::Pending(FunctionArgumentsKind::UnobservableLeaf)
+            FunctionArgumentsState::Pending(
+                FunctionArgumentsKind::UnobservableLeaf
+                    | FunctionArgumentsKind::ClosedSloppy { .. }
+                    | FunctionArgumentsKind::ClosedSloppyPresent(_)
+            )
         )
     }
 
@@ -213,11 +234,14 @@ impl FunctionArgumentsProtocol {
                 FunctionArgumentsKind::Absent
                 | FunctionArgumentsKind::EmptyStrictBody(_)
                 | FunctionArgumentsKind::UnobservableLeaf
+                | FunctionArgumentsKind::ClosedSloppy { .. }
                 | FunctionArgumentsKind::UnobservedStrict
                 | FunctionArgumentsKind::DeferredLegacy(_),
             )
             | FunctionArgumentsState::BoundAbsent => None,
-            FunctionArgumentsState::Pending(FunctionArgumentsKind::Present(_))
+            FunctionArgumentsState::Pending(
+                FunctionArgumentsKind::Present(_) | FunctionArgumentsKind::ClosedSloppyPresent(_),
+            )
             | FunctionArgumentsState::BoundPresent => Some(()),
         }
     }
