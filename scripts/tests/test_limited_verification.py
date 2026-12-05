@@ -139,8 +139,9 @@ class CloudBudgetTests(unittest.TestCase):
                 raise FileNotFoundError(str(path)) from None
         affinity = [{0, 1, 2}]
         with patch.object(launcher.Path, "read_text", read), \
-                patch.object(launcher.os, "sched_getaffinity", lambda pid: affinity[0]), \
-                patch.object(launcher.os, "sched_setaffinity", lambda pid, cpus: affinity.__setitem__(0, cpus)):
+                patch.object(launcher.os, "sched_getaffinity", lambda pid: affinity[0], create=True), \
+                patch.object(launcher.os, "sched_setaffinity",
+                             lambda pid, cpus: affinity.__setitem__(0, cpus), create=True):
             self.assertEqual(launcher.require_cloud_budget(), 4294967296)
             self.assertEqual(affinity[0], {0})
             self.assertEqual(launcher.cloud_native_affinity(), 1)
