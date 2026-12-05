@@ -2017,7 +2017,6 @@ impl FunctionBuilder<'_> {
         key: &PropertyKeyLocals,
         incoming: &WasmDescriptor<'_>,
         result: &CompletionLocals,
-        ordinary_fallback: Option<I32Local>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -2136,7 +2135,7 @@ impl FunctionBuilder<'_> {
         mapping.clear(function);
         table.clear(function);
         function.instruction(&Instruction::Else);
-        if let Some(flag) = ordinary_fallback {
+        if let Some(flag) = self.deferred_ordinary_define_flag {
             flag.set_constant(1, function);
         } else {
             self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
@@ -2236,14 +2235,10 @@ impl FunctionBuilder<'_> {
                 target.cast_reference::<crate::gc_types::ArgumentsObject>(schema, function),
                 function,
             );
-            self.emit_arguments_define_own_property(
-                &arguments,
-                key,
-                incoming,
-                result,
-                run_ordinary,
-                function,
-            )?;
+            let prev_flag =
+                std::mem::replace(&mut self.deferred_ordinary_define_flag, run_ordinary);
+            self.emit_arguments_define_own_property(&arguments, key, incoming, result, function)?;
+            self.deferred_ordinary_define_flag = prev_flag;
             arguments.clear(function);
             function.instruction(&Instruction::Else);
         }

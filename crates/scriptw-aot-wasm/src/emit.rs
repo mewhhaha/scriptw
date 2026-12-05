@@ -425,6 +425,7 @@ pub(crate) struct FunctionBuilder<'a> {
     /// this body so far; later sites keep the plain dynamic read, so a body
     /// with hundreds of `a[k](...)` sites does not grow by one probe each.
     pub(crate) inline_indexed_callee_sites: u32,
+    pub(crate) deferred_ordinary_define_flag: Option<crate::gc_types::I32Local>,
     pub(crate) hoisted_vars: Vec<String>,
     emitted_local_count: u32,
     pub(crate) environment_depth: u32,
@@ -2342,6 +2343,7 @@ impl<'a> FunctionBuilder<'a> {
             instantiated_activation_slots: Default::default(),
             root_cell_tables: Default::default(),
             inline_indexed_callee_sites: 0,
+            deferred_ordinary_define_flag: None,
             emitted_local_count: 0,
             environment_depth: 0,
             control_stack: Vec::new(),

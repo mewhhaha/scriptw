@@ -2126,6 +2126,7 @@ impl<'a> FunctionBuilder<'a> {
             instantiated_activation_slots: Default::default(),
             root_cell_tables: Default::default(),
             inline_indexed_callee_sites: 0,
+            deferred_ordinary_define_flag: None,
             emitted_local_count: 0,
             environment_depth: 0,
             control_stack: Vec::new(),

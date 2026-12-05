@@ -310,14 +310,15 @@ fn emit_script_module_with_factory(
     let uses_json_stringify =
         compiled_standard_builtins.contains(&StandardBuiltinId::JsonStringify);
     let runtime_bootstrap_plan = if uses_heap {
-        match builtin_filter {
-            crate::builtin_pruning::BuiltinFilter::Pruned(pruned) => {
-                RuntimeBootstrapPlan::from_pruned(pruned)
-            }
-            crate::builtin_pruning::BuiltinFilter::All => RuntimeBootstrapPlan::full(),
-        }
+        RuntimeBootstrapPlan::full()
     } else {
         RuntimeBootstrapPlan::default()
+    };
+    let runtime_bootstrap_plan = match builtin_filter {
+        crate::builtin_pruning::BuiltinFilter::Pruned(pruned) if uses_heap => {
+            RuntimeBootstrapPlan::from_pruned(pruned)
+        }
+        _ => runtime_bootstrap_plan,
     };
     let host_import_function_indices = HostImportFunctionIndices::new(
         number_pow_import_function_index.map(NumberPowImportFunctionIndex::new),
@@ -431,7 +432,8 @@ fn emit_script_module_with_factory(
         property_access,
     );
     let is_unobservable = audit.is_unobservable();
-    let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas, audit)?;
+    let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas)?;
+    let entry_exports = entry_exports.with_embedding_exports(!is_unobservable);
     let pool_started = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());
     let shared_prefix = match (kind, validated_runtime) {
         (ModuleKind::Program(_), None) if builtin_filter.is_pruned() => None,

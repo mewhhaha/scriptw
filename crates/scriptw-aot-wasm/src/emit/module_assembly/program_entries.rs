@@ -2,7 +2,6 @@
 use super::*;
 use crate::function_layout::ProgramInitializeIndex;
 use crate::gc_types::RuntimeSchema;
-
 /// Emits one module, splitting heap-backed scripts at the runtime/program boundary.
 pub(crate) fn emit_script_module(
     script: &ScriptIr,
@@ -26,7 +25,6 @@ pub(crate) fn emit_script_module(
         &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
-
 /// Force a fresh P against the supplied R; ordinary emit() is never consulted.
 pub(crate) fn emit_runtime_function_module(
     program: &scriptw_ir::RuntimeFunctionProgram,
@@ -46,7 +44,6 @@ pub(crate) fn emit_runtime_function_module(
         &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
-
 /// Only the actual layout and validated native source witness mint this plan.
 /// Callers cannot choose an independent initializer index or factory slot.
 pub(super) struct ProgramExports {
@@ -56,7 +53,6 @@ pub(super) struct ProgramExports {
     owns_globals: bool,
     include_embedding_exports: bool,
 }
-
 impl ProgramExports {
     pub(super) fn debug_entry(&self) -> &'static str {
         if self.factory.is_some() {
@@ -73,7 +69,6 @@ impl ProgramExports {
         layout: &FunctionIndexLayout,
         factory: Option<NativeProgramFactory<'_>>,
         functions: &FunctionMetaRegistry,
-        audit: ProgramLegacyReflectionAudit,
     ) -> Result<Self, EmitError> {
         if matches!(kind, ModuleKind::Program(_)) != layout.program_initialize_index().is_some() {
             return Err(EmitError::unsupported(
@@ -95,8 +90,13 @@ impl ProgramExports {
             initialize: layout.program_initialize_index(),
             factory,
             owns_globals: kind.owns_globals(),
-            include_embedding_exports: !audit.is_unobservable(),
+            include_embedding_exports: true,
         })
+    }
+
+    pub(super) fn with_embedding_exports(mut self, include: bool) -> Self {
+        self.include_embedding_exports = include;
+        self
     }
 
     pub(super) fn append(
@@ -133,8 +133,7 @@ impl ProgramExports {
         if let Some(base) = helper_base.filter(|_| self.include_embedding_exports) {
             use crate::embedding_bridge::*;
             use RuntimeHelperId as H;
-            // These names expose checked semantic operations, never raw
-            // source function indices or mutable compiler ownership state.
+            // Checked semantic operations only (no raw indices or mutable ownership).
             for (name, helper) in [
                 (EMBEDDING_CALL, H::EmbeddingCall),
                 (

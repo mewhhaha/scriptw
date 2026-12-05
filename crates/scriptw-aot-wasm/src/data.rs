@@ -694,6 +694,12 @@ impl CompilerOwnedPool {
                     .clone(),
             );
         }
+        let standard_meta_count = function_metas
+            .values()
+            .filter(|meta| meta.standard_builtin.is_some())
+            .count();
+        let is_pruned_runtime = standard_meta_count > 0
+            && standard_meta_count < StandardBuiltinId::all_functions().len();
         let has_temporal = uses_temporal_calendar
             || compiled_standard_builtins
                 .iter()
@@ -738,8 +744,8 @@ impl CompilerOwnedPool {
             compiled_standard_builtins.contains(&StandardBuiltinId::PromiseConstructor);
         let has_typed_array =
             compiled_standard_builtins.contains(&StandardBuiltinId::TypedArrayConstructor);
-        let uses_regexp =
-            compiled_standard_builtins.contains(&StandardBuiltinId::RegExpConstructor);
+        let uses_regexp = !is_pruned_runtime
+            || compiled_standard_builtins.contains(&StandardBuiltinId::RegExpConstructor);
         let has_html_string = compiled_standard_builtins.iter().any(|builtin| {
             matches!(
                 builtin,
@@ -1873,7 +1879,11 @@ impl CompilerOwnedPool {
         // reachable from any program at all. Gating them behind a feature
         // predicate would reintroduce the exact `string must exist in pool`
         // panic this table exists to prevent.
-        pool.intern_runtime_error_catalog_filtered(compiled_standard_builtins);
+        if is_pruned_runtime {
+            pool.intern_runtime_error_catalog_filtered(compiled_standard_builtins);
+        } else {
+            pool.intern_runtime_error_catalog();
+        }
         // Every `TemporalCalendarId` spelling and canonical form, plus every
         // `Era` code, derived from the tables the emitters read rather than
         // listed again. Listing them was a standing drift risk in both
@@ -2567,9 +2577,7 @@ impl CompilerOwnedPool {
         }
         // Names are complete and R-owned before installation keys are proved.
         // Seal the final static boundary only after appending checked metadata.
-        let allow_partial = !compiled_standard_builtins.is_empty()
-            && compiled_standard_builtins.len() < StandardBuiltinId::all_functions().len();
-        pool.collect_intrinsic_property_layout_strings_for(function_metas, allow_partial)?;
+        pool.collect_intrinsic_property_layout_strings_for(function_metas, is_pruned_runtime)?;
         pool.seal_runtime_tables(function_metas)?;
         Ok(Self(pool))
     }

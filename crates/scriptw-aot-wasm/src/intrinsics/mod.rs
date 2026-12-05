@@ -336,16 +336,15 @@ impl FunctionBuilder<'_> {
         configurable: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let mut all_present = true;
-        let _ = accessors.try_map(|builtin| -> Result<(), ()> {
-            if self.functions.get(&builtin.function_id()).is_none() {
-                all_present = false;
-            }
-            Ok(())
-        });
-        if !all_present {
+        let Ok(accessors) = accessors.try_map(|builtin| {
+            self.functions
+                .get(&builtin.function_id())
+                .is_some()
+                .then_some(builtin)
+                .ok_or(())
+        }) else {
             return Ok(());
-        }
+        };
         let schema = self.runtime_schema();
         let materialize = |builtin| -> Result<crate::gc_types::ValueLocals, EmitError> {
             let callable = self.emit_intrinsic_accessor_callable(builtin, realm, function)?;
