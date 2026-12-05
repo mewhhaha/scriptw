@@ -29,8 +29,18 @@ impl ProvidedHooks {
                     .prepared_scripts()
                     .iter()
                     .any(|script| !matches!(script.kind, PreparedScriptKind::DirectEval(_))),
-                ProgramHook::RealmModuleImport => functions.module_graph().is_some(),
-                ProgramHook::ModuleBodyReaction => functions.module_execution_record_count() > 0,
+                ProgramHook::RealmModuleImport => {
+                    functions.module_graph().is_some()
+                        && functions
+                            .get(&StandardBuiltinId::ShadowRealmConstructor.function_id())
+                            .is_some()
+                }
+                ProgramHook::ModuleBodyReaction => {
+                    functions.module_execution_record_count() > 0
+                        && functions
+                            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+                            .is_some()
+                }
                 ProgramHook::RegExpProgramCandidate => strings.runtime_regexp_table().is_some(),
                 ProgramHook::ProgramLiteralResolve => strings.has_program_literals(),
             };

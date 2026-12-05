@@ -45,7 +45,7 @@ impl FunctionBuilder<'_> {
             .store(kind, f);
         f.instruction(&Instruction::I64Const(0));
         width.store(f);
-        for element in TypedArrayElementKind::ALL {
+        for element in self.compiled_typed_array_kinds() {
             kind.load(f);
             f.instruction(&Instruction::I32Const(element.encode()));
             f.instruction(&Instruction::I32Eq);
@@ -205,8 +205,9 @@ impl FunctionBuilder<'_> {
             .store(target_kind, f);
         f.instruction(&Instruction::I32Const(0));
         valid.store(f);
-        for a in TypedArrayElementKind::ALL {
-            for b in TypedArrayElementKind::ALL {
+        let compiled_kinds = self.compiled_typed_array_kinds();
+        for &a in &compiled_kinds {
+            for &b in &compiled_kinds {
                 if a.content_type() == b.content_type() {
                     kind.load(f);
                     f.instruction(&Instruction::I32Const(a.encode()));
@@ -318,7 +319,7 @@ impl FunctionBuilder<'_> {
                 s.field(TypedArrayObjectSchema::ELEMENT_KIND)
                     .read(&array, s, f)
                     .store(element_kind, f);
-                for element in TypedArrayElementKind::ALL {
+                for element in self.compiled_typed_array_kinds() {
                     element_kind.load(f);
                     f.instruction(&Instruction::I32Const(element.encode()));
                     f.instruction(&Instruction::I32Eq);
@@ -438,7 +439,7 @@ impl FunctionBuilder<'_> {
         s.field(TypedArrayObjectSchema::ELEMENT_KIND)
             .read(&array, s, f)
             .store(kind, f);
-        for element in TypedArrayElementKind::ALL {
+        for element in self.compiled_typed_array_kinds() {
             kind.load(f);
             f.instruction(&Instruction::I32Const(element.encode()));
             f.instruction(&Instruction::I32Eq);
@@ -1221,7 +1222,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Else);
         f.instruction(&Instruction::I32Const(0));
         valid.store(f);
-        for source_type in TypedArrayElementKind::ALL {
+        for source_type in self.compiled_typed_array_kinds() {
             if source_type.content_type() == kind.content_type() {
                 source_kind.load(f);
                 f.instruction(&Instruction::I32Const(source_type.encode()));

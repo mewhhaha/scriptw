@@ -397,7 +397,13 @@ impl StringPool {
         self.runtime_table_start = Some(self.bytes.len());
         self.compiler_owned = self.boundary();
         self.append_runtime_intrinsic_installations(functions)?;
-        self.append_runtime_intrinsic_property_layouts(functions)?;
+        let standard_count = functions
+            .values()
+            .filter(|meta| meta.standard_builtin.is_some())
+            .count();
+        let allow_partial = standard_count > 0
+            && standard_count < scriptw_ir::StandardBuiltinId::all_functions().len();
+        self.append_runtime_intrinsic_property_layouts_with_partial(functions, allow_partial)?;
         self.append_runtime_string_descriptors()?;
         self.compiler_owned = self.boundary();
         Ok(())

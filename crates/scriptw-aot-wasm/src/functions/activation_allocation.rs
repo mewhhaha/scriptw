@@ -211,6 +211,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::GeneratorPrototypeNext.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         self.emit_with_resumable_call_context(
             entry.function_object(),
@@ -313,6 +321,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::AsyncGeneratorPrototypeNext.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         self.emit_with_resumable_call_context(
             entry.function_object(),
@@ -421,6 +437,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         self.emit_with_resumable_call_context(
             entry.function_object(),

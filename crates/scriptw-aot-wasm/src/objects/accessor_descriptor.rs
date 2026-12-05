@@ -3,6 +3,7 @@
 
 use super::*;
 
+#[derive(Clone, Copy)]
 pub(crate) struct AccessorGetter<T>(T);
 
 impl<T> AccessorGetter<T> {
@@ -11,6 +12,7 @@ impl<T> AccessorGetter<T> {
     }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct AccessorSetter<T>(T);
 
 impl<T> AccessorSetter<T> {
@@ -20,6 +22,7 @@ impl<T> AccessorSetter<T> {
 }
 
 #[must_use]
+#[derive(Clone, Copy)]
 pub(crate) enum AccessorDescriptor<T> {
     Getter(AccessorGetter<T>),
     Setter(AccessorSetter<T>),

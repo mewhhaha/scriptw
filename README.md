@@ -57,6 +57,7 @@ Going further:
 - **Reuse compiled worker functions.** Keep a deployment's compiled functions through fresh NativeHost Stores. [Deployment guide](docs/rust-rewrite/contracts/foreign-modules.md#reuse-compiled-functions-in-fresh-stores)
 - **Prefetch profiled worker pages on Linux.** Attach measured startup and first-request file ranges to a sealed native image. [Prefetch guide](docs/rust-rewrite/contracts/foreign-modules.md#prefetch-a-sealed-native-image)
 - **Snapshot an initialized app.** Restore it into a fresh tenant Store with `EmbeddedRuntime::instantiate_from_snapshot`.
+- **Emit a compact portable `P.wasm` or self-contained WASI module.** `scriptw build wasm --standalone --compact hello.js -o hello.wasm` omits optional metadata/debug sections and compacts program tables; `scriptw build wasi hello.js -o hello.wasi.wasm` links a single WASI Preview 1 module (`_start` + `memory`) with dead-builtin and GC-type compaction (`--pruning auto|families|full`, `--module` with `"stdin"` `readByte` import, requiring a Wasm GC + exception-handling + tail-call WASI runtime such as Wasmtime 47).
 - **Inspect the Wasm.** `SCRIPTW_WASM_DUMP=hello.wasm ./target/release/scriptw build wasm hello.js`.
 - **Build an optimized compiler binary.** `scripts/build-dist.sh pgo` ([recipe and limits](CONTRIBUTING.md#dist-compiler-binary), [notices](THIRD-PARTY-NOTICES.md)).
 

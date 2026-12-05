@@ -123,6 +123,11 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::End);
         }
         for demand in DemandPrototype::ALL {
+            if self.is_pruned_runtime()
+                && !crate::builtin_pruning::is_demand_prototype_live(demand, self.functions)
+            {
+                continue;
+            }
             parameters.slot.load(&mut function);
             function.instruction(&Instruction::I32Const(demand.slot().gc_index() as i32));
             function.instruction(&Instruction::I32Eq);
@@ -230,6 +235,11 @@ impl FunctionBuilder<'_> {
                 || self
                     .strings
                     .has_intrinsic_property_layout(demand.layout())?)
+                || (self.is_pruned_runtime()
+                    && self
+                        .strings
+                        .intrinsic_property_layout_span(demand.layout())
+                        .is_ok_and(|span| span.count() == 0))
             {
                 continue;
             }

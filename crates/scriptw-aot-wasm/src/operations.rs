@@ -6989,7 +6989,10 @@ impl<'a> FunctionBuilder<'a> {
             function,
         );
         if let Some(base) = self.runtime_helper_base.filter(|_| {
-            self.uses_heap && self.outline_string_equality && self.compares_string_lengths_inline
+            self.uses_heap
+                && self.outline_string_equality
+                && self.compares_string_lengths_inline
+                && !self.compact_source_operations()
         }) {
             self.emit_literal_extent_equality_i32(&string, text, base, function)?;
         } else {

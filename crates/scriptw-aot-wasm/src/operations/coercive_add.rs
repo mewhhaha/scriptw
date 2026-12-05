@@ -92,7 +92,10 @@ impl FunctionBuilder<'_> {
         let left = schema.reserve_value_local(function);
         let right = schema.reserve_value_local(function);
         let result = schema.reserve_completion(function);
-        match StringAddSite::for_operands(lhs, rhs) {
+        match (!self.compact_source_operations())
+            .then(|| StringAddSite::for_operands(lhs, rhs))
+            .flatten()
+        {
             Some(site) => {
                 self.compile_string_add_site(site, lhs, rhs, &left, &right, &result, function)?
             }
@@ -122,6 +125,9 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.functions.property_access.shares_loops() {
+            return self.emit_coercive_add_kernel_call(left, right, result, function);
+        }
         left.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
         function.instruction(&Instruction::I32Eq);

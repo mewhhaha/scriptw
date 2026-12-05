@@ -29,7 +29,7 @@ impl FunctionBuilder<'_> {
             .initialize(self.emit_current_function_realm(function), function);
         let value = schema.reserve_value_local(function);
         value.set_undefined(function);
-        for kind in TypedArrayElementKind::ALL {
+        for kind in self.compiled_typed_array_kinds() {
             kind_local.load(function);
             function.instruction(&Instruction::I32Const(kind.encode()));
             function.instruction(&Instruction::I32Eq);

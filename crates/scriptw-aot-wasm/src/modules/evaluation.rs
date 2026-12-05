@@ -60,61 +60,69 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::Else);
-        let activation = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<ModuleRecord>()
-                .field(ModuleRecordSchema::ASYNC_ACTIVATION)
-                .read(record, schema, function)
-                .reference()
-                .require_non_null(function),
-            function,
-        );
-        schema
-            .struct_type::<AsyncActivation>()
-            .field(AsyncActivationSchema::MODULE_ENTRY_MODE)
-            .read(&activation, schema, function)
-            .store(state, function);
-        state.load(function);
-        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-            AsyncModuleEntryMode::Execute,
-        )));
-        function.instruction(&Instruction::I32Ne);
-        schema
-            .struct_type::<AsyncActivation>()
-            .field(AsyncActivationSchema::RESUME_POINT)
-            .read(&activation, schema, function)
-            .store(state, function);
-        state.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Ne);
-        function.instruction(&Instruction::I32Or);
-        self.open_frame(ControlFrameKind::If, function);
-        function.instruction(&Instruction::Unreachable);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        let promise = schema.reserve_gc_local(function).initialize(
+        if self
+            .functions
+            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+        } else {
+            let activation = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<ModuleRecord>()
+                    .field(ModuleRecordSchema::ASYNC_ACTIVATION)
+                    .read(record, schema, function)
+                    .reference()
+                    .require_non_null(function),
+                function,
+            );
             schema
                 .struct_type::<AsyncActivation>()
-                .field(AsyncActivationSchema::PROMISE)
+                .field(AsyncActivationSchema::MODULE_ENTRY_MODE)
                 .read(&activation, schema, function)
-                .reference(),
-            function,
-        );
-        let realm = self.emit_module_execution_realm_context(record, function);
-        self.emit_module_promise_reactions(
-            &promise,
-            &realm,
-            ModuleReactionContinuation::Body(record),
-            function,
-        )?;
-        let body = schema.reserve_completion(function);
-        self.emit_saved_async_body_call(&activation, &body, function);
-        self.emit_complete_async_entry_invocation(&activation, &body, function)?;
-        result.initialize(function);
-        body.clear(function);
-        self.release_async_execution_realm_context(realm, function);
-        promise.clear(function);
-        activation.clear(function);
+                .store(state, function);
+            state.load(function);
+            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+                AsyncModuleEntryMode::Execute,
+            )));
+            function.instruction(&Instruction::I32Ne);
+            schema
+                .struct_type::<AsyncActivation>()
+                .field(AsyncActivationSchema::RESUME_POINT)
+                .read(&activation, schema, function)
+                .store(state, function);
+            state.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Ne);
+            function.instruction(&Instruction::I32Or);
+            self.open_frame(ControlFrameKind::If, function);
+            function.instruction(&Instruction::Unreachable);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            let promise = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<AsyncActivation>()
+                    .field(AsyncActivationSchema::PROMISE)
+                    .read(&activation, schema, function)
+                    .reference(),
+                function,
+            );
+            let realm = self.emit_module_execution_realm_context(record, function);
+            self.emit_module_promise_reactions(
+                &promise,
+                &realm,
+                ModuleReactionContinuation::Body(record),
+                function,
+            )?;
+            let body = schema.reserve_completion(function);
+            self.emit_saved_async_body_call(&activation, &body, function);
+            self.emit_complete_async_entry_invocation(&activation, &body, function)?;
+            result.initialize(function);
+            body.clear(function);
+            self.release_async_execution_realm_context(realm, function);
+            promise.clear(function);
+            activation.clear(function);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(kind, function);

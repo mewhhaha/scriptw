@@ -23,6 +23,7 @@ pub(crate) fn emit_script_module(
         None,
         profile,
         property_access,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
 
@@ -42,6 +43,7 @@ pub(crate) fn emit_runtime_function_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
 
@@ -52,6 +54,7 @@ pub(super) struct ProgramExports {
     initialize: Option<ProgramInitializeIndex>,
     factory: Option<(u32, &'static str)>,
     owns_globals: bool,
+    include_embedding_exports: bool,
 }
 
 impl ProgramExports {
@@ -70,6 +73,7 @@ impl ProgramExports {
         layout: &FunctionIndexLayout,
         factory: Option<NativeProgramFactory<'_>>,
         functions: &FunctionMetaRegistry,
+        audit: ProgramLegacyReflectionAudit,
     ) -> Result<Self, EmitError> {
         if matches!(kind, ModuleKind::Program(_)) != layout.program_initialize_index().is_some() {
             return Err(EmitError::unsupported(
@@ -91,6 +95,7 @@ impl ProgramExports {
             initialize: layout.program_initialize_index(),
             factory,
             owns_globals: kind.owns_globals(),
+            include_embedding_exports: !audit.is_unobservable(),
         })
     }
 
@@ -125,31 +130,26 @@ impl ProgramExports {
         if let Some((index, name)) = self.factory {
             exports.export(name, ExportKind::Func, index);
         }
-        if let Some(base) = helper_base {
+        if let Some(base) = helper_base.filter(|_| self.include_embedding_exports) {
             use crate::embedding_bridge::*;
+            use RuntimeHelperId as H;
             // These names expose checked semantic operations, never raw
             // source function indices or mutable compiler ownership state.
             for (name, helper) in [
-                (EMBEDDING_CALL, RuntimeHelperId::EmbeddingCall),
+                (EMBEDDING_CALL, H::EmbeddingCall),
                 (
                     EMBEDDING_HTTP_REQUEST_ADMISSION,
-                    RuntimeHelperId::EmbeddingHttpRequestAdmission,
+                    H::EmbeddingHttpRequestAdmission,
                 ),
-                (
-                    EMBEDDING_HTTP_REQUEST,
-                    RuntimeHelperId::EmbeddingHttpRequest,
-                ),
-                (EMBEDDING_READ, RuntimeHelperId::EmbeddingRead),
-                (EMBEDDING_STRING, RuntimeHelperId::EmbeddingString),
-                (EMBEDDING_BYTES, RuntimeHelperId::EmbeddingBytes),
-                (EMBEDDING_OWNED_BYTES, RuntimeHelperId::EmbeddingOwnedBytes),
-                (EMBEDDING_BYTES_READ, RuntimeHelperId::EmbeddingBytesRead),
-                (EMBEDDING_PROMISE, RuntimeHelperId::EmbeddingPromise),
-                (EMBEDDING_CANCEL, RuntimeHelperId::EmbeddingCancel),
-                (
-                    EMBEDDING_ASYNC_CONTEXT,
-                    RuntimeHelperId::EmbeddingAsyncContext,
-                ),
+                (EMBEDDING_HTTP_REQUEST, H::EmbeddingHttpRequest),
+                (EMBEDDING_READ, H::EmbeddingRead),
+                (EMBEDDING_STRING, H::EmbeddingString),
+                (EMBEDDING_BYTES, H::EmbeddingBytes),
+                (EMBEDDING_OWNED_BYTES, H::EmbeddingOwnedBytes),
+                (EMBEDDING_BYTES_READ, H::EmbeddingBytesRead),
+                (EMBEDDING_PROMISE, H::EmbeddingPromise),
+                (EMBEDDING_CANCEL, H::EmbeddingCancel),
+                (EMBEDDING_ASYNC_CONTEXT, H::EmbeddingAsyncContext),
             ] {
                 exports.export(name, ExportKind::Func, helper.index(base));
             }
@@ -157,13 +157,13 @@ impl ProgramExports {
                 exports.export(
                     EMBEDDING_CHECKPOINT,
                     ExportKind::Func,
-                    RuntimeHelperId::EmbeddingCheckpoint.index(base),
+                    H::EmbeddingCheckpoint.index(base),
                 );
                 if has_module_entry {
                     exports.export(
                         EMBEDDING_EXPORT,
                         ExportKind::Func,
-                        RuntimeHelperId::EmbeddingExport.index(base),
+                        H::EmbeddingExport.index(base),
                     );
                 }
             }

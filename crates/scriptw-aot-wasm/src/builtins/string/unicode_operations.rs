@@ -1595,135 +1595,139 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         handled.store(f);
         if operation.upper() {
-            locale.load(f);
-            f.instruction(&Instruction::I64Const(1));
-            f.instruction(&Instruction::I64Eq);
-            cp.load(f);
-            f.instruction(&Instruction::I64Const(0x69));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::I32And);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            sink.literal("İ", s, f);
-            f.instruction(&Instruction::I32Const(1));
-            handled.store(f);
-            f.instruction(&Instruction::End);
-            locale.load(f);
-            f.instruction(&Instruction::I64Const(2));
-            f.instruction(&Instruction::I64Eq);
-            cp.load(f);
-            f.instruction(&Instruction::I64Const(0x307));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::I32And);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            self.emit_unicode_case_context(
-                UnicodeCaseContext::AfterSoftDotted,
-                units,
-                length,
-                index,
-                width,
-                context,
-                f,
-            );
-            context.load(f);
-            f.instruction(&Instruction::I64Eqz);
-            f.instruction(&Instruction::I32Eqz);
-            handled.store(f);
-            f.instruction(&Instruction::End);
-        } else {
-            locale.load(f);
-            f.instruction(&Instruction::I64Const(1));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            for (point, text) in [(0x130, "i")] {
-                cp.load(f);
-                f.instruction(&Instruction::I64Const(point));
+            if operation.localized() {
+                locale.load(f);
+                f.instruction(&Instruction::I64Const(1));
                 f.instruction(&Instruction::I64Eq);
+                cp.load(f);
+                f.instruction(&Instruction::I64Const(0x69));
+                f.instruction(&Instruction::I64Eq);
+                f.instruction(&Instruction::I32And);
                 f.instruction(&Instruction::If(BlockType::Empty));
-                sink.literal(text, s, f);
+                sink.literal("İ", s, f);
                 f.instruction(&Instruction::I32Const(1));
                 handled.store(f);
                 f.instruction(&Instruction::End);
-            }
-            cp.load(f);
-            f.instruction(&Instruction::I64Const(0x49));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            self.emit_unicode_case_context(
-                UnicodeCaseContext::BeforeDot,
-                units,
-                length,
-                index,
-                width,
-                context,
-                f,
-            );
-            context.load(f);
-            f.instruction(&Instruction::I64Eqz);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            sink.literal("ı", s, f);
-            f.instruction(&Instruction::I32Const(1));
-            handled.store(f);
-            f.instruction(&Instruction::End);
-            f.instruction(&Instruction::End);
-            cp.load(f);
-            f.instruction(&Instruction::I64Const(0x307));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            self.emit_unicode_case_context(
-                UnicodeCaseContext::AfterI,
-                units,
-                length,
-                index,
-                width,
-                context,
-                f,
-            );
-            context.load(f);
-            f.instruction(&Instruction::I64Eqz);
-            f.instruction(&Instruction::I32Eqz);
-            handled.store(f);
-            f.instruction(&Instruction::End);
-            f.instruction(&Instruction::End);
-            locale.load(f);
-            f.instruction(&Instruction::I64Const(2));
-            f.instruction(&Instruction::I64Eq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            for (point, text, above) in [
-                (0x49, "i\u{307}", true),
-                (0x4a, "j\u{307}", true),
-                (0x12e, "į\u{307}", true),
-                (0xcc, "i\u{307}\u{300}", false),
-                (0xcd, "i\u{307}\u{301}", false),
-                (0x128, "i\u{307}\u{303}", false),
-            ] {
+                locale.load(f);
+                f.instruction(&Instruction::I64Const(2));
+                f.instruction(&Instruction::I64Eq);
                 cp.load(f);
-                f.instruction(&Instruction::I64Const(point));
+                f.instruction(&Instruction::I64Const(0x307));
+                f.instruction(&Instruction::I64Eq);
+                f.instruction(&Instruction::I32And);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_unicode_case_context(
+                    UnicodeCaseContext::AfterSoftDotted,
+                    units,
+                    length,
+                    index,
+                    width,
+                    context,
+                    f,
+                );
+                context.load(f);
+                f.instruction(&Instruction::I64Eqz);
+                f.instruction(&Instruction::I32Eqz);
+                handled.store(f);
+                f.instruction(&Instruction::End);
+            }
+        } else {
+            if operation.localized() {
+                locale.load(f);
+                f.instruction(&Instruction::I64Const(1));
                 f.instruction(&Instruction::I64Eq);
                 f.instruction(&Instruction::If(BlockType::Empty));
-                if above {
-                    self.emit_unicode_case_context(
-                        UnicodeCaseContext::MoreAbove,
-                        units,
-                        length,
-                        index,
-                        width,
-                        context,
-                        f,
-                    );
-                    context.load(f);
-                    f.instruction(&Instruction::I64Eqz);
-                    f.instruction(&Instruction::I32Eqz);
+                for (point, text) in [(0x130, "i")] {
+                    cp.load(f);
+                    f.instruction(&Instruction::I64Const(point));
+                    f.instruction(&Instruction::I64Eq);
                     f.instruction(&Instruction::If(BlockType::Empty));
+                    sink.literal(text, s, f);
+                    f.instruction(&Instruction::I32Const(1));
+                    handled.store(f);
+                    f.instruction(&Instruction::End);
                 }
-                sink.literal(text, s, f);
+                cp.load(f);
+                f.instruction(&Instruction::I64Const(0x49));
+                f.instruction(&Instruction::I64Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_unicode_case_context(
+                    UnicodeCaseContext::BeforeDot,
+                    units,
+                    length,
+                    index,
+                    width,
+                    context,
+                    f,
+                );
+                context.load(f);
+                f.instruction(&Instruction::I64Eqz);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                sink.literal("ı", s, f);
                 f.instruction(&Instruction::I32Const(1));
                 handled.store(f);
-                if above {
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::End);
+                cp.load(f);
+                f.instruction(&Instruction::I64Const(0x307));
+                f.instruction(&Instruction::I64Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                self.emit_unicode_case_context(
+                    UnicodeCaseContext::AfterI,
+                    units,
+                    length,
+                    index,
+                    width,
+                    context,
+                    f,
+                );
+                context.load(f);
+                f.instruction(&Instruction::I64Eqz);
+                f.instruction(&Instruction::I32Eqz);
+                handled.store(f);
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::End);
+                locale.load(f);
+                f.instruction(&Instruction::I64Const(2));
+                f.instruction(&Instruction::I64Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                for (point, text, above) in [
+                    (0x49, "i\u{307}", true),
+                    (0x4a, "j\u{307}", true),
+                    (0x12e, "į\u{307}", true),
+                    (0xcc, "i\u{307}\u{300}", false),
+                    (0xcd, "i\u{307}\u{301}", false),
+                    (0x128, "i\u{307}\u{303}", false),
+                ] {
+                    cp.load(f);
+                    f.instruction(&Instruction::I64Const(point));
+                    f.instruction(&Instruction::I64Eq);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    if above {
+                        self.emit_unicode_case_context(
+                            UnicodeCaseContext::MoreAbove,
+                            units,
+                            length,
+                            index,
+                            width,
+                            context,
+                            f,
+                        );
+                        context.load(f);
+                        f.instruction(&Instruction::I64Eqz);
+                        f.instruction(&Instruction::I32Eqz);
+                        f.instruction(&Instruction::If(BlockType::Empty));
+                    }
+                    sink.literal(text, s, f);
+                    f.instruction(&Instruction::I32Const(1));
+                    handled.store(f);
+                    if above {
+                        f.instruction(&Instruction::End);
+                    }
                     f.instruction(&Instruction::End);
                 }
                 f.instruction(&Instruction::End);
             }
-            f.instruction(&Instruction::End);
             cp.load(f);
             f.instruction(&Instruction::I64Const(0x3a3));
             f.instruction(&Instruction::I64Eq);

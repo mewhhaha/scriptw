@@ -126,14 +126,11 @@ impl FunctionBuilder<'_> {
             EmitError::unsupported("deferred intrinsic installation requires a property key")
         })?;
         // Admit the exact native entry before emitting any installation code,
-        // rather than discovering an invalid entry on first observation.
-        let meta = self
-            .functions
-            .get(&method.0.function_id())
-            .cloned()
-            .ok_or_else(|| {
-                EmitError::unsupported("deferred intrinsic lacks planned native entry")
-            })?;
+        // rather than discovering an invalid entry on first observation. When
+        // compile-time builtin pruning omitted this method, skip installation.
+        let Some(meta) = self.functions.get(&method.0.function_id()).cloned() else {
+            return Ok(());
+        };
         let plan = MethodPlan::new(method, meta)?;
         let key = crate::operations::IntrinsicInstallationKey::new(first, self.strings)?;
         let s = self.runtime_schema();

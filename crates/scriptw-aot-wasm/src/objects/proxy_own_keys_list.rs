@@ -298,6 +298,9 @@ impl FunctionBuilder<'_> {
         output: &GcLocal<PropertyKeyTable>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.runtime_bootstrap_plan.uses_module_namespace() {
+            return self.emit_ordinary_exotic_own_keys(target, output, function);
+        }
         let schema = self.runtime_schema();
         self.emit_is_module_namespace_i32(target, function);
         self.open_frame(ControlFrameKind::If, function);
@@ -515,28 +518,30 @@ impl FunctionBuilder<'_> {
         indexed_length.store(function);
         keys.clear(function);
         array.clear(function);
-        function.instruction(&Instruction::Else);
-        target.tag().load(function);
-        function.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Arguments as i32,
-        ));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let arguments = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<ArgumentsObject>(schema, function),
-            function,
-        );
-        indexed.replace(
-            schema
-                .field(ArgumentsObjectSchema::INDEXED)
-                .read(&arguments, schema, function)
-                .reference()
-                .nullable(),
-            function,
-        );
-        arguments.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_arguments_object() {
+            function.instruction(&Instruction::Else);
+            target.tag().load(function);
+            function.instruction(&Instruction::I32Const(
+                WasmRuntimeValueTag::Arguments as i32,
+            ));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            let arguments = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<ArgumentsObject>(schema, function),
+                function,
+            );
+            indexed.replace(
+                schema
+                    .field(ArgumentsObjectSchema::INDEXED)
+                    .read(&arguments, schema, function)
+                    .reference()
+                    .nullable(),
+                function,
+            );
+            arguments.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         indexed.load(schema, function);
@@ -598,21 +603,27 @@ impl FunctionBuilder<'_> {
         boxed.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<TypedArrayObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let typed_array = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<TypedArrayObject>(schema, function),
-            function,
-        );
-        self.emit_typed_array_own_keys_length(&typed_array, virtual_length, function);
-        typed_array.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_some()
+        {
+            target.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<TypedArrayObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let typed_array = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<TypedArrayObject>(schema, function),
+                function,
+            );
+            self.emit_typed_array_own_keys_length(&typed_array, virtual_length, function);
+            typed_array.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         named_length.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         original_length.load(function);

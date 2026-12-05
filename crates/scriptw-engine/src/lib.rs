@@ -177,7 +177,7 @@ pub use module_loader::{
     load_module_graph, FilesystemModuleLoader, HostModuleLoader, LoadedModule, LoadedModuleKind,
     ModuleEntry, ModuleKey, ModuleLoadError, ModuleRequestKeyIr,
 };
-pub use scriptw_aot_wasm::PromiseRejectionPolicy;
+pub use scriptw_aot_wasm::{PromiseRejectionPolicy, WasiBuiltinPruning, WasiEmitOptions};
 pub use scriptw_intl::{
     CustomIntlProfile, CustomListProfile, CustomProfileId, IntlCompilationProfile,
     IntlDataSelection, SelectedIntlDataBundle,
@@ -2127,6 +2127,7 @@ enum WasmEmission {
     Standalone { compact: bool },
     Ordinary,
     Compact,
+    Wasi(WasiEmitOptions),
 }
 
 fn require_default_intl_profile(
@@ -3557,6 +3558,24 @@ impl Engine {
         })
     }
 
+    /// Emit a single self-contained WASI Preview 1 `.wasm` module exporting
+    /// `_start` and `memory` (with compile-time builtin pruning, whole-module
+    /// DCE, and GC type compaction).
+    pub fn emit_wasm_wasi(
+        &self,
+        unit: &CompilationUnit,
+        options: WasiEmitOptions,
+    ) -> Result<Artifact, EngineError> {
+        run_on_sized_stack(|| {
+            self.emit_wasm_with_policy_on_current_thread(
+                unit,
+                None,
+                scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,
+                WasmEmission::Wasi(options),
+            )
+        })
+    }
+
     /// Emits a `NativeHost` Wasm artifact capable of runtime `eval` / `Function`
     /// native compilation when admitted via [`EmbeddedRuntime::compile_native_host`].
     #[cfg(feature = "native-source-compiler")]
@@ -3666,6 +3685,9 @@ impl Engine {
                     unit.execution_profile.mode(),
                     compact,
                 )
+            }
+            WasmEmission::Wasi(options) => {
+                scriptw_aot_wasm::emit_wasi(&unit.ir, &unit.intl_profile, inputs, options)
             }
             WasmEmission::Ordinary | WasmEmission::Compact => {
                 let emit = if matches!(emission, WasmEmission::Compact) {

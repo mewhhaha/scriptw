@@ -54,6 +54,8 @@ mod arguments_protocol;
 mod backend_operation_evidence;
 mod bigint;
 mod branch_hints;
+mod builtin_pruning;
+pub use builtin_pruning::WasiBuiltinPruning;
 mod builtins;
 mod call_rows;
 mod code_sink;
@@ -111,6 +113,8 @@ mod promise_rejection_policy;
 mod runtime_abi;
 mod runtime_artifact;
 mod runtime_private_memory;
+mod wasi;
+pub use wasi::{emit_wasi, WasiEmitOptions};
 
 /// Program-local execution phase; this never extends the shared runtime layout.
 pub const GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT: &str = "scriptw.global_prelude_phase";

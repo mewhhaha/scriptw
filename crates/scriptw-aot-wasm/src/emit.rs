@@ -29,6 +29,7 @@ mod local_arguments_adapter;
 mod module_assembly;
 mod profile_sites;
 pub(crate) mod runtime_requirement;
+mod wasi_entries;
 pub(crate) use body_compilation::{CompletedProgramInitializeBody, ProgramInitializeCompilation};
 pub(crate) use completion_exit::CompletionExit;
 #[cfg(test)]
@@ -36,6 +37,10 @@ pub(crate) use module_assembly::emit_script_module;
 pub(crate) use module_assembly::{
     emit_runtime_direct_eval_module, emit_runtime_function_module,
     emit_runtime_global_script_module,
+};
+pub(crate) use wasi_entries::{
+    admit_standalone_primitive, admit_standalone_print, admit_standalone_runtime_free,
+    emit_program_module_with_filter, emit_runtime_module_with_filter, emit_standalone_for_wasi,
 };
 #[cfg(test)]
 mod async_generator_dispatcher_tests;
@@ -676,7 +681,7 @@ fn emit_with_observation_mode(
     profile: crate::ProfileMode<'_>,
     property_access: ProgramPropertyAccess,
 ) -> Result<WasmArtifact, EmitError> {
-    if matches!(property_access, ProgramPropertyAccess::SharedOutsideLoops)
+    if property_access.is_compact()
         && matches!(
             inputs.source_compilation_profile(),
             crate::RuntimeSourceCompilationProfile::NativeHost
@@ -2365,7 +2370,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn compact_source_operations(&self) -> bool {
-        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+        if self.functions.property_access.is_compact() {
             return true;
         }
         // A builtin fallback (including its split chunks) runs on its partner's cell proofs.

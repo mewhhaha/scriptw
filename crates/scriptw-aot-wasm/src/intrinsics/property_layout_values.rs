@@ -136,18 +136,27 @@ impl FunctionBuilder<'_> {
                             symbol.clear(f);
                         }
                         IntrinsicPropertyRecipeKind::LayoutObject => {
-                            row.payload0().load(f);
-                            f.instruction(&Instruction::I32Const(
-                                IntrinsicPropertyLayoutId::ArrayUnscopables as i32,
-                            ));
-                            f.instruction(&Instruction::I32Ne);
-                            self.open_frame(ControlFrameKind::If, f);
-                            f.instruction(&Instruction::Unreachable);
-                            self.pop_control(ControlFrameKind::If);
-                            f.instruction(&Instruction::End);
-                            let object = self.emit_intrinsic_unscopables(f)?;
-                            value.set_reference(&object, s, f);
-                            object.clear(f);
+                            if self.is_pruned_runtime()
+                                && self
+                                    .functions
+                                    .get(&StandardBuiltinId::SymbolConstructor.function_id())
+                                    .is_none()
+                            {
+                                f.instruction(&Instruction::Unreachable);
+                            } else {
+                                row.payload0().load(f);
+                                f.instruction(&Instruction::I32Const(
+                                    IntrinsicPropertyLayoutId::ArrayUnscopables as i32,
+                                ));
+                                f.instruction(&Instruction::I32Ne);
+                                self.open_frame(ControlFrameKind::If, f);
+                                f.instruction(&Instruction::Unreachable);
+                                self.pop_control(ControlFrameKind::If);
+                                f.instruction(&Instruction::End);
+                                let object = self.emit_intrinsic_unscopables(f)?;
+                                value.set_reference(&object, s, f);
+                                object.clear(f);
+                            }
                         }
                         IntrinsicPropertyRecipeKind::Method
                         | IntrinsicPropertyRecipeKind::Accessor

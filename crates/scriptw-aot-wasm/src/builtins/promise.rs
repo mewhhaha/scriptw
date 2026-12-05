@@ -829,6 +829,14 @@ impl<'a> FunctionBuilder<'a> {
         completion: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let promise = schema.reserve_gc_local(function).initialize(
             schema
@@ -1756,6 +1764,14 @@ impl<'a> FunctionBuilder<'a> {
         continuation: ModuleReactionContinuation<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         self.emit_owned_promise_record_reactions(
             promise,
             PromiseReactionInitialization::Module {

@@ -150,7 +150,7 @@ pub(super) fn compile_program_helper_bodies(
         factory.compile_native_direct_eval_factory()?,
     );
     for helper in FunctionBuilder::VALUE_ARRAY_FACTORIES {
-        let body = if function_metas.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+        let body = if function_metas.property_access.is_compact() {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
                 schema,
                 helper,

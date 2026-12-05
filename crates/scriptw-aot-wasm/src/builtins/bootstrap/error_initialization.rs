@@ -84,6 +84,14 @@ impl FunctionBuilder<'_> {
         // Ordinary prototypes carry no [[ErrorData]]. Preserve their original
         // own-property order: name, message, constructor, then Error methods.
         for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
+            if self.is_pruned_runtime()
+                && self
+                    .functions
+                    .get(&identity.builtin().function_id())
+                    .is_none()
+            {
+                continue;
+            }
             if identity != ErrorIntrinsicConstructor::Error {
                 self.emit_load_building_error_intrinsic(
                     building,
@@ -123,6 +131,13 @@ impl FunctionBuilder<'_> {
         // constructors inherit the completed private canonical Error constructor.
         let constructor_parent = schema.reserve_value_local(function);
         for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
+            if self
+                .functions
+                .get(&identity.builtin().function_id())
+                .is_none()
+            {
+                continue;
+            }
             let prototype = schema.reserve_value_local(function);
             self.emit_load_building_error_intrinsic(
                 building,
@@ -154,6 +169,14 @@ impl FunctionBuilder<'_> {
         constructor_parent.clear(function);
         let watched = schema.reserve_value_local(function);
         for identity in ErrorIntrinsicConstructor::NATIVE_ERRORS {
+            if self.is_pruned_runtime()
+                && self
+                    .functions
+                    .get(&identity.builtin().function_id())
+                    .is_none()
+            {
+                continue;
+            }
             self.emit_load_building_error_intrinsic(
                 building,
                 identity.prototype_slot(),
@@ -161,44 +184,61 @@ impl FunctionBuilder<'_> {
                 function,
             );
             self.emit_mark_intrinsic_dictionary_watched(&watched, function);
-            self.emit_load_building_error_intrinsic(building, identity.slot(), &watched, function);
-            self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+            if self
+                .functions
+                .get(&identity.builtin().function_id())
+                .is_some()
+            {
+                self.emit_load_building_error_intrinsic(
+                    building,
+                    identity.slot(),
+                    &watched,
+                    function,
+                );
+                self.emit_mark_intrinsic_dictionary_watched(&watched, function);
+            }
         }
         watched.clear(function);
         // DOMException.prototype is an ordinary layout object inheriting the
         // completed Error.prototype; its constructor inherits Function.prototype.
-        self.emit_load_building_error_intrinsic(
-            building,
-            NonArrayRealmIntrinsicSlot::ErrorPrototype,
-            &parent,
-            function,
-        );
-        self.emit_bootstrap_plain_prototype(
-            &context,
-            NonArrayRealmIntrinsicSlot::DOMExceptionPrototype,
-            &parent,
-            function,
-        )?;
-        if self
-            .runtime_bootstrap_plan
-            .should_initialize_standard_builtin(StandardBuiltinId::DOMExceptionConstructor)
+        if !self.is_pruned_runtime()
+            || self
+                .runtime_bootstrap_plan
+                .should_initialize_standard_builtin(StandardBuiltinId::DOMExceptionConstructor)
         {
-            let prototype = schema.reserve_value_local(function);
             self.emit_load_building_error_intrinsic(
                 building,
-                NonArrayRealmIntrinsicSlot::DOMExceptionPrototype,
-                &prototype,
+                NonArrayRealmIntrinsicSlot::ErrorPrototype,
+                &parent,
                 function,
             );
-            let constructor = self.init_builtin_constructor_object_with_parent(
-                StandardBuiltinId::DOMExceptionConstructor,
+            self.emit_bootstrap_plain_prototype(
                 &context,
-                &prototype,
-                None,
+                NonArrayRealmIntrinsicSlot::DOMExceptionPrototype,
+                &parent,
                 function,
             )?;
-            constructor.clear(function);
-            prototype.clear(function);
+            if self
+                .runtime_bootstrap_plan
+                .should_initialize_standard_builtin(StandardBuiltinId::DOMExceptionConstructor)
+            {
+                let prototype = schema.reserve_value_local(function);
+                self.emit_load_building_error_intrinsic(
+                    building,
+                    NonArrayRealmIntrinsicSlot::DOMExceptionPrototype,
+                    &prototype,
+                    function,
+                );
+                let constructor = self.init_builtin_constructor_object_with_parent(
+                    StandardBuiltinId::DOMExceptionConstructor,
+                    &context,
+                    &prototype,
+                    None,
+                    function,
+                )?;
+                constructor.clear(function);
+                prototype.clear(function);
+            }
         }
         parent.clear(function);
         self.release_realm_function_materialization_context(context, function);

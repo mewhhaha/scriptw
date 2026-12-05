@@ -81,6 +81,7 @@ pub(crate) fn emit_runtime_global_script_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
 
@@ -100,5 +101,6 @@ pub(crate) fn emit_runtime_direct_eval_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }

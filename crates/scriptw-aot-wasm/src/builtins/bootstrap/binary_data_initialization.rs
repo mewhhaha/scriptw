@@ -116,6 +116,9 @@ impl FunctionBuilder<'_> {
                 NonArrayRealmIntrinsicSlot::DataViewPrototype,
             ),
         ] {
+            if self.functions.get(&builtin.function_id()).is_none() {
+                continue;
+            }
             let prototype = schema.reserve_value_local(function);
             self.emit_load_building_binary_data_intrinsic(building, slot, &prototype, function);
             let constructor = self.init_builtin_constructor_object_with_parent(
@@ -124,51 +127,88 @@ impl FunctionBuilder<'_> {
             constructor.clear(function);
             prototype.clear(function);
         }
-        self.init_building_typed_array_intrinsic(building, &context, function)?;
-        self.emit_load_building_binary_data_intrinsic(
-            building,
-            NonArrayRealmIntrinsicSlot::TypedArrayPrototype,
-            &parent,
-            function,
-        );
-        let constructor_parent = schema.reserve_value_local(function);
-        self.emit_load_building_binary_data_intrinsic(
-            building,
-            NonArrayRealmIntrinsicSlot::TypedArrayConstructor,
-            &constructor_parent,
-            function,
-        );
-        for kind in TypedArrayElementKind::ALL {
-            let slot = NonArrayRealmIntrinsicSlot::prototype_identity(kind);
-            self.emit_bootstrap_plain_prototype(&context, slot, &parent, function)?;
-            let prototype = schema.reserve_value_local(function);
-            self.emit_load_building_binary_data_intrinsic(building, slot, &prototype, function);
-            let constructor = self.init_builtin_constructor_object_with_parent(
-                kind.constructor(),
-                &context,
-                &prototype,
-                Some(&constructor_parent),
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_some()
+        {
+            self.init_building_typed_array_intrinsic(building, &context, function)?;
+            self.emit_load_building_binary_data_intrinsic(
+                building,
+                NonArrayRealmIntrinsicSlot::TypedArrayPrototype,
+                &parent,
                 function,
-            )?;
-            constructor.clear(function);
-            prototype.clear(function);
+            );
+            let constructor_parent = schema.reserve_value_local(function);
+            self.emit_load_building_binary_data_intrinsic(
+                building,
+                NonArrayRealmIntrinsicSlot::TypedArrayConstructor,
+                &constructor_parent,
+                function,
+            );
+            for kind in TypedArrayElementKind::ALL {
+                if self
+                    .functions
+                    .get(&kind.constructor().function_id())
+                    .is_none()
+                {
+                    continue;
+                }
+                let slot = NonArrayRealmIntrinsicSlot::prototype_identity(kind);
+                self.emit_bootstrap_plain_prototype(&context, slot, &parent, function)?;
+                let prototype = schema.reserve_value_local(function);
+                self.emit_load_building_binary_data_intrinsic(building, slot, &prototype, function);
+                let constructor = self.init_builtin_constructor_object_with_parent(
+                    kind.constructor(),
+                    &context,
+                    &prototype,
+                    Some(&constructor_parent),
+                    function,
+                )?;
+                constructor.clear(function);
+                prototype.clear(function);
+            }
+            constructor_parent.clear(function);
         }
-        constructor_parent.clear(function);
         let watched = schema.reserve_value_local(function);
-        for slot in [
-            NonArrayRealmIntrinsicSlot::ArrayBufferPrototype,
-            NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype,
-            NonArrayRealmIntrinsicSlot::DataViewPrototype,
-            NonArrayRealmIntrinsicSlot::TypedArrayPrototype,
-            NonArrayRealmIntrinsicSlot::ArrayBufferConstructor,
-            NonArrayRealmIntrinsicSlot::SharedArrayBufferConstructor,
-            NonArrayRealmIntrinsicSlot::DataViewConstructor,
-            NonArrayRealmIntrinsicSlot::TypedArrayConstructor,
+        for (required_builtin, slot) in [
+            (None, NonArrayRealmIntrinsicSlot::ArrayBufferPrototype),
+            (None, NonArrayRealmIntrinsicSlot::SharedArrayBufferPrototype),
+            (None, NonArrayRealmIntrinsicSlot::DataViewPrototype),
+            (None, NonArrayRealmIntrinsicSlot::TypedArrayPrototype),
+            (
+                Some(StandardBuiltinId::ArrayBufferConstructor),
+                NonArrayRealmIntrinsicSlot::ArrayBufferConstructor,
+            ),
+            (
+                Some(StandardBuiltinId::SharedArrayBufferConstructor),
+                NonArrayRealmIntrinsicSlot::SharedArrayBufferConstructor,
+            ),
+            (
+                Some(StandardBuiltinId::DataViewConstructor),
+                NonArrayRealmIntrinsicSlot::DataViewConstructor,
+            ),
+            (
+                Some(StandardBuiltinId::TypedArrayConstructor),
+                NonArrayRealmIntrinsicSlot::TypedArrayConstructor,
+            ),
         ] {
+            if required_builtin
+                .is_some_and(|builtin| self.functions.get(&builtin.function_id()).is_none())
+            {
+                continue;
+            }
             self.emit_load_building_binary_data_intrinsic(building, slot, &watched, function);
             self.emit_mark_intrinsic_dictionary_watched(&watched, function);
         }
         for kind in TypedArrayElementKind::ALL {
+            if self
+                .functions
+                .get(&kind.constructor().function_id())
+                .is_none()
+            {
+                continue;
+            }
             self.emit_load_building_binary_data_intrinsic(
                 building,
                 NonArrayRealmIntrinsicSlot::prototype_identity(kind),

@@ -4,10 +4,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use scriptw_engine::{
-    cache_status, configure_compilation_jobs, configure_precompiled_wasm_runtime, prune_caches,
-    CompileOptions, CustomIntlProfile, CustomProfileId, EmbeddedRuntime, Engine, ExecutionBackend,
-    HostHooks, HostSurfacePolicy, IntlCompilationProfile, ObservedCompletion, ObservedJsValue,
-    PrecompiledEmbeddedProgram, RealmBuilder, RunOptions, RunOutcome,
+    cache_status, configure_compilation_jobs, configure_precompiled_wasm_runtime,
+    foreign::{ForeignFunctionDeclaration, ForeignModuleDeclaration, ForeignResultType},
+    prune_caches, CompileOptions, CustomIntlProfile, CustomProfileId, EmbeddedRuntime, Engine,
+    ExecutionBackend, ForeignModuleRegistry, HostHooks, HostSurfacePolicy,
+    IntlCompilationProfile, ObservedCompletion, ObservedJsValue, PrecompiledEmbeddedProgram,
+    RealmBuilder, RunOptions, RunOutcome, WasiBuiltinPruning, WasiEmitOptions,
 };
 use scriptw_test262::{
     differential::{
@@ -194,9 +196,17 @@ Commands:
                                         `--module`, `--intl-*`, and non-default
                                         `--host-surface` are rejected (baked at
                                         `scriptw precompile` time)
-  build wasm [--module] [--standalone] <file>
+  build wasm [--module] [--standalone] [--compact] [-o PATH] <file>
                                         compile JavaScript directly to Wasm (`.mjs` or
-                                        `--module` selects the ES module goal)
+                                        `--module` selects the ES module goal; `--compact`
+                                        outlines program property access for smaller code;
+                                        `-o` writes the program `.wasm` and `.runtime.wasm`
+                                        sidecar if needed)
+  build wasi [--module] [--pruning auto|families|full] [-o PATH] <file>
+                                        compile JavaScript to a single self-contained
+                                        WASI Preview 1 `.wasm` module exporting `_start`
+                                        and `memory` (`.mjs` or `--module` enables ES
+                                        modules with built-in `stdin` `readByte`)
   precompile [--policy speed|fast|size] [--module] [--standalone] [--native-only]
              [--size-optimizer PATH] [--native-layout PATH] [--native-layout-map PATH]
              [--native-outline PATH] [--native-startup PATH] [--native-startup-map PATH]
@@ -490,72 +500,134 @@ fn command_main(mut args: Vec<String>, stdout: OutputBuffer) -> Result<(), Strin
         "build" => {
             let format = args
                 .next()
-                .ok_or_else(|| "build needs target: wasm".to_string())?;
-            if format != "wasm" {
-                return Err(format!("unknown build target: {format}"));
-            }
-            let ParsedBuildWasmArgs {
-                path,
-                force_module,
-                standalone,
-            } = parse_build_wasm_args(&args.collect::<Vec<_>>())?;
-            let source = read_source(&path)?;
-            let is_module = force_module || is_module_path(&path);
-            let options = CompileOptions {
-                filename: Some(path),
-                host_surface_policy,
-                intl_profile: intl_profile.unwrap_or_default(),
-                ..CompileOptions::default()
-            };
-            let engine = cli_engine(stdout);
-            let artifact = if standalone || is_module {
-                let unit = if is_module {
-                    engine.compile_module(&source, options)
-                } else {
-                    engine.compile_script(&source, options)
-                }
-                .map_err(|err| err.to_string())?;
-                if standalone {
-                    engine.emit_wasm_standalone(&unit, false)
-                } else {
-                    engine.emit_wasm(&unit)
-                }
-                .map_err(|err| err.to_string())?
-            } else {
-                engine
-                    .compile_script_to_wasm(source, options)
-                    .map_err(|err| err.to_string())?
-            };
-            // `SCRIPTW_WASM_DUMP` receives the program module; a linked
-            // program's runtime module goes beside it. Runtime-free
-            // replacements remove any prior runtime sidecar.
-            let runtime_bytes = artifact.runtime.as_ref().map(|runtime| runtime.bytes());
-            if let Some(mut runtime_path) = std::env::var_os("SCRIPTW_WASM_DUMP") {
-                fs::write(&runtime_path, &artifact.bytes).unwrap_or_else(|err| {
-                    panic!("failed to write SCRIPTW_WASM_DUMP artifact: {err}");
-                });
-                runtime_path.push(".runtime.wasm");
-                if let Some(bytes) = runtime_bytes {
-                    fs::write(&runtime_path, bytes).unwrap_or_else(|err| {
-                        panic!("failed to write SCRIPTW_WASM_DUMP runtime artifact: {err}");
-                    });
-                } else if let Err(err) = fs::remove_file(&runtime_path) {
-                    if err.kind() != std::io::ErrorKind::NotFound {
-                        panic!("failed to remove stale SCRIPTW_WASM_DUMP runtime artifact: {err}");
+                .ok_or_else(|| "build needs target: wasm or wasi".to_string())?;
+            match format.as_str() {
+                "wasm" => {
+                    let ParsedBuildWasmArgs {
+                        path,
+                        force_module,
+                        standalone,
+                        compact,
+                        output,
+                    } = parse_build_wasm_args(&args.collect::<Vec<_>>())?;
+                    let source = read_source(&path)?;
+                    let is_module = force_module || is_module_path(&path);
+                    let options = CompileOptions {
+                        filename: Some(path),
+                        host_surface_policy,
+                        intl_profile: intl_profile.unwrap_or_default(),
+                        ..CompileOptions::default()
+                    };
+                    let engine = cli_engine(stdout);
+                    let artifact = if standalone || compact || is_module {
+                        let unit = if is_module {
+                            engine.compile_module(&source, options)
+                        } else {
+                            engine.compile_script(&source, options)
+                        }
+                        .map_err(|err| err.to_string())?;
+                        if standalone {
+                            engine.emit_wasm_standalone(&unit, compact)
+                        } else if compact {
+                            engine.emit_wasm_compact(&unit)
+                        } else {
+                            engine.emit_wasm(&unit)
+                        }
+                        .map_err(|err| err.to_string())?
+                    } else {
+                        engine
+                            .compile_script_to_wasm(source, options)
+                            .map_err(|err| err.to_string())?
+                    };
+                    let runtime_bytes = artifact.runtime.as_ref().map(|runtime| runtime.bytes());
+                    if let Some(output_path) = output {
+                        write_wasm_artifact_to_path(&output_path, &artifact.bytes, runtime_bytes)?;
                     }
+                    // `SCRIPTW_WASM_DUMP` receives the program module; a linked
+                    // program's runtime module goes beside it. Runtime-free
+                    // replacements remove any prior runtime sidecar.
+                    if let Some(runtime_path) = std::env::var_os("SCRIPTW_WASM_DUMP") {
+                        write_wasm_artifact_to_path(
+                            Path::new(&runtime_path),
+                            &artifact.bytes,
+                            runtime_bytes,
+                        )?;
+                    }
+                    if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
+                        eprintln!(
+                            "scriptw wasm trace: artifact bytes: {}",
+                            artifact.bytes.len()
+                        );
+                        if let Some(bytes) = runtime_bytes {
+                            eprintln!("scriptw wasm trace: runtime bytes: {}", bytes.len());
+                        }
+                    }
+                    println!("built Wasm artifact: {}", artifact.description);
+                    Ok(())
                 }
-            }
-            if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
-                eprintln!(
-                    "scriptw wasm trace: artifact bytes: {}",
-                    artifact.bytes.len()
-                );
-                if let Some(bytes) = runtime_bytes {
-                    eprintln!("scriptw wasm trace: runtime bytes: {}", bytes.len());
+                "wasi" => {
+                    let ParsedBuildWasiArgs {
+                        path,
+                        force_module,
+                        pruning,
+                        output,
+                    } = parse_build_wasi_args(&args.collect::<Vec<_>>())?;
+                    let source = read_source(&path)?;
+                    let is_module = force_module || is_module_path(&path);
+                    let foreign_modules = if is_module {
+                        wasi_stdin_foreign_registry()?
+                    } else {
+                        ForeignModuleRegistry::default()
+                    };
+                    let options = CompileOptions {
+                        filename: Some(path),
+                        host_surface_policy,
+                        intl_profile: intl_profile.unwrap_or_default(),
+                        foreign_modules,
+                        ..CompileOptions::default()
+                    };
+                    let engine = cli_engine(stdout);
+                    let unit = if is_module {
+                        engine.compile_module(&source, options)
+                    } else {
+                        engine.compile_script(&source, options)
+                    }
+                    .map_err(|err| err.to_string())?;
+                    let artifact = engine
+                        .emit_wasm_wasi(&unit, WasiEmitOptions { pruning })
+                        .map_err(|err| err.to_string())?;
+                    if let Some(output_path) = &output {
+                        fs::write(output_path, &artifact.bytes).map_err(|err| {
+                            format!(
+                                "failed to write WASI artifact {}: {err}",
+                                output_path.display()
+                            )
+                        })?;
+                    }
+                    if let Some(dump_path) = std::env::var_os("SCRIPTW_WASM_DUMP") {
+                        write_wasm_artifact_to_path(Path::new(&dump_path), &artifact.bytes, None)?;
+                    }
+                    if std::env::var_os("SCRIPTW_WASM_TRACE").is_some() {
+                        eprintln!("scriptw wasi trace: artifact bytes: {}", artifact.bytes.len());
+                    }
+                    if let Some(output_path) = output {
+                        println!(
+                            "built WASI Wasm artifact ({} bytes) -> {}: {}",
+                            artifact.bytes.len(),
+                            output_path.display(),
+                            artifact.description
+                        );
+                    } else {
+                        println!(
+                            "built WASI Wasm artifact ({} bytes): {}",
+                            artifact.bytes.len(),
+                            artifact.description
+                        );
+                    }
+                    Ok(())
                 }
+                other => Err(format!("unknown build target: {other} (expected wasm or wasi)")),
             }
-            println!("built Wasm artifact: {}", artifact.description);
-            Ok(())
         }
         "types" | "typegen" => handle_types_command(args.collect()),
         "test262" => handle_test262_command(args.collect()),
@@ -3634,26 +3706,95 @@ fn cli_engine(stdout: OutputBuffer) -> Engine {
     )
 }
 
+fn write_wasm_artifact_to_path(
+    path: &Path,
+    program_bytes: &[u8],
+    runtime_bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    fs::write(path, program_bytes)
+        .map_err(|err| format!("failed to write Wasm artifact {}: {err}", path.display()))?;
+    let mut runtime_path = path.as_os_str().to_os_string();
+    runtime_path.push(".runtime.wasm");
+    if let Some(bytes) = runtime_bytes {
+        fs::write(&runtime_path, bytes).map_err(|err| {
+            format!(
+                "failed to write Wasm runtime artifact {}: {err}",
+                Path::new(&runtime_path).display()
+            )
+        })?;
+    } else if let Err(err) = fs::remove_file(&runtime_path) {
+        if err.kind() != std::io::ErrorKind::NotFound {
+            return Err(format!(
+                "failed to remove stale Wasm runtime artifact {}: {err}",
+                Path::new(&runtime_path).display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn wasi_stdin_foreign_registry() -> Result<ForeignModuleRegistry, String> {
+    let read_byte = ForeignFunctionDeclaration::new(
+        "readByte",
+        "stdio",
+        "read_byte",
+        Vec::new(),
+        ForeignResultType::Number,
+    )
+    .map_err(|err| err.to_string())?;
+    let stdin = ForeignModuleDeclaration::new("stdin", vec![read_byte])
+        .map_err(|err| err.to_string())?;
+    ForeignModuleRegistry::new(vec![stdin]).map_err(|err| err.to_string())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedBuildWasmArgs {
     path: String,
     /// `--module`: force `ParseGoal::Module` regardless of the file extension.
     force_module: bool,
     standalone: bool,
+    compact: bool,
+    output: Option<PathBuf>,
 }
 
 fn parse_build_wasm_args(args: &[String]) -> Result<ParsedBuildWasmArgs, String> {
     let mut path = None;
     let mut force_module = false;
     let mut standalone = false;
-    for arg in args {
-        match arg.as_str() {
-            "--standalone" if !standalone => standalone = true,
+    let mut compact = false;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--standalone" if !standalone => {
+                standalone = true;
+                index += 1;
+            }
             "--standalone" => return Err("--standalone may only be specified once".into()),
-            "--module" if !force_module => force_module = true,
+            "--compact" if !compact => {
+                compact = true;
+                index += 1;
+            }
+            "--compact" => return Err("--compact may only be specified once".into()),
+            "--module" if !force_module => {
+                force_module = true;
+                index += 1;
+            }
             "--module" => return Err("--module may only be specified once".into()),
+            "-o" | "--output" => {
+                if output.is_some() {
+                    return Err("-o/--output may only be specified once".into());
+                }
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or_else(|| "-o/--output needs an output path".to_string())?;
+                output = Some(PathBuf::from(value));
+                index += 2;
+            }
             value if !value.starts_with('-') && path.is_none() => {
                 path = Some(value.to_owned());
+                index += 1;
             }
             value if !value.starts_with('-') => {
                 return Err(format!("unexpected build wasm argument: {value}"));
@@ -3666,6 +3807,78 @@ fn parse_build_wasm_args(args: &[String]) -> Result<ParsedBuildWasmArgs, String>
         path,
         force_module,
         standalone,
+        compact,
+        output,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedBuildWasiArgs {
+    path: String,
+    force_module: bool,
+    pruning: WasiBuiltinPruning,
+    output: Option<PathBuf>,
+}
+
+fn parse_build_wasi_args(args: &[String]) -> Result<ParsedBuildWasiArgs, String> {
+    let mut path = None;
+    let mut force_module = false;
+    let mut pruning = None;
+    let mut output = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--module" if !force_module => {
+                force_module = true;
+                index += 1;
+            }
+            "--module" => return Err("--module may only be specified once".into()),
+            "--pruning" => {
+                if pruning.is_some() {
+                    return Err("--pruning may only be specified once".into());
+                }
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| "--pruning needs auto, families, or full".to_string())?;
+                pruning = Some(match value.as_str() {
+                    "auto" => WasiBuiltinPruning::Auto,
+                    "families" => WasiBuiltinPruning::Families,
+                    "full" => WasiBuiltinPruning::Full,
+                    other => {
+                        return Err(format!(
+                            "unknown --pruning mode: {other} (expected auto, families, or full)"
+                        ));
+                    }
+                });
+                index += 2;
+            }
+            "-o" | "--output" => {
+                if output.is_some() {
+                    return Err("-o/--output may only be specified once".into());
+                }
+                let value = args
+                    .get(index + 1)
+                    .filter(|value| !value.is_empty() && !value.starts_with('-'))
+                    .ok_or_else(|| "-o/--output needs an output path".to_string())?;
+                output = Some(PathBuf::from(value));
+                index += 2;
+            }
+            value if !value.starts_with('-') && path.is_none() => {
+                path = Some(value.to_owned());
+                index += 1;
+            }
+            value if !value.starts_with('-') => {
+                return Err(format!("unexpected build wasi argument: {value}"));
+            }
+            value => return Err(format!("unknown build wasi option: {value}")),
+        }
+    }
+    let path = path.ok_or_else(|| "build wasi needs a source file".to_string())?;
+    Ok(ParsedBuildWasiArgs {
+        path,
+        force_module,
+        pruning: pruning.unwrap_or_default(),
+        output,
     })
 }
 
@@ -5579,7 +5792,8 @@ mod tests {
     fn usage_omits_the_removed_javascript_oracle() {
         assert!(!usage().contains("compare-js-oracle"));
         assert!(usage().contains("<file.js|file.mjs|file.swep>"));
-        assert!(usage().contains("build wasm [--module] <file>"));
+        assert!(usage().contains("build wasm [--module] [--standalone] [--compact] [-o PATH] <file>"));
+        assert!(usage().contains("build wasi [--module] [--pruning auto|families|full] [-o PATH] <file>"));
     }
 
     #[test]
@@ -5642,7 +5856,9 @@ mod tests {
             ParsedBuildWasmArgs {
                 path: "app.js".to_string(),
                 standalone: false,
+                compact: false,
                 force_module: false,
+                output: None,
             }
         );
         assert_eq!(
@@ -5650,15 +5866,26 @@ mod tests {
             ParsedBuildWasmArgs {
                 path: "app.js".to_string(),
                 standalone: false,
+                compact: false,
                 force_module: true,
+                output: None,
             }
         );
         assert_eq!(
-            parse_build_wasm_args(&["app.mjs".to_string(), "--module".to_string()]).unwrap(),
+            parse_build_wasm_args(&[
+                "app.mjs".to_string(),
+                "--module".to_string(),
+                "--compact".to_string(),
+                "-o".to_string(),
+                "out.wasm".to_string(),
+            ])
+            .unwrap(),
             ParsedBuildWasmArgs {
                 path: "app.mjs".to_string(),
                 standalone: false,
+                compact: true,
                 force_module: true,
+                output: Some(PathBuf::from("out.wasm")),
             }
         );
         assert_eq!(
@@ -5682,8 +5909,52 @@ mod tests {
             "--standalone".into()
         ])
         .is_err());
+        assert!(parse_build_wasm_args(&[
+            "app.js".into(),
+            "--compact".into(),
+            "--compact".into()
+        ])
+        .is_err());
         assert!(parse_build_wasm_args(&["--unknown".to_string(), "app.js".to_string()]).is_err());
         assert!(parse_build_wasm_args(&["a.js".to_string(), "b.js".to_string()]).is_err());
+    }
+
+    #[test]
+    fn parse_build_wasi_args_accepts_pruning_module_and_output() {
+        assert_eq!(
+            parse_build_wasi_args(&["app.mjs".into()]).unwrap(),
+            ParsedBuildWasiArgs {
+                path: "app.mjs".into(),
+                force_module: false,
+                pruning: WasiBuiltinPruning::Auto,
+                output: None,
+            }
+        );
+        assert_eq!(
+            parse_build_wasi_args(&[
+                "--module".into(),
+                "--pruning".into(),
+                "families".into(),
+                "-o".into(),
+                "app.wasm".into(),
+                "app.js".into(),
+            ])
+            .unwrap(),
+            ParsedBuildWasiArgs {
+                path: "app.js".into(),
+                force_module: true,
+                pruning: WasiBuiltinPruning::Families,
+                output: Some(PathBuf::from("app.wasm")),
+            }
+        );
+        assert_eq!(
+            parse_build_wasi_args(&["--pruning".into(), "full".into(), "app.js".into()])
+                .unwrap()
+                .pruning,
+            WasiBuiltinPruning::Full
+        );
+        assert!(parse_build_wasi_args(&[]).is_err());
+        assert!(parse_build_wasi_args(&["--pruning".into(), "bogus".into(), "a.js".into()]).is_err());
     }
 
     #[test]

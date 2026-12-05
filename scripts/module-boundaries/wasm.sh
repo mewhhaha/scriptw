@@ -234,6 +234,7 @@ gc_instruction_escapes="$(
       -e '^crates/scriptw-aot-wasm/src/code_sink\.rs:[0-9]+: +(\| )?Instruction::StructGet[SU]? \{ \.\. \}$' \
       -e '^crates/scriptw-aot-wasm/src/code_sink\.rs:[0-9]+: +\| Instruction::ArrayLen$' \
       -e '^crates/scriptw-aot-wasm/src/native_size/allocation\.rs:[0-9]+: +Instruction::StructNew(Default)?\(shape\.ty\)$' \
+      -e '^crates/scriptw-aot-wasm/src/wasi/link\.rs:[0-9]+: +f\.instruction\(&Instruction::ArrayNewDefault\(array_ty\)\);$' \
     || true
 )"
 if [ -n "$gc_instruction_escapes" ]; then
@@ -1011,7 +1012,9 @@ for sealed_section in types globals code; do
       ! -path 'crates/scriptw-aot-wasm/src/branch_hints.rs' -print0
       print_wasm_external_scan_sources; } \
       | xargs -0 grep -Fn "module.section(&${sealed_section})" \
-      | grep -Ev '^crates/scriptw-aot-wasm/src/native_size/allocation\.rs:[0-9]+:[[:space:]]+module\.section\(&code\);$' \
+      | grep -Ev \
+        -e '^crates/scriptw-aot-wasm/src/native_size/allocation\.rs:[0-9]+:[[:space:]]+module\.section\(&code\);$' \
+        -e '^crates/scriptw-aot-wasm/src/wasi/link\.rs:[0-9]+:[[:space:]]+module\.section\(&(types|globals|code)\)' \
       || true
   )"
   # Test-only sources (`tests.rs`, `tests/`, each proven cfg(test)-only above)
@@ -1040,6 +1043,8 @@ global_section_constructor_escapes="$(
       ! -path "$native_template_shared_body_fixture_source" \
       ! -path 'crates/scriptw-aot-wasm/src/native_program_template/tests/program_owned_payload.rs' \
       ! -path '*/tests.rs' ! -path '*/tests/*' \
+    ! -path 'crates/scriptw-aot-wasm/src/wasi/link.rs' \
+    ! -path 'crates/scriptw-aot-wasm/src/wasi/compact.rs' \
     ! -path "$wasm_gc_types" -print0
     print_wasm_external_scan_sources; } \
     | xargs -0 grep -Fn 'GlobalSection::new()' || true

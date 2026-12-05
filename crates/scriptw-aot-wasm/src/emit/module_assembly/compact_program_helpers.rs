@@ -17,8 +17,7 @@ pub(super) fn compile_compact_program_helpers<'a>(
         body
     };
     helper_bodies.insert(RuntimeHelperId::CompactArrayLiteral, compact_array_body);
-    let array_prototype_read = if function_metas.property_access
-        == ProgramPropertyAccess::SharedOutsideLoops
+    let array_prototype_read = if function_metas.property_access.is_compact()
         && string_pool.has_intrinsic_property_layout(
             crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
         )? {
@@ -38,7 +37,7 @@ pub(super) fn compile_compact_program_helpers<'a>(
         RuntimeHelperId::LiteralAccessRuntime,
         RuntimeHelperId::LiteralAccessProgram,
     ] {
-        let body = if function_metas.property_access == ProgramPropertyAccess::SharedOutsideLoops
+        let body = if function_metas.property_access.is_compact()
             && (helper == RuntimeHelperId::LiteralAccessRuntime
                 || string_pool.has_program_literals())
         {

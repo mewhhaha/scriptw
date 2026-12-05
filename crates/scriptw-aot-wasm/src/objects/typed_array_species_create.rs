@@ -311,15 +311,17 @@ impl FunctionBuilder<'_> {
         kind: I32Local,
         function: &mut Function,
     ) {
-        crate::gc_types::emit_i32_in(
-            kind,
-            TypedArrayElementKind::ALL
-                .iter()
-                .copied()
-                .filter(|element| element.content_type() == TypedArrayContentType::BigInt)
-                .map(|element| element.encode()),
-            function,
-        );
+        let bigint_kinds: Vec<_> = self
+            .compiled_typed_array_kinds()
+            .into_iter()
+            .filter(|element| element.content_type() == TypedArrayContentType::BigInt)
+            .map(|element| element.encode())
+            .collect();
+        if bigint_kinds.is_empty() {
+            function.instruction(&Instruction::I32Const(0));
+            return;
+        }
+        crate::gc_types::emit_i32_in(kind, bigint_kinds, function);
     }
     pub(crate) fn emit_typed_array_species_element_write(
         &mut self,

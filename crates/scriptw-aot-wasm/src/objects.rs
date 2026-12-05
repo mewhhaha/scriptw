@@ -614,6 +614,14 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
         consume: impl FnOnce(&mut Self, &ProxySlotLocals, &mut Function) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::ProxyConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let target = schema.reserve_value_local(function);
         let handler = schema.reserve_value_local(function);
@@ -1906,19 +1914,25 @@ impl<'a> FunctionBuilder<'a> {
         let terminal = schema.reserve_i32_local(function);
         function.instruction(&Instruction::I32Const(0));
         terminal.store(function);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::TypedArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_canonical_numeric_property_key_i32(key, function)?;
-        terminal.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_some()
+        {
+            target.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<crate::gc_types::TypedArrayObject>(
+                        crate::gc_types::GcNullability::NonNullable,
+                    )
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_canonical_numeric_property_key_i32(key, function)?;
+            terminal.store(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         terminal.load(function);
         self.open_frame(ControlFrameKind::If, function);
         result.initialize(function);
@@ -2597,19 +2611,21 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i32_local(packed, function);
         function.instruction(&Instruction::I32Const(0));
         boolean.store(function);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::ModuleNamespaceObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_module_namespace() {
+            target.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<crate::gc_types::ModuleNamespaceObject>(
+                        crate::gc_types::GcNullability::NonNullable,
+                    )
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.emit_typed_array_set_if_handled(target, receiver, key, value, result, function)?;
         self.open_frame(ControlFrameKind::If, function);
         self.emit_branch_to_target(exit, function);
@@ -2888,9 +2904,10 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let inline_array = !classify(incoming)
-            .terms(DescriptorSide::Accessor)
-            .statically_true;
+        let inline_array = !self.is_pruned_runtime()
+            && !classify(incoming)
+                .terms(DescriptorSide::Accessor)
+                .statically_true;
         if inline_array {
             receiver.reference().load(function);
             function.instruction(&Instruction::RefTestNonNull(
@@ -2905,7 +2922,7 @@ impl<'a> FunctionBuilder<'a> {
                 receiver.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
                 function,
             );
-            self.emit_array_define_own_property(&array, key, incoming, result, function)?;
+            self.emit_array_define_own_property(&array, key, incoming, result, None, function)?;
             array.clear(function);
             function.instruction(&Instruction::Else);
         }
@@ -3358,80 +3375,92 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(1));
         boolean.store(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
-        self.emit_is_module_namespace_i32(object, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let namespace = schema.reserve_gc_local(function).initialize(
-            object.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
-            function,
-        );
-        let present = schema.reserve_i32_local(function);
-        let pending = schema.reserve_completion(function);
-        self.emit_namespace_property(
-            &namespace,
-            key,
-            NamespaceBindingRead::Presence,
-            present,
-            &pending,
-            function,
-        )?;
-        present.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        boolean.store(function);
-        pending.kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        result.copy_from(&pending, function);
-        function.instruction(&Instruction::Else);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        pending.clear(function);
-        schema.release_i32_local(present, function);
-        namespace.clear(function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        object.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::TypedArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let typed = schema.reserve_gc_local(function).initialize(
-            object.cast_reference::<crate::gc_types::TypedArrayObject>(schema, function),
-            function,
-        );
-        let number = schema.reserve_i64_local(function);
-        let integer = schema.reserve_i64_local(function);
-        let handled = schema.reserve_i32_local(function);
-        let valid = schema.reserve_i32_local(function);
-        self.emit_typed_array_canonical_numeric_index_i32(object, key, number, handled, function)?;
-        handled.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_typed_array_valid_integer_index_i32(&typed, number, integer, valid, function)?;
-        valid.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        boolean.store(function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        handled.load(function);
-        schema.release_i32_local(valid, function);
-        schema.release_i32_local(handled, function);
-        schema.release_i64_local(integer, function);
-        schema.release_i64_local(number, function);
-        typed.clear(function);
-        // The decision is retained on the stack while its private roots retire.
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_module_namespace() {
+            self.emit_is_module_namespace_i32(object, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let namespace = schema.reserve_gc_local(function).initialize(
+                object.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
+                function,
+            );
+            let present = schema.reserve_i32_local(function);
+            let pending = schema.reserve_completion(function);
+            self.emit_namespace_property(
+                &namespace,
+                key,
+                NamespaceBindingRead::Presence,
+                present,
+                &pending,
+                function,
+            )?;
+            present.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            boolean.store(function);
+            pending.kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            result.copy_from(&pending, function);
+            function.instruction(&Instruction::Else);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            pending.clear(function);
+            schema.release_i32_local(present, function);
+            namespace.clear(function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_some()
+        {
+            object.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<crate::gc_types::TypedArrayObject>(
+                        crate::gc_types::GcNullability::NonNullable,
+                    )
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let typed = schema.reserve_gc_local(function).initialize(
+                object.cast_reference::<crate::gc_types::TypedArrayObject>(schema, function),
+                function,
+            );
+            let number = schema.reserve_i64_local(function);
+            let integer = schema.reserve_i64_local(function);
+            let handled = schema.reserve_i32_local(function);
+            let valid = schema.reserve_i32_local(function);
+            self.emit_typed_array_canonical_numeric_index_i32(
+                object, key, number, handled, function,
+            )?;
+            handled.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_typed_array_valid_integer_index_i32(
+                &typed, number, integer, valid, function,
+            )?;
+            valid.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            boolean.store(function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            handled.load(function);
+            schema.release_i32_local(valid, function);
+            schema.release_i32_local(handled, function);
+            schema.release_i64_local(integer, function);
+            schema.release_i64_local(number, function);
+            typed.clear(function);
+            // The decision is retained on the stack while its private roots retire.
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         // Packed Number entries are always configurable. Avoid asking for a
         // mutable descriptor (and promoting the backing) merely to delete one.
         let packed = self.emit_packed_array_delete_property(object, key, function)?;
