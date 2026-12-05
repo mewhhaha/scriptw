@@ -10,7 +10,7 @@
     ]
   },
   "host_call_abi": 17,
-  "kernel_sha256": "a770f47d3de6a851a719007e93fed284f938540c67fbcc0b132848449cea9737",
+  "kernel_sha256": "024d467f8179ab7b43f97c6659e3781135b29de75c33e9a14b3d459d4491f24b",
   "operations_reserved": [
     33,
     34,
@@ -400,14 +400,14 @@
       "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
     },
     {
-      "bytes": 100557,
+      "bytes": 101837,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "d75a0460ecb10b644656641f2a2468775cdd82be5971fea3809235225ff55063"
+      "sha256": "20718d30e47683e2a39fa42f834fc12014addc159556a9748d05b64cb9588f57"
     },
     {
-      "bytes": 106646,
+      "bytes": 106939,
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "06d0b7a80b761f86443b6a1c43cff0ae2ecdfc7a3c551ae995322c436bbed098"
+      "sha256": "7d1ff410079441858349073be0cdff4949403f9a088e4ee0ea1bb699fdc6870e"
     },
     {
       "bytes": 33961,

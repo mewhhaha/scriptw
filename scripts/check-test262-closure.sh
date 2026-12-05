@@ -55,5 +55,6 @@ if [[ ! -x "$closure_binary" ]]; then
 fi
 python3 "$repo_root/scripts/limited_verification.py" "${verification_flags[@]}" -- \
   "$closure_binary" --jobs 1 test262 sync --execution-backend wasm-aot
+# Bash 3.2 treats an empty array as unset under nounset.
 exec python3 "$repo_root/scripts/limited_verification.py" "${closure_verification_flags[@]}" -- \
-  "$closure_binary" --jobs 1 test262 close-release --snapshot-dir "$closure_evidence" "${closure_flags[@]}"
+  "$closure_binary" --jobs 1 test262 close-release --snapshot-dir "$closure_evidence" ${closure_flags[@]+"${closure_flags[@]}"}

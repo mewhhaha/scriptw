@@ -59,14 +59,14 @@
         "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
       },
       {
-        "bytes": 100557,
+        "bytes": 101837,
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "sha256": "d75a0460ecb10b644656641f2a2468775cdd82be5971fea3809235225ff55063"
+        "sha256": "20718d30e47683e2a39fa42f834fc12014addc159556a9748d05b64cb9588f57"
       },
       {
-        "bytes": 106646,
+        "bytes": 106939,
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "sha256": "06d0b7a80b761f86443b6a1c43cff0ae2ecdfc7a3c551ae995322c436bbed098"
+        "sha256": "7d1ff410079441858349073be0cdff4949403f9a088e4ee0ea1bb699fdc6870e"
       },
       {
         "bytes": 33961,
@@ -91,7 +91,7 @@
       {
         "bytes": 32129,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "fd5313101eeea9b9b83bc882a56ce4b149ef1caa2db5c34ca59436fabd8ac8b5"
+        "sha256": "81b1cbf46f734d69366e28a3d2df5efdb7e7c06c1427879e29bd8ab9d51a7377"
       },
       {
         "bytes": 34690,
@@ -166,7 +166,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "c71724a75bbfed8304928dfa288947b70bc2c44fad9399307af449b7bb556c9b"
+        "sha256": "9f6c0c11857a00c38aafa06bafe243c4461cfd8881d377cf8626c97a095c4608"
       },
       {
         "bytes": 3906,
@@ -285,7 +285,7 @@
       }
     ]
   },
-  "kernel_sha256": "160165d25570bea453d639cc34e5946aa249fcc356bda8750ae6e57720fa7bec",
+  "kernel_sha256": "5bda570afc94c86166886dc56b88df5ecb7885b97861c5470633cf5dd3b6e35c",
   "kernel_source_closure": "explicit production module inventory; missing/added production modules reject",
   "minimalDays_exposed": false,
   "primary_manifest_path": "crates/scriptw-intl/data/datetime-cldr-47/manifest.json",
