@@ -58,7 +58,7 @@ impl FunctionBuilder<'_> {
         let handled = s.reserve_i32_local(f);
         handled.set_constant(0, f);
         let group = GcIndex::Constant(plan.group().index());
-        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+        if self.functions.property_access.is_compact() {
             let miss = self.open_frame(ControlFrameKind::Block, f);
             let stored = s.reserve_gc_local(f).initialize(
                 s.helper_reference_on_stack(s.call_helper(

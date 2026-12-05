@@ -2,8 +2,8 @@
 
 use super::*;
 use crate::arguments_protocol::{
-    sloppy_reflection_free_local_arguments, StrictArgumentsProjection, UnobservedSloppyArguments,
-    UnobservedStrictArguments,
+    sloppy_reflection_free_local_arguments, ClosedSloppyTransport, StrictArgumentsProjection,
+    UnobservedSloppyArguments, UnobservedStrictArguments,
 };
 use crate::function_layout::LocalArgumentsFunctionIndex;
 
@@ -76,13 +76,14 @@ pub(crate) struct LocalArgumentsPlan {
 
 #[derive(Clone, Copy)]
 enum LocalArgumentsObservation {
+    ClosedSloppy { binds_this: bool },
     Unobserved,
     Projected,
     DeferredLegacy { binds_this: bool },
 }
 
 impl LocalArgumentsObservation {
-    fn admit(source: &FunctionIr) -> Option<Self> {
+    fn admit(source: &FunctionIr, transport: ClosedSloppyTransport) -> Option<Self> {
         let single_parameter_method = matches!(
             source.protocol,
             FunctionProtocolIr::ObjectMethod(FunctionExecutionKind::Ordinary)
@@ -98,6 +99,13 @@ impl LocalArgumentsObservation {
                 .any(|p| p.default_init.is_some() || p.is_rest)
         {
             return None;
+        }
+        match transport {
+            ClosedSloppyTransport::Local { binds_this } => {
+                return Some(Self::ClosedSloppy { binds_this })
+            }
+            ClosedSloppyTransport::Vector => return None,
+            ClosedSloppyTransport::Unaudited => {}
         }
         if UnobservedStrictArguments::admit(source).is_some()
             || sloppy_reflection_free_local_arguments(source)
@@ -117,7 +125,7 @@ impl LocalArgumentsObservation {
     }
 
     fn needs_argument_snapshot(self) -> bool {
-        !matches!(self, Self::Unobserved)
+        !matches!(self, Self::Unobserved | Self::ClosedSloppy { .. })
     }
 
     fn admits_counted_narrow(self) -> bool {
@@ -125,7 +133,10 @@ impl LocalArgumentsObservation {
     }
 
     fn binds_sloppy_this(self) -> bool {
-        matches!(self, Self::DeferredLegacy { binds_this: true })
+        matches!(
+            self,
+            Self::DeferredLegacy { binds_this: true } | Self::ClosedSloppy { binds_this: true }
+        )
     }
 }
 
@@ -422,15 +433,38 @@ mod tests {
 
 impl LocalArgumentsPlan {
     pub(crate) fn for_function(source: &FunctionIr) -> Option<Self> {
+        Self::with_observations(source, |body| {
+            LocalArgumentsObservation::admit(body, ClosedSloppyTransport::Unaudited)
+        })
+    }
+
+    pub(crate) fn with_activations(
+        source: &FunctionIr,
+        activations: &std::collections::BTreeMap<
+            FunctionId,
+            crate::arguments_protocol::UserFunctionActivationPlan<'_>,
+        >,
+    ) -> Option<Self> {
+        Self::with_observations(source, |body| {
+            let activation = activations.get(&body.id)?;
+            LocalArgumentsObservation::admit(
+                activation.source(),
+                activation.closed_sloppy_transport(),
+            )
+        })
+    }
+
+    fn with_observations(
+        source: &FunctionIr,
+        observe: impl Fn(&FunctionIr) -> Option<LocalArgumentsObservation>,
+    ) -> Option<Self> {
         let parameter_count = source.params.len();
         let formal_arity = LocalArgumentsArity::for_actuals(parameter_count)?;
-        let observation = LocalArgumentsObservation::admit(source)?;
+        let observation = observe(source)?;
         // A builtin entry guard tail-calls its fallback with the parameters
         // it received. Both bodies take the same layout and receiver contract.
         let partner_observation = match &source.builtin_entry {
-            Some(pair) if pair.partner().strict == source.strict => {
-                LocalArgumentsObservation::admit(pair.partner())?
-            }
+            Some(pair) if pair.partner().strict == source.strict => observe(pair.partner())?,
             Some(_) => return None,
             None => observation,
         };

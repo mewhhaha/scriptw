@@ -1,0 +1,721 @@
+//! Whole-module reachability DCE, GC type compaction, and validation for
+//! self-contained WASI modules.
+//!
+//! Rooted solely at exported functions (`_start`) and active data segments,
+//! this pass:
+//! 1. Eliminates every unreachable function (including omitted builtin/helper
+//!    stubs and unused WASI imports), unreachable global, and unreachable
+//!    passive data segment.
+//! 2. Fails clearly if any unmapped `scriptw_wasi_unsupported` host import is
+//!    actually reachable from `_start`.
+//! 3. Computes the transitive closure of live Wasm GC & function types and
+//!    rebuilds the `TypeSection` with dense remapped indices, dropping unused
+//!    struct/array/func types from the `rec` group.
+//! 4. Drops optional custom sections (`name`, `metadata.code.branch_hint`,
+//!    `squid:cold`, `scriptw.*`) and validates the resulting module.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+use wasm_encoder::reencode::{self, Reencode};
+use wasm_encoder::{
+    CodeSection, ConstExpr, DataCountSection, DataSection, ElementSection, Elements, EntityType,
+    ExportSection, FunctionSection, GlobalSection, ImportSection, MemorySection, MemoryType,
+    Module, TypeSection,
+};
+use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
+
+use super::link::UNSUPPORTED_HOST_MODULE;
+use crate::EmitError;
+
+fn parser() -> Parser {
+    let mut p = Parser::new(0);
+    p.set_features(crate::runtime_artifact::program_validation_features());
+    p
+}
+
+fn err(msg: impl std::fmt::Display) -> EmitError {
+    EmitError::unsupported(format!("WASI compaction failed: {msg}"))
+}
+
+fn user_err(msg: impl Into<String>) -> reencode::Error<String> {
+    reencode::Error::UserError(msg.into())
+}
+
+struct BodyEdges {
+    funcs: Vec<u32>,
+    ref_funcs: Vec<u32>,
+    globals: Vec<u32>,
+    data: Vec<u32>,
+}
+
+fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, EmitError> {
+    let mut funcs = Vec::new();
+    let mut ref_funcs = Vec::new();
+    let mut globals = Vec::new();
+    let mut data = Vec::new();
+    for op in body.get_operators_reader().map_err(err)? {
+        match op.map_err(err)? {
+            Operator::Call { function_index } | Operator::ReturnCall { function_index } => {
+                funcs.push(function_index);
+            }
+            Operator::RefFunc { function_index } => {
+                funcs.push(function_index);
+                ref_funcs.push(function_index);
+            }
+            Operator::GlobalGet { global_index } | Operator::GlobalSet { global_index } => {
+                globals.push(global_index);
+            }
+            Operator::ArrayNewData {
+                array_data_index, ..
+            }
+            | Operator::ArrayInitData {
+                array_data_index, ..
+            } => {
+                data.push(array_data_index);
+            }
+            Operator::MemoryInit { data_index, .. } | Operator::DataDrop { data_index } => {
+                data.push(data_index);
+            }
+            _ => {}
+        }
+    }
+    Ok(BodyEdges {
+        funcs,
+        ref_funcs,
+        globals,
+        data,
+    })
+}
+
+#[derive(Default)]
+struct TypeCollector {
+    types: BTreeSet<u32>,
+}
+
+impl Reencode for TypeCollector {
+    type Error = String;
+
+    fn type_index(&mut self, ty: u32) -> Result<u32, reencode::Error<String>> {
+        self.types.insert(ty);
+        Ok(ty)
+    }
+}
+
+struct FullRemapper<'a> {
+    type_map: &'a BTreeMap<u32, u32>,
+    func_map: &'a BTreeMap<u32, u32>,
+    global_map: &'a BTreeMap<u32, u32>,
+    data_map: &'a BTreeMap<u32, u32>,
+}
+
+impl Reencode for FullRemapper<'_> {
+    type Error = String;
+
+    fn type_index(&mut self, ty: u32) -> Result<u32, reencode::Error<String>> {
+        self.type_map
+            .get(&ty)
+            .copied()
+            .ok_or_else(|| user_err(format!("missing compacted type index {ty}")))
+    }
+
+    fn function_index(&mut self, func: u32) -> Result<u32, reencode::Error<String>> {
+        self.func_map
+            .get(&func)
+            .copied()
+            .ok_or_else(|| user_err(format!("missing compacted function index {func}")))
+    }
+
+    fn global_index(&mut self, global: u32) -> Result<u32, reencode::Error<String>> {
+        self.global_map
+            .get(&global)
+            .copied()
+            .ok_or_else(|| user_err(format!("missing compacted global index {global}")))
+    }
+
+    fn data_index(&mut self, data: u32) -> Result<u32, reencode::Error<String>> {
+        self.data_map
+            .get(&data)
+            .copied()
+            .ok_or_else(|| user_err(format!("missing compacted data index {data}")))
+    }
+}
+
+pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
+    // --- 1. Parse all sections of the merged module ---
+    let mut rec_groups: Vec<wasmparser::RecGroup> = Vec::new();
+    let mut func_imports: Vec<(String, String, u32)> = Vec::new();
+    let mut def_func_types: Vec<u32> = Vec::new();
+    let mut memories: Vec<MemoryType> = Vec::new();
+    let mut globals: Vec<wasmparser::Global<'_>> = Vec::new();
+    let mut exports: Vec<(String, ExternalKind, u32)> = Vec::new();
+    let mut bodies: Vec<wasmparser::FunctionBody<'_>> = Vec::new();
+    let mut data_segments: Vec<wasmparser::Data<'_>> = Vec::new();
+
+    for payload in parser().parse_all(bytes) {
+        match payload.map_err(err)? {
+            Payload::TypeSection(reader) => {
+                for g in reader {
+                    rec_groups.push(g.map_err(err)?);
+                }
+            }
+            Payload::ImportSection(reader) => {
+                for imp in reader.into_imports() {
+                    let imp = imp.map_err(err)?;
+                    match imp.ty {
+                        TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
+                            func_imports.push((imp.module.to_owned(), imp.name.to_owned(), ty));
+                        }
+                        _ => return Err(err("unexpected non-function import in WASI module")),
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty in reader {
+                    def_func_types.push(ty.map_err(err)?);
+                }
+            }
+            Payload::MemorySection(reader) => {
+                for mem in reader {
+                    let mem = mem.map_err(err)?;
+                    memories.push(MemoryType {
+                        minimum: mem.initial,
+                        maximum: mem.maximum,
+                        memory64: mem.memory64,
+                        shared: mem.shared,
+                        page_size_log2: mem.page_size_log2,
+                    });
+                }
+            }
+            Payload::GlobalSection(reader) => {
+                for g in reader {
+                    globals.push(g.map_err(err)?);
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for e in reader {
+                    let e = e.map_err(err)?;
+                    exports.push((e.name.to_owned(), e.kind, e.index));
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                bodies.push(body);
+            }
+            Payload::DataSection(reader) => {
+                for seg in reader {
+                    data_segments.push(seg.map_err(err)?);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let num_imports = func_imports.len() as u32;
+
+    // --- 2. Reachability DCE from exported functions + active data segments ---
+    let mut live_funcs = BTreeSet::new();
+    let mut live_ref_funcs = BTreeSet::new();
+    let mut live_globals = BTreeSet::new();
+    let mut live_data = BTreeSet::new();
+    let mut func_queue = VecDeque::new();
+    let mut global_queue = VecDeque::new();
+
+    for (_, kind, idx) in &exports {
+        match kind {
+            ExternalKind::Func | ExternalKind::FuncExact => {
+                if live_funcs.insert(*idx) {
+                    func_queue.push_back(*idx);
+                }
+            }
+            ExternalKind::Global => {
+                if live_globals.insert(*idx) {
+                    global_queue.push_back(*idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (i, seg) in data_segments.iter().enumerate() {
+        if matches!(seg.kind, wasmparser::DataKind::Active { .. }) {
+            live_data.insert(i as u32);
+        }
+    }
+
+    while !func_queue.is_empty() || !global_queue.is_empty() {
+        while let Some(fidx) = func_queue.pop_front() {
+            if fidx < num_imports {
+                continue;
+            }
+            let body = &bodies[(fidx - num_imports) as usize];
+            let edges = scan_operators(body)?;
+            for target in edges.funcs {
+                if live_funcs.insert(target) {
+                    func_queue.push_back(target);
+                }
+            }
+            for target in edges.ref_funcs {
+                live_ref_funcs.insert(target);
+            }
+            for gidx in edges.globals {
+                if live_globals.insert(gidx) {
+                    global_queue.push_back(gidx);
+                }
+            }
+            for didx in edges.data {
+                live_data.insert(didx);
+            }
+        }
+        while let Some(gidx) = global_queue.pop_front() {
+            let g = &globals[gidx as usize];
+            for op in g.init_expr.get_operators_reader() {
+                match op.map_err(err)? {
+                    Operator::RefFunc { function_index } => {
+                        live_ref_funcs.insert(function_index);
+                        if live_funcs.insert(function_index) {
+                            func_queue.push_back(function_index);
+                        }
+                    }
+                    Operator::GlobalGet { global_index } => {
+                        if live_globals.insert(global_index) {
+                            global_queue.push_back(global_index);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Fail honestly if any unsupported host import is actually reachable.
+    for (i, (module, name, _)) in func_imports.iter().enumerate() {
+        if module == UNSUPPORTED_HOST_MODULE && live_funcs.contains(&(i as u32)) {
+            return Err(EmitError::unsupported(format!(
+                "WASI target does not yet support reachable host import `{name}`"
+            )));
+        }
+    }
+
+    // --- 3. Collect live types and compute transitive closure over TypeSection ---
+    let mut type_collector = TypeCollector::default();
+    for (i, (_, _, ty)) in func_imports.iter().enumerate() {
+        if live_funcs.contains(&(i as u32)) {
+            type_collector.types.insert(*ty);
+        }
+    }
+    for (i, &ty) in def_func_types.iter().enumerate() {
+        let fidx = num_imports + i as u32;
+        if live_funcs.contains(&fidx) {
+            type_collector.types.insert(ty);
+            let body = &bodies[i];
+            for local in body.get_locals_reader().map_err(err)? {
+                let (_, vt) = local.map_err(err)?;
+                type_collector.val_type(vt).map_err(err)?;
+            }
+            for op in body.get_operators_reader().map_err(err)? {
+                type_collector.instruction(op.map_err(err)?).map_err(err)?;
+            }
+        }
+    }
+    for (i, g) in globals.iter().enumerate() {
+        if live_globals.contains(&(i as u32)) {
+            type_collector.global_type(g.ty).map_err(err)?;
+            for op in g.init_expr.get_operators_reader() {
+                type_collector.instruction(op.map_err(err)?).map_err(err)?;
+            }
+        }
+    }
+
+    // Flatten type definitions to close type references to fixed point.
+    let mut flat_subtypes: Vec<(usize, bool, wasmparser::SubType)> = Vec::new();
+    for (gid, group) in rec_groups.iter().enumerate() {
+        let is_rec = group.is_explicit_rec_group();
+        for sub in group.types() {
+            flat_subtypes.push((gid, is_rec, sub.clone()));
+        }
+    }
+    let mut type_queue: VecDeque<u32> = type_collector.types.iter().copied().collect();
+    while let Some(tidx) = type_queue.pop_front() {
+        let (_, _, ref sub) = flat_subtypes[tidx as usize];
+        let mut child_collector = TypeCollector::default();
+        child_collector.sub_type(sub.clone()).map_err(err)?;
+        for dep in child_collector.types {
+            if type_collector.types.insert(dep) {
+                type_queue.push_back(dep);
+            }
+        }
+    }
+
+    // Build dense index maps.
+    let mut type_map = BTreeMap::new();
+    for (new_idx, &old_idx) in type_collector.types.iter().enumerate() {
+        type_map.insert(old_idx, new_idx as u32);
+    }
+
+    let mut func_map = BTreeMap::new();
+    let mut next_func = 0u32;
+    for i in 0..num_imports {
+        if live_funcs.contains(&i) {
+            func_map.insert(i, next_func);
+            next_func += 1;
+        }
+    }
+    for i in 0..def_func_types.len() as u32 {
+        let old = num_imports + i;
+        if live_funcs.contains(&old) {
+            func_map.insert(old, next_func);
+            next_func += 1;
+        }
+    }
+
+    let mut global_map = BTreeMap::new();
+    for (new_idx, &old_idx) in live_globals.iter().enumerate() {
+        global_map.insert(old_idx, new_idx as u32);
+    }
+
+    let mut data_map = BTreeMap::new();
+    for (new_idx, &old_idx) in live_data.iter().enumerate() {
+        data_map.insert(old_idx, new_idx as u32);
+    }
+
+    // --- 4. Re-encode compacted module ---
+    let mut remapper = FullRemapper {
+        type_map: &type_map,
+        func_map: &func_map,
+        global_map: &global_map,
+        data_map: &data_map,
+    };
+
+    // TypeSection: preserve rec groups with only their surviving live members.
+    let mut types = TypeSection::new();
+    let mut cursor = 0u32;
+    for group in &rec_groups {
+        let is_rec = group.is_explicit_rec_group();
+        let len = group.types().len() as u32;
+        let mut surviving = Vec::new();
+        for (offset, sub) in group.types().enumerate() {
+            let old_idx = cursor + offset as u32;
+            if type_map.contains_key(&old_idx) {
+                surviving.push(remapper.sub_type(sub.clone()).map_err(err)?);
+            }
+        }
+        cursor += len;
+        if surviving.is_empty() {
+            continue;
+        }
+        if is_rec && surviving.len() > 1 {
+            types.ty().rec(surviving);
+        } else {
+            for sub in surviving {
+                types.ty().subtype(&sub);
+            }
+        }
+    }
+
+    // ImportSection
+    let mut imports = ImportSection::new();
+    for (i, (module, name, ty)) in func_imports.iter().enumerate() {
+        if live_funcs.contains(&(i as u32)) {
+            let mapped_ty = remapper.type_index(*ty).map_err(err)?;
+            imports.import(module, name, EntityType::Function(mapped_ty));
+        }
+    }
+
+    // FunctionSection
+    let mut functions = FunctionSection::new();
+    for (i, &ty) in def_func_types.iter().enumerate() {
+        if live_funcs.contains(&(num_imports + i as u32)) {
+            functions.function(remapper.type_index(ty).map_err(err)?);
+        }
+    }
+
+    // MemorySection
+    let mut memory_section = MemorySection::new();
+    for mem in &memories {
+        memory_section.memory(*mem);
+    }
+
+    // GlobalSection
+    let mut global_section = GlobalSection::new();
+    for (i, g) in globals.iter().enumerate() {
+        if live_globals.contains(&(i as u32)) {
+            reencode::utils::parse_global(&mut remapper, &mut global_section, g.clone())
+                .map_err(err)?;
+        }
+    }
+
+    // ExportSection
+    let mut export_section = ExportSection::new();
+    for (name, kind, idx) in &exports {
+        let (ek, mapped) = match kind {
+            ExternalKind::Func | ExternalKind::FuncExact => (
+                wasm_encoder::ExportKind::Func,
+                remapper.function_index(*idx).map_err(err)?,
+            ),
+            ExternalKind::Memory => (wasm_encoder::ExportKind::Memory, *idx),
+            ExternalKind::Global => (
+                wasm_encoder::ExportKind::Global,
+                remapper.global_index(*idx).map_err(err)?,
+            ),
+            _ => continue,
+        };
+        export_section.export(name, ek, mapped);
+    }
+
+    // ElementSection (declarative ref.func list for surviving live functions)
+    let mut elem_funcs: Vec<u32> = live_ref_funcs
+        .iter()
+        .filter_map(|old| func_map.get(old).copied())
+        .collect();
+    elem_funcs.sort_unstable();
+    elem_funcs.dedup();
+
+    // CodeSection
+    let mut code = CodeSection::new();
+    for (i, body) in bodies.iter().enumerate() {
+        if live_funcs.contains(&(num_imports + i as u32)) {
+            reencode::utils::parse_function_body(&mut remapper, &mut code, body.clone())
+                .map_err(err)?;
+        }
+    }
+
+    let mut owned_data: Vec<Option<Vec<u8>>> = vec![None; data_segments.len()];
+    compact_runtime_string_pool(
+        &data_segments,
+        &live_data,
+        &bodies,
+        &live_funcs,
+        num_imports,
+        &mut owned_data,
+    );
+
+    // DataSection
+    let mut data_section = DataSection::new();
+    for (i, seg) in data_segments.iter().enumerate() {
+        if !live_data.contains(&(i as u32)) {
+            continue;
+        }
+        let seg_bytes: &[u8] = owned_data[i].as_deref().unwrap_or(seg.data);
+        match &seg.kind {
+            wasmparser::DataKind::Passive => {
+                data_section.passive(seg_bytes.iter().copied());
+            }
+            wasmparser::DataKind::Active {
+                memory_index,
+                offset_expr,
+            } => {
+                let mut ops = offset_expr.get_operators_reader();
+                let offset = match ops.read().map_err(err)? {
+                    Operator::I32Const { value } => value,
+                    other => {
+                        return Err(err(format!("unexpected active data offset {other:?}")));
+                    }
+                };
+                let mut trimmed = seg_bytes;
+                while trimmed.last() == Some(&0) {
+                    trimmed = &trimmed[..trimmed.len() - 1];
+                }
+                data_section.active(
+                    *memory_index,
+                    &ConstExpr::i32_const(offset),
+                    trimmed.iter().copied(),
+                );
+            }
+        }
+    }
+
+    // Assemble final module (zero debug/branch-hint/metadata custom sections).
+    let mut out = Module::new();
+    out.section(&types);
+    if imports.len() > 0 {
+        out.section(&imports);
+    }
+    out.section(&functions);
+    if !memories.is_empty() {
+        out.section(&memory_section);
+    }
+    if global_section.len() > 0 {
+        out.section(&global_section);
+    }
+    out.section(&export_section);
+    if !elem_funcs.is_empty() {
+        let mut elems = ElementSection::new();
+        elems.declared(Elements::Functions(elem_funcs.into()));
+        out.section(&elems);
+    }
+    if !live_data.is_empty() {
+        out.section(&DataCountSection {
+            count: live_data.len() as u32,
+        });
+    }
+    out.section(&code);
+    if !live_data.is_empty() {
+        out.section(&data_section);
+    }
+
+    let final_bytes = out.finish();
+    super::validate_wasi_bytes(&final_bytes)?;
+    Ok(final_bytes)
+}
+
+/// Repack R's passive UTF-16 string segment (`seg 0`) to retain only string
+/// ordinals referenced by live Wasm functions or static tables, updating the
+/// matching `(byte_offset, char_len)` rows in `runtime_string_descriptors`
+/// at the tail of R's active static segment in-place without renumbering ordinals.
+fn compact_runtime_string_pool(
+    data_segments: &[wasmparser::Data<'_>],
+    live_data: &BTreeSet<u32>,
+    bodies: &[wasmparser::FunctionBody<'_>],
+    live_funcs: &BTreeSet<u32>,
+    num_imports: u32,
+    owned_data: &mut [Option<Vec<u8>>],
+) {
+    if data_segments.is_empty() || !live_data.contains(&0) {
+        return;
+    }
+    if !matches!(data_segments[0].kind, wasmparser::DataKind::Passive) {
+        return;
+    }
+    let seg0 = data_segments[0].data;
+    if seg0.len() < 32 {
+        return;
+    }
+    const FNV_OFFSET_BASIS: u64 = 14695981039346656037;
+    const FNV_PRIME: u64 = 1099511628211;
+    let fnv1a_utf16 = |bytes: &[u8]| -> u64 {
+        let mut hash = FNV_OFFSET_BASIS;
+        for unit in bytes.chunks_exact(2) {
+            hash ^= u64::from(u16::from_le_bytes(unit.try_into().unwrap()));
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        hash
+    };
+
+    let mut found = None;
+    for (seg_idx, seg) in data_segments.iter().enumerate() {
+        if seg_idx == 0
+            || !live_data.contains(&(seg_idx as u32))
+            || !matches!(seg.kind, wasmparser::DataKind::Active { .. })
+            || seg.data.len() < 32
+        {
+            continue;
+        }
+        let seg_bytes = seg.data;
+        let mut start = 0usize;
+        while start + 32 <= seg_bytes.len() {
+            if (seg_bytes.len() - start) % 16 == 0 {
+                let h0 = u64::from_le_bytes(seg_bytes[start..start + 8].try_into().unwrap());
+                let o0 = u32::from_le_bytes(seg_bytes[start + 8..start + 12].try_into().unwrap());
+                let l0 = u32::from_le_bytes(seg_bytes[start + 12..start + 16].try_into().unwrap());
+                if h0 == FNV_OFFSET_BASIS && o0 == 0 && l0 == 0 {
+                    let mut off = 0usize;
+                    let mut valid = true;
+                    let mut k = start;
+                    while k < seg_bytes.len() {
+                        let h = u64::from_le_bytes(seg_bytes[k..k + 8].try_into().unwrap());
+                        let o = u32::from_le_bytes(seg_bytes[k + 8..k + 12].try_into().unwrap())
+                            as usize;
+                        let l = u32::from_le_bytes(seg_bytes[k + 12..k + 16].try_into().unwrap())
+                            as usize;
+                        if o != off
+                            || off + l * 2 > seg0.len()
+                            || h != fnv1a_utf16(&seg0[off..off + l * 2])
+                        {
+                            valid = false;
+                            break;
+                        }
+                        off += l * 2;
+                        k += 16;
+                    }
+                    if valid && off == seg0.len() {
+                        found = Some((seg_idx, start));
+                        break;
+                    }
+                }
+            }
+            start += 4;
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some((desc_seg_idx, desc_start)) = found else {
+        return;
+    };
+    let seg2 = data_segments[desc_seg_idx].data;
+    let count = (seg2.len() - desc_start) / 16;
+    if count < 16 {
+        return;
+    }
+
+    let mut used = vec![false; count];
+    used[0] = true;
+    // Preserve pooled small-integer decimal spellings ("0".."31") which
+    // NumberToString indexes via computed `(integer + offset)` ordinals.
+    for (k, slot) in used.iter_mut().enumerate() {
+        let row = desc_start + k * 16;
+        let o = u32::from_le_bytes(seg2[row + 8..row + 12].try_into().unwrap()) as usize;
+        let l = u32::from_le_bytes(seg2[row + 12..row + 16].try_into().unwrap()) as usize;
+        if (1..=2).contains(&l) {
+            let slice = &seg0[o..o + l * 2];
+            if slice.chunks_exact(2).all(|u| {
+                let cu = u16::from_le_bytes(u.try_into().unwrap());
+                (b'0' as u16..=b'9' as u16).contains(&cu)
+            }) {
+                *slot = true;
+            }
+        }
+    }
+    for (i, body) in bodies.iter().enumerate() {
+        if !live_funcs.contains(&(num_imports + i as u32)) {
+            continue;
+        }
+        if let Ok(mut ops) = body.get_operators_reader() {
+            while let Ok(op) = ops.read() {
+                if let Operator::I32Const { value } = op {
+                    if value >= 0 && (value as usize) < count {
+                        used[value as usize] = true;
+                    } else if value < 0 && ((!value) as usize) < count {
+                        used[(!value) as usize] = true;
+                    }
+                }
+            }
+        }
+    }
+    for chunk in seg2[..desc_start].chunks_exact(4) {
+        let word = u32::from_le_bytes(chunk.try_into().unwrap()) as usize;
+        if word < count {
+            used[word] = true;
+        }
+    }
+    for (i, seg) in data_segments.iter().enumerate() {
+        if i == 0 || i == desc_seg_idx || !live_data.contains(&(i as u32)) {
+            continue;
+        }
+        for chunk in seg.data.chunks_exact(4) {
+            let word = u32::from_le_bytes(chunk.try_into().unwrap()) as usize;
+            if word < count {
+                used[word] = true;
+            }
+        }
+    }
+
+    let mut new_seg0 = Vec::with_capacity(seg0.len() / 2);
+    let mut new_seg2 = seg2.to_vec();
+    for (k, &is_used) in used.iter().enumerate() {
+        let row = desc_start + k * 16;
+        let old_off = u32::from_le_bytes(seg2[row + 8..row + 12].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes(seg2[row + 12..row + 16].try_into().unwrap()) as usize;
+        if is_used && len > 0 {
+            let new_off = new_seg0.len() as u32;
+            new_seg0.extend_from_slice(&seg0[old_off..old_off + len * 2]);
+            new_seg2[row + 8..row + 12].copy_from_slice(&new_off.to_le_bytes());
+            new_seg2[row + 12..row + 16].copy_from_slice(&(len as u32).to_le_bytes());
+        } else if is_used {
+            new_seg2[row + 8..row + 12].copy_from_slice(&0u32.to_le_bytes());
+            new_seg2[row + 12..row + 16].copy_from_slice(&0u32.to_le_bytes());
+        } else {
+            new_seg2[row..row + 16].fill(0);
+        }
+    }
+    owned_data[0] = Some(new_seg0);
+    owned_data[desc_seg_idx] = Some(new_seg2);
+}

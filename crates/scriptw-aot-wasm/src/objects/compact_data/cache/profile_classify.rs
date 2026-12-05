@@ -238,6 +238,7 @@ pub(crate) fn dump_slot_for_test(records: &[ReadSpecialisation], megamorphic: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::profile::dump_slot::DumpedReadSite;
 
     fn facts(bits: &[Fact], kind: HolderReceiverKind) -> u16 {
         bits.iter()

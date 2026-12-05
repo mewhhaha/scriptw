@@ -236,22 +236,40 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
         "ThrowTypeError still publishes its non-extensible metadata on demand"
     );
 
-    // Resolve the actual R export and P import; their function ordinals are
-    // separate domains and must never be equated by a test fixture.
-    let mut exported_name = None;
+    let constructor = index("helper::main_function_allocate");
+    let arrow_header = index("helper::native_function_allocate");
+    assert_eq!(
+        named_body(runtime.bytes(), constructor)
+            .iter()
+            .filter(
+                |op| matches!(op, Operator::Call { function_index } if *function_index == metadata)
+            )
+            .count(),
+        1,
+        "the outlined constructor allocation publishes its metadata"
+    );
+
+    // Source constructors publish through their allocator. Arrows allocate a
+    // header that already contains name and length. Resolve R exports and P
+    // imports separately, since they use different function ordinals.
+    let allocations = [constructor, arrow_header];
+    let mut exported_names = [None, None];
     for payload in Parser::new(0).parse_all(runtime.bytes()) {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
-                if export.kind == wasmparser::ExternalKind::Func && export.index == metadata {
-                    assert!(exported_name.replace(export.name.to_owned()).is_none());
+                if export.kind == wasmparser::ExternalKind::Func {
+                    if let Some(slot) = allocations.iter().position(|&index| index == export.index)
+                    {
+                        assert!(exported_names[slot].replace(export.name).is_none());
+                    }
                 }
             }
         }
     }
-    let exported_name = exported_name.unwrap();
+    let exported_names = exported_names.map(|name| name.expect("R exports the allocation helper"));
     let mut imported_functions = 0;
-    let mut program_metadata = None;
+    let mut program_allocations = [None, None];
     let mut source_calls = Vec::new();
     for payload in Parser::new(0).parse_all(&artifact.bytes) {
         match payload.unwrap() {
@@ -262,10 +280,14 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
                         import.ty,
                         wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
                     ) {
-                        if import.module == crate::RUNTIME_IMPORT_NAMESPACE
-                            && import.name == exported_name
-                        {
-                            assert!(program_metadata.replace(imported_functions).is_none());
+                        if import.module == crate::RUNTIME_IMPORT_NAMESPACE {
+                            if let Some(slot) =
+                                exported_names.iter().position(|&name| name == import.name)
+                            {
+                                assert!(program_allocations[slot]
+                                    .replace(imported_functions)
+                                    .is_none());
+                            }
                         }
                         imported_functions += 1;
                     }
@@ -281,15 +303,13 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
             _ => {}
         }
     }
-    let program_metadata = program_metadata.expect("P imports the real metadata helper");
-    assert_eq!(
-        source_calls
-            .iter()
-            .filter(|index| **index == program_metadata)
-            .count(),
-        2,
-        "both the source constructor and strict nonconstructor arrow retain metadata publication"
-    );
+    for (name, import) in exported_names.into_iter().zip(program_allocations) {
+        let import = import.expect("P imports the allocation helper");
+        assert!(
+            source_calls.contains(&import),
+            "P uses {name} for the corresponding source function"
+        );
+    }
     expect_valid_module(&artifact, 0);
 }
 

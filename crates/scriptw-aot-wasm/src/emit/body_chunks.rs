@@ -172,7 +172,9 @@ impl ModuleBodyChunkPlans {
         };
         let mut functions = BTreeMap::new();
         for function in &source.program {
-            if let Some(plan) = plan_ordinary_function_body(function, &functions_by_id)? {
+            if let Some(plan) =
+                plan_ordinary_function_body(&source.activations[&function.id], &functions_by_id)?
+            {
                 total_chunks += plan.chunks.len();
                 functions.insert(function.id.clone(), plan);
             }
@@ -414,9 +416,11 @@ fn plan_script_like_body(
 }
 
 fn plan_ordinary_function_body(
-    function: &FunctionIr,
+    activation: &UserFunctionActivationPlan<'_>,
     functions_by_id: &HashMap<&str, &FunctionIr>,
 ) -> Result<Option<SplitBodyPlan>, EmitError> {
+    let function = activation.source();
+    let (base_owned_env_bindings, has_arguments_object) = activation.binding_storage();
     if !matches!(
         function.protocol,
         FunctionProtocolIr::OrdinaryCallOnly | FunctionProtocolIr::OrdinaryCallAndConstruct
@@ -446,10 +450,6 @@ fn plan_ordinary_function_body(
     else {
         return Ok(None);
     };
-
-    let (_, arguments_protocol, base_owned_env_bindings) =
-        UserFunctionActivationPlan::for_function(function)?.into_parts();
-    let has_arguments_object = arguments_protocol.present().is_some();
 
     let mut owned_env_bindings = base_owned_env_bindings.to_vec();
     let mut existing_env: HashSet<String> = owned_env_bindings
@@ -2126,6 +2126,7 @@ impl<'a> FunctionBuilder<'a> {
             instantiated_activation_slots: Default::default(),
             root_cell_tables: Default::default(),
             inline_indexed_callee_sites: 0,
+            deferred_ordinary_define_flag: None,
             emitted_local_count: 0,
             environment_depth: 0,
             control_stack: Vec::new(),
@@ -2382,9 +2383,12 @@ mod tests {
             .iter()
             .map(|function| (function.id.as_str(), function))
             .collect();
-        let plan = plan_ordinary_function_body(big, &functions_by_id)
-            .unwrap()
-            .expect("large ordinary function body must plan statement chunks");
+        let plan = plan_ordinary_function_body(
+            &UserFunctionActivationPlan::for_function(big).unwrap(),
+            &functions_by_id,
+        )
+        .unwrap()
+        .expect("large ordinary function body must plan statement chunks");
         assert!(plan.chunks.len() > 1);
     }
 }

@@ -106,26 +106,28 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.emit_is_module_namespace_i32(object, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let namespace = schema.reserve_gc_local(function).initialize(
-            object.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
-            function,
-        );
-        self.emit_namespace_property(
-            &namespace,
-            key,
-            NamespaceBindingRead::Presence,
-            boolean,
-            &pending,
-            function,
-        )?;
-        namespace.clear(function);
-        self.emit_object_operation_abrupt_exit(&pending, result, exit, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_module_namespace() {
+            self.emit_is_module_namespace_i32(object, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let namespace = schema.reserve_gc_local(function).initialize(
+                object.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
+                function,
+            );
+            self.emit_namespace_property(
+                &namespace,
+                key,
+                NamespaceBindingRead::Presence,
+                boolean,
+                &pending,
+                function,
+            )?;
+            namespace.clear(function);
+            self.emit_object_operation_abrupt_exit(&pending, result, exit, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         let enumerable = schema.reserve_i32_local(function);
         self.emit_own_property_enumerability(object, key, boolean, enumerable, function)?;
         schema.release_i32_local(enumerable, function);

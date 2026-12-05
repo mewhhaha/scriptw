@@ -41,7 +41,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test_name=tests::wasm_backend_arguments_iterators_observe_length_truncation
+          test_name=tests::control_flow::wasm_backend_arguments_iterators_observe_length_truncation
           cargo test --locked -p scriptw-engine --lib "$test_name" -- --exact --nocapture 2>&1 | tee /tmp/arguments-evidence/truncation.txt
           grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored;' /tmp/arguments-evidence/truncation.txt
       - name: Execute complete pinned real Arguments for-of family

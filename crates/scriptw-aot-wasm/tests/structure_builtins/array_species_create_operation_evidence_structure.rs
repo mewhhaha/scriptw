@@ -153,24 +153,24 @@ fn array_species_create_emitter_has_all_seven_array_callers() {
     let callback_species = ".emit_array_species_create_with_default_flag(";
     assert_eq!(
         CALLBACK_ITERATION_SOURCE.matches(callback_species).count(),
-        2
+        1
     );
-    for (kind, length, next) in [
-        ("Map", "length", "Filter"),
-        ("Filter", "target_index", "Every"),
-    ] {
-        let arm: String = bounded(
-            CALLBACK_ITERATION_SOURCE,
-            &format!("ArrayCallbackIterationKind::{kind} =>"),
-            &format!("ArrayCallbackIterationKind::{next}"),
-        )
-        .split_whitespace()
-        .collect();
-        assert_eq!(
-            arm,
-            format!("self{callback_species}&receiver,{length},&target,Some(default_species),f,)?,")
-        );
-    }
+    let species_route: String = bounded(
+        CALLBACK_ITERATION_SOURCE,
+        "let species_length = match kind {",
+        "default_species.load(f);",
+    )
+    .split_whitespace()
+    .collect();
+    assert!(species_route.contains(concat!(
+        "ArrayCallbackIterationKind::Map=>Some(length),",
+        "ArrayCallbackIterationKind::Filter=>Some(target_index),",
+        "ArrayCallbackIterationKind::Every|ArrayCallbackIterationKind::Some=>None,"
+    )));
+    assert!(species_route.contains("ifletSome(species_length)=species_length{"));
+    assert!(species_route.contains(&format!(
+        "self{callback_species}&receiver,species_length,&target,Some(default_species),f,)?;"
+    )));
     assert_eq!(CALLBACK_ITERATION_SOURCE.matches(SPECIES_READ).count(), 0);
     // Flat and flatMap now share one physical FlattenIntoArray owner.
     for kind in ["Flat", "FlatMap"] {

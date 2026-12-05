@@ -8,7 +8,7 @@ use crate::function_layout::{ForeignImportFunctionIndex, FunctionIndexLayout};
 
 /// Native import type indices cannot be confused with callable function indices.
 #[derive(Clone, Copy)]
-struct ForeignFunctionTypeIndex(u32);
+pub(super) struct ForeignFunctionTypeIndex(pub(super) u32);
 
 #[derive(Clone, Copy)]
 struct ForeignErrorTagTypeIndex(u32);
@@ -16,7 +16,7 @@ struct ForeignErrorTagTypeIndex(u32);
 /// Filled only while appending the exact P type declarations.
 #[derive(Default)]
 pub(crate) struct ForeignImportTypes {
-    functions: BTreeMap<ForeignFunctionId, ForeignFunctionTypeIndex>,
+    pub(super) functions: BTreeMap<ForeignFunctionId, ForeignFunctionTypeIndex>,
     error_tag: Option<ForeignErrorTagTypeIndex>,
 }
 

@@ -117,7 +117,7 @@ fn transition_kernel_guards_precede_every_mutation() {
     let scan = between(
         TRANSITION,
         "fn emit_compact_transition_scan(",
-        "fn emit_compact_storage_extend(",
+        "fn emit_inline_second_property(",
     );
     assert!(scan.contains("self.emit_compact_key_matches_i32(&candidate_key, name, hash, f);"));
     let lookup = between(
@@ -155,6 +155,9 @@ fn transition_kernel_guards_precede_every_mutation() {
     ordered(
         extend,
         &[
+            "self.emit_inline_second_property(&inline, child, value, f)",
+            "OrdinaryObjectSchema::PROPERTIES",
+            "self.emit_branch_to_target(done, f);",
             "self.emit_inline_compact_recorded_store_at(&grown, count, value, f);",
             "self.emit_array_compact_store_at(&array, count, value, f);",
             "GcOperand::i32_local(packed_tags)",
@@ -167,7 +170,7 @@ fn transition_kernel_guards_precede_every_mutation() {
     );
     assert_eq!(
         extend.matches("OrdinaryObjectSchema::PROPERTIES").count(),
-        1
+        2
     );
 }
 
@@ -181,7 +184,8 @@ fn shapes_hold_only_strings_and_further_shapes() {
     assert!(shape.contains("KEYS: GcRef<CompactShapeKeys>, Immutable, NonNullable;"));
     assert!(shape.contains("TRANSITIONS: GcRef<CompactShapeTable>, Mutable, Nullable;"));
     assert!(shape.contains("INDEX: GcRef<OrdinaryPropertyIndex>, Mutable, Nullable;"));
-    assert_eq!(shape.matches("GcRef<").count(), 3);
+    assert!(shape.contains("JSON_KEY_CACHE: GcRef<CompactScalarArray>, Mutable, Nullable;"));
+    assert_eq!(shape.matches("GcRef<").count(), 4);
     assert!(LAYOUTS.contains(
         "array CompactShapeTable => CompactShapeTableSchema { ELEMENT: GcRef<CompactDataShape>, Mutable, Nullable; }"
     ));

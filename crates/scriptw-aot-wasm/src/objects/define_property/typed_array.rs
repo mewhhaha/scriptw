@@ -11,6 +11,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::I32Const(0));
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let number = schema.reserve_i64_local(function);
         let index = schema.reserve_i64_local(function);
@@ -81,6 +89,13 @@ impl FunctionBuilder<'_> {
         result: &GcLocal<PropertyDescriptor, Nullable>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let number = schema.reserve_i64_local(function);
         let index = schema.reserve_i64_local(function);
@@ -151,9 +166,27 @@ impl FunctionBuilder<'_> {
         key: &PropertyKeyLocals,
         incoming: &WasmDescriptor<'_>,
         result: &CompletionLocals,
+        ordinary_fallback: Option<I32Local>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            if let Some(flag) = ordinary_fallback {
+                flag.set_constant(1, function);
+            } else {
+                let header = schema.reserve_gc_local(function).initialize(
+                    self.emit_object_header_projection(target, function),
+                    function,
+                );
+                self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+                header.clear(function);
+            }
+            return Ok(());
+        }
         let number = schema.reserve_i64_local(function);
         let index = schema.reserve_i64_local(function);
         let handled = schema.reserve_i32_local(function);
@@ -232,12 +265,16 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         array.clear(function);
         function.instruction(&Instruction::Else);
-        let header = schema.reserve_gc_local(function).initialize(
-            self.emit_object_header_projection(target, function),
-            function,
-        );
-        self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
-        header.clear(function);
+        if let Some(flag) = ordinary_fallback {
+            flag.set_constant(1, function);
+        } else {
+            let header = schema.reserve_gc_local(function).initialize(
+                self.emit_object_header_projection(target, function),
+                function,
+            );
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+            header.clear(function);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(valid, function);

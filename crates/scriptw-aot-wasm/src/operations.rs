@@ -6988,18 +6988,107 @@ impl<'a> FunctionBuilder<'a> {
             value.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let literal = schema.reserve_gc_local(function).initialize(
-            self.emit_interned_string_reference(text, function)?,
-            function,
-        );
-        self.emit_string_payload_equality_i32(&string, &literal, function);
-        literal.clear(function);
+        if let Some(base) = self.runtime_helper_base.filter(|_| {
+            self.uses_heap
+                && self.outline_string_equality
+                && self.compares_string_lengths_inline
+                && !self.compact_source_operations()
+        }) {
+            self.emit_literal_extent_equality_i32(&string, text, base, function)?;
+        } else {
+            let literal = schema.reserve_gc_local(function).initialize(
+                self.emit_interned_string_reference(text, function)?,
+                function,
+            );
+            self.emit_string_payload_equality_i32(&string, &literal, function);
+            literal.clear(function);
+        }
         string.clear(function);
         function.instruction(&Instruction::Else);
         function.instruction(&Instruction::I32Const(0));
         function.instruction(&Instruction::End);
         value.clear(function);
         Ok(true)
+    }
+
+    /// A mismatch needs neither a literal root nor an equality call. A
+    /// matching empty or one-unit literal can be compared completely here.
+    fn emit_literal_extent_equality_i32(
+        &self,
+        string: &GcLocal<StringValue>,
+        text: &str,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let expected = self.strings.pooled_utf16(text)?;
+        let units = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(StringValueSchema::CODE_UNITS)
+                .read(string, schema, function)
+                .reference(),
+            function,
+        );
+        let array = schema.array_type::<CodeUnitArray>();
+        array.length(&units, schema, function);
+        function.instruction(&Instruction::I32Const(expected.len() as i32));
+        function.instruction(&Instruction::I32Eq);
+        if !expected.is_empty() {
+            function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            if let [unit] = expected {
+                array.read(
+                    &units,
+                    crate::gc_types::GcIndex::Constant(0),
+                    schema,
+                    function,
+                );
+                function.instruction(&Instruction::I32Const(i32::from(u16::from_le_bytes(*unit))));
+                function.instruction(&Instruction::I32Eq);
+            } else {
+                self.emit_equal_length_pooled_string_equality_i32(string, text, base, function)?;
+            }
+            function.instruction(&Instruction::Else);
+            function.instruction(&Instruction::I32Const(0));
+            function.instruction(&Instruction::End);
+        }
+        units.clear(function);
+        Ok(())
+    }
+
+    fn emit_equal_length_pooled_string_equality_i32(
+        &self,
+        string: &GcLocal<StringValue>,
+        text: &str,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let literal = schema.reserve_non_null_gc_local(function).initialize(
+            self.emit_interned_string_reference(text, function)?,
+            function,
+        );
+        let _ = string.load(schema, function);
+        let _ = literal.load(schema, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::Else);
+        let fold = schema.reserve_i32_local(function);
+        fold.set_constant(0, function);
+        let result = schema.reserve_i32_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::StringEqualityArguments::new(string, &literal, fold),
+                base,
+                function,
+            )
+            .store(result, function);
+        result.load(function);
+        schema.release_i32_local(result, function);
+        schema.release_i32_local(fold, function);
+        function.instruction(&Instruction::End);
+        literal.clear(function);
+        Ok(())
     }
 
     pub(crate) fn compile_strict_equality_i32(

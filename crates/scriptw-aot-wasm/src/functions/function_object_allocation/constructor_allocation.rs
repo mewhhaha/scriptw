@@ -222,7 +222,7 @@ impl FunctionBuilder<'_> {
             .read(&p.code, s, f)
             .store(builtin, f);
         let element_kind = GcI32DomainLocal::new(s, None::<TypedArrayElementKind>, f);
-        for kind in TypedArrayElementKind::ALL {
+        for kind in self.compiled_typed_array_kinds() {
             builtin.load(f);
             f.instruction(&Instruction::I32Const(GcI32Constant::encode(Some(
                 kind.constructor(),

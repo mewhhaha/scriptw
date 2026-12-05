@@ -313,6 +313,21 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
+        if this_expression.is_none()
+            && matches!(continuation, CallContinuation::Continue)
+            && self.try_emit_stable_global_call(
+                callee_expression,
+                &callee,
+                &receiver,
+                arguments,
+                output,
+                function,
+            )?
+        {
+            receiver.clear(function);
+            callee.clear(function);
+            return Ok(());
+        }
         let targets_builtin = |builtin| {
             targets
                 .iter()

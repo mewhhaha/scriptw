@@ -279,6 +279,38 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::CachedPropertyReadParameters>(&mut body);
         let f = &mut body;
         let s = self.runtime_schema();
+        if self.is_pruned_runtime() {
+            let name = s.reserve_gc_local(f).initialize(
+                s.field(OwnDataReadCacheSchema::KEY)
+                    .read(&p.record, s, f)
+                    .reference(),
+                f,
+            );
+            let key = PropertyKeyLocals::from_string(s, &name, f);
+            let result = s.reserve_completion(f);
+            self.compile_nullish_tagged_i32(p.target.tag(), f)?;
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_throw_runtime_error(
+                scriptw_ir::NativeErrorKind::TypeError,
+                RuntimeErrorMessage::CANNOT_READ_PROPERTIES_OF_NULL_OR_UNDEFINED,
+                &result,
+                f,
+            )?;
+            f.instruction(&Instruction::Else);
+            self.emit_dynamic_property_read_with_key_locals(
+                &p.target, &p.target, &key, &result, f,
+            )?;
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.emit(f);
+            result.clear(f);
+            key.clear(f);
+            name.clear(f);
+            p.release(f);
+            f.instruction(&Instruction::End);
+            proof_step!(ProofStep::ReadEntryEnd);
+            return Ok(self.finish_function(body));
+        }
         self.emit_read_entry(&p.target, &p.record, f)?;
         s.return_call_helper(
             crate::runtime_helpers::CachedPropertyReadMissArguments::new(
@@ -1601,6 +1633,32 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::CachedPropertyWriteParameters>(&mut body);
         let f = &mut body;
         let s = self.runtime_schema();
+        if self.is_pruned_runtime() {
+            let name = s.reserve_gc_local(f).initialize(
+                s.field(OwnDataReadCacheSchema::KEY)
+                    .read(&p.record, s, f)
+                    .reference(),
+                f,
+            );
+            let key = PropertyKeyLocals::from_string(s, &name, f);
+            s.return_call_helper(
+                crate::runtime_helpers::OrdinarySetArguments::new(
+                    &p.target,
+                    &p.receiver,
+                    &key,
+                    &p.value,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            );
+            key.clear(f);
+            name.clear(f);
+            p.release(f);
+            f.instruction(&Instruction::End);
+            return Ok(self.finish_function(body));
+        }
         let miss = self.open_frame(ControlFrameKind::Block, f);
         // OrdinarySet(O, P, V, O) on an actual OrdinaryObject, which answers
         // [[GetOwnProperty]], [[GetPrototypeOf]] and [[DefineOwnProperty]]

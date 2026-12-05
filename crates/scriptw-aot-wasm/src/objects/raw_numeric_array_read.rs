@@ -28,6 +28,9 @@ impl FunctionBuilder<'_> {
         done: crate::emit::ControlTarget,
         function: &mut Function,
     ) -> Result<bool, EmitError> {
+        if self.compact_source_operations() {
+            return Ok(false);
+        }
         let (PropertyKeyIr::ArrayIndex(index_expr) | PropertyKeyIr::StringExpr(index_expr)) = key
         else {
             return Ok(false);

@@ -5,7 +5,10 @@ use scriptw_ir::{
 };
 
 fn plan_metas(script: &ScriptIr) -> Result<BTreeMap<FunctionId, WasmFunctionMeta>, EmitError> {
-    let source = SourceFunctions::partition(script);
+    let source = SourceFunctions::partition(
+        script,
+        crate::arguments_protocol::ProgramLegacyReflectionAudit::Observable,
+    )?;
     let layout = FunctionIndexLayout::new(
         0,
         source.runtime_owned.len(),

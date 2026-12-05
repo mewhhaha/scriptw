@@ -73,6 +73,7 @@ pub(crate) fn emit_runtime_global_script_module(
     let script = prepare_native_program_script(program.program())?;
     emit_script_module_with_factory(
         &script,
+        ProgramLegacyReflectionAudit::Observable,
         ModuleKind::Program(validated.runtime()),
         PromiseRejectionPolicy::default(),
         validated.selection(),
@@ -80,6 +81,7 @@ pub(crate) fn emit_runtime_global_script_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
 
@@ -91,6 +93,7 @@ pub(crate) fn emit_runtime_direct_eval_module(
     let script = prepare_native_program_script(program.program())?;
     emit_script_module_with_factory(
         &script,
+        ProgramLegacyReflectionAudit::Observable,
         ModuleKind::Program(validated.runtime()),
         PromiseRejectionPolicy::default(),
         validated.selection(),
@@ -98,5 +101,6 @@ pub(crate) fn emit_runtime_direct_eval_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }

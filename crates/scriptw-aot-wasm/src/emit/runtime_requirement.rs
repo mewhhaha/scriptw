@@ -59,7 +59,7 @@ fn script_has_standalone_environment(script: &ScriptIr) -> bool {
 }
 
 /// A straight-line, declaration-free script with a proven scalar completion.
-pub(super) enum StandalonePrimitive {
+pub(crate) enum StandalonePrimitive {
     Undefined,
     Null,
     Boolean(bool),
@@ -67,7 +67,7 @@ pub(super) enum StandalonePrimitive {
 }
 
 impl StandalonePrimitive {
-    pub(super) fn admit(script: &ScriptIr) -> Option<Self> {
+    pub(crate) fn admit(script: &ScriptIr) -> Option<Self> {
         if !script_has_standalone_environment(script)
             || !script.host_builtins.is_empty()
             || script.body.lexical_environment.is_some()
@@ -198,13 +198,13 @@ pub(super) fn finish_standalone(
 /// to the initial host print binding. Each span has already passed the host's
 /// signed i32 bounds check and uses the linked print encoder's UTF-8 policy.
 #[derive(Debug)]
-pub(super) struct StandalonePrint {
-    pub(super) bytes: Vec<u8>,
-    pub(super) lines: Vec<(i32, i32)>,
+pub(crate) struct StandalonePrint {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) lines: Vec<(i32, i32)>,
 }
 
 impl StandalonePrint {
-    pub(super) fn admit(script: &ScriptIr) -> Option<Self> {
+    pub(crate) fn admit(script: &ScriptIr) -> Option<Self> {
         if script.host_builtins.as_slice() != [HostBuiltinId::Print]
             || !script_has_standalone_environment(script)
         {

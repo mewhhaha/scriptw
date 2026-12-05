@@ -29,6 +29,23 @@ impl<'a> SmallDenseArrayLiteral<'a> {
     }
 }
 
+fn is_statically_non_number(expr: &ExprIr) -> bool {
+    matches!(
+        expr,
+        ExprIr::String(_)
+            | ExprIr::Boolean(_)
+            | ExprIr::Null
+            | ExprIr::Undefined
+            | ExprIr::BigInt(_)
+            | ExprIr::ObjectLiteral(_)
+            | ExprIr::ArrayLiteral(_)
+            | ExprIr::FunctionValue(_)
+            | ExprIr::RegExpLiteral { .. }
+            | ExprIr::ClassDefinition(_)
+            | ExprIr::Construct { .. }
+    )
+}
+
 impl FunctionBuilder<'_> {
     pub(super) fn compile_small_dense_array_literal(
         &mut self,
@@ -61,6 +78,24 @@ impl FunctionBuilder<'_> {
             for payload in bits {
                 s.release_i64_local(payload, f);
             }
+            literal.finish(output, self, f);
+            return Ok(());
+        }
+
+        if source
+            .elements
+            .iter()
+            .any(|element| is_statically_non_number(&element.expr))
+        {
+            let value = s.reserve_value_local(f);
+            for (ordinal, element) in source.elements.iter().enumerate() {
+                self.compile_expr_to_value(element, &value, f)?;
+                self.emit_propagate_current_throw_if_needed(f);
+                let ordinal =
+                    u32::try_from(ordinal).expect("small literal ordinal validated at admission");
+                literal.publish_element(ordinal, &value, self, f)?;
+            }
+            value.clear(f);
             literal.finish(output, self, f);
             return Ok(());
         }

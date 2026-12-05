@@ -291,6 +291,8 @@ pub(crate) struct RuntimeBootstrapPlanData {
     pub(crate) math_object: bool,
     pub(crate) json_object: bool,
     pub(crate) atomics_object: bool,
+    pub(crate) skip_module_namespace: bool,
+    pub(crate) skip_arguments_object: bool,
     /// Private because installing `Temporal` carries the obligation represented
     /// by [`RuntimeBootstrapPlan::temporal_namespace_members`].
     temporal: TemporalNamespacePlan,
@@ -351,8 +353,48 @@ impl RuntimeBootstrapPlan {
         plan
     }
 
+    /// Build a bootstrap plan covering only a pruned builtin set (for
+    /// self-contained WASI emission) without transitively rooting omitted
+    /// families.
+    pub(crate) fn from_pruned(pruned: &crate::builtin_pruning::PrunedBuiltins) -> Self {
+        let compiled = &pruned.standard_builtins;
+        let mut plan = Self::default();
+        plan.full_standard_globals = false;
+        plan.skip_module_namespace = !pruned.uses_module_namespace;
+        plan.skip_arguments_object = !pruned.uses_arguments_object;
+        for &builtin in compiled {
+            plan.standard_roots.insert(builtin);
+        }
+        plan.reflect_object = compiled
+            .iter()
+            .any(|b| b.debug_name().starts_with("Reflect."));
+        plan.math_object = compiled.iter().any(|b| b.debug_name().starts_with("Math."));
+        plan.json_object = compiled.iter().any(|b| b.debug_name().starts_with("JSON."));
+        plan.atomics_object = compiled
+            .iter()
+            .any(|b| b.debug_name().starts_with("Atomics."));
+        if compiled
+            .iter()
+            .any(|b| b.debug_name().starts_with("Temporal"))
+        {
+            plan.require_temporal_namespace();
+        }
+        if compiled.iter().any(|b| b.debug_name().starts_with("Intl")) {
+            plan.require_intl_namespace();
+        }
+        plan
+    }
+
     pub(crate) fn should_initialize_standard_builtin(&self, builtin: StandardBuiltinId) -> bool {
         self.full_standard_globals || self.standard_roots.contains(&builtin)
+    }
+
+    pub(crate) fn uses_module_namespace(&self) -> bool {
+        !self.skip_module_namespace
+    }
+
+    pub(crate) fn uses_arguments_object(&self) -> bool {
+        !self.skip_arguments_object
     }
 
     pub(crate) fn should_install_script_global_binding(
@@ -3875,9 +3917,23 @@ impl ModuleUnitGuard {
 pub(crate) enum ProgramPropertyAccess {
     Inline,
     SharedOutsideLoops,
+    /// Outline static property reads/writes even inside loops (used for
+    /// size-minimized standalone and WASI artifacts).
+    SharedAll,
+}
+
+impl ProgramPropertyAccess {
+    pub(crate) const fn is_compact(self) -> bool {
+        matches!(self, Self::SharedOutsideLoops | Self::SharedAll)
+    }
+
+    pub(crate) const fn shares_loops(self) -> bool {
+        matches!(self, Self::SharedAll)
+    }
 }
 
 pub(crate) struct FunctionMetaRegistry {
+    closed_script: Option<Arc<crate::arguments_protocol::ClosedScript>>,
     packed_hof_arrows: BTreeMap<FunctionId, Arc<PackedHofArrowPlan>>,
     pub(crate) property_access: ProgramPropertyAccess,
     /// Immutable birth layouts share a slot across source bodies in this P.
@@ -4057,7 +4113,7 @@ impl FunctionMetaRegistry {
 
     /// In a profiled compact program, share the probe of a read that never ran.
     pub(crate) fn suppress_static_read_probe(&self, site: &crate::profile::SiteRef) -> bool {
-        self.property_access == ProgramPropertyAccess::SharedOutsideLoops
+        self.property_access.is_compact()
             && matches!(
                 &self.profile,
                 crate::profile::ProfileUse::Apply(profile) if profile.read_was_unexecuted(site)
@@ -4121,6 +4177,32 @@ impl FunctionMetaRegistry {
         self.module_import_bindings
     }
 
+    pub(crate) fn with_closed_script(
+        mut self,
+        script: Option<Arc<crate::arguments_protocol::ClosedScript>>,
+    ) -> Self {
+        self.closed_script = script;
+        self
+    }
+
+    pub(crate) fn stable_global_entry(
+        &self,
+        name: &str,
+    ) -> Option<&crate::function_entry::PlannedLocalArgumentsEntry> {
+        use crate::function_entry::LocalArgumentsArity;
+        let meta = self
+            .metas
+            .get(self.closed_script.as_ref()?.stable_global(name)?)?;
+        let entry = meta.entry.local_arguments()?;
+        (meta.name == name
+            && !meta.strict
+            && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
+            && entry.is_source()
+            && entry.arity() == LocalArgumentsArity::Narrow
+            && entry.counted_narrow_formals().is_none())
+        .then_some(entry)
+    }
+
     pub(crate) fn with_foreign_imports(mut self, plan: crate::foreign::ForeignImportPlan) -> Self {
         self.foreign_imports = plan;
         self
@@ -4164,6 +4246,7 @@ impl FunctionMetaRegistry {
         module_graph: Option<ModuleGraphPlan>,
     ) -> Self {
         Self {
+            closed_script: None,
             packed_hof_arrows: BTreeMap::new(),
             property_access: ProgramPropertyAccess::Inline,
             compact_shape_sites: std::cell::RefCell::new(BTreeMap::new()),

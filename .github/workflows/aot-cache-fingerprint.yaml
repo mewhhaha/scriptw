@@ -8,7 +8,6 @@ on:
       - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'scripts/limited_verification.py'
       - '.github/workflows/aot-cache-fingerprint.yaml'
   push:
     branches: [main]
@@ -18,7 +17,6 @@ on:
       - 'vendor/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'scripts/limited_verification.py'
       - '.github/workflows/aot-cache-fingerprint.yaml'
 
 permissions:
@@ -46,18 +44,17 @@ jobs:
 
   persistence:
     needs: fingerprint
-    # Match differential-corpus: this host provides a cgroup-v2 systemd user
-    # manager, and limited_verification.py rejects uncapped execution.
-    runs-on: [self-hosted, linux, scriptw-conformance]
+    runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
       CARGO_BUILD_JOBS: '1'
       SCRIPTW_JOBS: '1'
       RUST_TEST_THREADS: '1'
       RAYON_NUM_THREADS: '1'
+      SCRIPTW_MODULE_MEMORY_CACHE_ENTRIES: '1'
+      SCRIPTW_MODULE_MEMORY_CACHE_LIMIT_BYTES: '67108864'
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
       - uses: ./.github/actions/rust-verification
         with:
           shared-key: aot-correctness
@@ -67,11 +64,10 @@ jobs:
           CARGO_MANIFEST_DIR: ${{ github.workspace }}/vendor/wasmtime-internal-cache-47.0.0
           CARGO_PKG_VERSION: '47.0.0'
         run: |
-          python3 scripts/limited_verification.py --memory-mib 4096 -- rustc --edition 2024 --test vendor/wasmtime-internal-cache-47.0.0/tests/compiler_identity.rs -o "${{ runner.temp }}/wasmtime-cache-compiler-identity"
-          python3 scripts/limited_verification.py --memory-mib 4096 -- "${{ runner.temp }}/wasmtime-cache-compiler-identity" --test-threads=1
+          rustc --edition 2024 --test vendor/wasmtime-internal-cache-47.0.0/tests/compiler_identity.rs -o "${{ runner.temp }}/wasmtime-cache-compiler-identity"
+          "${{ runner.temp }}/wasmtime-cache-compiler-identity" --test-threads=1
       - name: Run raw and native runtime cache process regressions
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo test --locked -p scriptw-engine
           --test runtime_cache
           -- runtime_artifact_cache:: --test-threads=1

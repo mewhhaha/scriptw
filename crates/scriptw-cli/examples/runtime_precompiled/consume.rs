@@ -115,6 +115,7 @@ pub(super) fn run_with_config(
     // A pooled Store's drop keeps its GC heap pages resident, so
     // `after_store_drop` RSS no longer falls back to `before_store`.
     report["store_allocation"] = store_allocation;
+    report["tenant_linkage"] = json!("standard-prepared");
     report["thread_cpu_observation_policy"] = json!(benchmark_thread_cpu::POLICY);
     report["native_load_process_memory"] = native_load_process_memory;
     report["image_sha256"] = json!(image_sha256);
@@ -179,16 +180,15 @@ fn collect_observations<const WINDOWS: bool>(
             .map_err(|e| e.to_string())?;
         let mut store = wasmtime::Store::new(engine, state);
         store.limiter(|state| state.limits_mut());
-        let mut linker = wasmtime::Linker::new(engine);
         let state_linker_ns = started.elapsed().as_nanos();
         let started = Instant::now();
-        runtime
-            .register(&mut store, &mut linker)
-            .map_err(|e| e.to_string())?;
+        // Keep the registration column comparable with the caller-owned
+        // Linker path. It now times acquiring the reusable host linkage.
+        let prepared = runtime.prepare_standard().map_err(|e| e.to_string())?;
         let register_ns = started.elapsed().as_nanos();
         let started = Instant::now();
-        let instance = runtime
-            .instantiate(&mut store, &mut linker)
+        let instance = prepared
+            .instantiate(&mut store)
             .map_err(|e| e.to_string())?;
         let instantiate_ns = started.elapsed().as_nanos();
         let after_instantiate = residency::snapshot()?;
@@ -250,7 +250,6 @@ fn collect_observations<const WINDOWS: bool>(
                 "unexpected precompiled execution: {outcome:?}; stdout{stdout:?}"
             ));
         }
-        drop(linker);
         drop(store);
         let after_store_drop = residency::snapshot()?;
         barriers.after_store_drop(index)?;

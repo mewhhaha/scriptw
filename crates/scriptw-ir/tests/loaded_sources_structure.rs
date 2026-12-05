@@ -1,6 +1,6 @@
 const MODULES_SOURCE: &str = include_str!("../src/modules/mod.rs");
 const OWNER_SOURCE: &str = include_str!("../src/modules/loaded_sources.rs");
-const MODULE_KEY_SOURCE: &str = include_str!("../src/modules/module_key.rs");
+const MODULE_KEY_SOURCE: &str = include_str!("../src/module_identity.rs");
 const GRAPH_SOURCE: &str = include_str!("../src/modules/graph.rs");
 const GRAPH_TESTS_SOURCE: &str = include_str!("../src/modules/graph_tests.rs");
 const GRAPH_BUILD_SOURCE: &str = include_str!("../src/modules/graph_build.rs");

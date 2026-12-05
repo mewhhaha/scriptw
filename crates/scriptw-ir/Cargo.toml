@@ -32,7 +32,10 @@ regress = { version = "0.10.5", optional = true }
 ryu-js = { version = "=1.0.2", optional = true }
 serde_json = "1.0"
 # The RegExp property catalog enumerates ICU's alias tries.
-zerotrie = { version = "0.2.5", features = ["alloc"], optional = true }
+zerotrie = { version = "0.2.4", features = ["alloc"], optional = true }
+
+[dev-dependencies]
+boa_parser = { version = "0.21.1", features = ["annex-b"] }
 
 [lib]
 path = "src/lib.rs"

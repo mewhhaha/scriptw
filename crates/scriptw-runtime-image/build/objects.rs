@@ -47,11 +47,13 @@ pub(super) fn embed(out: &Path, target: &str) {
     assert!(lengths.iter().all(|&length| length > 0));
     // Both sides name one layout: the aligned wrapper's first field is the
     // exact image, and its trailing padding is never read as image bytes.
-    let wrapper = |visibility: &str| {
-        format!(
-            "#[repr(C, align({PAGE_ALIGNMENT}))]\n{visibility}struct PageAligned<const N: usize>({visibility}[u8; N]);\n"
-        )
+    let align = match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux") => format!("#[repr(C, align({PAGE_ALIGNMENT}))]"),
+        Ok("macos") => "#[repr(C, align(16384))]".into(),
+        _ => "#[repr(C, align(4096))]".into(),
     };
+    let wrapper =
+        |v: &str| format!("{align}\n{v}struct PageAligned<const N: usize>({v}[u8; N]);\n");
     let shared = embedded_package
         .then(|| super::shared_package::prepare(out))
         .flatten();

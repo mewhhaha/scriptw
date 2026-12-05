@@ -242,16 +242,172 @@ fn symbol_row_count(properties: &[IntrinsicPropertySpec]) -> Result<u32, EmitErr
     .map_err(|_| EmitError::unsupported("intrinsic property index exceeds static bounds"))
 }
 
+fn is_layout_live(
+    id: IntrinsicPropertyLayoutId,
+    functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
+) -> bool {
+    use scriptw_ir::{HostBuiltinId as H, StandardBuiltinId as S};
+    use IntrinsicPropertyLayoutId as L;
+    let has_s = |b: S| functions.contains_key(&b.function_id());
+    let has_h = |b: H| functions.contains_key(&b.function_id());
+    let has_prefix = |prefix: &str| {
+        functions.values().any(|meta| {
+            meta.standard_builtin
+                .is_some_and(|b| b.debug_name().starts_with(prefix))
+        })
+    };
+    match id {
+        L::ObjectPrototype
+        | L::ArrayPrototype
+        | L::StringPrototype
+        | L::FunctionConstructor
+        | L::ObjectConstructor
+        | L::ArrayConstructor
+        | L::StringConstructor
+        | L::FunctionPrototype
+        | L::IteratorPrototype
+        | L::ArrayIteratorPrototype
+        | L::StringIteratorPrototype
+        | L::PromisePrototype
+        | L::GeneratorPrototype
+        | L::GeneratorFunctionPrototype
+        | L::AsyncFunctionPrototype => true,
+        L::ArrayUnscopables => has_s(S::SymbolConstructor),
+        L::Reflect => has_prefix("Reflect."),
+        L::Math => has_prefix("Math."),
+        L::Json => has_s(S::JsonParse) || has_s(S::JsonStringify),
+        L::Atomics => has_prefix("Atomics."),
+        L::AbstractModuleSourceConstructor
+        | L::AbstractModuleSourcePrototype
+        | L::ShadowRealmConstructor
+        | L::ShadowRealmPrototype => has_s(S::ShadowRealmConstructor),
+        L::AbortControllerConstructor | L::AbortControllerPrototype => {
+            has_s(S::AbortControllerConstructor)
+        }
+        L::AbortSignalConstructor | L::AbortSignalPrototype => has_s(S::AbortSignalConstructor),
+        L::EventTargetConstructor | L::EventTargetPrototype => has_s(S::EventTargetConstructor),
+        L::EventConstructor | L::EventPrototype => has_s(S::EventConstructor),
+        L::DOMExceptionConstructor | L::DOMExceptionPrototype => has_s(S::DOMExceptionConstructor),
+        L::ReadableStreamConstructor
+        | L::ReadableStreamPrototype
+        | L::ReadableStreamDefaultReaderConstructor
+        | L::ReadableStreamDefaultReaderPrototype
+        | L::ReadableByteStreamControllerConstructor
+        | L::ReadableByteStreamControllerPrototype => has_s(S::ReadableStreamConstructor),
+        L::ProxyConstructor => has_s(S::ProxyConstructor),
+        L::IteratorConstructor => has_s(S::IteratorConstructor),
+        L::IteratorHelperPrototype | L::IteratorFromWrapperPrototype => {
+            has_s(S::IteratorHelperNext) || has_s(S::IteratorFrom)
+        }
+        L::NumberConstructor | L::NumberPrototype => has_s(S::NumberConstructor),
+        L::BooleanConstructor | L::BooleanPrototype => has_s(S::BooleanConstructor),
+        L::PromiseConstructor | L::AsyncIteratorPrototype => has_s(S::PromiseConstructor),
+        L::MapConstructor | L::MapPrototype | L::MapIteratorPrototype => has_s(S::MapConstructor),
+        L::SetConstructor | L::SetPrototype | L::SetIteratorPrototype => has_s(S::SetConstructor),
+        L::WeakMapConstructor | L::WeakMapPrototype => has_s(S::WeakMapConstructor),
+        L::WeakSetConstructor | L::WeakSetPrototype => has_s(S::WeakSetConstructor),
+        L::WeakRefConstructor | L::WeakRefPrototype => has_s(S::WeakRefConstructor),
+        L::FinalizationRegistryConstructor | L::FinalizationRegistryPrototype => {
+            has_s(S::FinalizationRegistryConstructor)
+        }
+        L::AsyncDisposableStackConstructor | L::AsyncDisposableStackPrototype => {
+            has_s(S::AsyncDisposableStackConstructor)
+        }
+        L::DisposableStackConstructor | L::DisposableStackPrototype => {
+            has_s(S::DisposableStackConstructor)
+        }
+        L::TextEncoderConstructor | L::TextEncoderPrototype => has_s(S::TextEncoderConstructor),
+        L::TextDecoderConstructor | L::TextDecoderPrototype => has_s(S::TextDecoderConstructor),
+        L::SymbolConstructor | L::SymbolPrototype => has_s(S::SymbolConstructor),
+        L::BigIntConstructor | L::BigIntPrototype => has_s(S::BigIntConstructor),
+        L::RegExpStringIteratorPrototype => has_s(S::RegExpConstructor),
+        L::GeneratorFunctionConstructor => {
+            has_h(H::GeneratorFunctionConstructor) || has_s(S::GeneratorPrototypeNext)
+        }
+        L::AsyncFunctionConstructor => {
+            has_h(H::AsyncFunctionConstructor) || has_s(S::PromiseConstructor)
+        }
+        L::AsyncGeneratorFunctionConstructor
+        | L::AsyncGeneratorFunctionPrototype
+        | L::AsyncGeneratorPrototype => {
+            has_h(H::AsyncGeneratorFunctionConstructor) || has_s(S::AsyncGeneratorPrototypeNext)
+        }
+    }
+}
+
 impl StringPool {
     pub(super) fn collect_intrinsic_property_layout_strings(&mut self) -> Result<(), EmitError> {
+        self.collect_intrinsic_property_layout_strings_for(&BTreeMap::new(), false)
+    }
+
+    pub(super) fn collect_intrinsic_property_layout_strings_for(
+        &mut self,
+        functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
+        allow_partial: bool,
+    ) -> Result<(), EmitError> {
         for builtin in scriptw_ir::HostBuiltinId::global_builtins() {
             self.intern_string(builtin.global_name().expect("host global"));
         }
         for binding in Self::global_builtin_catalog(false) {
             self.intern_string(&binding.name);
         }
+        if allow_partial {
+            // Core runtime helpers (Proxy trap dispatch, template objects) may
+            // reference these property keys even when Reflect/String.raw are pruned.
+            for key in [
+                "get",
+                "set",
+                "has",
+                "deleteProperty",
+                "ownKeys",
+                "getOwnPropertyDescriptor",
+                "defineProperty",
+                "getPrototypeOf",
+                "setPrototypeOf",
+                "isExtensible",
+                "preventExtensions",
+                "apply",
+                "construct",
+                "raw",
+                "join",
+            ] {
+                self.intern_string(key);
+            }
+        }
         for id in IntrinsicPropertyLayoutId::ALL {
+            if allow_partial && !is_layout_live(id, functions) {
+                continue;
+            }
             for property in id.layout()?.properties() {
+                if allow_partial {
+                    let ready = match property.recipe {
+                        IntrinsicPropertyRecipe::Method(builtin) => {
+                            admitted_method(builtin, functions)?
+                        }
+                        IntrinsicPropertyRecipe::Accessor { getter, setter } => {
+                            admitted_callable(getter, functions)?
+                                && admitted_callable(setter, functions)?
+                        }
+                        IntrinsicPropertyRecipe::LayoutObject(target) => {
+                            is_layout_live(target, functions)
+                        }
+                        IntrinsicPropertyRecipe::Number(_)
+                        | IntrinsicPropertyRecipe::Boolean(_)
+                        | IntrinsicPropertyRecipe::String(_)
+                        | IntrinsicPropertyRecipe::ArrayPrototype
+                        | IntrinsicPropertyRecipe::WellKnownSymbol(_) => true,
+                        IntrinsicPropertyRecipe::ReadyRealmSlot(slot) => slot
+                            .function_id()
+                            .is_none_or(|id| functions.contains_key(&id)),
+                        IntrinsicPropertyRecipe::NativeLength(id)
+                        | IntrinsicPropertyRecipe::NativeName(id) => {
+                            native_metadata(id, functions)?.is_some()
+                        }
+                    };
+                    if !ready {
+                        continue;
+                    }
+                }
                 if let IntrinsicKey::Name(name) = property.key {
                     self.intern_string(name);
                 }
@@ -267,6 +423,14 @@ impl StringPool {
         &mut self,
         functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
     ) -> Result<(), EmitError> {
+        self.append_runtime_intrinsic_property_layouts_with_partial(functions, false)
+    }
+
+    pub(super) fn append_runtime_intrinsic_property_layouts_with_partial(
+        &mut self,
+        functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
+        allow_partial: bool,
+    ) -> Result<(), EmitError> {
         let error = || EmitError::unsupported("intrinsic property layouts exceed R static bounds");
         let mut spans = [None; IntrinsicPropertyLayoutId::ALL.len()];
         let mut named_data_groups = BTreeMap::new();
@@ -275,9 +439,36 @@ impl StringPool {
             .ok()
             .and_then(|offset| STATIC_DATA_OFFSET.checked_add(offset))
             .ok_or_else(error)?;
+        let mut shared_empty_span: Option<RPropertyLayoutSpan> = None;
         for id in IntrinsicPropertyLayoutId::ALL {
             let plan = id.layout()?;
+            if allow_partial && !is_layout_live(id, functions) {
+                let empty = match shared_empty_span {
+                    Some(span) => span,
+                    None => {
+                        let span_address = address
+                            .checked_add(u32::try_from(bytes.len()).map_err(|_| error())?)
+                            .ok_or_else(error)?;
+                        bytes.extend_from_slice(&0u32.to_le_bytes());
+                        bytes.extend_from_slice(&0u32.to_le_bytes());
+                        bytes.extend_from_slice(&0u32.to_le_bytes());
+                        let span = RPropertyLayoutSpan {
+                            address: span_address,
+                            count: 0,
+                            group_count: 0,
+                            index_address: span_address,
+                            index_capacity: 2,
+                        };
+                        shared_empty_span = Some(span);
+                        span
+                    }
+                };
+                spans[id as usize] = Some(empty);
+                named_data_groups.insert(id, BTreeMap::new());
+                continue;
+            }
             let mut present = true;
+            let mut live_properties = Vec::with_capacity(plan.properties().len());
             for property in plan.properties() {
                 let ready = match property.recipe {
                     IntrinsicPropertyRecipe::Method(builtin) => {
@@ -287,10 +478,12 @@ impl StringPool {
                         admitted_callable(getter, functions)?
                             && admitted_callable(setter, functions)?
                     }
+                    IntrinsicPropertyRecipe::LayoutObject(target) => {
+                        is_layout_live(target, functions)
+                    }
                     IntrinsicPropertyRecipe::Number(_)
                     | IntrinsicPropertyRecipe::Boolean(_)
                     | IntrinsicPropertyRecipe::String(_)
-                    | IntrinsicPropertyRecipe::LayoutObject(_)
                     | IntrinsicPropertyRecipe::ArrayPrototype
                     | IntrinsicPropertyRecipe::WellKnownSymbol(_) => true,
                     IntrinsicPropertyRecipe::ReadyRealmSlot(slot) => slot
@@ -301,27 +494,35 @@ impl StringPool {
                         native_metadata(id, functions)?.is_some()
                     }
                 };
+                if ready {
+                    live_properties.push(*property);
+                }
                 present &= ready;
             }
-            // Narrow compiler pools omit whole layouts, never partial property objects.
-            if !present {
+            // Narrow compiler pools omit whole layouts unless partial WASI pruning is active.
+            if !present && !allow_partial {
                 continue;
             }
+            let properties: &[IntrinsicPropertySpec] = if allow_partial {
+                &live_properties
+            } else {
+                plan.properties()
+            };
             let offset = u32::try_from(bytes.len()).map_err(|_| error())?;
-            let count = u32::try_from(plan.properties().len()).map_err(|_| error())?;
+            let count = u32::try_from(properties.len()).map_err(|_| error())?;
             let span_address = address.checked_add(offset).ok_or_else(error)?;
             let length = count
                 .checked_mul(RPropertyLayoutRows::ROW_BYTES)
                 .ok_or_else(error)?;
             let index_address = span_address.checked_add(length).ok_or_else(error)?;
-            let buckets = string_index(plan.properties().iter().map(|property| property.key))?;
+            let buckets = string_index(properties.iter().map(|property| property.key))?;
             let index_capacity = u32::try_from(buckets.len()).map_err(|_| error())?;
             index_capacity
                 .checked_mul(4)
                 .and_then(|length| index_address.checked_add(length))
                 .and_then(|end| end.checked_add(RPropertyLayoutRows::SYMBOL_COUNT_BYTES))
                 .ok_or_else(error)?;
-            for property in plan.properties() {
+            for property in properties {
                 for word in encode_row(property, self, functions)? {
                     bytes.extend_from_slice(&word.to_le_bytes());
                 }
@@ -329,7 +530,7 @@ impl StringPool {
             for bucket in buckets {
                 bytes.extend_from_slice(&bucket.to_le_bytes());
             }
-            bytes.extend_from_slice(&symbol_row_count(plan.properties())?.to_le_bytes());
+            bytes.extend_from_slice(&symbol_row_count(properties)?.to_le_bytes());
             spans[id as usize] = Some(RPropertyLayoutSpan {
                 address: span_address,
                 count,
@@ -337,8 +538,7 @@ impl StringPool {
                 index_address,
                 index_capacity,
             });
-            let groups = plan
-                .properties()
+            let groups = properties
                 .iter()
                 .filter_map(|property| {
                     let IntrinsicKey::Name(name) = property.key else {
@@ -353,7 +553,25 @@ impl StringPool {
             named_data_groups.insert(id, groups);
         }
         let entry_globals = self.encode_global_builtin_rows(address, &mut bytes, true)?;
-        let created_globals = self.encode_global_builtin_rows(address, &mut bytes, false)?;
+        let created_globals = if allow_partial
+            && !functions.contains_key(&scriptw_ir::HostBuiltinId::CreateRealm.function_id())
+        {
+            let span_address = address
+                .checked_add(u32::try_from(bytes.len()).map_err(|_| error())?)
+                .ok_or_else(error)?;
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            RPropertyLayoutSpan {
+                address: span_address,
+                count: 0,
+                group_count: 0,
+                index_address: span_address,
+                index_capacity: 2,
+            }
+        } else {
+            self.encode_global_builtin_rows(address, &mut bytes, false)?
+        };
         self.bytes.extend_from_slice(&bytes);
         self.runtime_intrinsic_property_layouts = Some(RuntimeIntrinsicPropertyLayouts {
             rows: RPropertyLayoutRows { spans },

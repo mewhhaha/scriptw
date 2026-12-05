@@ -1381,6 +1381,252 @@ impl StringPool {
             }
         }
     }
+
+    /// Intern only runtime error messages reachable from `compiled` builtins.
+    /// Full runtimes (`compiled.len() == all_functions().len()`) intern the
+    /// complete catalog identically so `R.wasm` stays byte-identical.
+    pub(super) fn intern_runtime_error_catalog_filtered(
+        &mut self,
+        compiled: &[scriptw_ir::StandardBuiltinId],
+    ) {
+        use scriptw_ir::StandardBuiltinId;
+        if compiled.len() == StandardBuiltinId::all_functions().len() {
+            self.intern_runtime_error_catalog();
+            return;
+        }
+        let has_prefix = |prefix: &str| compiled.iter().any(|b| b.debug_name().starts_with(prefix));
+        let has_id = |id: StandardBuiltinId| compiled.contains(&id);
+        let has_temporal = has_prefix("Temporal");
+        let has_intl = has_prefix("Intl");
+        let has_regexp = has_id(StandardBuiltinId::RegExpConstructor);
+        let has_date = has_id(StandardBuiltinId::DateConstructor);
+        let has_promise = has_id(StandardBuiltinId::PromiseConstructor);
+        let has_typed_array = has_id(StandardBuiltinId::TypedArrayConstructor)
+            || has_id(StandardBuiltinId::Uint8ArrayConstructor);
+        let has_array_buffer = has_id(StandardBuiltinId::ArrayBufferConstructor) || has_typed_array;
+        let has_sab = has_id(StandardBuiltinId::SharedArrayBufferConstructor);
+        let has_atomics = has_prefix("Atomics.");
+        let has_dataview = has_id(StandardBuiltinId::DataViewConstructor);
+        let has_bigint = has_id(StandardBuiltinId::BigIntConstructor);
+        let has_map = has_id(StandardBuiltinId::MapConstructor);
+        let has_set = has_id(StandardBuiltinId::SetConstructor);
+        let has_weak = has_id(StandardBuiltinId::WeakMapConstructor)
+            || has_id(StandardBuiltinId::WeakSetConstructor)
+            || has_id(StandardBuiltinId::WeakRefConstructor)
+            || has_id(StandardBuiltinId::FinalizationRegistryConstructor);
+        let has_proxy = has_id(StandardBuiltinId::ProxyConstructor);
+        let has_reflect = compiled.iter().any(|b| {
+            b.debug_name().starts_with("Reflect.") && *b != StandardBuiltinId::ReflectDefineProperty
+        });
+        let has_disposable = has_id(StandardBuiltinId::DisposableStackConstructor)
+            || has_id(StandardBuiltinId::AsyncDisposableStackConstructor);
+        let has_shadow_realm = has_id(StandardBuiltinId::ShadowRealmConstructor);
+        let has_streams = has_id(StandardBuiltinId::ReadableStreamConstructor)
+            || has_id(StandardBuiltinId::AbortControllerConstructor)
+            || has_id(StandardBuiltinId::EventTargetConstructor);
+        let has_iterator = compiled.iter().any(|b| {
+            let name = b.debug_name();
+            name.starts_with("Iterator.") || name.starts_with("Iterator ")
+        });
+        let has_generator = has_prefix("Generator") || has_prefix("AsyncGenerator");
+        let has_json =
+            has_id(StandardBuiltinId::JsonParse) || has_id(StandardBuiltinId::JsonStringify);
+        let has_math = has_prefix("Math.");
+        let has_text_decoder = has_id(StandardBuiltinId::TextDecoderConstructor);
+        let has_text_encoder = has_id(StandardBuiltinId::TextEncoderConstructor);
+        let has_number = has_id(StandardBuiltinId::NumberConstructor);
+        let has_boolean = has_id(StandardBuiltinId::BooleanConstructor);
+        let has_symbol = has_id(StandardBuiltinId::SymbolConstructor);
+        let has_array_from_async = has_id(StandardBuiltinId::ArrayFromAsync);
+        let has_string_normalize = has_id(StandardBuiltinId::StringPrototypeNormalize);
+        let has_uint8_codec = has_id(StandardBuiltinId::Uint8ArrayFromBase64)
+            || has_id(StandardBuiltinId::Uint8ArrayFromHex)
+            || has_id(StandardBuiltinId::Uint8ArrayPrototypeToBase64)
+            || has_id(StandardBuiltinId::Uint8ArrayPrototypeToHex)
+            || has_id(StandardBuiltinId::Uint8ArrayPrototypeSetFromBase64)
+            || has_id(StandardBuiltinId::Uint8ArrayPrototypeSetFromHex);
+        let has_uri = has_id(StandardBuiltinId::EncodeUri)
+            || has_id(StandardBuiltinId::DecodeUri)
+            || has_id(StandardBuiltinId::EncodeUriComponent)
+            || has_id(StandardBuiltinId::DecodeUriComponent);
+
+        let compiled_names: std::collections::BTreeSet<&str> =
+            compiled.iter().map(|b| b.debug_name()).collect();
+        let method_absent = |text: &str, prefix: &str| -> bool {
+            let Some(rest) = text.strip_prefix(prefix) else {
+                return false;
+            };
+            let Some(method) = rest
+                .split_whitespace()
+                .next()
+                .map(|m| m.trim_end_matches(':'))
+            else {
+                return false;
+            };
+            if method.is_empty()
+                || !method
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            {
+                return false;
+            }
+            let full = format!("{prefix}{method}");
+            !compiled_names.contains(full.as_str())
+        };
+
+        for message in RuntimeErrorMessage::CATALOG {
+            let RuntimeErrorMessageValue::Catalog(text) = message.0 else {
+                continue;
+            };
+            let skip = (!has_temporal && text.contains("Temporal"))
+                || (!has_intl
+                    && (text.contains("Intl.")
+                        || text.contains("RelativeTimeFormat")
+                        || text.contains("DateTimeFormat")
+                        || text.contains("NumberFormat")
+                        || text.contains("PluralRules")
+                        || text.contains("ListFormat")
+                        || text.contains("Collator")
+                        || text.contains("Segmenter")
+                        || text.contains("DisplayNames")
+                        || text.contains("DurationFormat")
+                        || text == "Invalid duration unit style sequence"
+                        || text == "Invalid fractional duration display"
+                        || text == "Invalid language tag"
+                        || text == "Currency style requires a currency option"
+                        || text == "FractionalSecondDigits must be between 1 and 3"))
+                || (!has_intl
+                    && !has_temporal
+                    && text.starts_with("Invalid ")
+                    && text.ends_with(" option"))
+                || (!has_regexp
+                    && (text.starts_with("RegExp")
+                        || text.starts_with("Invalid RegExp")
+                        || text.starts_with("Invalid regular expression")
+                        || text.starts_with("invalid regular-expression")
+                        || text.starts_with("duplicate regular-expression")))
+                || (!has_proxy
+                    && (text.starts_with("Proxy ") || text.starts_with("Constructor Proxy")))
+                || (!has_atomics
+                    && !has_sab
+                    && (text.contains("Atomics") || text.contains("SharedArrayBuffer")))
+                || (!has_dataview
+                    && text.contains("DataView")
+                    && (!has_typed_array
+                        || (text != "DataView backing buffer is immutable"
+                            && text != "DataView constructor requires ArrayBuffer")))
+                || (!has_typed_array
+                    && (text.starts_with("TypedArray.")
+                        || text.starts_with("TypedArray ")
+                        || text.starts_with("%TypedArray%")
+                        || text.starts_with("Uint8Array")))
+                || (!has_uint8_codec
+                    && (text.contains("fromBase64")
+                        || text.contains("toBase64")
+                        || text.contains("fromHex")
+                        || text.contains("toHex")
+                        || text == "Invalid base64 string"
+                        || text == "Invalid hexadecimal digit"
+                        || text == "Base64 output is too large"))
+                || (!has_array_buffer && text.starts_with("ArrayBuffer"))
+                || (has_array_buffer
+                    && ((text.starts_with("ArrayBuffer resize ")
+                        && !has_id(StandardBuiltinId::ArrayBufferPrototypeResize))
+                        || (text.starts_with("ArrayBuffer slice ")
+                            && !has_id(StandardBuiltinId::ArrayBufferPrototypeSlice)
+                            && !has_id(StandardBuiltinId::ArrayBufferPrototypeSliceToImmutable))
+                        || (text.starts_with("ArrayBuffer transfer ")
+                            && !has_id(StandardBuiltinId::ArrayBufferPrototypeTransfer)
+                            && !has_id(
+                                StandardBuiltinId::ArrayBufferPrototypeTransferToFixedLength,
+                            )
+                            && !has_id(
+                                StandardBuiltinId::ArrayBufferPrototypeTransferToImmutable,
+                            ))))
+                || (!has_disposable
+                    && (text.contains("DisposableStack")
+                        || text.starts_with("using declaration")
+                        || text.starts_with("await using declaration")))
+                || (!has_shadow_realm && text.contains("ShadowRealm"))
+                || (!has_streams
+                    && (text.contains("ReadableStream")
+                        || text.contains("ReadableByteStreamController")
+                        || text.starts_with("AbortController")
+                        || text.starts_with("AbortSignal")
+                        || text.starts_with("EventTarget")
+                        || text.starts_with("DOMException")
+                        || text.starts_with("Stream ")
+                        || text.starts_with("Only byte ReadableStream")
+                        || text.starts_with("BYOB and auto-allocated")
+                        || text.starts_with("A byte stream")
+                        || text.starts_with("Byte stream ")
+                        || text.starts_with("Web platform ")
+                        || text.starts_with("Incompatible Web platform")
+                        || text == "Illegal constructor"
+                        || text.starts_with("Required Web platform")
+                        || text.starts_with("Event listener")
+                        || text.starts_with("Listener signal")
+                        || text.starts_with("Argument must be an Event")
+                        || text.starts_with("Event is already being dispatched")))
+                || (!has_weak
+                    && (text.contains("WeakMap")
+                        || text.contains("WeakSet")
+                        || text.contains("WeakRef")
+                        || text.contains("FinalizationRegistry")))
+                || (!has_promise
+                    && (text.starts_with("Promise") || text.starts_with("for-await-of")))
+                || (!has_date && (text.starts_with("Date.") || text.starts_with("Date ")))
+                || (!has_bigint && (text.starts_with("BigInt.") || text.starts_with("BigInt ")))
+                || (!has_map && (text.starts_with("Map.") || text.starts_with("Map ")))
+                || (!has_set
+                    && (text.starts_with("Set.")
+                        || text.starts_with("Set constructor ")
+                        || text.starts_with("Set-like ")))
+                || (!has_reflect
+                    && text.starts_with("Reflect.")
+                    && !text.starts_with("Reflect.defineProperty")
+                    && !text.starts_with("Reflect.ownKeys"))
+                || (!has_iterator
+                    && (text.starts_with("Iterator.")
+                        || (text.starts_with("Iterator ")
+                            && !(has_id(StandardBuiltinId::IteratorConstructor)
+                                && text == "Iterator constructor cannot be called"))
+                        || text.starts_with("AsyncIterator")))
+                || (!has_generator
+                    && (text.starts_with("Generator")
+                        || text.starts_with("AsyncGenerator")
+                        || (text.starts_with("yield* ")
+                            && !(has_promise && text == "yield* iterator result must be object"))))
+                || (!has_uri && text.starts_with("URI "))
+                || (!has_json && (text.starts_with("JSON.") || text.starts_with("Invalid JSON.")))
+                || (!has_math && text.starts_with("Math."))
+                || (!has_text_decoder && text.starts_with("TextDecoder"))
+                || (!has_text_encoder && text.starts_with("TextEncoder"))
+                || (!has_number && text.starts_with("Number."))
+                || (!has_boolean && text.starts_with("Boolean."))
+                || (!has_symbol && text.starts_with("Symbol."))
+                || (!has_array_from_async && text.starts_with("Array.fromAsync"))
+                || (!has_string_normalize && text.starts_with("String.prototype.normalize"))
+                || method_absent(text, "Array.prototype.")
+                || method_absent(text, "TypedArray.prototype.")
+                || method_absent(text, "Object.")
+                || method_absent(text, "String.prototype.")
+                || method_absent(
+                    text.strip_prefix("First argument to ").unwrap_or(text),
+                    "String.prototype.",
+                )
+                || method_absent(text, "Function.prototype.")
+                || (text.starts_with("Array.from ") && !has_id(StandardBuiltinId::ArrayFrom))
+                || (text.starts_with("Array.of ") && !has_id(StandardBuiltinId::ArrayOf))
+                || (text.starts_with("TypedArray.from ")
+                    && !has_id(StandardBuiltinId::TypedArrayFrom)
+                    && !(has_typed_array
+                        && text == "TypedArray.from iterator next must be callable"));
+            if !skip {
+                self.intern_string(text);
+            }
+        }
+    }
 }
 
 /// The option spelling and its compiler-authored failure share one closed row.

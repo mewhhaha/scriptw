@@ -1,5 +1,5 @@
 use super::*;
-use crate::CompletionKindIr;
+use crate::{CompletionKindIr, EcmaLanguageType};
 
 #[test]
 fn exact_function_target_joins_remain_exhaustive() {

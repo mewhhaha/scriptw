@@ -100,11 +100,20 @@ pub(crate) fn fingerprint(workspace: &Path) -> io::Result<String> {
     fingerprint_files(workspace, FINGERPRINT_SCHEME, files)
 }
 
+fn join_relative(workspace: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .fold(workspace.to_path_buf(), |acc, part| acc.join(part))
+}
+
 /// Shared target directories can retain a build-script executable whose module
 /// dependency paths refer to another checkout. Reject its stale input inventory
 /// before it can stamp a compiler or runtime image with a different identity.
 pub(crate) fn verify_implementation(workspace: &Path) -> io::Result<()> {
-    let current = fs::read(workspace.join("crates/scriptw-engine/compiler_fingerprint.rs"))?;
+    let current = fs::read(join_relative(
+        workspace,
+        "crates/scriptw-engine/compiler_fingerprint.rs",
+    ))?;
     if current != include_bytes!("compiler_fingerprint.rs") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -121,7 +130,7 @@ pub(crate) fn verify_implementation(workspace: &Path) -> io::Result<()> {
 pub(crate) fn compiler_rerun_inputs(workspace: &Path) -> io::Result<Vec<PathBuf>> {
     let mut inputs = Vec::new();
     for input in COMPILER_INPUTS {
-        collect_rerun_inputs(workspace, &workspace.join(input), &mut inputs)?;
+        collect_rerun_inputs(workspace, &join_relative(workspace, input), &mut inputs)?;
     }
     inputs.sort();
     inputs.dedup();
@@ -136,7 +145,12 @@ pub(crate) fn native_fingerprint(workspace: &Path) -> io::Result<String> {
 fn input_files(workspace: &Path, inputs: &[&str], excluded: &[&str]) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for input in inputs {
-        collect_files(workspace, &workspace.join(input), excluded, &mut files)?;
+        collect_files(
+            workspace,
+            &join_relative(workspace, input),
+            excluded,
+            &mut files,
+        )?;
     }
     files.sort();
     files.dedup();
@@ -163,7 +177,7 @@ fn fingerprint_files(workspace: &Path, scheme: &str, files: Vec<PathBuf>) -> io:
 fn excluded_input(workspace: &Path, path: &Path, excluded: &[&str]) -> bool {
     excluded
         .iter()
-        .any(|input| path.starts_with(workspace.join(input)))
+        .any(|input| path.starts_with(join_relative(workspace, input)))
 }
 
 fn collect_files(
@@ -216,7 +230,7 @@ fn collect_rerun_inputs(
         || (metadata.is_dir()
             && !TEST_ONLY_INPUTS
                 .iter()
-                .any(|input| workspace.join(input).starts_with(path)))
+                .any(|input| join_relative(workspace, input).starts_with(path)))
     {
         output.push(path.to_path_buf());
         return Ok(());

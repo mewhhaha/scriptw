@@ -332,10 +332,10 @@ impl FunctionBuilder<'_> {
 #[cfg(test)]
 mod tests {
     use crate::module::{
-        HOST_IMPORT_AGENT_CALL, HOST_IMPORT_MODULE, HOST_IMPORT_MONOTONIC_CLOCK_NANOS,
-        HOST_IMPORT_SLEEP_NANOS,
+        HOST_IMPORT_AGENT_CALL, HOST_IMPORT_MONOTONIC_CLOCK_NANOS, HOST_IMPORT_SLEEP_NANOS,
     };
     use crate::runtime_helpers::{HelperOwner, RuntimeHelperId};
+    use crate::HOST_IMPORT_MODULE;
     use scriptw_front::{parse, ParseOptions};
     use wasmparser::{Parser, Payload, TypeRef};
 

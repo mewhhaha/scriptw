@@ -2,13 +2,10 @@
 use super::*;
 use crate::function_layout::ProgramInitializeIndex;
 use crate::gc_types::RuntimeSchema;
-
-/// Emits one module. A heap-backed script is split at the runtime/program
-/// boundary of the function space (see [`FunctionIndexLayout`]): the runtime
-/// module compiles every standard and host builtin and runtime helper, and a
-/// program module compiles only what the script owns, importing the rest.
+/// Emits one module, splitting heap-backed scripts at the runtime/program boundary.
 pub(crate) fn emit_script_module(
     script: &ScriptIr,
+    audit: ProgramLegacyReflectionAudit,
     kind: ModuleKind<'_>,
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &IntlDataSelection,
@@ -17,6 +14,7 @@ pub(crate) fn emit_script_module(
 ) -> Result<EmittedModule, EmitError> {
     emit_script_module_with_factory(
         script,
+        audit,
         kind,
         promise_rejection_policy,
         intl_selection,
@@ -24,9 +22,9 @@ pub(crate) fn emit_script_module(
         None,
         profile,
         property_access,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
-
 /// Force a fresh P against the supplied R; ordinary emit() is never consulted.
 pub(crate) fn emit_runtime_function_module(
     program: &scriptw_ir::RuntimeFunctionProgram,
@@ -35,6 +33,7 @@ pub(crate) fn emit_runtime_function_module(
     let script = super::native_program::prepare_native_program_script(program.program())?;
     emit_script_module_with_factory(
         &script,
+        ProgramLegacyReflectionAudit::Observable,
         ModuleKind::Program(validated.runtime()),
         PromiseRejectionPolicy::default(),
         validated.selection(),
@@ -42,9 +41,9 @@ pub(crate) fn emit_runtime_function_module(
         Some(validated),
         crate::profile::ProfileUse::None,
         ProgramPropertyAccess::Inline,
+        &crate::builtin_pruning::BuiltinFilter::All,
     )
 }
-
 /// Only the actual layout and validated native source witness mint this plan.
 /// Callers cannot choose an independent initializer index or factory slot.
 pub(super) struct ProgramExports {
@@ -52,8 +51,8 @@ pub(super) struct ProgramExports {
     initialize: Option<ProgramInitializeIndex>,
     factory: Option<(u32, &'static str)>,
     owns_globals: bool,
+    include_embedding_exports: bool,
 }
-
 impl ProgramExports {
     pub(super) fn debug_entry(&self) -> &'static str {
         if self.factory.is_some() {
@@ -91,7 +90,13 @@ impl ProgramExports {
             initialize: layout.program_initialize_index(),
             factory,
             owns_globals: kind.owns_globals(),
+            include_embedding_exports: true,
         })
+    }
+
+    pub(super) fn with_embedding_exports(mut self, include: bool) -> Self {
+        self.include_embedding_exports = include;
+        self
     }
 
     pub(super) fn append(
@@ -125,31 +130,25 @@ impl ProgramExports {
         if let Some((index, name)) = self.factory {
             exports.export(name, ExportKind::Func, index);
         }
-        if let Some(base) = helper_base {
+        if let Some(base) = helper_base.filter(|_| self.include_embedding_exports) {
             use crate::embedding_bridge::*;
-            // These names expose checked semantic operations, never raw
-            // source function indices or mutable compiler ownership state.
+            use RuntimeHelperId as H;
+            // Checked semantic operations only (no raw indices or mutable ownership).
             for (name, helper) in [
-                (EMBEDDING_CALL, RuntimeHelperId::EmbeddingCall),
+                (EMBEDDING_CALL, H::EmbeddingCall),
                 (
                     EMBEDDING_HTTP_REQUEST_ADMISSION,
-                    RuntimeHelperId::EmbeddingHttpRequestAdmission,
+                    H::EmbeddingHttpRequestAdmission,
                 ),
-                (
-                    EMBEDDING_HTTP_REQUEST,
-                    RuntimeHelperId::EmbeddingHttpRequest,
-                ),
-                (EMBEDDING_READ, RuntimeHelperId::EmbeddingRead),
-                (EMBEDDING_STRING, RuntimeHelperId::EmbeddingString),
-                (EMBEDDING_BYTES, RuntimeHelperId::EmbeddingBytes),
-                (EMBEDDING_OWNED_BYTES, RuntimeHelperId::EmbeddingOwnedBytes),
-                (EMBEDDING_BYTES_READ, RuntimeHelperId::EmbeddingBytesRead),
-                (EMBEDDING_PROMISE, RuntimeHelperId::EmbeddingPromise),
-                (EMBEDDING_CANCEL, RuntimeHelperId::EmbeddingCancel),
-                (
-                    EMBEDDING_ASYNC_CONTEXT,
-                    RuntimeHelperId::EmbeddingAsyncContext,
-                ),
+                (EMBEDDING_HTTP_REQUEST, H::EmbeddingHttpRequest),
+                (EMBEDDING_READ, H::EmbeddingRead),
+                (EMBEDDING_STRING, H::EmbeddingString),
+                (EMBEDDING_BYTES, H::EmbeddingBytes),
+                (EMBEDDING_OWNED_BYTES, H::EmbeddingOwnedBytes),
+                (EMBEDDING_BYTES_READ, H::EmbeddingBytesRead),
+                (EMBEDDING_PROMISE, H::EmbeddingPromise),
+                (EMBEDDING_CANCEL, H::EmbeddingCancel),
+                (EMBEDDING_ASYNC_CONTEXT, H::EmbeddingAsyncContext),
             ] {
                 exports.export(name, ExportKind::Func, helper.index(base));
             }
@@ -157,13 +156,13 @@ impl ProgramExports {
                 exports.export(
                     EMBEDDING_CHECKPOINT,
                     ExportKind::Func,
-                    RuntimeHelperId::EmbeddingCheckpoint.index(base),
+                    H::EmbeddingCheckpoint.index(base),
                 );
                 if has_module_entry {
                     exports.export(
                         EMBEDDING_EXPORT,
                         ExportKind::Func,
-                        RuntimeHelperId::EmbeddingExport.index(base),
+                        H::EmbeddingExport.index(base),
                     );
                 }
             }

@@ -195,6 +195,9 @@ impl FunctionBuilder<'_> {
         namespace: &TypedExpr,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.runtime_bootstrap_plan.uses_module_namespace() {
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(function);
         self.compile_expr_to_value(namespace, &value, function)?;

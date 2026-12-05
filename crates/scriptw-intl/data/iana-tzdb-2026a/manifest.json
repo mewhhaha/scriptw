@@ -23,7 +23,7 @@
       "ianaCountry": "IS"
     }
   ],
-  "providerDataSha256": "dcebb0754ad273edb01f202e3bf9ae9f82ad4b519e4fc157c51ab276b57b84b7",
+  "providerDataSha256": "b40fe48154bce6bb9c9958906bfef94fa3d456531e3b6fb2095e2bec972282e9",
   "recipe": {
     "domain": "scriptw-intl-named-time-zones-v1",
     "iana": "2026a",
@@ -108,28 +108,28 @@
       },
       {
         "path": "Cargo.toml",
-        "bytes": 6675,
-        "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
+        "bytes": 6753,
+        "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
       },
       {
         "path": "Cargo.lock",
-        "bytes": 91112,
-        "sha256": "030726efbf270e8ee7fe6b7edeb1682c63adddb8ff442e2f0681f6c5b2b77f24"
+        "bytes": 91247,
+        "sha256": "8359cb21f31322bf4b885d4a13b2025633c7eba45a2148aab125080be0c007f0"
       },
       {
         "path": "crates/scriptw-intl/Cargo.toml",
-        "bytes": 3474,
-        "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
+        "bytes": 3655,
+        "sha256": "d28fe6a9f590bb4c5fe31487df206fcd0820ae0bb5356c2911c8a69f2ab8a5c0"
       },
       {
         "path": "crates/scriptw-intl/build.rs",
-        "bytes": 2790,
-        "sha256": "544e4349c169a72ba2433447d84505c067114eb098b82c72732e2b1f21f932e8"
+        "bytes": 5585,
+        "sha256": "6b98fbb49fb4a1df6567a5d0ce4a6194d329de6bc4c31b915db603afd96c8d0b"
       },
       {
         "path": "crates/scriptw-intl/src/lib.rs",
-        "bytes": 38877,
-        "sha256": "d8baadfaa05c063ee111c3b0e315619a03800a01e3b4ad68f44407f0be9069d8"
+        "bytes": 39588,
+        "sha256": "c14b434267b8627945347e4fe9397438155dd800f3726180ef137b2585c88bd3"
       },
       {
         "path": "crates/scriptw-intl/src/artifact_identity.rs",
@@ -183,13 +183,13 @@
       },
       {
         "path": "crates/scriptw-intl/src/locale_image.rs",
-        "bytes": 8955,
-        "sha256": "2b3b914fa57d4503fdd1a2e1a8e5dbbc8cb5656f0d4ac6a61150738a692022bf"
+        "bytes": 8878,
+        "sha256": "e452fbcd7026f3acb4bd0b4b5d944e32b305a6370e9fc39abbfa863b07d39f9f"
       },
       {
         "path": "crates/scriptw-intl/src/image_build/locale.rs",
-        "bytes": 1645,
-        "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
+        "bytes": 1473,
+        "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
       },
       {
         "path": "crates/scriptw-intl/src/image_build/keyword.rs",
@@ -198,13 +198,13 @@
       },
       {
         "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-        "bytes": 21662,
-        "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
+        "bytes": 21618,
+        "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
       },
       {
         "path": "crates/scriptw-intl/src/provider/keyword_aliases.rs",
-        "bytes": 17366,
-        "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
+        "bytes": 17310,
+        "sha256": "4315071d20be039eae25138c6466ef64b1bca4fc724a6776f84cd8e3a208052e"
       },
       {
         "path": "crates/scriptw-intl/src/provider/keyword_aliases/generated.rs",
@@ -223,8 +223,8 @@
       },
       {
         "path": "crates/scriptw-engine/src/intl_data_images.rs",
-        "bytes": 33961,
-        "sha256": "851b01cc419df8ec044c0ad834102303601b59542885e989ffa14e6a087afdbe"
+        "bytes": 34379,
+        "sha256": "bbfa403fc0d0f12d31aa97d054fca9ed39c15e7a679535d28bce7c5db2444a5d"
       },
       {
         "path": "crates/scriptw-engine/src/wasm_gc_intl_host.rs",
@@ -233,18 +233,18 @@
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit.rs",
-        "bytes": 106617,
-        "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
+        "bytes": 106910,
+        "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
       },
       {
         "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-        "bytes": 101876,
-        "sha256": "bb63726c85d17c1630edeaa13014345a9b24ca729804dcf2d559b7acb655d76e"
+        "bytes": 101926,
+        "sha256": "b18303bcff7a95e259c2472f7c794a3c03214f0cda8859bbd8a55781dbc5db46"
       },
       {
         "path": "crates/scriptw-intl/src/named_time_zone_image.rs",
-        "bytes": 7395,
-        "sha256": "5572476f447ffa0b7245efe54ccac90fea728e96f75b2202316f109c4fb31b16"
+        "bytes": 7350,
+        "sha256": "2ff9647f1010e46a87efcde71979253282255b2dd79378814240af373ec8607f"
       },
       {
         "path": "crates/scriptw-intl/src/image_build/named_time_zones.rs",
@@ -268,8 +268,8 @@
       },
       {
         "path": "crates/scriptw-intl/src/time_zone_names_image.rs",
-        "bytes": 5249,
-        "sha256": "f1142d16199303ee4c738853dd55bebd0b32f493795cf0df680745a43fb128e8"
+        "bytes": 5212,
+        "sha256": "ec81cb85dd3c459395df26c716826e4adc1933ceb1f32c925c79eefe86f543a0"
       },
       {
         "path": "crates/scriptw-intl/src/provider/time_zone_names.rs",
@@ -308,13 +308,13 @@
       },
       {
         "path": "crates/scriptw-intl/src/named_time_zone_image/projection.rs",
-        "bytes": 5671,
-        "sha256": "3c840391fdff6254594337c4c37e153537e6d873f4f17d9ac25c9565dcbf6353"
+        "bytes": 5728,
+        "sha256": "4c6bd0c2504f2f5a5c9e1d7230a4b15106a84057bdb9277c242f4c1c6509e3c8"
       },
       {
         "path": "crates/scriptw-intl/src/time_zone_names_image/projection.rs",
-        "bytes": 5184,
-        "sha256": "a810a5fe0ad9ba67a77c860fbfe38adb84da36ec9a1b019a8eb177d04e6858eb"
+        "bytes": 5207,
+        "sha256": "d78a943098bd33e7ce00f154d0f2bccf2bcc29dab37c16ed71ae66a0fe8c91e4"
       },
       {
         "path": "vendor/timezone_provider-0.1.2/Cargo.toml",
@@ -566,7 +566,7 @@
     {
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
       "bytes": 565,
-      "sha256": "eb1f6b51313e77f358895f343e20f184c2622766640c4469f8f69b1b098de736"
+      "sha256": "e462d050dc9e2da4e25c9fbf70fcd81deeca8fa0f929180b79333279d691ad70"
     }
   ]
 }

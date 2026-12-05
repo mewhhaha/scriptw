@@ -19,6 +19,7 @@ mod compact_program_helpers;
 mod native_program;
 mod program_entries;
 mod program_helper_bodies;
+mod wasi_entries;
 use native_program::NativeProgramFactory;
 pub(crate) use native_program::{
     emit_runtime_direct_eval_module, emit_runtime_global_script_module,
@@ -26,10 +27,19 @@ pub(crate) use native_program::{
 pub(crate) use program_entries::emit_runtime_function_module;
 pub(crate) use program_entries::emit_script_module;
 use program_entries::ProgramExports;
+pub(crate) use wasi_entries::emit_script_module_with_filter;
+
+fn stub_unreachable_helper() -> Function {
+    let mut body = Function::new(LocalDeclarations::from_types([]));
+    body.instruction(&Instruction::Unreachable);
+    body.instruction(&Instruction::End);
+    body
+}
 
 #[allow(clippy::too_many_arguments)]
 fn emit_script_module_with_factory(
     script: &ScriptIr,
+    audit: ProgramLegacyReflectionAudit,
     kind: ModuleKind<'_>,
     promise_rejection_policy: PromiseRejectionPolicy,
     intl_selection: &IntlDataSelection,
@@ -37,6 +47,7 @@ fn emit_script_module_with_factory(
     validated_runtime: Option<&crate::ValidatedRuntimeArtifact>,
     profile: crate::profile::ProfileUse,
     property_access: ProgramPropertyAccess,
+    builtin_filter: &crate::builtin_pruning::BuiltinFilter,
 ) -> Result<EmittedModule, EmitError> {
     // R is shared and profile-independent: only a program module's P is
     // specialised.
@@ -80,7 +91,9 @@ fn emit_script_module_with_factory(
     {
         host_surface.push(HostBuiltinId::DetachArrayBuffer);
     }
-    let compiled_host_builtins = if uses_heap {
+    let compiled_host_builtins = if builtin_filter.is_pruned() {
+        builtin_filter.host_builtins(uses_heap, &host_surface)
+    } else if uses_heap {
         HostBuiltinId::ALL.to_vec()
     } else {
         host_surface.clone()
@@ -102,11 +115,15 @@ fn emit_script_module_with_factory(
                 | HostBuiltinId::AgentLeaving
         )
     });
-    let compiled_standard_builtins = if uses_heap {
+    let compiled_standard_builtins = if builtin_filter.is_pruned() {
+        builtin_filter.standard_builtins(uses_heap)
+    } else if uses_heap {
         StandardBuiltinId::all_functions().to_vec()
     } else {
         Vec::new()
     };
+    let features =
+        crate::builtin_pruning::CompiledBuiltinFeatures::from_builtins(&compiled_standard_builtins);
     let uses_shared_memory = uses_agent_host
         || script.foreign_modules.functions().any(|(_, decl)| {
             matches!(
@@ -297,6 +314,12 @@ fn emit_script_module_with_factory(
     } else {
         RuntimeBootstrapPlan::default()
     };
+    let runtime_bootstrap_plan = match builtin_filter {
+        crate::builtin_pruning::BuiltinFilter::Pruned(pruned) if uses_heap => {
+            RuntimeBootstrapPlan::from_pruned(pruned)
+        }
+        _ => runtime_bootstrap_plan,
+    };
     let host_import_function_indices = HostImportFunctionIndices::new(
         number_pow_import_function_index.map(NumberPowImportFunctionIndex::new),
         wall_clock_millis_import_function_index.map(WallClockMillisImportFunctionIndex::new),
@@ -330,7 +353,7 @@ fn emit_script_module_with_factory(
         ),
     )
     .with_gc_imports(gc_host_imports);
-    let source = SourceFunctions::partition(script);
+    let mut source = SourceFunctions::partition(script, audit.clone())?;
     let helper_emission =
         RuntimeHelperEmission::NONE.with(RuntimeHelperFact::UsesJsonStringify, uses_json_stringify);
     let helpers_of = |program_owned: bool| {
@@ -394,6 +417,7 @@ fn emit_script_module_with_factory(
         script.prepared_scripts.clone(),
         crate::planning::ModuleGraphPlan::from_script(script)?,
     )
+    .with_closed_script(audit.closed_script().cloned())
     .with_packed_hof_arrows(if compile_program && factory.is_none() {
         &source.program
     } else {
@@ -407,9 +431,12 @@ fn emit_script_module_with_factory(
         crate::profile::collect::ProfileMemory::after(program_memories),
         property_access,
     );
+    let is_unobservable = audit.is_unobservable();
     let entry_exports = ProgramExports::new(kind, &layout, factory, &function_metas)?;
+    let entry_exports = entry_exports.with_embedding_exports(!is_unobservable);
     let pool_started = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());
     let shared_prefix = match (kind, validated_runtime) {
+        (ModuleKind::Program(_), None) if builtin_filter.is_pruned() => None,
         (ModuleKind::Program(runtime), None) => {
             runtime.precomputed_compiler_owned_pool(function_metas.metas(), intl_selection)?
         }
@@ -430,8 +457,7 @@ fn emit_script_module_with_factory(
         }
     };
     let mut owned_pool = None;
-    let pack_literals = matches!(kind, ModuleKind::Program(_))
-        && property_access == ProgramPropertyAccess::SharedOutsideLoops;
+    let pack_literals = matches!(kind, ModuleKind::Program(_)) && property_access.is_compact();
     let string_pool: &StringPool = match (kind, shared_prefix) {
         // Standalone admission excludes runtime operations and source functions.
         // Literal Strings copy their source-only passive UTF-16 image into GC.
@@ -570,7 +596,10 @@ fn emit_script_module_with_factory(
                 .flatten();
             let mut builder = FunctionBuilder::new_function(
                 module_package.schema(),
-                function,
+                source
+                    .activations
+                    .remove(&function.id)
+                    .expect("one activation plan per source body"),
                 script
                     .prepared_script_units()
                     .find(|unit| unit.function_ids.contains(&function.id))
@@ -715,34 +744,31 @@ fn emit_script_module_with_factory(
             builder.compile_object_define_data_helper()
         })
         .transpose()?;
-    let proxy_call_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::ProxyCall,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_proxy_call_helper()
-        })
-        .transpose()?;
-    let proxy_construct_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::ProxyConstruct,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_proxy_construct_helper()
-        })
-        .transpose()?;
+    macro_rules! optional_runtime_helper {
+        ($enabled:expr, $id:ident, $compile:ident) => {
+            compile_runtime
+                .then(|| {
+                    if !$enabled {
+                        return Ok(stub_unreachable_helper());
+                    }
+                    let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                        module_package.schema(),
+                        RuntimeHelperId::$id,
+                        string_pool,
+                        &function_metas,
+                        uses_heap,
+                        runtime_bootstrap_plan.clone(),
+                        runtime_helper_base,
+                    );
+                    builder.$compile()
+                })
+                .transpose()?
+        };
+    }
+    let proxy_call_helper_function =
+        optional_runtime_helper!(true, ProxyCall, compile_proxy_call_helper);
+    let proxy_construct_helper_function =
+        optional_runtime_helper!(true, ProxyConstruct, compile_proxy_construct_helper);
     let string_equality_helper_function = compile_runtime
         .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -897,48 +923,21 @@ fn emit_script_module_with_factory(
             builder.compile_object_prevent_extensions_helper()
         })
         .transpose()?;
-    let object_read_proxy_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::ObjectReadProxy,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_object_read_proxy_helper()
-        })
-        .transpose()?;
-    let regexp_matcher_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::RegExpMatcher,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_regexp_matcher_helper()
-        })
-        .transpose()?;
-    let regexp_compiler_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::RegExpCompiler,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_regexp_compiler_helper()
-        })
-        .transpose()?;
+    let object_read_proxy_helper_function = optional_runtime_helper!(
+        features.proxy,
+        ObjectReadProxy,
+        compile_object_read_proxy_helper
+    );
+    let regexp_matcher_helper_function = optional_runtime_helper!(
+        features.regexp,
+        RegExpMatcher,
+        compile_regexp_matcher_helper
+    );
+    let regexp_compiler_helper_function = optional_runtime_helper!(
+        features.regexp,
+        RegExpCompiler,
+        compile_regexp_compiler_helper
+    );
     let function_call_helper_function = compile_runtime
         .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -1010,20 +1009,11 @@ fn emit_script_module_with_factory(
             builder.compile_decimal_to_binary64_helper()
         })
         .transpose()?;
-    let bigint_arithmetic_helper_function = compile_runtime
-        .then(|| {
-            let mut builder = FunctionBuilder::new_runtime_operation_helper(
-                module_package.schema(),
-                RuntimeHelperId::BigIntArithmetic,
-                string_pool,
-                &function_metas,
-                uses_heap,
-                runtime_bootstrap_plan.clone(),
-                runtime_helper_base,
-            );
-            builder.compile_bigint_arithmetic_helper()
-        })
-        .transpose()?;
+    let bigint_arithmetic_helper_function = optional_runtime_helper!(
+        features.bigint,
+        BigIntArithmetic,
+        compile_bigint_arithmetic_helper
+    );
     let json_stringify_value_helper_function = (compile_runtime && uses_json_stringify)
         .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -1488,10 +1478,34 @@ fn emit_script_module_with_factory(
             OrdinaryPropertyPrepare,
             compile_ordinary_property_prepare_helper
         );
-        register_runtime_helper!(CollectionPrepareMap, compile_collection_prepare_map_helper);
-        register_runtime_helper!(CollectionPrepareSet, compile_collection_prepare_set_helper);
-        register_runtime_helper!(CollectionNextMap, compile_collection_next_map_helper);
-        register_runtime_helper!(CollectionNextSet, compile_collection_next_set_helper);
+        macro_rules! register_runtime_helper_if {
+            ($cond:expr, $($id:ident, $compile:ident);+ $(;)?) => { $(
+                if $cond {
+                    let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                        module_package.schema(),
+                        RuntimeHelperId::$id,
+                        string_pool,
+                        &function_metas,
+                        uses_heap,
+                        runtime_bootstrap_plan.clone(),
+                        runtime_helper_base,
+                    );
+                    helper_bodies.insert(RuntimeHelperId::$id, builder.$compile()?);
+                } else {
+                    helper_bodies.insert(RuntimeHelperId::$id, stub_unreachable_helper());
+                }
+            )+ };
+        }
+        register_runtime_helper_if!(
+            features.map,
+            CollectionPrepareMap, compile_collection_prepare_map_helper;
+            CollectionNextMap, compile_collection_next_map_helper
+        );
+        register_runtime_helper_if!(
+            features.set,
+            CollectionPrepareSet, compile_collection_prepare_set_helper;
+            CollectionNextSet, compile_collection_next_set_helper
+        );
         register_runtime_helper!(
             ObjectHeaderProjection,
             compile_object_header_projection_helper
@@ -1523,7 +1537,11 @@ fn emit_script_module_with_factory(
         register_runtime_helper!(ForInAdvance, compile_for_in_advance_helper);
         register_runtime_helper!(ObjectOwnKeys, compile_object_own_keys_helper);
         register_runtime_helper!(ObjectGetOwnProperty, compile_object_get_own_property_helper);
-        register_runtime_helper!(BigIntEquality, compile_bigint_equality_helper);
+        register_runtime_helper_if!(
+            features.bigint,
+            BigIntEquality,
+            compile_bigint_equality_helper
+        );
         register_runtime_helper!(
             EnvironmentIdentifierReadSloppy, compile_environment_identifier_read_sloppy_helper;
             EnvironmentIdentifierReadStrict, compile_environment_identifier_read_strict_helper;
@@ -1548,7 +1566,10 @@ fn emit_script_module_with_factory(
             AsciiWiden, compile_ascii_widen_helper;
             CodeUnitEqual, compile_code_unit_equal_helper;
             CodeUnitFind, compile_code_unit_find_helper;
-            StringSplitJoin, compile_string_split_join_helper;
+            StringSplitJoin, compile_string_split_join_helper
+        );
+        register_runtime_helper_if!(
+            uses_json_stringify,
             JsonPlainRun, compile_json_plain_run_helper;
             JsonParsePlainRun, compile_json_parse_plain_run_helper
         );
@@ -1562,17 +1583,46 @@ fn emit_script_module_with_factory(
             PrivateElementAdd, compile_private_element_add_helper;
             PrivateFieldDefine, compile_private_field_define_helper;
             FunctionNameFromKey, compile_function_name_from_key_helper;
-            RegExpLiteralAllocate, compile_regexp_literal_allocate_helper;
-            NativeRegExpLiteralFactory, compile_native_regexp_literal_factory;
             FunctionMetadataPublish, compile_function_metadata_publish_helper;
             RealmInitializeIntrinsics, compile_realm_initialize_intrinsics_helper;
-            RealmEnsureTemporal, compile_realm_ensure_temporal_helper;
-            RealmEnsureBinaryData, compile_realm_ensure_binary_data_helper;
             RealmEnsureErrors, compile_realm_ensure_errors_helper;
             RealmEnsureConstructor, compile_realm_ensure_constructor_helper;
-            RealmEnsureDate, compile_realm_ensure_date_helper;
+            ProgramTimerDrain, compile_program_timer_drain;
+            ProgramWaiterDrain, compile_program_waiter_drain;
+            CompactDataShapeResolve, compile_compact_data_shape_resolve_helper;
+            ForOfAbruptClose, compile_for_of_abrupt_close_helper;
+            ProgramWaiterPoll, compile_program_waiter_poll;
+            ProgramCheckpointRun, compile_program_checkpoint_run;
+            ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
+        );
+        register_runtime_helper_if!(
+            features.regexp,
+            RegExpLiteralAllocate, compile_regexp_literal_allocate_helper;
+            NativeRegExpLiteralFactory, compile_native_regexp_literal_factory;
             RealmEnsureRegExp, compile_realm_ensure_regexp_helper;
-            RealmEnsureIntl, compile_realm_ensure_intl_helper;
+        );
+        register_runtime_helper_if!(
+            features.temporal,
+            RealmEnsureTemporal,
+            compile_realm_ensure_temporal_helper
+        );
+        register_runtime_helper_if!(
+            features.binary_data,
+            RealmEnsureBinaryData,
+            compile_realm_ensure_binary_data_helper
+        );
+        register_runtime_helper_if!(
+            features.date,
+            RealmEnsureDate,
+            compile_realm_ensure_date_helper
+        );
+        register_runtime_helper_if!(
+            features.intl,
+            RealmEnsureIntl,
+            compile_realm_ensure_intl_helper
+        );
+        register_runtime_helper_if!(
+            features.promise,
             AsyncGeneratorStartBody, compile_async_generator_start_body_helper;
             AsyncGeneratorDrainQueue, compile_async_generator_drain_queue_helper;
             PromiseDrainJobs, compile_promise_drain_jobs_helper;
@@ -1581,13 +1631,9 @@ fn emit_script_module_with_factory(
             AsyncGeneratorYieldReactions, compile_async_generator_yield_reactions_helper;
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;
             AsyncGeneratorAwaitReturnReactions, compile_async_generator_await_return_reactions_helper;
-            ProgramTimerDrain, compile_program_timer_drain;
-            ProgramWaiterDrain, compile_program_waiter_drain;
-            CompactDataShapeResolve, compile_compact_data_shape_resolve_helper;
-            ForOfAbruptClose, compile_for_of_abrupt_close_helper;
-            ProgramWaiterPoll, compile_program_waiter_poll;
-            ProgramCheckpointRun, compile_program_checkpoint_run;
-            ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
+        );
+        register_runtime_helper_if!(
+            !builtin_filter.is_pruned(),
             EmbeddingCall, compile_embedding_call;
             EmbeddingHttpRequestAdmission, compile_embedding_http_request_admission;
             EmbeddingHttpRequest, compile_embedding_http_request;
@@ -1636,6 +1682,11 @@ fn emit_script_module_with_factory(
     // derives each matching declaration from the body identity at the push;
     // helper-index accessors and attribution use the same closed helper domain.
     let mut exports = ExportSection::new();
+    if is_unobservable {
+        if let Some(main) = layout.main_index() {
+            exports.export(crate::STANDALONE_MAIN_EXPORT, ExportKind::Func, main);
+        }
+    }
     entry_exports.append(
         module_package.schema(),
         module_package.global_prelude_phase(),

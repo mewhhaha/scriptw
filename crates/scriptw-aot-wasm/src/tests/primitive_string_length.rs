@@ -122,22 +122,42 @@ fn empty_string_number_concat_reuses_the_pooled_decimal_payload() {
     };
 
     let decimal_ops = body_operators(runtime.bytes(), decimal);
-    assert!(decimal_ops
-        .windows(2)
-        .any(|ops| matches!(ops, [Operator::I32Const { value: 128 }, Operator::I32LtU])));
-    let read = decimal_ops
+    let bound_if = decimal_ops
+        .windows(3)
+        .position(|ops| {
+            matches!(
+                ops,
+                [
+                    Operator::I32Const { value: 128 },
+                    Operator::I32GeU,
+                    Operator::If { .. }
+                ]
+            )
+        })
+        .expect("NumberToString branches on the 128 small-integer cache bound");
+    let uncached = then_branch(&decimal_ops, bound_if + 3);
+    assert!(
+        matches!(
+            decimal_ops.get(bound_if + 3 + uncached.len()),
+            Some(Operator::Else)
+        ),
+        "integers below 128 enter the cached integer else arm"
+    );
+    let cached_ops = then_branch(&decimal_ops, bound_if + 3 + uncached.len() + 1);
+    let read = cached_ops
         .iter()
         .position(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == table))
         .expect("NumberToString reads the runtime pooled-string table");
-    let hit = decimal_ops[read + 1..]
+    let hit = cached_ops[read + 1..]
         .iter()
         .position(|op| matches!(op, Operator::BrOnNonNull { relative_depth: 0 }))
         .expect("cache hit keeps the pooled String on the operand stack")
         + read
         + 1;
-    assert!(!decimal_ops[..hit].iter().any(allocates));
+    assert!(!decimal_ops[..bound_if].iter().any(allocates));
+    assert!(!cached_ops[..hit].iter().any(allocates));
     assert!(
-        decimal_ops[hit + 1..]
+        cached_ops[hit + 1..]
             .iter()
             .take_while(|op| !matches!(op, Operator::End))
             .any(
@@ -145,19 +165,18 @@ fn empty_string_number_concat_reuses_the_pooled_decimal_payload() {
             ),
         "only a missing slot enters the pooled-string resolver"
     );
-    let extend = decimal_ops
+    let extend = cached_ops
         .iter()
         .position(|op| matches!(op, Operator::ArrayCopy { .. }))
         .expect("lazy cache growth preserves all existing literal entries");
-    let extended_hit = decimal_ops[extend + 1..]
+    let extended_hit = cached_ops[extend + 1..]
         .iter()
         .position(|op| matches!(op, Operator::BrOnNonNull { relative_depth: 0 }))
         .map(|offset| extend + 1 + offset)
         .expect("extended cache has an allocation-free hit");
-    assert!(decimal_ops[extended_hit + 1..]
-        .iter()
-        .take_while(|op| !matches!(op, Operator::End))
-        .any(|op| matches!(op, Operator::Call { function_index } if *function_index == integer_decimal)));
+    assert!(then_branch(cached_ops, extended_hit + 1).iter().any(
+        |op| matches!(op, Operator::Call { function_index } if *function_index == integer_decimal)
+    ));
 
     let concat_ops = body_operators(runtime.bytes(), concat);
     let empty = concat_ops

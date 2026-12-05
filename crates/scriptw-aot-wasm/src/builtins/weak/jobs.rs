@@ -21,6 +21,13 @@ impl FunctionBuilder<'_> {
 
     /// Called once after the script/module job and after each dequeued job.
     pub(crate) fn emit_finish_weak_job(&mut self, f: &mut Function) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::FinalizationRegistryConstructor.function_id())
+            .is_none()
+        {
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let exit = self.open_frame(ControlFrameKind::Block, f);
         f.instruction(&Instruction::I32Const(0));
@@ -71,6 +78,13 @@ impl FunctionBuilder<'_> {
         registry: &GcLocal<FinalizationRegistryObject>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::FinalizationRegistryConstructor.function_id())
+            .is_none()
+        {
+            return Ok(());
+        }
         let s = self.runtime_schema();
         s.field(FinalizationRegistryObjectSchema::CLEANUP_QUEUED)
             .write(registry, GcOperand::constant(false), s, f);

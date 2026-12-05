@@ -187,16 +187,36 @@ impl FunctionBuilder<'_> {
             ModuleRuntimeOperation::Execute => {
                 completion_body!(ModuleExecuteParameters, emit_module_execute_runtime)
             }
-            ModuleRuntimeOperation::Fulfilled => completion_body!(
-                ModuleFulfilledParameters,
-                emit_module_fulfilled_runtime,
-                value
-            ),
-            ModuleRuntimeOperation::Rejected => completion_body!(
-                ModuleRejectedParameters,
-                emit_module_rejected_runtime,
-                reason
-            ),
+            ModuleRuntimeOperation::Fulfilled => {
+                if self
+                    .functions
+                    .get(&StandardBuiltinId::PromiseConstructor.function_id())
+                    .is_none()
+                {
+                    function.instruction(&Instruction::Unreachable);
+                } else {
+                    completion_body!(
+                        ModuleFulfilledParameters,
+                        emit_module_fulfilled_runtime,
+                        value
+                    )
+                }
+            }
+            ModuleRuntimeOperation::Rejected => {
+                if self
+                    .functions
+                    .get(&StandardBuiltinId::PromiseConstructor.function_id())
+                    .is_none()
+                {
+                    function.instruction(&Instruction::Unreachable);
+                } else {
+                    completion_body!(
+                        ModuleRejectedParameters,
+                        emit_module_rejected_runtime,
+                        reason
+                    )
+                }
+            }
             ModuleRuntimeOperation::DeferredImport => completion_body!(
                 ModuleDeferredImportParameters,
                 emit_module_deferred_import_runtime

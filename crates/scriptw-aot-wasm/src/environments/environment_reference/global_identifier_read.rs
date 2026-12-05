@@ -42,6 +42,9 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.compact_source_operations() {
+            return self.emit_global_identifier_read_inner(None, name, read, value, function);
+        }
         let site = self.next_site_record::<GlobalReadSiteRecord>()?;
         self.emit_global_identifier_read_at(site, name, read, value, function)
     }
@@ -55,21 +58,31 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        self.emit_global_identifier_read_inner(Some(site), name, read, value, function)
+    }
+
+    fn emit_global_identifier_read_inner(
+        &mut self,
+        site: Option<SiteRecordGlobal<GlobalReadSiteRecord>>,
+        name: &str,
+        read: EnvironmentIdentifierRead,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        // Only the source caller can select its lexical Global Environment.
-        // Error construction separately retains that caller's execution Realm.
         let global = self.emit_source_global_environment_to_local(function);
-        let record = schema
-            .reserve_gc_local::<Environment, Nullable>(function)
-            .initialize(global.load(schema, function).nullable(), function);
-        // A hit completes GetValue, including any getter call.
-        let found =
-            self.emit_global_identifier_site_i32(site, &record, name, read, value, function)?;
-        record.clear(function);
-        found.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        schema.release_i32_local(found, function);
-        self.open_frame(ControlFrameKind::If, function);
+        if let Some(site) = site {
+            let record = schema
+                .reserve_gc_local::<Environment, Nullable>(function)
+                .initialize(global.load(schema, function).nullable(), function);
+            let found =
+                self.emit_global_identifier_site_i32(site, &record, name, read, value, function)?;
+            record.clear(function);
+            found.load(function);
+            function.instruction(&Instruction::I32Eqz);
+            schema.release_i32_local(found, function);
+            self.open_frame(ControlFrameKind::If, function);
+        }
         let key = schema
             .reserve_gc_local::<StringValue, NonNullable>(function)
             .initialize(
@@ -78,11 +91,6 @@ impl FunctionBuilder<'_> {
             );
         let realm = self.emit_execution_realm(function);
         let base = self.runtime_helper_base()?;
-        let strictness = if self.is_current_function_strict() {
-            Strictness::Strict
-        } else {
-            Strictness::Sloppy
-        };
         macro_rules! call {
             ($arguments:ident) => {
                 schema
@@ -100,17 +108,13 @@ impl FunctionBuilder<'_> {
                     .store(self.completion(), function)
             };
         }
-        match (strictness, read) {
-            (Strictness::Sloppy, EnvironmentIdentifierRead::Value) => {
-                call!(GlobalIdentifierReadSloppyArguments)
-            }
-            (Strictness::Strict, EnvironmentIdentifierRead::Value) => {
-                call!(GlobalIdentifierReadStrictArguments)
-            }
-            (Strictness::Sloppy, EnvironmentIdentifierRead::Typeof) => {
+        match (self.is_current_function_strict(), read) {
+            (false, EnvironmentIdentifierRead::Value) => call!(GlobalIdentifierReadSloppyArguments),
+            (true, EnvironmentIdentifierRead::Value) => call!(GlobalIdentifierReadStrictArguments),
+            (false, EnvironmentIdentifierRead::Typeof) => {
                 call!(GlobalIdentifierTypeofSloppyArguments)
             }
-            (Strictness::Strict, EnvironmentIdentifierRead::Typeof) => {
+            (true, EnvironmentIdentifierRead::Typeof) => {
                 call!(GlobalIdentifierTypeofStrictArguments)
             }
         }
@@ -118,8 +122,10 @@ impl FunctionBuilder<'_> {
         key.clear(function);
         self.emit_propagate_current_throw_if_needed(function);
         value.copy_from(self.completion().value(), function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if site.is_some() {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         global.clear(function);
         Ok(())
     }

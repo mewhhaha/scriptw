@@ -70,6 +70,7 @@ mod instance_elements_hook;
 mod iterator_close;
 mod legacy_activation;
 mod local_argument_call;
+mod stable_global_call;
 pub(crate) use legacy_activation::SourceActivation;
 mod intl_fallback_symbol;
 mod proxy_creation_execution_realm;

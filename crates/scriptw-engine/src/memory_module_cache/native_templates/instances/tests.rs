@@ -20,10 +20,10 @@ fn store_instance_reuse_checks_exact_code_and_execution_authority_within_origina
     let mut cache = MemoryNativeInstanceCache {
         entries: VecDeque::new(),
         retained_bytes: 0,
-        limits: MemoryModuleCacheLimits {
+        limits: Some(MemoryModuleCacheLimits {
             entries: NonZeroUsize::new(1).unwrap(),
             image_bytes: NonZeroUsize::new(bytes).unwrap(),
-        },
+        }),
     };
     cache.retain(key, code, module.clone(), instance, Arc::clone(&authority));
     assert!(cache.get(&key, code, &engine, &authority).is_some());

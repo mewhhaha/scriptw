@@ -1,7 +1,9 @@
 use super::*;
 use scriptw_ir::foreign::{ForeignErrorTag, ForeignModuleDeclaration};
 use std::borrow::Cow;
-use wasm_encoder::{CustomSection, Module, TypeSection, ValType};
+use wasm_encoder::{
+    CustomSection, EntityType, ImportSection, Module, TagKind, TagType, TypeSection, ValType,
+};
 
 fn registry(error_tag: bool) -> ForeignModuleRegistry {
     let function = ForeignFunctionDeclaration::new(

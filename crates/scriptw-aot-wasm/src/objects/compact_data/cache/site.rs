@@ -45,7 +45,8 @@ impl FunctionBuilder<'_> {
     /// Tests and updates of source loops can follow the end of their
     /// `continue` target. The enclosing Wasm loop still marks repeated work.
     pub(crate) fn inline_static_property_probe(&self) -> bool {
-        !self.compact_source_operations() || self.in_static_property_loop()
+        !self.compact_source_operations()
+            || (!self.functions.property_access.shares_loops() && self.in_static_property_loop())
     }
 
     fn in_static_property_loop(&self) -> bool {

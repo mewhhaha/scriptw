@@ -205,13 +205,7 @@ fn compile_live(
 ) -> wasmtime::Result<EscapedReply> {
     let completion = if let Some(cached) = factory::lookup_cached_template(context, request)? {
         factory::instantiate_and_create_from_template(
-            store,
-            engine,
-            context,
-            request,
-            &cached,
-            signature,
-            trace,
+            store, engine, context, request, &cached, signature, trace,
         )?
     } else {
         let parse_lower = trace.map(|trace| trace.phase(Phase::ParseLower));

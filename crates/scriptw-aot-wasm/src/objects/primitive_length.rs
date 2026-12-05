@@ -230,6 +230,9 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<bool, EmitError> {
+        if self.compact_source_operations() {
+            return Ok(false);
+        }
         let Some(key_proof) = StaticLengthKey::for_property_key(key) else {
             return Ok(false);
         };

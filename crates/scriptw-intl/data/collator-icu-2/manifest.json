@@ -3,48 +3,48 @@
   "image_packages": [
     {
       "name": "icu_locale",
-      "version": "2.3.1",
+      "version": "2.0.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "785f595c61ef57169a467eeed7b4b6936a66f6cacbb116a96ee86da983251bf4"
+      "checksum": "6ae5921528335e91da1b6c695dbf1ec37df5ac13faa3f91e5640be93aa2fbefd"
     },
     {
       "name": "icu_locale_data",
-      "version": "2.3.0",
+      "version": "2.0.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "d37d91460e362a5cf58907cd7ce871411775ee6294e49a5cc8e6cec16dfa75ea"
+      "checksum": "4fdef0c124749d06a743c69e938350816554eb63ac979166590e2b4ee4252765"
     },
     {
       "name": "icu_provider",
-      "version": "2.3.1",
+      "version": "2.0.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "d27bbb9d3abbefac45d55f647c9de1d44aafcd1186eb91879afef17c396c3e73"
+      "checksum": "03c80da27b5f4187909049ee2d72f276f0d9f99a42c306bd0131ecfe04d8e5af"
     },
     {
       "name": "icu_provider_adapters",
-      "version": "2.3.0",
+      "version": "2.0.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "df887bc4f55dbc773c7c45a0c7dfa75be886f7b7812830a71ab7271cc1801820"
+      "checksum": "85c260e90e962088d46a1605687f78d3293cc3a34ba66b08ff7361084bc7895e"
     },
     {
       "name": "icu_provider_blob",
-      "version": "2.3.0",
+      "version": "2.0.0",
       "source": "registry+https://github.com/rust-lang/crates.io-index",
-      "checksum": "5916b44fac319d3f58e4d8d805a627df19e27937b582cd99fcde3bb6b7ce1b0e"
+      "checksum": "cf5dd612b781cc4aa75b270f3c9f36fd42139a54b24fae7f077163ee6c322f85"
     }
   ],
   "source_inputs_sha256": "61c878306d0413bd0e6df2d86480e60d1660d1d2ff5559e29e7080c14244a095",
   "owners": [
     {
       "path": "Cargo.toml",
-      "sha256": "9e8c24bbbaf856366a22d54e29d613475cfff01112028d900850356dc79a00e0"
+      "sha256": "da62f18e32157aab48210fe72e755d945bf68616efeb13bd8e21a9fe7928a113"
     },
     {
       "path": "crates/scriptw-intl/Cargo.toml",
-      "sha256": "2ce1a6a966ff87ed4bbe7f80f1c55161470b94be05a81c5efe210eb293c33c41"
+      "sha256": "d28fe6a9f590bb4c5fe31487df206fcd0820ae0bb5356c2911c8a69f2ab8a5c0"
     },
     {
       "path": "crates/scriptw-intl-collator-data/Cargo.toml",
-      "sha256": "a59c27bfc8ffdbafc9a2410465fc324937c0ebfb7f664df65d6840c7fa4eb37a"
+      "sha256": "f83f9b9fb5c3f4e3b55271dc3179ff6a9f3fc23b1f7cf0c2baf07f574711304c"
     },
     {
       "path": "crates/scriptw-intl-collator-data/src/lib.rs",
@@ -52,7 +52,7 @@
     },
     {
       "path": "crates/scriptw-intl-collator-data/src/baked.rs",
-      "sha256": "555d48ffee3cc11a8b3f59125aa6b1bb58cc1f9dadefda3e29b73cdee8d77de5"
+      "sha256": "d82774705a9d794405855d8a3b223c5dbf8b7fcf0285af6961db44a831abb50e"
     },
     {
       "path": "crates/scriptw-intl/src/collator.rs",
@@ -64,11 +64,11 @@
     },
     {
       "path": "crates/scriptw-intl/src/collator/profiles.rs",
-      "sha256": "de17a916420fa1d65a4a9b5b3f9ab90e579e860321d2915962b05f8eba6c1fb0"
+      "sha256": "9b34ffb256d4b254404da8848a75db009657c1b44c33c9421ece6c9c1dd1e6eb"
     },
     {
       "path": "scripts/generate-intl-collator-data.py",
-      "sha256": "0bf9a5982fb6fc1d961b6cfd8feaa339587fba67265cbd978458590fb065eb8d"
+      "sha256": "1afa6307bb1c3e5e18c9e463388b1b56c338b403b9a63dcf89cd46e3e3a377dc"
     },
     {
       "path": "crates/scriptw-intl/src/provider.rs",
@@ -96,7 +96,7 @@
     },
     {
       "path": "crates/scriptw-intl/build.rs",
-      "sha256": "544e4349c169a72ba2433447d84505c067114eb098b82c72732e2b1f21f932e8"
+      "sha256": "6b98fbb49fb4a1df6567a5d0ce4a6194d329de6bc4c31b915db603afd96c8d0b"
     },
     {
       "path": "crates/scriptw-intl/src/image.rs",
@@ -104,19 +104,19 @@
     },
     {
       "path": "crates/scriptw-intl/src/locale_image.rs",
-      "sha256": "2b3b914fa57d4503fdd1a2e1a8e5dbbc8cb5656f0d4ac6a61150738a692022bf"
+      "sha256": "e452fbcd7026f3acb4bd0b4b5d944e32b305a6370e9fc39abbfa863b07d39f9f"
     },
     {
       "path": "crates/scriptw-intl/src/image_build/locale.rs",
-      "sha256": "ccf27867f4e5b9ef8f227516fc0b8aa8717ddc923480379c5cacb2644ff9f699"
+      "sha256": "ec0fcbc2d88ff06f33804439b74328f0628391920916c40d861226b6cec005e6"
     },
     {
       "path": "crates/scriptw-engine/src/intl_data_images.rs",
-      "sha256": "851b01cc419df8ec044c0ad834102303601b59542885e989ffa14e6a087afdbe"
+      "sha256": "bbfa403fc0d0f12d31aa97d054fca9ed39c15e7a679535d28bce7c5db2444a5d"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image.rs",
-      "sha256": "33fa22cc40cecbc64d47c4a799a1517f0d9d9f87794feb717df4395b5d18b097"
+      "sha256": "24c3140eadbd52d248917fef35dda078a5592e3f3544c1da0fb85c493d272e32"
     },
     {
       "path": "crates/scriptw-intl/src/image_build/collator.rs",
@@ -124,7 +124,7 @@
     },
     {
       "path": "crates/scriptw-intl/src/lib.rs",
-      "sha256": "d8baadfaa05c063ee111c3b0e315619a03800a01e3b4ad68f44407f0be9069d8"
+      "sha256": "c14b434267b8627945347e4fe9397438155dd800f3726180ef137b2585c88bd3"
     },
     {
       "path": "crates/scriptw-intl/src/artifact_identity.rs",
@@ -144,7 +144,7 @@
     },
     {
       "path": "crates/scriptw-intl/src/provider/keyword_aliases.rs",
-      "sha256": "663b7a15c8e71a14941898d7a016f2bcf77ce58db7fd9ed0e9d278578f209be8"
+      "sha256": "4315071d20be039eae25138c6466ef64b1bca4fc724a6776f84cd8e3a208052e"
     },
     {
       "path": "crates/scriptw-intl/src/provider/keyword_aliases/generated.rs",
@@ -160,7 +160,7 @@
     },
     {
       "path": "crates/scriptw-intl/src/provider/language_domain.rs",
-      "sha256": "92406a097be72e5db2585257c2f9cced43013929dbba7d89a2b556c46d3743cb"
+      "sha256": "555340ca30dabd79560cd293768c0e34208df204af1fb82bec15705bc26dbdfd"
     },
     {
       "path": "crates/scriptw-intl/data/collator-icu-2/locale-inventory.json",
@@ -168,11 +168,11 @@
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit.rs",
-      "sha256": "5061c6a43b0d763ee9d77a2b93a7580d76956f7ac030b8b1c640885de6adee80"
+      "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "bb63726c85d17c1630edeaa13014345a9b24ca729804dcf2d559b7acb655d76e"
+      "sha256": "b18303bcff7a95e259c2472f7c794a3c03214f0cda8859bbd8a55781dbc5db46"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection/rows.rs",
@@ -180,7 +180,7 @@
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection.rs",
-      "sha256": "07df4a736404e2ecb15ff9ca2cbd46ec46d854ee6ba89356400d85826a5ea79e"
+      "sha256": "ec41dce61407741417a1bbfc23de0c2be2fad4f898c85f7b4e7b05c06a1f3a2a"
     },
     {
       "path": "crates/scriptw-intl/src/collator/profiles/preferences.rs",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "0259b15ea60b888311082299e494399af26011f9cfa8204b177df3477d8b29bd"
+  "data_sha256": "a6df9a2fd9d3c760fe8a77c909bda807d6cfadf3d33a5384c475bf89cecde328"
 }

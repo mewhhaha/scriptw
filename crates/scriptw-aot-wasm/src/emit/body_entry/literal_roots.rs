@@ -67,7 +67,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcStackReference<StringValue>, EmitError> {
         let domain = self.strings.pooled_string_domain(index)?;
         let base = self.runtime_helper_base()?;
-        if self.functions.property_access == ProgramPropertyAccess::SharedOutsideLoops {
+        if self.functions.property_access.is_compact() {
             let result = match domain {
                 PooledLiteralDomain::Runtime(index) => self.schema.call_helper(
                     LiteralAccessRuntimeArguments::new(GcIndex::Constant(index.ordinal())),

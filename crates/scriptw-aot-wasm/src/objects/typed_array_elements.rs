@@ -113,12 +113,40 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(immutable, function);
     }
 
+    pub(crate) fn is_pruned_runtime(&self) -> bool {
+        self.functions
+            .metas()
+            .values()
+            .filter(|meta| meta.standard_builtin.is_some())
+            .count()
+            < StandardBuiltinId::all_functions().len()
+    }
+
+    pub(crate) fn compiled_typed_array_kinds(&self) -> Vec<TypedArrayElementKind> {
+        TypedArrayElementKind::ALL
+            .into_iter()
+            .filter(|kind| {
+                self.functions
+                    .get(&kind.constructor().function_id())
+                    .is_some()
+            })
+            .collect()
+    }
+
     pub(crate) fn emit_validate_typed_array_writable_buffer(
         &mut self,
         target: &GcLocal<TypedArrayObject>,
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         result.initialize(function);
         self.emit_typed_array_immutable_buffer_i32(target, function);
         self.open_frame(ControlFrameKind::If, function);
@@ -436,7 +464,7 @@ impl FunctionBuilder<'_> {
             .store(kind, function);
         function.instruction(&Instruction::I64Const(0));
         width.store(function);
-        for element_kind in TypedArrayElementKind::ALL {
+        for element_kind in self.compiled_typed_array_kinds() {
             kind.load(function);
             function.instruction(&Instruction::I32Const(element_kind.encode()));
             function.instruction(&Instruction::I32Eq);
@@ -556,6 +584,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
         result.initialize(function);
@@ -641,7 +677,7 @@ impl FunctionBuilder<'_> {
             address.load(function);
             function.instruction(&Instruction::I64Add);
             address.store(function);
-            for kind in TypedArrayElementKind::ALL {
+            for kind in self.compiled_typed_array_kinds() {
                 access.kind.load(function);
                 function.instruction(&Instruction::I32Const(kind.encode()));
                 function.instruction(&Instruction::I32Eq);
@@ -761,7 +797,7 @@ impl FunctionBuilder<'_> {
             address.load(function);
             function.instruction(&Instruction::I64Add);
             address.store(function);
-            for kind in TypedArrayElementKind::ALL {
+            for kind in self.compiled_typed_array_kinds() {
                 access.kind.load(function);
                 function.instruction(&Instruction::I32Const(kind.encode()));
                 function.instruction(&Instruction::I32Eq);
@@ -853,6 +889,14 @@ impl FunctionBuilder<'_> {
         result: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
         let word = schema.reserve_i64_local(function);
@@ -883,7 +927,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let bits = schema.reserve_i64_local(function);
         result.set_undefined(function);
-        for kind in TypedArrayElementKind::ALL {
+        for kind in self.compiled_typed_array_kinds() {
             kind_local.load(function);
             function.instruction(&Instruction::I32Const(kind.encode()));
             function.instruction(&Instruction::I32Eq);
@@ -1060,6 +1104,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
+            .is_none()
+        {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let kind = schema.reserve_i32_local(function);
         let word = schema.reserve_i64_local(function);
@@ -1068,18 +1120,24 @@ impl FunctionBuilder<'_> {
             .field(TypedArrayObjectSchema::ELEMENT_KIND)
             .read(target, schema, function)
             .store(kind, function);
-        crate::gc_types::emit_i32_in(
-            kind,
-            TypedArrayElementKind::ALL
-                .iter()
-                .copied()
-                .filter(|kind_value| kind_value.content_type() == TypedArrayContentType::BigInt)
-                .map(|kind_value| kind_value.encode()),
-            function,
-        );
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_to_bigint_u64_word_from_value_locals(input, word, result, function)?;
-        function.instruction(&Instruction::Else);
+        let compiled_kinds = self.compiled_typed_array_kinds();
+        let has_bigint_kind = compiled_kinds
+            .iter()
+            .any(|kind_value| kind_value.content_type() == TypedArrayContentType::BigInt);
+        if has_bigint_kind {
+            crate::gc_types::emit_i32_in(
+                kind,
+                compiled_kinds
+                    .iter()
+                    .copied()
+                    .filter(|kind_value| kind_value.content_type() == TypedArrayContentType::BigInt)
+                    .map(|kind_value| kind_value.encode()),
+                function,
+            );
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_to_bigint_u64_word_from_value_locals(input, word, result, function)?;
+            function.instruction(&Instruction::Else);
+        }
         self.emit_value_to_number_payload(input, result, function)?;
         result.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
@@ -1087,7 +1145,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         result.value().scalar().load(function);
         number.store(function);
-        for kind_value in TypedArrayElementKind::ALL {
+        for kind_value in compiled_kinds {
             if kind_value.content_type() == TypedArrayContentType::BigInt {
                 continue;
             }
@@ -1139,8 +1197,10 @@ impl FunctionBuilder<'_> {
         }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if has_bigint_kind {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         // Conversion may detach or resize the buffer. This is the first view
         // acquisition and it happens even for a known invalid integer index.
         result.kind().load(function);

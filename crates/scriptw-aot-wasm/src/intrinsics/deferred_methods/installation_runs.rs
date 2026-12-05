@@ -17,6 +17,10 @@ impl FunctionBuilder<'_> {
         let mut start = 0;
         while start < methods.len() {
             let method = methods[start];
+            if self.functions.get(&method.builtin.function_id()).is_none() {
+                start += 1;
+                continue;
+            }
             if DeferredIntrinsicMethod::new(method.builtin).is_none() {
                 // Canonical identities remain eager and are ordering barriers.
                 self.emit_install_intrinsic_method(
@@ -34,7 +38,10 @@ impl FunctionBuilder<'_> {
             let end = start
                 + methods[start..]
                     .iter()
-                    .take_while(|method| DeferredIntrinsicMethod::new(method.builtin).is_some())
+                    .take_while(|method| {
+                        self.functions.get(&method.builtin.function_id()).is_some()
+                            && DeferredIntrinsicMethod::new(method.builtin).is_some()
+                    })
                     .count();
             let span = self.strings.intrinsic_installation_span(plan, start..end)?;
             self.runtime_schema().call_helper(

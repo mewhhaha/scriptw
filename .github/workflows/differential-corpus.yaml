@@ -7,6 +7,7 @@ on:
       - 'Cargo.toml'
       - 'Cargo.lock'
       - 'scripts/limited_verification.py'
+      - 'scripts/run-benchmark-scope.sh'
       - 'scripts/run-differential-campaign-tier.sh'
       - 'scripts/run-robustness-campaign-tier.py'
       - 'scripts/tests/test_robustness_campaign_tier.py'
@@ -32,29 +33,31 @@ concurrency:
 
 jobs:
   corpus:
-    # The delegated Linux host must provide a cgroup-v2 systemd user manager.
-    # limited_verification.py verifies the actual kernel cap before each payload.
-    runs-on: [self-hosted, linux, scriptw-conformance]
+    # GitHub-hosted Ubuntu uses bounded worker/cache limits for Cargo steps and
+    # scripts/run-benchmark-scope.sh (system systemd-run 4 GiB cgroup-v2 unit)
+    # for the differential grammar and robustness tiers that require a kernel cap.
+    runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      CARGO_BUILD_JOBS: '1'
+      CARGO_BUILD_JOBS: '2'
       SCRIPTW_JOBS: '1'
       RUST_TEST_THREADS: '1'
       RAYON_NUM_THREADS: '1'
+      SCRIPTW_MODULE_MEMORY_CACHE_ENTRIES: '1'
+      SCRIPTW_MODULE_MEMORY_CACHE_LIMIT_BYTES: '67108864'
       CAMPAIGN_TIER: ${{ (github.event_name == 'schedule' || inputs.exhaustive == true) && 'nightly' || 'pr-fast' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/rust-verification
+        with:
+          shared-key: differential-corpus
       - name: Default CLI refuses the unlinked oracle
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo test --locked -p scriptw-cli --test differential_corpus
           unlinked_oracle_refuses_whole_corpus_before_output_or_worker_lookup -- --exact
       - name: Build the actual feature-enabled CLI and named library worker
         id: oracle_build
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo build --locked -p scriptw-cli -p scriptw-test262
           --features scriptw-cli/spec-exec-oracle,scriptw-test262/spec-exec-oracle --bins
       - name: Run the Boa oracle crate's own tests
@@ -62,19 +65,16 @@ jobs:
         # workspace test runner and ci.yaml build it empty and skip these.
         if: always() && steps.oracle_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo test --locked -p scriptw-spec-exec --features oracle
       - name: Run AsyncDisposableStack fixtures through both backends
         if: always() && steps.oracle_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo test --locked -p scriptw-engine --features spec-exec-oracle
           --test aot_async
           -- aot_async_disposable_stack_realm:: --test-threads=1
       - name: Replay every compiled corpus entry and retain red evidence
         if: always() && steps.oracle_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           ./target/debug/scriptw --jobs 1 differential replay-corpus
           --output-dir "${{ runner.temp }}/differential-corpus"
           --oracle spec-exec
@@ -82,54 +82,58 @@ jobs:
         if: always() && steps.oracle_build.outcome == 'success'
         run: |
           set -euo pipefail
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-test262 --features spec-exec-oracle --test differential_corpus
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-cli --features spec-exec-oracle --test differential_corpus
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-cli --features spec-exec-oracle --lib differential_corpus::tests
+          cargo test --locked -p scriptw-test262 --features spec-exec-oracle --test differential_corpus
+          cargo test --locked -p scriptw-cli --features spec-exec-oracle --test differential_corpus
+          cargo test --locked -p scriptw-cli --features spec-exec-oracle --lib differential_corpus::tests
       - name: Run the generated grammar and campaign controls
         if: always() && steps.oracle_build.outcome == 'success'
         run: |
           set -euo pipefail
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-test262 --features spec-exec-oracle --lib differential::generated
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-test262 --features spec-exec-oracle --test differential_generated_campaign
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-cli --features spec-exec-oracle --lib differential_campaign::tests
+          cargo test --locked -p scriptw-test262 --features spec-exec-oracle --lib differential::generated
+          cargo test --locked -p scriptw-test262 --features spec-exec-oracle --test differential_generated_campaign
+          cargo test --locked -p scriptw-cli --features spec-exec-oracle --lib differential_campaign::tests
       - name: Run all eleven grammar campaigns serially
         if: always() && steps.oracle_build.outcome == 'success'
-        run: bash scripts/run-differential-campaign-tier.sh ./target/debug/scriptw "${{ runner.temp }}/differential-campaigns" "$CAMPAIGN_TIER"
+        run: >-
+          bash scripts/run-benchmark-scope.sh
+          bash scripts/run-differential-campaign-tier.sh --cloud
+          ./target/debug/scriptw "${{ runner.temp }}/differential-campaigns" "$CAMPAIGN_TIER"
       - name: Run robustness driver and native wire controls
         if: always() && steps.oracle_build.outcome == 'success'
         run: |
           set -euo pipefail
-          python3 scripts/limited_verification.py --memory-mib 4096 -- python3 -m unittest discover -s scripts/tests -p 'test_robustness_campaign_tier.py'
-          python3 scripts/limited_verification.py --memory-mib 4096 -- python3 -m unittest discover -s scripts/tests -p 'test_limited_verification.py'
-          python3 scripts/limited_verification.py --memory-mib 4096 -- cargo test --locked -p scriptw-test262 --features spec-exec-oracle --lib differential::robustness
+          python3 -m unittest discover -s scripts/tests -p 'test_robustness_campaign_tier.py'
+          python3 -m unittest discover -s scripts/tests -p 'test_limited_verification.py'
+          cargo test --locked -p scriptw-test262 --features spec-exec-oracle --lib differential::robustness
       - name: Run the serial native robustness seed tier
         if: always() && steps.oracle_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
-          python3 scripts/run-robustness-campaign-tier.py ./target/debug/scriptw
-          "${{ runner.temp }}/robustness-campaigns" "$CAMPAIGN_TIER"
+          bash scripts/run-benchmark-scope.sh
+          python3 scripts/run-robustness-campaign-tier.py
+          ./target/debug/scriptw "${{ runner.temp }}/robustness-campaigns" "$CAMPAIGN_TIER"
       - name: Build the optimized developer oracle for nightly and release validation
         id: optimized_build
         if: always() && steps.oracle_build.outcome == 'success' && (github.event_name == 'schedule' || inputs.exhaustive == true)
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           cargo build --locked --release -p scriptw-cli -p scriptw-test262
           --features scriptw-cli/spec-exec-oracle,scriptw-test262/spec-exec-oracle --bins
       - name: Replay the complete optimized corpus
         if: always() && steps.optimized_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
           ./target/release/scriptw --jobs 1 differential replay-corpus
           --output-dir "${{ runner.temp }}/differential-corpus-optimized" --oracle spec-exec
       - name: Run all optimized grammar campaigns serially
         if: always() && steps.optimized_build.outcome == 'success'
-        run: bash scripts/run-differential-campaign-tier.sh ./target/release/scriptw "${{ runner.temp }}/differential-campaigns-optimized" nightly
+        run: >-
+          bash scripts/run-benchmark-scope.sh
+          bash scripts/run-differential-campaign-tier.sh --cloud
+          ./target/release/scriptw "${{ runner.temp }}/differential-campaigns-optimized" nightly
       - name: Run the complete optimized native robustness seed tier
         if: always() && steps.optimized_build.outcome == 'success'
         run: >-
-          python3 scripts/limited_verification.py --memory-mib 4096 --
-          python3 scripts/run-robustness-campaign-tier.py ./target/release/scriptw
-          "${{ runner.temp }}/robustness-campaigns-optimized" nightly
+          bash scripts/run-benchmark-scope.sh
+          python3 scripts/run-robustness-campaign-tier.py
+          ./target/release/scriptw "${{ runner.temp }}/robustness-campaigns-optimized" nightly
       - name: Retain aggregate, every input and every complete or red case report
         if: always()
         uses: actions/upload-artifact@v4

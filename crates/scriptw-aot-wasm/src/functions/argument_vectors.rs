@@ -1080,8 +1080,7 @@ impl FunctionBuilder<'_> {
     {
         let schema = self.runtime_schema();
         let stored = stored.into_iter();
-        if self.functions.property_access
-            == crate::planning::ProgramPropertyAccess::SharedOutsideLoops
+        if self.functions.property_access.is_compact()
             && self
                 .planned_entry()
                 .and_then(|entry| entry.source_body_owner())

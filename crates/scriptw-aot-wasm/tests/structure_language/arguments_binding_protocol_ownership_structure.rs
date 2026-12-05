@@ -275,11 +275,11 @@ fn binding_transition_moves_the_protocol_and_presence_cannot_recover_it() {
         &[
             "&mutself)->Result<ArgumentsBindingProtocol,EmitError>{",
             "matchcore::mem::replace(&mutself.0,FunctionArgumentsState::BoundAbsent)",
-            "Pending(FunctionArgumentsKind::Absent|FunctionArgumentsKind::EmptyStrictBody(_)|FunctionArgumentsKind::UnobservableLeaf|FunctionArgumentsKind::UnobservedStrict,)",
+            "Pending(FunctionArgumentsKind::Absent|FunctionArgumentsKind::EmptyStrictBody(_)|FunctionArgumentsKind::UnobservableLeaf|FunctionArgumentsKind::ClosedSloppy{..}|FunctionArgumentsKind::UnobservedStrict,)",
             "ArgumentsBindingProtocol(ArgumentsBindingAction::None)",
             "Pending(FunctionArgumentsKind::DeferredLegacy(plan))",
             "ArgumentsBindingProtocol(ArgumentsBindingAction::DeferredLegacy(plan),)",
-            "Pending(FunctionArgumentsKind::Present(protocol))",
+            "FunctionArgumentsKind::Present(protocol)|FunctionArgumentsKind::ClosedSloppyPresent(protocol)",
             "self.0=FunctionArgumentsState::BoundPresent",
             "ArgumentsBindingProtocol(ArgumentsBindingAction::Present(protocol,))",
             "FunctionArgumentsState::BoundAbsent",
@@ -295,7 +295,7 @@ fn binding_transition_moves_the_protocol_and_presence_cannot_recover_it() {
     );
     assert_eq!(
         presence,
-        "&self)->Option<()>{match&self.0{FunctionArgumentsState::Pending(FunctionArgumentsKind::Absent|FunctionArgumentsKind::EmptyStrictBody(_)|FunctionArgumentsKind::UnobservableLeaf|FunctionArgumentsKind::UnobservedStrict|FunctionArgumentsKind::DeferredLegacy(_),)|FunctionArgumentsState::BoundAbsent=>None,FunctionArgumentsState::Pending(FunctionArgumentsKind::Present(_))|FunctionArgumentsState::BoundPresent=>Some(()),}}"
+        "&self)->Option<()>{match&self.0{FunctionArgumentsState::Pending(FunctionArgumentsKind::Absent|FunctionArgumentsKind::EmptyStrictBody(_)|FunctionArgumentsKind::UnobservableLeaf|FunctionArgumentsKind::ClosedSloppy{..}|FunctionArgumentsKind::UnobservedStrict|FunctionArgumentsKind::DeferredLegacy(_),)|FunctionArgumentsState::BoundAbsent=>None,FunctionArgumentsState::Pending(FunctionArgumentsKind::Present(_)|FunctionArgumentsKind::ClosedSloppyPresent(_),)|FunctionArgumentsState::BoundPresent=>Some(()),}}"
     );
 }
 
@@ -317,7 +317,7 @@ fn activation_plan_keeps_original_validation_source_and_storage_under_one_author
     let admission = rust_code(
         bounded(
             ACTIVATION_SOURCE,
-            "pub(crate) fn for_function(",
+            "pub(crate) fn in_program(",
             "pub(crate) fn into_parts(",
         ),
         true,
@@ -325,8 +325,11 @@ fn activation_plan_keeps_original_validation_source_and_storage_under_one_author
     positions_in_order(
         &admission,
         &[
-            "function:&'aFunctionIr)->Result<Self,EmitError>",
+            "audit:ProgramLegacyReflectionAudit",
             "letarguments=FunctionArgumentsProtocol::for_user_function(function)?;",
+            "audit.is_unobservable()",
+            "returnOk(proof.consume_closed(arguments));",
+            "FunctionArgumentsKind::ClosedSloppyPresent(original)",
             "UnobservableLeafActivation::admit(function)",
             "Some(leaf)=>leaf.consume(arguments)",
             "None=>matchsuper::unobserved_strict::UnobservedStrictArguments::admit(function)",
@@ -374,12 +377,13 @@ fn activation_plan_keeps_original_validation_source_and_storage_under_one_author
     positions_in_order(
         &builder,
         &[
-            "let(function,arguments_protocol,owned_env_bindings)=UserFunctionActivationPlan::for_function(function)?.into_parts();",
+            "activation:UserFunctionActivationPlan<'a>",
+            "let(function,arguments_protocol,owned_env_bindings)=activation.into_parts();",
             "Self::new(schema,&function.body,function.template_source,function.params.as_slice(),owned_env_bindings,",
             "function.protocol.flavor(),arguments_protocol,",
         ],
     );
-    assert_eq!(exact_identifier_count(&builder, "for_function"), 1);
+    assert_eq!(exact_identifier_count(&builder, "for_function"), 0);
     assert_eq!(exact_identifier_count(&builder, "for_user_function"), 0);
     assert!(!builder.contains("function.owned_env_bindings"));
 }

@@ -55,7 +55,7 @@ pub trait RuntimeArtifactCache {
 }
 
 #[derive(Clone)]
-pub(super) struct RuntimeIdentity {
+pub(crate) struct RuntimeIdentity {
     sections: BTreeMap<&'static str, scriptw_intl::IntlCompilationBytes>,
     compilation: Arc<scriptw_intl::IntlCompilationData>,
     digest: [u8; DIGEST_BYTES],
@@ -63,7 +63,7 @@ pub(super) struct RuntimeIdentity {
 }
 
 impl RuntimeIdentity {
-    pub(super) fn admit(
+    pub(crate) fn admit(
         selection: &scriptw_intl::IntlDataSelection,
         source_compilation_profile: RuntimeSourceCompilationProfile,
     ) -> Result<Self, EmitError> {
@@ -186,7 +186,7 @@ impl RuntimeIdentity {
         }
     }
 
-    pub(super) fn digest(&self) -> [u8; DIGEST_BYTES] {
+    pub(crate) fn digest(&self) -> [u8; DIGEST_BYTES] {
         self.digest
     }
 

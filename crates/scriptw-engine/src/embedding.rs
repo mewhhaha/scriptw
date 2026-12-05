@@ -234,6 +234,33 @@ pub struct EmbeddedRuntime {
     )>,
 }
 
+/// A runtime admitted for instantiation with Scriptw's standard host bindings.
+/// The reusable linkage belongs to the runtime's Engine. Each instantiation
+/// still creates fresh guest instances in the caller's Store.
+pub struct PreparedEmbeddedRuntime<'a> {
+    runtime: &'a EmbeddedRuntime,
+    linkage: wasm_runtime_link::StandardLinkage<'a>,
+}
+
+impl PreparedEmbeddedRuntime<'_> {
+    /// Instantiate in a fresh Store created with this runtime's
+    /// [`EmbeddedRuntime::new_state`]. The Store's limiter and execution
+    /// controls are supplied by the caller.
+    pub fn instantiate(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<EmbeddedInstance, EngineError> {
+        run_on_execution_stack(|| {
+            self.runtime.check_store(store, StorePhase::Fresh)?;
+            store.data_mut().embedding.as_mut().unwrap().phase = StorePhase::Failed;
+            let (program, roots) = self.linkage.instantiate(store)?;
+            let instance_count = store.instance_count();
+            self.runtime
+                .bind_instance(store, program, roots, instance_count)
+        })
+    }
+}
+
 impl EmbeddedRuntime {
     #[cfg(feature = "compiler")]
     /// Admit persisted requirements and compile actual Wasm, without parsing JS,
@@ -540,6 +567,32 @@ impl EmbeddedRuntime {
         Ok(self.host_linker.get_or_init(|| Arc::new(built)))
     }
 
+    /// Pre-resolve the standard bindings for a Portable runtime. The resulting
+    /// plan can serve any number of fresh Stores without a per-Store Linker.
+    pub fn prepare_standard(&self) -> Result<PreparedEmbeddedRuntime<'_>, EngineError> {
+        let error = || EngineError::new("program requires a caller-owned Linker");
+        if !self.foreign.is_empty() || self.foreign.error_tag().is_some() {
+            return Err(error());
+        }
+        #[cfg(feature = "native-source-compiler")]
+        if self.native_source.is_some() {
+            return Err(error());
+        }
+        let linkage = if let Some(linkage) = self.prepared_linkage.get() {
+            linkage
+        } else {
+            let base = self.cached_host_linker()?;
+            self.prepared_linkage
+                .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules))
+        };
+        Ok(PreparedEmbeddedRuntime {
+            runtime: self,
+            linkage: linkage
+                .standard(self.modules.runtime.is_some())
+                .ok_or_else(error)?,
+        })
+    }
+
     /// Construct one fresh host state. The caller creates and retains the Store
     /// and chooses its resource limiter, fuel and interruption policy.
     pub fn new_state<T: Any + Send>(
@@ -605,9 +658,20 @@ impl EmbeddedRuntime {
         linker: &WasmtimeLinker<WasmStoreState>,
         phase: StorePhase,
     ) -> Result<(), EngineError> {
-        if !WasmtimeEngine::same(store.engine(), &self.engine)
-            || !WasmtimeEngine::same(linker.engine(), &self.engine)
-        {
+        if !WasmtimeEngine::same(linker.engine(), &self.engine) {
+            return Err(EngineError::new(
+                "embedding Store/Linker belongs to a different actual Engine",
+            ));
+        }
+        self.check_store(store, phase)
+    }
+
+    fn check_store(
+        &self,
+        store: &WasmtimeStore<WasmStoreState>,
+        phase: StorePhase,
+    ) -> Result<(), EngineError> {
+        if !WasmtimeEngine::same(store.engine(), &self.engine) {
             return Err(EngineError::new(
                 "embedding Store/Linker belongs to a different actual Engine",
             ));
@@ -753,6 +817,17 @@ impl EmbeddedRuntime {
                 self.prepared_linkage
                     .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules))
             });
+        if prepared.is_none()
+            && self
+                .modules
+                .program
+                .get_export_index(scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
+                .is_some()
+        {
+            return Err(EngineError::new(
+                "standalone program requires the standard unshadowed host linker",
+            ));
+        }
         let (program, roots) =
             wasm_runtime_link::instantiate_with_linkage(linker, store, &self.modules, prepared)?;
         let base_instance_count = store.instance_count();
@@ -906,6 +981,7 @@ impl EmbeddedRuntime {
             let mut store = restored.store;
             let mut instance =
                 self.bind_instance(&mut store, restored.last, restored.first, count)?;
+            instance.require_retained_entry(&mut store)?;
             let values = instance.bind_restored_snapshot(&mut store, snapshot, &restored.roots)?;
             Ok((store, instance, values))
         })
@@ -1129,7 +1205,10 @@ impl EmbeddedInstance {
     ) -> Result<u32, EngineError> {
         let global = self
             .roots
-            .get_global(&mut *store, scriptw_aot_wasm::EMBEDDING_MAX_SOURCE_CALL_DEPTH)
+            .get_global(
+                &mut *store,
+                scriptw_aot_wasm::EMBEDDING_MAX_SOURCE_CALL_DEPTH,
+            )
             .ok_or_else(|| {
                 EngineError::new("runtime instance is missing max source call depth global")
             })?;
@@ -1212,6 +1291,22 @@ impl EmbeddedInstance {
             .install(function)
     }
 
+    fn require_retained_entry(
+        &self,
+        store: &mut WasmtimeStore<WasmStoreState>,
+    ) -> Result<(), EngineError> {
+        if self
+            .program
+            .get_func(store, scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
+            .is_some()
+        {
+            return Err(EngineError::new(
+                "standalone program requires one-shot evaluate in a fresh Store",
+            ));
+        }
+        Ok(())
+    }
+
     /// Captures a shareable binary snapshot of this initialized instance's Store
     /// plus `values` (compacting the GC heap via Major GC first).
     pub fn capture_snapshot(
@@ -1274,6 +1369,7 @@ impl EmbeddedInstance {
         store: &mut WasmtimeStore<WasmStoreState>,
         snapshot: &EmbeddedSnapshot,
     ) -> Result<Vec<JsValue>, EngineError> {
+        self.require_retained_entry(store)?;
         {
             let state = store
                 .data()
@@ -1429,6 +1525,9 @@ impl EmbeddedInstance {
         store: &mut WasmtimeStore<WasmStoreState>,
         retain_entry_context: bool,
     ) -> Result<EmbeddedEvaluation, EngineError> {
+        if retain_entry_context {
+            self.require_retained_entry(store)?;
+        }
         let state = store
             .data_mut()
             .embedding

@@ -293,6 +293,9 @@ impl FunctionBuilder<'_> {
         configurable: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.functions.get(&builtin.function_id()).is_none() {
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         if let Some(method) = deferred_methods::DeferredIntrinsicMethod::new(builtin) {
             return self.emit_install_deferred_intrinsic_method_aliases(
@@ -333,6 +336,15 @@ impl FunctionBuilder<'_> {
         configurable: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let Ok(accessors) = accessors.try_map(|builtin| {
+            self.functions
+                .get(&builtin.function_id())
+                .is_some()
+                .then_some(builtin)
+                .ok_or(())
+        }) else {
+            return Ok(());
+        };
         let schema = self.runtime_schema();
         let materialize = |builtin| -> Result<crate::gc_types::ValueLocals, EmitError> {
             let callable = self.emit_intrinsic_accessor_callable(builtin, realm, function)?;

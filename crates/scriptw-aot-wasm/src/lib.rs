@@ -64,6 +64,10 @@ mod bigint;
 #[cfg(feature = "compiler")]
 mod branch_hints;
 #[cfg(feature = "compiler")]
+mod builtin_pruning;
+#[cfg(feature = "compiler")]
+pub use builtin_pruning::WasiBuiltinPruning;
+#[cfg(feature = "compiler")]
 mod builtins;
 #[cfg(feature = "compiler")]
 mod call_rows;
@@ -166,6 +170,12 @@ pub use source_compilation::{
 pub const PROGRAM_INITIALIZE_EXPORT: &str = "scriptw.program_init";
 /// Selects and allocates the compiled function for the converted request.
 pub const RUNTIME_FUNCTION_FACTORY_EXPORT: &str = "scriptw.runtime_function_factory";
+/// Standalone one-shot script entry export (rejected by retained embedder APIs).
+pub const STANDALONE_MAIN_EXPORT: &str = "scriptw.standalone.main";
+#[cfg(feature = "compiler")]
+mod wasi;
+#[cfg(feature = "compiler")]
+pub use wasi::{emit_wasi, WasiEmitOptions};
 
 /// Program-local execution phase; this never extends the shared runtime layout.
 pub const GLOBAL_SCRIPT_PRELUDE_PHASE_EXPORT: &str = "scriptw.global_prelude_phase";
@@ -215,6 +225,8 @@ use code_sink::{ExitSequence, Function, LabelDepth, LocalDeclarations};
 use data::*;
 #[cfg(feature = "compiler")]
 pub use emit::emit;
+#[cfg(feature = "compiler")]
+pub use emit::emit_standalone_with_runtime_inputs;
 #[cfg(feature = "compiler")]
 pub use emit::emit_with_intl_profile;
 #[cfg(feature = "compiler")]

@@ -56,6 +56,22 @@ fake FunctionObject activation. User replacements for forwarding properties
 remain ordinary source functions. Other native calls and constructors are
 opaque boundaries.
 
+## Closed standalone scripts
+
+A one-shot entry in a fresh Realm may omit the legacy activation record when
+the complete lowered script excludes reflection. The emitter checks the entry,
+its callable bodies and builtin-guard partners. An operation outside the
+audited subset retains ordinary reflection for the program. Local observation
+of `arguments`, parameter mapping, captured cells and receiver coercion remain
+per-function decisions.
+
+Portable artifacts built for retained embedding use the ordinary reflection
+protocol. A standalone artifact that relies on the proof exports
+`scriptw.standalone.main` as an alias of `main`. Its supported host supplies
+the standard imports and consumes the instance through one-shot evaluation.
+Retained entry and snapshot restoration reject that artifact before exposing
+JavaScript values to the embedder.
+
 ## Ownership and exit ordering
 
 The actual FunctionObject owns separate optional legacy-property state records.

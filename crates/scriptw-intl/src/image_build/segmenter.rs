@@ -51,9 +51,7 @@ pub(super) fn export() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
                 let ids = <PinnedSegmenterProvider as IterableDataProvider<$marker>>::iter_ids(
                     &provider,
                 )?;
-                if <$marker>::INFO != SegmenterBreakWordOverrideV1::INFO {
-                    crate::export_contract::require_identifiers(<$marker>::INFO, &ids)?;
-                }
+                crate::export_contract::require_identifiers(<$marker>::INFO, &ids)?;
                 for id in ids {
                     let response = <PinnedSegmenterProvider as DataProvider<$marker>>::load(
                         &provider,

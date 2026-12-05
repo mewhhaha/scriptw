@@ -47,10 +47,8 @@ fn main() {
         println!("cargo:rerun-if-env-changed={variable}");
     }
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let workspace = manifest
-        .join("../..")
-        .canonicalize()
-        .expect("Scriptw workspace root should resolve");
+    let workspace =
+        std::path::absolute(manifest.join("../..")).expect("Scriptw workspace root should resolve");
     compiler_fingerprint::verify_implementation(&workspace)
         .expect("runtime-image fingerprint implementation must match the current checkout");
     for input in compiler_fingerprint::compiler_rerun_inputs(&workspace)

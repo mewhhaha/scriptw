@@ -101,9 +101,12 @@ fn inspect_dynamic_call(tail: bool, wide: bool) {
         };
         if index == canonical {
             let operators = crate::tests::emitted_operators(&body);
+            // A preceding global read (`steps`) can carry its own getter fast
+            // path using `LocalArgumentsCallable`; the dynamic call site is the
+            // final matching typed call before the argv fallback.
             let call = operators
                 .iter()
-                .position(|op| match op {
+                .rposition(|op| match op {
                     Operator::CallRef { type_index } if !tail => *type_index == signature,
                     Operator::ReturnCallRef { type_index } if tail => *type_index == signature,
                     _ => false,
@@ -127,57 +130,86 @@ fn inspect_dynamic_call(tail: bool, wide: bool) {
                     .any(|op| matches!(op, Operator::RefIsNull)),
                 "the actual callable's optional entry is checked before calling"
             );
-            let miss_guard = operators
-                .windows(3)
-                .enumerate()
-                .find_map(|(position, window)| {
-                    if position <= call {
-                        return None;
+            let mut open = Vec::new();
+            let mut frames = Vec::new();
+            for (position, operator) in operators.iter().enumerate() {
+                match operator {
+                    Operator::Block { .. } => open.push((true, position)),
+                    Operator::If { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => {
+                        open.push((false, position))
                     }
-                    match window {
-                        [Operator::LocalGet { local_index }, Operator::I32Eqz, Operator::If { .. }] => {
-                            operators[call + 1..position]
-                                .windows(2)
-                                .any(|window| {
-                                    matches!(
-                                        window,
-                                        [Operator::I32Const { value: 1 }, Operator::LocalSet { local_index: handled }]
-                                            if handled == local_index
-                                    )
-                                })
-                                .then_some(position)
-                        }
-                        // After a tail `return_call_ref`, only the miss path falls through,
-                        // so `code_sink` folds `local.get $handled` to `i32.const 0`.
-                        [Operator::I32Const { value: 0 }, Operator::I32Eqz, Operator::If { .. }]
-                            if tail =>
-                        {
-                            Some(position)
-                        }
-                        _ => None,
-                    }
-                })
-                .expect("typed hit sets the flag tested by the guard-miss branch");
-            let mut depth = 0;
-            let miss_end = operators[miss_guard + 3..]
-                .iter()
-                .position(|operator| match operator {
-                    Operator::Block { .. }
-                    | Operator::If { .. }
-                    | Operator::Loop { .. }
-                    | Operator::TryTable { .. } => {
-                        depth += 1;
-                        false
-                    }
-                    Operator::End if depth == 0 => true,
                     Operator::End => {
-                        depth -= 1;
-                        false
+                        if let Some((is_block, start)) = open.pop() {
+                            frames.push((is_block, start, position));
+                        }
                     }
-                    _ => false,
-                })
-                .map(|offset| miss_guard + 3 + offset)
-                .expect("guard-miss branch is structurally complete");
+                    _ => {}
+                }
+            }
+            let mut enclosing: Vec<_> = frames
+                .into_iter()
+                .filter(|(_, start, end)| *start < call && call < *end)
+                .collect();
+            enclosing.sort_by_key(|(_, start, _)| *start);
+            // Unplanned typed hits leave the call's completion block directly
+            // (`br $done` for continuing calls, `return_call_ref` for tails);
+            // only a guard miss reaches the argv fallback between `$fallback`
+            // and `$done`.
+            let (miss_start, miss_end) = if tail {
+                let blocks: Vec<_> = enclosing
+                    .iter()
+                    .copied()
+                    .filter(|(is_block, _, _)| *is_block)
+                    .collect();
+                assert!(
+                    blocks.len() >= 2,
+                    "tail probe sits inside its fallback and completion blocks"
+                );
+                let fallback_block = blocks[blocks.len() - 1];
+                let done_block = blocks[blocks.len() - 2];
+                assert!(
+                    fallback_block.2 < done_block.2,
+                    "guard-miss fallback follows the typed probe block"
+                );
+                (fallback_block.2, done_block.2)
+            } else {
+                let hit_arm = *enclosing
+                    .last()
+                    .expect("typed call lives inside its entry-presence guard");
+                let mut depth = 0usize;
+                let mut branch_depth = None;
+                for operator in &operators[call + 1..=hit_arm.2] {
+                    match operator {
+                        Operator::Block { .. }
+                        | Operator::If { .. }
+                        | Operator::Loop { .. }
+                        | Operator::TryTable { .. } => depth += 1,
+                        Operator::Else | Operator::End if depth == 0 => break,
+                        Operator::End => depth -= 1,
+                        Operator::Br { relative_depth } if depth == 0 => {
+                            branch_depth = Some(*relative_depth as usize);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let branch_depth =
+                    branch_depth.expect("typed hit branches past the guard-miss fallback");
+                let done_idx = enclosing
+                    .len()
+                    .checked_sub(1 + branch_depth)
+                    .expect("typed hit branch targets an enclosing completion block");
+                let done_block = enclosing[done_idx];
+                let fallback_block = enclosing
+                    .get(done_idx + 1)
+                    .copied()
+                    .expect("typed probe sits inside its fallback block");
+                assert!(
+                    done_block.0 && fallback_block.0 && fallback_block.2 < done_block.2,
+                    "typed hit skips the guard-miss fallback block"
+                );
+                (fallback_block.2, done_block.2)
+            };
             let mut snapshots = 0;
             let mut vectors = 0;
             for (position, op) in operators.iter().enumerate() {
@@ -200,7 +232,7 @@ fn inspect_dynamic_call(tail: bool, wide: bool) {
                         "argument allocation precedes the fast source call"
                     );
                     assert!(
-                        position > miss_guard && position < miss_end,
+                        position > miss_start && position < miss_end,
                         "argument allocation belongs to the guard-miss fallback"
                     );
                 }

@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// The load path trusts three build facts instead of re-deriving them at
 /// every start: the attested digest, the link's alignment and the image's

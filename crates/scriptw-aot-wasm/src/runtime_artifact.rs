@@ -24,6 +24,9 @@ use crate::{
 };
 
 mod build_package;
+#[cfg(test)]
+pub(crate) mod cache;
+#[cfg(not(test))]
 mod cache;
 mod residency;
 mod validated_profile;
@@ -48,12 +51,12 @@ pub const NATIVE_REGEXP_LITERAL_FACTORY_EXPORT: &str = "scriptw.native_regexp_li
 /// A checked current envelope, or the compiler's own current emission.
 /// Decoding a raw payload cannot silently mint its version authority.
 #[derive(Debug, Clone, Copy)]
-struct CurrentRuntimeLayoutVersion(u32);
+pub(crate) struct CurrentRuntimeLayoutVersion(u32);
 impl CurrentRuntimeLayoutVersion {
     fn admit(encoded: u32) -> Option<Self> {
         (encoded == LAYOUT_VERSION).then_some(Self(encoded))
     }
-    const fn emitted_current() -> Self {
+    pub(crate) const fn emitted_current() -> Self {
         Self(LAYOUT_VERSION)
     }
 }
@@ -259,7 +262,7 @@ pub struct RuntimeArtifact {
 }
 
 impl RuntimeArtifact {
-    fn new(
+    pub(crate) fn new(
         bytes: Cow<'static, [u8]>,
         layout: RuntimeLayout,
         version: CurrentRuntimeLayoutVersion,

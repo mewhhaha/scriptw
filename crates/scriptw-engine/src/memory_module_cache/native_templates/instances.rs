@@ -12,20 +12,12 @@ struct RetainedNativeInstance {
 
 /// One actual Store owns this cache. Source operands live only on fresh P GC
 /// owners; cached imports capture no source or mutable current-P selector.
+#[derive(Default)]
 pub(crate) struct MemoryNativeInstanceCache {
     entries: VecDeque<RetainedNativeInstance>,
     retained_bytes: usize,
-    limits: MemoryModuleCacheLimits,
-}
-
-impl Default for MemoryNativeInstanceCache {
-    fn default() -> Self {
-        Self {
-            entries: VecDeque::new(),
-            retained_bytes: 0,
-            limits: MemoryModuleCacheLimits::from_env(),
-        }
-    }
+    // Portable Stores never retain a native source template.
+    limits: Option<MemoryModuleCacheLimits>,
 }
 
 impl MemoryNativeInstanceCache {
@@ -64,11 +56,14 @@ impl MemoryNativeInstanceCache {
         else {
             return;
         };
-        if bytes > self.limits.image_bytes.get() {
+        let limits = self
+            .limits
+            .get_or_insert_with(MemoryModuleCacheLimits::from_env);
+        if bytes > limits.image_bytes.get() {
             return;
         }
-        while self.entries.len() >= self.limits.entries.get()
-            || !self.limits.has_image_room(self.retained_bytes, bytes)
+        while self.entries.len() >= limits.entries.get()
+            || !limits.has_image_room(self.retained_bytes, bytes)
         {
             let entry = self
                 .entries

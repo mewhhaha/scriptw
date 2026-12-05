@@ -126,14 +126,11 @@ impl FunctionBuilder<'_> {
             EmitError::unsupported("deferred intrinsic installation requires a property key")
         })?;
         // Admit the exact native entry before emitting any installation code,
-        // rather than discovering an invalid entry on first observation.
-        let meta = self
-            .functions
-            .get(&method.0.function_id())
-            .cloned()
-            .ok_or_else(|| {
-                EmitError::unsupported("deferred intrinsic lacks planned native entry")
-            })?;
+        // rather than discovering an invalid entry on first observation. When
+        // compile-time builtin pruning omitted this method, skip installation.
+        let Some(meta) = self.functions.get(&method.0.function_id()).cloned() else {
+            return Ok(());
+        };
         let plan = MethodPlan::new(method, meta)?;
         let key = crate::operations::IntrinsicInstallationKey::new(first, self.strings)?;
         let s = self.runtime_schema();
@@ -884,7 +881,10 @@ mod tests;
 #[cfg(test)]
 mod legacy_arguments_tests {
     use super::*;
-    use wasmparser::{AbstractHeapType, HeapType, KnownCustom, Name, Operator, Parser, Payload};
+    use wasmparser::{
+        AbstractHeapType, CompositeInnerType, HeapType, KnownCustom, Name, Operator, Parser,
+        Payload, RefType, StorageType, UnpackedIndex, ValType,
+    };
 
     #[test]
     fn resolver_rebuilds_exact_nonempty_vectors_and_releases_inline_roots() {
@@ -915,16 +915,21 @@ mod legacy_arguments_tests {
                     .finalize_globals(GlobalLedger::new(), false, 0);
                 let schema = runtime.globals().schema();
                 let recipe_type = type_index::<DeferredLegacyArguments>(schema);
+                let stored_type = type_index::<StoredValue>(schema);
                 let vector_type = type_index::<ValueArray>(schema);
+                let materialized_field = materialized_field_index(bytes, recipe_type, stored_type);
                 let operators = resolver_body(bytes);
-                let materialized_field = operators
+                let materialized_read = operators
                     .iter()
-                    .find_map(|op| match op {
-                        Operator::StructGet {
-                            struct_type_index,
-                            field_index,
-                        } if *struct_type_index == recipe_type => Some(*field_index),
-                        _ => None,
+                    .position(|op| {
+                        matches!(
+                            op,
+                            Operator::StructGet {
+                                struct_type_index,
+                                field_index,
+                            } if *struct_type_index == recipe_type
+                                && *field_index == materialized_field
+                        )
                     })
                     .expect("resolver reads the materialized value before reconstructing");
                 let publication = operators
@@ -936,7 +941,11 @@ mod legacy_arguments_tests {
                     } if *struct_type_index == recipe_type && *field_index == materialized_field)
                     })
                     .expect("resolver publishes the materialized value");
-                let vector_sizes = operators[..publication]
+                assert!(
+                    materialized_read < publication,
+                    "resolver checks the cached materialized value before publishing"
+                );
+                let vector_sizes = operators[materialized_read..publication]
                     .iter()
                     .filter_map(|op| match op {
                         Operator::ArrayNewFixed {
@@ -976,6 +985,38 @@ mod legacy_arguments_tests {
             .unwrap()
             .join()
             .unwrap();
+    }
+
+    fn materialized_field_index(bytes: &[u8], recipe_type: u32, stored_type: u32) -> u32 {
+        let mut types = Vec::new();
+        for payload in Parser::new(0).parse_all(bytes) {
+            if let Payload::TypeSection(groups) = payload.unwrap() {
+                for group in groups {
+                    types.extend(group.unwrap().types().cloned());
+                }
+            }
+        }
+        let CompositeInnerType::Struct(record) = &types[recipe_type as usize].composite_type.inner
+        else {
+            panic!("DeferredLegacyArguments must be a concrete struct type");
+        };
+        let expected = StorageType::Val(ValType::Ref(
+            RefType::new(true, HeapType::Concrete(UnpackedIndex::Module(stored_type))).unwrap(),
+        ));
+        let matches: Vec<_> = record
+            .fields
+            .iter()
+            .enumerate()
+            .filter_map(|(ordinal, field)| {
+                (field.mutable && field.element_type == expected).then_some(ordinal as u32)
+            })
+            .collect();
+        assert_eq!(
+            matches.len(),
+            1,
+            "DeferredLegacyArguments owns one mutable StoredValue cache field"
+        );
+        matches[0]
     }
 
     fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {

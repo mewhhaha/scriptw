@@ -151,6 +151,12 @@ impl PoolStringRefs {
     pub(super) fn values(&self) -> impl Iterator<Item = &StringRef> {
         self.prefix.values().chain(self.appended.values())
     }
+    pub(super) fn keys(&self) -> impl Iterator<Item = &str> {
+        self.prefix
+            .keys()
+            .chain(self.appended.keys())
+            .map(String::as_str)
+    }
     pub(super) fn program_values(&self) -> impl Iterator<Item = &StringRef> {
         self.appended.values()
     }

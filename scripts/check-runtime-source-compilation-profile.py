@@ -188,7 +188,7 @@ def check(root, overrides=None):
                 "Portable miss remains an execution-time typed rejection: " + name)
     engine = c[E + "lib.rs"]
     require("self.emit_wasm_with_cache_on_current_thread(unit,cache.as_deref(),scriptw_aot_wasm::RuntimeSourceCompilationProfile::Portable,)" in engine and
-            "self.emit_wasm_with_cache_on_current_thread(&unit,cache.as_deref(),scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost,)?" in engine,
+            "self.emit_wasm_with_policy_on_current_thread(&unit,cache.as_deref(),scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost,WasmEmission::Standalone{compact:false},)?" in engine,
             "public export is Portable while real execution explicitly opts into NativeHost")
     require("RuntimeSourceCompilationProfile::NativeHost" in c[E + "graph_observation.rs"] and
             "build_runtime_artifact_with_source_compilation_profile(&selection,&source,profile,)" in c[E + "embedded_runtime/build.rs"] and

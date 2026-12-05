@@ -1089,6 +1089,7 @@ impl FunctionBuilder<'_> {
         key: &PropertyKeyLocals,
         incoming: &WasmDescriptor<'_>,
         result: &CompletionLocals,
+        ordinary_fallback: Option<I32Local>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -1171,7 +1172,11 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(writable, function);
         schema.release_i64_local(length, function);
         function.instruction(&Instruction::Else);
-        self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+        if let Some(flag) = ordinary_fallback {
+            flag.set_constant(1, function);
+        } else {
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(indexed, function);
@@ -1827,19 +1832,21 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::RefIsNull);
         function.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(exit, function);
-        self.emit_is_module_namespace_i32(target, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let namespace = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
-            function,
-        );
-        let descriptor = self.emit_namespace_own_descriptor(&namespace, key, function)?;
-        result.replace(descriptor.load(schema, function), function);
-        descriptor.clear(function);
-        namespace.clear(function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.runtime_bootstrap_plan.uses_module_namespace() {
+            self.emit_is_module_namespace_i32(target, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let namespace = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
+                function,
+            );
+            let descriptor = self.emit_namespace_own_descriptor(&namespace, key, function)?;
+            result.replace(descriptor.load(schema, function), function);
+            descriptor.clear(function);
+            namespace.clear(function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         let index = schema.reserve_i32_local(function);
         let indexed = schema.reserve_i32_local(function);
         self.emit_property_key_array_index(key, index, indexed, function)?;
@@ -1856,65 +1863,68 @@ impl FunctionBuilder<'_> {
         )?;
         array.clear(function);
         function.instruction(&Instruction::Else);
-        target.tag().load(function);
-        function.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Arguments as i32,
-        ));
-        function.instruction(&Instruction::I32Eq);
-        indexed.load(function);
-        function.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, function);
-        let arguments = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<crate::gc_types::ArgumentsObject>(schema, function),
-            function,
-        );
-        let table = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<crate::gc_types::ArgumentsObject>()
-                .field(crate::gc_types::ArgumentsObjectSchema::INDEXED)
-                .read(&arguments, schema, function)
-                .reference(),
-            function,
-        );
-        let descriptor = self.emit_indexed_descriptor(&table, index, function);
-        descriptor.load(schema, function);
-        function.instruction(&Instruction::RefIsNull);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let empty = WasmPartialDescriptor::empty()
-            .validate()
-            .expect("empty descriptor is generic");
-        let completed = self.emit_merge_property_descriptor(&descriptor, &empty, function)?;
-        let mapping = self.emit_arguments_index_mapping(&arguments, index, function);
-        let value = schema.reserve_value_local(function);
-        self.emit_descriptor_value(&completed, DescriptorField::Value, &value, function);
-        self.emit_arguments_parameter_map_read(&mapping, &value, function);
-        let stored = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&value, function),
-            function,
-        );
-        schema
-            .struct_type::<PropertyDescriptor>()
-            .field(PropertyDescriptorSchema::VALUE)
-            .write(
-                &completed,
-                GcOperand::subtype_reference(&stored, schema),
-                schema,
+        let include_arguments = self.runtime_bootstrap_plan.uses_arguments_object();
+        if include_arguments {
+            target.tag().load(function);
+            function.instruction(&Instruction::I32Const(
+                WasmRuntimeValueTag::Arguments as i32,
+            ));
+            function.instruction(&Instruction::I32Eq);
+            indexed.load(function);
+            function.instruction(&Instruction::I32And);
+            self.open_frame(ControlFrameKind::If, function);
+            let arguments = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<crate::gc_types::ArgumentsObject>(schema, function),
                 function,
             );
-        result.replace(completed.load(schema, function).nullable(), function);
-        stored.clear(function);
-        value.clear(function);
-        mapping.clear(function);
-        completed.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        descriptor.clear(function);
-        table.clear(function);
-        arguments.clear(function);
-        function.instruction(&Instruction::Else);
+            let table = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<crate::gc_types::ArgumentsObject>()
+                    .field(crate::gc_types::ArgumentsObjectSchema::INDEXED)
+                    .read(&arguments, schema, function)
+                    .reference(),
+                function,
+            );
+            let descriptor = self.emit_indexed_descriptor(&table, index, function);
+            descriptor.load(schema, function);
+            function.instruction(&Instruction::RefIsNull);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            let empty = WasmPartialDescriptor::empty()
+                .validate()
+                .expect("empty descriptor is generic");
+            let completed = self.emit_merge_property_descriptor(&descriptor, &empty, function)?;
+            let mapping = self.emit_arguments_index_mapping(&arguments, index, function);
+            let value = schema.reserve_value_local(function);
+            self.emit_descriptor_value(&completed, DescriptorField::Value, &value, function);
+            self.emit_arguments_parameter_map_read(&mapping, &value, function);
+            let stored = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<StoredValue>()
+                    .from_value(&value, function),
+                function,
+            );
+            schema
+                .struct_type::<PropertyDescriptor>()
+                .field(PropertyDescriptorSchema::VALUE)
+                .write(
+                    &completed,
+                    GcOperand::subtype_reference(&stored, schema),
+                    schema,
+                    function,
+                );
+            result.replace(completed.load(schema, function).nullable(), function);
+            stored.clear(function);
+            value.clear(function);
+            mapping.clear(function);
+            completed.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            descriptor.clear(function);
+            table.clear(function);
+            arguments.clear(function);
+            function.instruction(&Instruction::Else);
+        }
         target.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -1950,8 +1960,10 @@ impl FunctionBuilder<'_> {
         self.emit_typed_array_own_descriptor(target, key, &result, function)?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if include_arguments {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(indexed, function);
@@ -2123,7 +2135,11 @@ impl FunctionBuilder<'_> {
         mapping.clear(function);
         table.clear(function);
         function.instruction(&Instruction::Else);
-        self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+        if let Some(flag) = self.deferred_ordinary_define_flag {
+            flag.set_constant(1, function);
+        } else {
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(indexed, function);
@@ -2143,6 +2159,14 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::ProxyConstructor.function_id())
+            .is_none()
+        {
+            return self
+                .emit_non_proxy_define_own_property(target, key, incoming, result, function);
+        }
         let schema = self.runtime_schema();
         target.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
@@ -2181,6 +2205,14 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let share_ordinary = self.is_pruned_runtime();
+        let run_ordinary = share_ordinary.then(|| {
+            let flag = schema.reserve_i32_local(function);
+            flag.set_constant(0, function);
+            flag
+        });
+        let include_namespace = self.runtime_bootstrap_plan.uses_module_namespace();
+        let include_arguments = self.runtime_bootstrap_plan.uses_arguments_object();
         target.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Array as i32));
         function.instruction(&Instruction::I32Eq);
@@ -2189,84 +2221,100 @@ impl FunctionBuilder<'_> {
             target.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
             function,
         );
-        self.emit_array_define_own_property(&array, key, incoming, result, function)?;
+        self.emit_array_define_own_property(&array, key, incoming, result, run_ordinary, function)?;
         array.clear(function);
         function.instruction(&Instruction::Else);
-        target.tag().load(function);
-        function.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Arguments as i32,
-        ));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let arguments = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<crate::gc_types::ArgumentsObject>(schema, function),
-            function,
-        );
-        self.emit_arguments_define_own_property(&arguments, key, incoming, result, function)?;
-        arguments.clear(function);
-        function.instruction(&Instruction::Else);
-        self.emit_is_module_namespace_i32(target, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let namespace = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
-            function,
-        );
-        key.value().tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Symbol as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let header = schema.reserve_gc_local(function).initialize(
-            self.emit_object_header_projection(target, function),
-            function,
-        );
-        self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
-        header.clear(function);
-        function.instruction(&Instruction::Else);
-        let current = self.emit_namespace_own_descriptor(&namespace, key, function)?;
-        let valid = schema.reserve_i32_local(function);
-        function.instruction(&Instruction::I32Const(0));
-        valid.store(function);
-        current.load(schema, function);
-        function.instruction(&Instruction::RefIsNull);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let record = schema.reserve_gc_local(function).initialize(
-            current.load(schema, function).require_non_null(function),
-            function,
-        );
-        self.emit_validate_stored_descriptor(&record, incoming, valid, function)?;
-        // Namespace data values cannot change, even while the exposed binding
-        // descriptor reports writable:true.
-        if let Some(value) = incoming.as_partial().value.value() {
-            emit_presence(&incoming.as_partial().value, function);
+        if include_arguments {
+            target.tag().load(function);
+            function.instruction(&Instruction::I32Const(
+                WasmRuntimeValueTag::Arguments as i32,
+            ));
+            function.instruction(&Instruction::I32Eq);
             self.open_frame(ControlFrameKind::If, function);
-            let current_value = schema.reserve_value_local(function);
-            self.emit_descriptor_value(&record, DescriptorField::Value, &current_value, function);
-            self.emit_tagged_payload_same_value_i32(value, &current_value, function)?;
+            let arguments = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<crate::gc_types::ArgumentsObject>(schema, function),
+                function,
+            );
+            let prev_flag =
+                std::mem::replace(&mut self.deferred_ordinary_define_flag, run_ordinary);
+            self.emit_arguments_define_own_property(&arguments, key, incoming, result, function)?;
+            self.deferred_ordinary_define_flag = prev_flag;
+            arguments.clear(function);
+            function.instruction(&Instruction::Else);
+        }
+        if include_namespace {
+            self.emit_is_module_namespace_i32(target, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let namespace = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
+                function,
+            );
+            key.value().tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Symbol as i32));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            if let Some(flag) = run_ordinary {
+                flag.set_constant(1, function);
+            } else {
+                let header = schema.reserve_gc_local(function).initialize(
+                    self.emit_object_header_projection(target, function),
+                    function,
+                );
+                self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+                header.clear(function);
+            }
+            function.instruction(&Instruction::Else);
+            let current = self.emit_namespace_own_descriptor(&namespace, key, function)?;
+            let valid = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::I32Const(0));
+            valid.store(function);
+            current.load(schema, function);
+            function.instruction(&Instruction::RefIsNull);
             function.instruction(&Instruction::I32Eqz);
-            self.emit_descriptor_reject_if_true(valid, function);
-            current_value.clear(function);
+            self.open_frame(ControlFrameKind::If, function);
+            let record = schema.reserve_gc_local(function).initialize(
+                current.load(schema, function).require_non_null(function),
+                function,
+            );
+            self.emit_validate_stored_descriptor(&record, incoming, valid, function)?;
+            // Namespace data values cannot change, even while the exposed binding
+            // descriptor reports writable:true.
+            if let Some(value) = incoming.as_partial().value.value() {
+                emit_presence(&incoming.as_partial().value, function);
+                self.open_frame(ControlFrameKind::If, function);
+                let current_value = schema.reserve_value_local(function);
+                self.emit_descriptor_value(
+                    &record,
+                    DescriptorField::Value,
+                    &current_value,
+                    function,
+                );
+                self.emit_tagged_payload_same_value_i32(value, &current_value, function)?;
+                function.instruction(&Instruction::I32Eqz);
+                self.emit_descriptor_reject_if_true(valid, function);
+                current_value.clear(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
+            // A writable:false request also violates namespace [[DefineOwnProperty]].
+            if let Some(flag) = incoming.as_partial().writable.value() {
+                emit_presence(&incoming.as_partial().writable, function);
+                emit_flag(*flag, function);
+                function.instruction(&Instruction::I32Eqz);
+                function.instruction(&Instruction::I32And);
+                self.emit_descriptor_reject_if_true(valid, function);
+            }
+            record.clear(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
+            self.emit_object_boolean_result(valid, result, function);
+            schema.release_i32_local(valid, function);
+            current.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            namespace.clear(function);
+            function.instruction(&Instruction::Else);
         }
-        // A writable:false request also violates namespace [[DefineOwnProperty]].
-        if let Some(flag) = incoming.as_partial().writable.value() {
-            emit_presence(&incoming.as_partial().writable, function);
-            emit_flag(*flag, function);
-            function.instruction(&Instruction::I32Eqz);
-            function.instruction(&Instruction::I32And);
-            self.emit_descriptor_reject_if_true(valid, function);
-        }
-        record.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.emit_object_boolean_result(valid, result, function);
-        schema.release_i32_local(valid, function);
-        current.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        namespace.clear(function);
-        function.instruction(&Instruction::Else);
         target.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -2307,12 +2355,16 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(valid, function);
         record.clear(function);
         function.instruction(&Instruction::Else);
-        let header = schema.reserve_gc_local(function).initialize(
-            self.emit_object_header_projection(target, function),
-            function,
-        );
-        self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
-        header.clear(function);
+        if let Some(flag) = run_ordinary {
+            flag.set_constant(1, function);
+        } else {
+            let header = schema.reserve_gc_local(function).initialize(
+                self.emit_object_header_projection(target, function),
+                function,
+            );
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+            header.clear(function);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         current.clear(function);
@@ -2320,15 +2372,39 @@ impl FunctionBuilder<'_> {
         stored.clear(function);
         boxed.clear(function);
         function.instruction(&Instruction::Else);
-        self.emit_typed_array_define_own_property(target, key, incoming, result, function)?;
+        self.emit_typed_array_define_own_property(
+            target,
+            key,
+            incoming,
+            result,
+            run_ordinary,
+            function,
+        )?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+        if include_namespace {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        if include_arguments {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if let Some(run_ordinary) = run_ordinary {
+            run_ordinary.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            let header = schema.reserve_gc_local(function).initialize(
+                self.emit_object_header_projection(target, function),
+                function,
+            );
+            self.emit_ordinary_define_own_property(&header, key, incoming, result, function)?;
+            header.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(run_ordinary, function);
+        }
         Ok(())
     }
 }

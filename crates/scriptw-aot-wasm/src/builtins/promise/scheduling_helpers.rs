@@ -86,6 +86,13 @@ impl FunctionBuilder<'_> {
         &mut self,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self
+            .functions
+            .get(&StandardBuiltinId::PromiseConstructor.function_id())
+            .is_none()
+        {
+            return Ok(());
+        }
         let base = self.runtime_helper_base()?;
         self.runtime_schema()
             .call_helper(

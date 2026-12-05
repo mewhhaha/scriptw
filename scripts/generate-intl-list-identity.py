@@ -13,10 +13,10 @@ import tomllib
 ROOT = Path(__file__).resolve().parents[1]
 DATA = Path('crates/scriptw-intl/data/list-icu-2')
 OWNER = Path('crates/scriptw-intl/src/list_format')
-PACKAGES = {'icu_list': '2.3.0', 'icu_list_data': '2.3.0', 'writeable': '0.6.4',
-            'icu_locale': '2.3.1', 'icu_locale_data': '2.3.0', 'icu_locale_core': '2.4.0',
-            'icu_provider': '2.3.1', 'icu_provider_blob': '2.3.0',
-            'icu_provider_adapters': '2.3.0', 'zerovec': '0.11.9'}
+PACKAGES = {'icu_list': '2.0.1', 'icu_list_data': '2.0.0', 'writeable': '0.6.3',
+            'icu_locale': '2.0.0', 'icu_locale_data': '2.0.0', 'icu_locale_core': '2.0.1',
+            'icu_provider': '2.0.0', 'icu_provider_blob': '2.0.0',
+            'icu_provider_adapters': '2.0.0', 'zerovec': '0.11.6'}
 BYTE_STRING = r'b"(?:\\.|[^"\\])*"'
 
 
@@ -67,7 +67,7 @@ def census(sources):
     rows = []
     distinct = set()
     for marker in ('and', 'or', 'unit'):
-        name = f"icu_list_data-{PACKAGES['icu_list_data']}/data/list_{marker}_v1.rs.data"
+        name = f'icu_list_data-2.0.0/data/list_{marker}_v1.rs.data'
         text = sources[name].decode()
         joiners = re.findall(r'ListJoinerPattern::from_parts\(unsafe \{ zerovec::VarZeroCow::from_bytes_unchecked\((' + BYTE_STRING + r')\) \}, (\d+)u8\)', text)
         starts = re.findall(r'start: icu::list::provider::ListJoinerPattern::from_parts\(unsafe \{ zerovec::VarZeroCow::from_bytes_unchecked\((' + BYTE_STRING + r')\) \}, (\d+)u8\)', text)

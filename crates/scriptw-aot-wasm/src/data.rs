@@ -529,6 +529,14 @@ pub(crate) struct StringPool {
     runtime_regexp_programs: Vec<(String, String, RuntimeRegExpEntry)>,
     needs_runtime_regexp_programs: bool,
     runtime_regexp_program_table: Option<RuntimeRegExpProgramTable>,
+    saw_regexp_literal: bool,
+    saw_bigint_literal: bool,
+    saw_for_of_or_spread: bool,
+    saw_dynamic_import: bool,
+    saw_with: bool,
+    saw_symbol: bool,
+    saw_class: bool,
+    saw_module_namespace: bool,
     pub(crate) uses_heap: bool,
     pub(crate) lowercase_mapping_table_ptr: u32,
     pub(crate) lowercase_mapping_count: u32,
@@ -577,6 +585,55 @@ impl StringPool {
     /// [`CompilerOwnedPool`] lays out everything they can reference and is the
     /// Realm-bearing entry to script collection, so a program's literals cannot
     /// shift a compiler-owned constant.
+    pub(crate) fn collect_script_reachability(
+        script: &ScriptIr,
+    ) -> crate::builtin_pruning::ScriptReachability {
+        let mut pool = Self::default();
+        for function in &script.functions {
+            if let Some(plan) = &function.class_instance_element_plan {
+                for element in &plan.elements {
+                    let key = match element {
+                        ClassInstanceElementIr::Field(field) => &field.key,
+                        ClassInstanceElementIr::AutoAccessorBacking(_) => continue,
+                    };
+                    if let ClassFieldKeyIr::Public(key) = key {
+                        pool.intern_string(key.as_str());
+                    }
+                }
+            }
+            pool.collect_eval_environment(function.eval_environment.as_ref());
+            for param in &function.params {
+                if let Some(default_init) = &param.default_init {
+                    pool.collect_expr(default_init);
+                }
+            }
+            pool.collect_block(&function.body);
+        }
+        pool.collect_eval_environment(script.eval_environment.as_ref());
+        for body in script.executable_script_bodies() {
+            pool.collect_block(body);
+        }
+        for prepared in &script.prepared_dynamic_functions {
+            for argument in &prepared.arguments {
+                pool.intern_string(argument);
+            }
+        }
+        crate::builtin_pruning::ScriptReachability {
+            strings: pool.refs.keys().map(str::to_owned).collect(),
+            has_regexp_literal: pool.saw_regexp_literal
+                || !pool.regexp_programs.is_empty()
+                || !pool.pending_regexp_programs.is_empty()
+                || pool.needs_runtime_regexp_programs,
+            has_bigint_literal: pool.saw_bigint_literal,
+            has_for_of_or_spread: pool.saw_for_of_or_spread,
+            has_dynamic_import: pool.saw_dynamic_import,
+            has_with: pool.saw_with,
+            has_symbol: pool.saw_symbol,
+            has_class: pool.saw_class,
+            has_module_namespace: pool.saw_module_namespace,
+        }
+    }
+
     pub(crate) fn collect(
         script: &ScriptIr,
         function_metas: &BTreeMap<FunctionId, WasmFunctionMeta>,
@@ -637,6 +694,76 @@ impl CompilerOwnedPool {
                     .clone(),
             );
         }
+        let standard_meta_count = function_metas
+            .values()
+            .filter(|meta| meta.standard_builtin.is_some())
+            .count();
+        let is_pruned_runtime = standard_meta_count > 0
+            && standard_meta_count < StandardBuiltinId::all_functions().len();
+        let has_temporal = uses_temporal_calendar
+            || compiled_standard_builtins
+                .iter()
+                .any(|builtin| builtin.debug_name().starts_with("Temporal"));
+        let has_intl = compiled_standard_builtins
+            .iter()
+            .any(|builtin| builtin.debug_name().starts_with("Intl"));
+        let has_streams = compiled_standard_builtins.iter().any(|builtin| {
+            let name = builtin.debug_name();
+            name.starts_with("ReadableStream")
+                || name.starts_with("ReadableByteStreamController")
+                || name.starts_with("AbortController")
+                || name.starts_with("AbortSignal")
+                || name.starts_with("EventTarget")
+                || name.starts_with("DOMException")
+        });
+        let has_text_codec = compiled_standard_builtins.iter().any(|builtin| {
+            matches!(
+                builtin,
+                StandardBuiltinId::TextDecoderConstructor
+                    | StandardBuiltinId::TextEncoderConstructor
+            )
+        });
+        let has_iterator = compiled_standard_builtins.iter().any(|builtin| {
+            let name = builtin.debug_name();
+            name.starts_with("Iterator.") || name.starts_with("Iterator ")
+        });
+        let has_math = compiled_standard_builtins
+            .iter()
+            .any(|builtin| builtin.debug_name().starts_with("Math."));
+        let has_dataview =
+            compiled_standard_builtins.contains(&StandardBuiltinId::DataViewConstructor);
+        let has_date = compiled_standard_builtins.contains(&StandardBuiltinId::DateConstructor);
+        let has_atomics = compiled_standard_builtins
+            .iter()
+            .any(|builtin| builtin.debug_name().starts_with("Atomics."));
+        let has_generator = compiled_standard_builtins.iter().any(|builtin| {
+            let name = builtin.debug_name();
+            name.starts_with("Generator") || name.starts_with("AsyncGenerator")
+        });
+        let has_promise =
+            compiled_standard_builtins.contains(&StandardBuiltinId::PromiseConstructor);
+        let has_typed_array =
+            compiled_standard_builtins.contains(&StandardBuiltinId::TypedArrayConstructor);
+        let uses_regexp = !is_pruned_runtime
+            || compiled_standard_builtins.contains(&StandardBuiltinId::RegExpConstructor);
+        let has_html_string = compiled_standard_builtins.iter().any(|builtin| {
+            matches!(
+                builtin,
+                StandardBuiltinId::StringPrototypeAnchor
+                    | StandardBuiltinId::StringPrototypeBig
+                    | StandardBuiltinId::StringPrototypeBlink
+                    | StandardBuiltinId::StringPrototypeBold
+                    | StandardBuiltinId::StringPrototypeFixed
+                    | StandardBuiltinId::StringPrototypeFontcolor
+                    | StandardBuiltinId::StringPrototypeFontsize
+                    | StandardBuiltinId::StringPrototypeItalics
+                    | StandardBuiltinId::StringPrototypeLink
+                    | StandardBuiltinId::StringPrototypeSmall
+                    | StandardBuiltinId::StringPrototypeStrike
+                    | StandardBuiltinId::StringPrototypeSub
+                    | StandardBuiltinId::StringPrototypeSup
+            )
+        });
         for value in [
             "",
             " ",
@@ -674,47 +801,57 @@ impl CompilerOwnedPool {
             "-1e+22",
             "Symbol()",
             "-1e+21",
-            "\\d",
-            "\\d{1}",
-            "\\d{2}",
-            "\\D{2}",
-            "0.",
-            ".",
-            "\u{20BB7}",
-            "\\p{Script=Han}",
-            "b.",
-            "c.",
-            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
-            "[\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}]",
-            "\u{1F468}",
-            "\u{1F469}",
-            "\u{1F467}",
-            "\u{1F466}",
-            "\u{200D}",
-            "\u{F0000}D842",
-            "\u{F0000}DFB7",
-            "\u{F0000}D83D",
-            "\u{F0000}DC68",
-            "\u{F0000}DC69",
-            "\u{F0000}DC67",
-            "\u{F0000}DC66",
-            "([\\d]{5})([-\\ ]?[\\d]{4})?$",
-            "(?:(?<x>a)|(?<y>a)(?<x>b))(?:(?<z>c)|(?<z>d))",
-            "(?:(?:(?<x>a)|(?<x>b)|c)\\k<x>){2}",
-            "groups",
-            "indices",
-            "x",
-            "y",
-            "z",
-            "a",
-            "b",
-            "c",
-            "d",
-            "abc",
-            "ad",
-            "aac",
-            "\\ud834",
-            "\\udf06",
+        ] {
+            pool.intern_string(value);
+        }
+        if uses_regexp {
+            for value in [
+                "\\d",
+                "\\d{1}",
+                "\\d{2}",
+                "\\D{2}",
+                "0.",
+                ".",
+                "\u{20BB7}",
+                "\\p{Script=Han}",
+                "b.",
+                "c.",
+                "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}",
+                "[\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}]",
+                "\u{1F468}",
+                "\u{1F469}",
+                "\u{1F467}",
+                "\u{1F466}",
+                "\u{200D}",
+                "\u{F0000}D842",
+                "\u{F0000}DFB7",
+                "\u{F0000}D83D",
+                "\u{F0000}DC68",
+                "\u{F0000}DC69",
+                "\u{F0000}DC67",
+                "\u{F0000}DC66",
+                "([\\d]{5})([-\\ ]?[\\d]{4})?$",
+                "(?:(?<x>a)|(?<y>a)(?<x>b))(?:(?<z>c)|(?<z>d))",
+                "(?:(?:(?<x>a)|(?<x>b)|c)\\k<x>){2}",
+                "groups",
+                "indices",
+                "x",
+                "y",
+                "z",
+                "a",
+                "b",
+                "c",
+                "d",
+                "abc",
+                "ad",
+                "aac",
+                "\\ud834",
+                "\\udf06",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "[object Object]",
             "[object Arguments]",
             "[object ",
@@ -797,31 +934,41 @@ impl CompilerOwnedPool {
             REGEXP_NAME,
             MATH_NAME,
             JSON_NAME,
-            FLOAT64_ARRAY_NAME,
-            FLOAT32_ARRAY_NAME,
-            FLOAT16_ARRAY_NAME,
-            INT32_ARRAY_NAME,
-            INT16_ARRAY_NAME,
-            INT8_ARRAY_NAME,
-            UINT32_ARRAY_NAME,
-            UINT16_ARRAY_NAME,
-            UINT8_ARRAY_NAME,
-            UINT8_CLAMPED_ARRAY_NAME,
-            "BigInt64Array",
-            "BigUint64Array",
-            "$Realm.Float64Array.prototype",
-            "$Realm.Float32Array.prototype",
-            "$Realm.Float16Array.prototype",
-            "$Realm.Int32Array.prototype",
-            "$Realm.Int16Array.prototype",
-            "$Realm.Int8Array.prototype",
-            "$Realm.Uint32Array.prototype",
-            "$Realm.Uint16Array.prototype",
-            "$Realm.Uint8Array.prototype",
-            "$Realm.Uint8ClampedArray.prototype",
-            "$Realm.BigInt64Array.prototype",
-            "$Realm.BigUint64Array.prototype",
-            "BYTES_PER_ELEMENT",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_typed_array {
+            for value in [
+                FLOAT64_ARRAY_NAME,
+                FLOAT32_ARRAY_NAME,
+                FLOAT16_ARRAY_NAME,
+                INT32_ARRAY_NAME,
+                INT16_ARRAY_NAME,
+                INT8_ARRAY_NAME,
+                UINT32_ARRAY_NAME,
+                UINT16_ARRAY_NAME,
+                UINT8_ARRAY_NAME,
+                UINT8_CLAMPED_ARRAY_NAME,
+                "BigInt64Array",
+                "BigUint64Array",
+                "$Realm.Float64Array.prototype",
+                "$Realm.Float32Array.prototype",
+                "$Realm.Float16Array.prototype",
+                "$Realm.Int32Array.prototype",
+                "$Realm.Int16Array.prototype",
+                "$Realm.Int8Array.prototype",
+                "$Realm.Uint32Array.prototype",
+                "$Realm.Uint16Array.prototype",
+                "$Realm.Uint8Array.prototype",
+                "$Realm.Uint8ClampedArray.prototype",
+                "$Realm.BigInt64Array.prototype",
+                "$Realm.BigUint64Array.prototype",
+                "BYTES_PER_ELEMENT",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             REFLECT_NAME,
             NUMBER_NAME,
             STRING_NAME,
@@ -979,154 +1126,164 @@ impl CompilerOwnedPool {
             // a new emitter spelling that bypasses the pool fails during
             // bootstrap instead of becoming a latent runtime-only path.
             "DisposableStack",
-            "IndexSizeError",
-            "DOMStringSizeError",
-            "HierarchyRequestError",
-            "WrongDocumentError",
-            "InvalidCharacterError",
-            "NoDataAllowedError",
-            "NoModificationAllowedError",
-            "NotFoundError",
-            "NotSupportedError",
-            "InUseAttributeError",
-            "InvalidStateError",
-            "InvalidModificationError",
-            "NamespaceError",
-            "InvalidAccessError",
-            "ValidationError",
-            "TypeMismatchError",
-            "SecurityError",
-            "NetworkError",
-            "URLMismatchError",
-            "QuotaExceededError",
-            "TimeoutError",
-            "InvalidNodeTypeError",
-            "DataCloneError",
-            "AbortController",
-            "AbortSignal",
-            "EventTarget",
-            "Event",
-            "DOMException",
-            "abort",
-            "aborted",
-            "reason",
-            "signal",
-            "throwIfAborted",
-            "onabort",
-            "addEventListener",
-            "removeEventListener",
-            "dispatchEvent",
-            "capture",
-            "once",
-            "passive",
-            "handleEvent",
-            "bubbles",
-            "cancelable",
-            "composed",
-            "currentTarget",
-            "defaultPrevented",
-            "eventPhase",
-            "preventDefault",
-            "stopPropagation",
-            "stopImmediatePropagation",
-            "isTrusted",
-            "code",
-            "AbortError",
-            "This operation was aborted",
-            "TextEncoder",
-            "TextDecoder",
-            "utf-8",
-            "encoding",
-            "encode",
-            "encodeInto",
-            "decode",
-            "fatal",
-            "ignoreBOM",
-            "stream",
-            "Iterator",
-            "toArray",
-            "forEach",
-            "groupBy",
-            "every",
-            "some",
-            "find",
-            "reduce",
-            "map",
-            "filter",
-            "take",
-            "drop",
-            "Iterator Helper",
-            "Iterator.from next method must be callable",
-            "Iterator map helper return method must be callable",
-            "Iterator map helper return result must be object",
-            "$IteratorMapIterator",
-            "$IteratorMapNext",
-            "$IteratorMapMapper",
-            "$IteratorMapIndex",
-            "$IteratorMapDone",
-            "$IteratorMapExecuting",
-            "$IteratorZipIterators",
-            "$IteratorZipNextMethods",
-            "$IteratorZipOpen",
-            "$IteratorZipMode",
-            "$IteratorZipPadding",
-            "$IteratorZipKeys",
-            "$IteratorZipDone",
-            "$IteratorZipExecuting",
-            "$IteratorZipStarted",
-            "$IteratorConcatIterables",
-            "$IteratorConcatMethods",
-            "$IteratorConcatCurrentIterator",
-            "$IteratorConcatCurrentNext",
-            "$IteratorConcatIndex",
-            "$IteratorConcatActive",
-            "$IteratorConcatDone",
-            "$IteratorConcatExecuting",
-            "mode",
-            "padding",
-            "shortest",
-            "longest",
-            "strict",
-            "only-full",
-            "allow-partial",
-            "zipKeyed",
-            "Iterator filter helper return method must be callable",
-            "Iterator filter helper return result must be object",
-            "$IteratorFilterIterator",
-            "$IteratorFilterNext",
-            "$IteratorFilterPredicate",
-            "$IteratorFilterIndex",
-            "$IteratorFilterDone",
-            "$IteratorFilterExecuting",
-            "flatMap",
-            "Iterator flatMap helper return method must be callable",
-            "Iterator flatMap helper return result must be object",
-            "$IteratorFlatMapIterator",
-            "$IteratorFlatMapNext",
-            "$IteratorFlatMapMapper",
-            "$IteratorFlatMapIndex",
-            "$IteratorFlatMapDone",
-            "$IteratorFlatMapExecuting",
-            "$IteratorFlatMapInnerIterator",
-            "$IteratorFlatMapInnerNext",
-            "$IteratorFlatMapInnerActive",
-            "$IteratorTakeIterator",
-            "$IteratorTakeNext",
-            "$IteratorTakeRemaining",
-            "$IteratorTakeDone",
-            "$IteratorTakeExecuting",
-            "Iterator take helper return method must be callable",
-            "Iterator take helper return result must be object",
-            "$IteratorDropIterator",
-            "$IteratorDropNext",
-            "$IteratorDropRemaining",
-            "$IteratorDropDone",
-            "$IteratorDropExecuting",
-            "Iterator drop helper return method must be callable",
-            "Iterator drop helper return result must be object",
-            "$ScriptwIteratorFromWrapper",
-            "$IteratorFromIterator",
-            "$IteratorFromNext",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_streams || has_text_codec {
+            for value in [
+                "IndexSizeError",
+                "DOMStringSizeError",
+                "HierarchyRequestError",
+                "WrongDocumentError",
+                "InvalidCharacterError",
+                "NoDataAllowedError",
+                "NoModificationAllowedError",
+                "NotFoundError",
+                "NotSupportedError",
+                "InUseAttributeError",
+                "InvalidStateError",
+                "InvalidModificationError",
+                "NamespaceError",
+                "InvalidAccessError",
+                "ValidationError",
+                "TypeMismatchError",
+                "SecurityError",
+                "NetworkError",
+                "URLMismatchError",
+                "QuotaExceededError",
+                "TimeoutError",
+                "InvalidNodeTypeError",
+                "DataCloneError",
+                "AbortController",
+                "AbortSignal",
+                "EventTarget",
+                "Event",
+                "DOMException",
+                "abort",
+                "aborted",
+                "reason",
+                "signal",
+                "throwIfAborted",
+                "onabort",
+                "addEventListener",
+                "removeEventListener",
+                "dispatchEvent",
+                "capture",
+                "once",
+                "passive",
+                "handleEvent",
+                "bubbles",
+                "cancelable",
+                "composed",
+                "currentTarget",
+                "defaultPrevented",
+                "eventPhase",
+                "preventDefault",
+                "stopPropagation",
+                "stopImmediatePropagation",
+                "isTrusted",
+                "code",
+                "AbortError",
+                "This operation was aborted",
+                "TextEncoder",
+                "TextDecoder",
+                "utf-8",
+                "encoding",
+                "encode",
+                "encodeInto",
+                "decode",
+                "fatal",
+                "ignoreBOM",
+                "stream",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
+            "Iterator", "toArray", "forEach", "groupBy", "every", "some", "find", "reduce", "map",
+            "filter", "take", "drop", "flatMap",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_iterator {
+            for value in [
+                "Iterator Helper",
+                "Iterator.from next method must be callable",
+                "Iterator map helper return method must be callable",
+                "Iterator map helper return result must be object",
+                "$IteratorMapIterator",
+                "$IteratorMapNext",
+                "$IteratorMapMapper",
+                "$IteratorMapIndex",
+                "$IteratorMapDone",
+                "$IteratorMapExecuting",
+                "$IteratorZipIterators",
+                "$IteratorZipNextMethods",
+                "$IteratorZipOpen",
+                "$IteratorZipMode",
+                "$IteratorZipPadding",
+                "$IteratorZipKeys",
+                "$IteratorZipDone",
+                "$IteratorZipExecuting",
+                "$IteratorZipStarted",
+                "$IteratorConcatIterables",
+                "$IteratorConcatMethods",
+                "$IteratorConcatCurrentIterator",
+                "$IteratorConcatCurrentNext",
+                "$IteratorConcatIndex",
+                "$IteratorConcatActive",
+                "$IteratorConcatDone",
+                "$IteratorConcatExecuting",
+                "mode",
+                "padding",
+                "shortest",
+                "longest",
+                "strict",
+                "only-full",
+                "allow-partial",
+                "zipKeyed",
+                "Iterator filter helper return method must be callable",
+                "Iterator filter helper return result must be object",
+                "$IteratorFilterIterator",
+                "$IteratorFilterNext",
+                "$IteratorFilterPredicate",
+                "$IteratorFilterIndex",
+                "$IteratorFilterDone",
+                "$IteratorFilterExecuting",
+                "flatMap",
+                "Iterator flatMap helper return method must be callable",
+                "Iterator flatMap helper return result must be object",
+                "$IteratorFlatMapIterator",
+                "$IteratorFlatMapNext",
+                "$IteratorFlatMapMapper",
+                "$IteratorFlatMapIndex",
+                "$IteratorFlatMapDone",
+                "$IteratorFlatMapExecuting",
+                "$IteratorFlatMapInnerIterator",
+                "$IteratorFlatMapInnerNext",
+                "$IteratorFlatMapInnerActive",
+                "$IteratorTakeIterator",
+                "$IteratorTakeNext",
+                "$IteratorTakeRemaining",
+                "$IteratorTakeDone",
+                "$IteratorTakeExecuting",
+                "Iterator take helper return method must be callable",
+                "Iterator take helper return result must be object",
+                "$IteratorDropIterator",
+                "$IteratorDropNext",
+                "$IteratorDropRemaining",
+                "$IteratorDropDone",
+                "$IteratorDropExecuting",
+                "Iterator drop helper return method must be callable",
+                "Iterator drop helper return result must be object",
+                "$ScriptwIteratorFromWrapper",
+                "$IteratorFromIterator",
+                "$IteratorFromNext",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "Array.prototype.values called on null or undefined",
             "TypedArray.from constructed target is not a typed array",
             "TypedArray.from constructed target is too small",
@@ -1145,51 +1302,61 @@ impl CompilerOwnedPool {
             "unescape",
             "asIntN",
             "asUintN",
-            "E",
-            "LN10",
-            "LN2",
-            "LOG10E",
-            "LOG2E",
-            "PI",
-            "SQRT1_2",
-            "SQRT2",
-            "abs",
-            "acos",
-            "acosh",
-            "asin",
-            "asinh",
-            "atan",
-            "atan2",
-            "atanh",
-            "cbrt",
-            "ceil",
-            "clz32",
-            "cos",
-            "cosh",
-            "exp",
-            "expm1",
-            "f16round",
-            "floor",
-            "fround",
-            "hypot",
-            "imul",
-            "log",
-            "log10",
-            "log1p",
-            "log2",
-            "max",
-            "min",
-            "pow",
-            "random",
-            "round",
-            "sign",
-            "sin",
-            "sinh",
-            "sqrt",
-            "sumPrecise",
-            "tan",
-            "tanh",
-            "trunc",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_math {
+            for value in [
+                "E",
+                "LN10",
+                "LN2",
+                "LOG10E",
+                "LOG2E",
+                "PI",
+                "SQRT1_2",
+                "SQRT2",
+                "abs",
+                "acos",
+                "acosh",
+                "asin",
+                "asinh",
+                "atan",
+                "atan2",
+                "atanh",
+                "cbrt",
+                "ceil",
+                "clz32",
+                "cos",
+                "cosh",
+                "exp",
+                "expm1",
+                "f16round",
+                "floor",
+                "fround",
+                "hypot",
+                "imul",
+                "log",
+                "log10",
+                "log1p",
+                "log2",
+                "max",
+                "min",
+                "pow",
+                "random",
+                "round",
+                "sign",
+                "sin",
+                "sinh",
+                "sqrt",
+                "sumPrecise",
+                "tan",
+                "tanh",
+                "trunc",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "toExponential",
             "toFixed",
             "toPrecision",
@@ -1207,49 +1374,65 @@ impl CompilerOwnedPool {
             "transferToFixedLength",
             "transferToImmutable",
             "sliceToImmutable",
-            "getUint8",
-            "setUint8",
-            "getInt8",
-            "setInt8",
-            "getUint16",
-            "setUint16",
-            "getInt16",
-            "setInt16",
-            "getUint32",
-            "setUint32",
-            "getInt32",
-            "setInt32",
-            "getFloat16",
-            "setFloat16",
-            "getFloat32",
-            "setFloat32",
-            "getFloat64",
-            "setFloat64",
-            "now",
-            "UTC",
-            "getTime",
-            "setTime",
-            "getFullYear",
-            "getUTCFullYear",
-            "getMonth",
-            "getUTCMonth",
-            "getDate",
-            "getUTCDate",
-            "getDay",
-            "getUTCDay",
-            "getHours",
-            "getUTCHours",
-            "getMinutes",
-            "getUTCMinutes",
-            "getSeconds",
-            "getUTCSeconds",
-            "getMilliseconds",
-            "getUTCMilliseconds",
-            "getTimezoneOffset",
-            "getYear",
-            "setYear",
-            "toUTCString",
-            "toGMTString",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_dataview {
+            for value in [
+                "getUint8",
+                "setUint8",
+                "getInt8",
+                "setInt8",
+                "getUint16",
+                "setUint16",
+                "getInt16",
+                "setInt16",
+                "getUint32",
+                "setUint32",
+                "getInt32",
+                "setInt32",
+                "getFloat16",
+                "setFloat16",
+                "getFloat32",
+                "setFloat32",
+                "getFloat64",
+                "setFloat64",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        if has_date {
+            for value in [
+                "now",
+                "UTC",
+                "getTime",
+                "setTime",
+                "getFullYear",
+                "getUTCFullYear",
+                "getMonth",
+                "getUTCMonth",
+                "getDate",
+                "getUTCDate",
+                "getDay",
+                "getUTCDay",
+                "getHours",
+                "getUTCHours",
+                "getMinutes",
+                "getUTCMinutes",
+                "getSeconds",
+                "getUTCSeconds",
+                "getMilliseconds",
+                "getUTCMilliseconds",
+                "getTimezoneOffset",
+                "getYear",
+                "setYear",
+                "toUTCString",
+                "toGMTString",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "buffer",
             "byteOffset",
             "byteLength",
@@ -1272,18 +1455,28 @@ impl CompilerOwnedPool {
             "then",
             "anonymous",
             "function anonymous(\n) {\n\n}",
-            "GeneratorFunction",
-            "function GeneratorFunction() { [native code] }",
-            "AsyncFunction",
-            "function AsyncFunction() { [native code] }",
-            "AsyncGenerator",
-            "AsyncGeneratorFunction",
-            "function AsyncGeneratorFunction() { [native code] }",
-            "[Symbol.asyncIterator]",
-            "function [Symbol.asyncIterator]() { [native code] }",
-            "function next() { [native code] }",
-            "function return() { [native code] }",
-            "function throw() { [native code] }",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_generator || has_promise {
+            for value in [
+                "GeneratorFunction",
+                "function GeneratorFunction() { [native code] }",
+                "AsyncFunction",
+                "function AsyncFunction() { [native code] }",
+                "AsyncGenerator",
+                "AsyncGeneratorFunction",
+                "function AsyncGeneratorFunction() { [native code] }",
+                "[Symbol.asyncIterator]",
+                "function [Symbol.asyncIterator]() { [native code] }",
+                "function next() { [native code] }",
+                "function return() { [native code] }",
+                "function throw() { [native code] }",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "Symbol.toPrimitive",
             "Symbol.asyncIterator",
             "Symbol.hasInstance",
@@ -1313,24 +1506,34 @@ impl CompilerOwnedPool {
             "stringify",
             "rawJSON",
             "isRawJSON",
-            "add",
-            "and",
-            "compareExchange",
-            "exchange",
-            "load",
-            "notify",
-            "or",
-            "pause",
-            "store",
-            "sub",
-            "wait",
-            "waitAsync",
-            "xor",
-            "Atomics.wait blocking wait queues unsupported in wasm-aot",
-            "Atomics.waitAsync blocking wait queues unsupported in wasm-aot",
-            "not-equal",
-            "timed-out",
-            "ok",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_atomics {
+            for value in [
+                "add",
+                "and",
+                "compareExchange",
+                "exchange",
+                "load",
+                "notify",
+                "or",
+                "pause",
+                "store",
+                "sub",
+                "wait",
+                "waitAsync",
+                "xor",
+                "Atomics.wait blocking wait queues unsupported in wasm-aot",
+                "Atomics.waitAsync blocking wait queues unsupported in wasm-aot",
+                "not-equal",
+                "timed-out",
+                "ok",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "toJSON",
             "hasIndices",
             "unicodeSets",
@@ -1343,25 +1546,35 @@ impl CompilerOwnedPool {
             "m",
             "s",
             "u",
-            "RegExp constructor is unsupported in wasm-aot",
-            "RegExp.prototype.exec source is not string",
-            "RegExp.prototype.exec unsupported pattern",
-            "RegExp.prototype[Symbol.match] flags is not string",
-            "RegExp.prototype[Symbol.match] is unsupported in wasm-aot",
-            ".(.).",
-            "^|\\udf06",
-            "RegExp.prototype[Symbol.matchAll] receiver is not RegExp",
-            "RegExp.prototype[Symbol.matchAll] source is not string",
-            "RegExp.prototype[Symbol.matchAll] flags is not string",
-            "RegExp.prototype[Symbol.search] source is not string",
-            "RegExp.prototype[Symbol.search] flags is not string",
-            "\u{20BB7}",
-            "\u{10FFFF}",
-            "\u{20BB7}a\u{20BB7}b\u{20BB7}",
-            "a\u{20BB7}b\u{10FFFF}c",
-            "\\p{Script=Han}",
-            "\\P{ASCII}",
-            "String.prototype.matchAll RegExp flags must contain g",
+        ] {
+            pool.intern_string(value);
+        }
+        if uses_regexp {
+            for value in [
+                "RegExp constructor is unsupported in wasm-aot",
+                "RegExp.prototype.exec source is not string",
+                "RegExp.prototype.exec unsupported pattern",
+                "RegExp.prototype[Symbol.match] flags is not string",
+                "RegExp.prototype[Symbol.match] is unsupported in wasm-aot",
+                ".(.).",
+                "^|\\udf06",
+                "RegExp.prototype[Symbol.matchAll] receiver is not RegExp",
+                "RegExp.prototype[Symbol.matchAll] source is not string",
+                "RegExp.prototype[Symbol.matchAll] flags is not string",
+                "RegExp.prototype[Symbol.search] source is not string",
+                "RegExp.prototype[Symbol.search] flags is not string",
+                "\u{20BB7}",
+                "\u{10FFFF}",
+                "\u{20BB7}a\u{20BB7}b\u{20BB7}",
+                "a\u{20BB7}b\u{10FFFF}c",
+                "\\p{Script=Han}",
+                "\\P{ASCII}",
+                "String.prototype.matchAll RegExp flags must contain g",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "standard builtin body is not emitted unless referenced directly",
             "Cannot redefine JSON reviver property",
             "Cannot add JSON reviver property",
@@ -1441,161 +1654,167 @@ impl CompilerOwnedPool {
             "4294967295",
             "Array.prototype.pop receiver is not array",
             "Array.prototype.sort receiver is not array",
-            "Invalid Date",
-            "Sun",
-            "Mon",
-            "Tue",
-            "Wed",
-            "Thu",
-            "Fri",
-            "Sat",
-            "Jan",
-            "Feb",
-            "Mar",
-            "Apr",
-            "May",
-            "Jun",
-            "Jul",
-            "Aug",
-            "Sep",
-            "Oct",
-            "Nov",
-            "Dec",
-            ", ",
-            " GMT",
-            " (",
-            " GMT+0000 (Coordinated Universal Time)",
-            "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)",
-            "Thu, 01 Jan 1970 00:00:00 GMT",
-            "-",
-            "+",
-            ":",
-            ".",
-            "T",
-            "Z",
-            "toISOString",
-            "toTemporalInstant",
-            "Temporal",
-            "Now",
-            "Temporal.Now",
-            "instant",
-            "zonedDateTimeISO",
-            "Instant",
-            "PlainDate",
-            "Temporal.PlainDate",
-            "compare",
-            "with",
-            "withCalendar",
-            "era",
-            "eraYear",
-            // The `era` half of `CalendarResolveFields` is one emitter shared
-            // by `PlainDate`, `PlainDateTime`, `PlainYearMonth`,
-            // `PlainMonthDay` and `ZonedDateTime`, so its messages are not
-            // per-family and cannot sit behind any one family's gate. They
-            // join the unconditional block beside the two property names the
-            // same emitter reads.
-            "dayOfWeek",
-            "dayOfYear",
-            "weekOfYear",
-            "yearOfWeek",
-            "daysInWeek",
-            "daysInMonth",
-            "daysInYear",
-            "monthsInYear",
-            "inLeapYear",
-            "toLocaleString",
-            "Temporal.Instant",
-            "from",
-            "epochMilliseconds",
-            "epochNanoseconds",
-            "equals",
-            "Intl",
-            "Intl.Locale",
-            "getCanonicalLocales",
-            "Locale",
-            "language",
-            "script",
-            "region",
-            "baseName",
-            "calendar",
-            "collation",
-            "firstDayOfWeek",
-            "firstDay",
-            "weekend",
-            "getWeekInfo",
-            "getNumberingSystems",
-            "getHourCycles",
-            "getTextInfo",
-            "direction",
-            "ltr",
-            "rtl",
-            "hourCycle",
-            "caseFirst",
-            "numeric",
-            "numberingSystem",
-            "variants",
-            "und-",
-            "0",
-            "1",
-            "2",
-            "3",
-            "4",
-            "5",
-            "6",
-            "7",
-            "-u",
-            "ca",
-            "co",
-            "fw",
-            "hc",
-            "kf",
-            "kn",
-            "nu",
-            "mon",
-            "tue",
-            "wed",
-            "thu",
-            "fri",
-            "sat",
-            "sun",
-            "h11",
-            "h12",
-            "h23",
-            "h24",
-            "upper",
-            "lower",
-            "false",
-            "true",
-            "Intl.getCanonicalLocales argument must be an object",
-            "ZonedDateTime",
-            "Temporal.ZonedDateTime",
-            "timeZoneId",
-            "calendarId",
-            "year",
-            "month",
-            "monthCode",
-            "day",
-            "hour",
-            "minute",
-            "second",
-            "millisecond",
-            "microsecond",
-            "nanosecond",
-            "M01",
-            "M02",
-            "M03",
-            "M04",
-            "M05",
-            "M06",
-            "M07",
-            "M08",
-            "M09",
-            "M10",
-            "M11",
-            "M12",
-            "M13",
-            "toInstant",
-            "UTC",
+        ] {
+            pool.intern_string(value);
+        }
+        if has_date {
+            for value in [
+                "Invalid Date",
+                "Sun",
+                "Mon",
+                "Tue",
+                "Wed",
+                "Thu",
+                "Fri",
+                "Sat",
+                "Jan",
+                "Feb",
+                "Mar",
+                "Apr",
+                "May",
+                "Jun",
+                "Jul",
+                "Aug",
+                "Sep",
+                "Oct",
+                "Nov",
+                "Dec",
+                ", ",
+                " GMT",
+                " (",
+                " GMT+0000 (Coordinated Universal Time)",
+                "Thu Jan 01 1970 00:00:00 GMT+0000 (Coordinated Universal Time)",
+                "Thu, 01 Jan 1970 00:00:00 GMT",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in ["-", "+", ":", ".", "T", "Z", "toISOString"] {
+            pool.intern_string(value);
+        }
+        if has_temporal || has_intl {
+            for value in [
+                "toTemporalInstant",
+                "Temporal",
+                "Now",
+                "Temporal.Now",
+                "instant",
+                "zonedDateTimeISO",
+                "Instant",
+                "PlainDate",
+                "Temporal.PlainDate",
+                "compare",
+                "with",
+                "withCalendar",
+                "era",
+                "eraYear",
+                "dayOfWeek",
+                "dayOfYear",
+                "weekOfYear",
+                "yearOfWeek",
+                "daysInWeek",
+                "daysInMonth",
+                "daysInYear",
+                "monthsInYear",
+                "inLeapYear",
+                "toLocaleString",
+                "Temporal.Instant",
+                "from",
+                "epochMilliseconds",
+                "epochNanoseconds",
+                "equals",
+                "Intl",
+                "Intl.Locale",
+                "getCanonicalLocales",
+                "Locale",
+                "language",
+                "script",
+                "region",
+                "baseName",
+                "calendar",
+                "collation",
+                "firstDayOfWeek",
+                "firstDay",
+                "weekend",
+                "getWeekInfo",
+                "getNumberingSystems",
+                "getHourCycles",
+                "getTextInfo",
+                "direction",
+                "ltr",
+                "rtl",
+                "hourCycle",
+                "caseFirst",
+                "numeric",
+                "numberingSystem",
+                "variants",
+                "und-",
+                "0",
+                "1",
+                "2",
+                "3",
+                "4",
+                "5",
+                "6",
+                "7",
+                "-u",
+                "ca",
+                "co",
+                "fw",
+                "hc",
+                "kf",
+                "kn",
+                "nu",
+                "mon",
+                "tue",
+                "wed",
+                "thu",
+                "fri",
+                "sat",
+                "sun",
+                "h11",
+                "h12",
+                "h23",
+                "h24",
+                "upper",
+                "lower",
+                "false",
+                "true",
+                "Intl.getCanonicalLocales argument must be an object",
+                "ZonedDateTime",
+                "Temporal.ZonedDateTime",
+                "timeZoneId",
+                "calendarId",
+                "year",
+                "month",
+                "monthCode",
+                "day",
+                "hour",
+                "minute",
+                "second",
+                "millisecond",
+                "microsecond",
+                "nanosecond",
+                "M01",
+                "M02",
+                "M03",
+                "M04",
+                "M05",
+                "M06",
+                "M07",
+                "M08",
+                "M09",
+                "M10",
+                "M11",
+                "M12",
+                "M13",
+                "toInstant",
+                "UTC",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in [
             "Array.prototype.forEach receiver is not array",
             "String.prototype RegExp/string fallback is unsupported in wasm-aot",
             "AggregateError errors input must be array or arguments",
@@ -1608,35 +1827,42 @@ impl CompilerOwnedPool {
             GLOBAL_THIS_NAME,
             PRINT_NAME,
             IS_CONSTRUCTOR_NAME,
-            "<a name=\"",
-            "\">",
-            "</a>",
-            "<big>",
-            "</big>",
-            "<blink>",
-            "</blink>",
-            "<b>",
-            "</b>",
-            "<tt>",
-            "</tt>",
-            "<font color=\"",
-            "<font size=\"",
-            "</font>",
-            "<i>",
-            "</i>",
-            "<a href=\"",
-            "<small>",
-            "</small>",
-            "<strike>",
-            "</strike>",
-            "<sub>",
-            "</sub>",
-            "<sup>",
-            "</sup>",
-            "&quot;",
-            "bound ",
-            "RegExp String Iterator",
         ] {
+            pool.intern_string(value);
+        }
+        if has_html_string {
+            for value in [
+                "<a name=\"",
+                "\">",
+                "</a>",
+                "<big>",
+                "</big>",
+                "<blink>",
+                "</blink>",
+                "<b>",
+                "</b>",
+                "<tt>",
+                "</tt>",
+                "<font color=\"",
+                "<font size=\"",
+                "</font>",
+                "<i>",
+                "</i>",
+                "<a href=\"",
+                "<small>",
+                "</small>",
+                "<strike>",
+                "</strike>",
+                "<sub>",
+                "</sub>",
+                "<sup>",
+                "</sup>",
+                "&quot;",
+            ] {
+                pool.intern_string(value);
+            }
+        }
+        for value in ["bound ", "RegExp String Iterator"] {
             pool.intern_string(value);
         }
         if compiled_standard_builtins.contains(&StandardBuiltinId::IntlSupportedValuesOf) {
@@ -1653,7 +1879,11 @@ impl CompilerOwnedPool {
         // reachable from any program at all. Gating them behind a feature
         // predicate would reintroduce the exact `string must exist in pool`
         // panic this table exists to prevent.
-        pool.intern_runtime_error_catalog();
+        if is_pruned_runtime {
+            pool.intern_runtime_error_catalog_filtered(compiled_standard_builtins);
+        } else {
+            pool.intern_runtime_error_catalog();
+        }
         // Every `TemporalCalendarId` spelling and canonical form, plus every
         // `Era` code, derived from the tables the emitters read rather than
         // listed again. Listing them was a standing drift risk in both
@@ -1669,68 +1899,60 @@ impl CompilerOwnedPool {
         // `uses_temporal_calendar` in `emit.rs`, whose predicate also fires for
         // a program touching only `Temporal.ZonedDateTime` — and that program
         // does not satisfy the gate.
-        for calendar in TemporalCalendarId::ALL {
-            pool.intern_string(calendar.canonical());
-            for spelling in calendar.spellings() {
-                pool.intern_string(spelling);
-            }
-            // Suitability and canonical output share this closed code census.
-            for code in calendar.month_code_spellings() {
-                pool.intern_string(code);
-            }
-            // Every era spelling, not just `code()`: `code()` is defined as
-            // `spellings()[0]`, and `CalendarResolveFields` matches an incoming
-            // `era` against all of them (`ad`/`bc` are the CLDR aliases of
-            // `ce`/`bce`). Interning the same table the resolver reads is what
-            // makes "add an alias" a one-place change instead of three.
-            //
-            // The walk is `TemporalCalendarId::ALL -> eras() -> spellings()`,
-            // i.e. literally the table
-            // `FunctionBuilder::emit_temporal_resolve_era_to_year` reads, and
-            // not a second `Era`-side list that could be short of it. That
-            // matters because the resolver looks up the pooled string of
-            // every spelling of every era of every calendar: an era
-            // reachable from `eras()` but missing here is the `string must
-            // exist in pool` compiler panic fixed in e04bdc061, and no
-            // `const` assertion can see a list that is never consulted.
-            for era in calendar.eras() {
-                for spelling in era.spellings() {
+        if has_temporal || has_intl {
+            for calendar in TemporalCalendarId::ALL {
+                pool.intern_string(calendar.canonical());
+                for spelling in calendar.spellings() {
                     pool.intern_string(spelling);
+                }
+                for code in calendar.month_code_spellings() {
+                    pool.intern_string(code);
+                }
+                for era in calendar.eras() {
+                    for spelling in era.spellings() {
+                        pool.intern_string(spelling);
+                    }
                 }
             }
         }
-        for value in crate::builtins::STREAM_POOL_STRINGS {
-            pool.intern_string(value);
+        if has_streams {
+            for value in crate::builtins::STREAM_POOL_STRINGS {
+                pool.intern_string(value);
+            }
         }
-        for value in crate::builtins::intl_date_time_format_pool_strings()
-            .into_iter()
-            .chain(crate::builtins::intl_number_format_pool_strings())
-            .chain(crate::builtins::intl_plural_rules_pool_strings())
-            .chain(crate::builtins::intl_list_format_pool_strings())
-            .chain(crate::builtins::intl_collator_pool_strings())
-            .chain(crate::builtins::intl_display_names_pool_strings())
-            .chain(crate::builtins::intl_relative_time_pool_strings())
-            .chain(crate::builtins::intl_segmenter_pool_strings())
-            .chain(crate::builtins::intl_durationformat_pool_strings())
-        {
-            pool.intern_string(&value);
+        if has_intl {
+            for value in crate::builtins::intl_date_time_format_pool_strings()
+                .into_iter()
+                .chain(crate::builtins::intl_number_format_pool_strings())
+                .chain(crate::builtins::intl_plural_rules_pool_strings())
+                .chain(crate::builtins::intl_list_format_pool_strings())
+                .chain(crate::builtins::intl_collator_pool_strings())
+                .chain(crate::builtins::intl_display_names_pool_strings())
+                .chain(crate::builtins::intl_relative_time_pool_strings())
+                .chain(crate::builtins::intl_segmenter_pool_strings())
+                .chain(crate::builtins::intl_durationformat_pool_strings())
+            {
+                pool.intern_string(&value);
+            }
         }
         for index in 0..=31 {
             pool.intern_string(&index.to_string());
         }
         // Native accessor metadata is selected by its closed captured slot.
-        for slot in crate::gc_types::RegExpLegacySlot::ALL {
-            for name in slot.names() {
-                for prefix in ["get", "set"] {
-                    if prefix == "set" && slot != crate::gc_types::RegExpLegacySlot::Input {
-                        continue;
+        if uses_regexp {
+            for slot in crate::gc_types::RegExpLegacySlot::ALL {
+                for name in slot.names() {
+                    for prefix in ["get", "set"] {
+                        if prefix == "set" && slot != crate::gc_types::RegExpLegacySlot::Input {
+                            continue;
+                        }
+                        let name = format!("{prefix} {name}");
+                        pool.intern_string(&name);
+                        pool.intern_string(
+                            &scriptw_ir::CallableToStringRepresentation::NativeNamed(name)
+                                .materialize(),
+                        );
                     }
-                    let name = format!("{prefix} {name}");
-                    pool.intern_string(&name);
-                    pool.intern_string(
-                        &scriptw_ir::CallableToStringRepresentation::NativeNamed(name)
-                            .materialize(),
-                    );
                 }
             }
         }
@@ -1758,11 +1980,13 @@ impl CompilerOwnedPool {
         // Computed patterns and scoped i modifiers may require either
         // character domain without any statically known backreference.
         // Compiler sets, boundaries and matcher references share these tables.
-        for folding in [RegExpCaseFolding::Legacy, RegExpCaseFolding::Unicode] {
-            pool.needed_regexp_case_folding.insert(folding);
+        if uses_regexp {
+            for folding in [RegExpCaseFolding::Legacy, RegExpCaseFolding::Unicode] {
+                pool.needed_regexp_case_folding.insert(folding);
+            }
+            pool.append_regexp_case_folding_tables();
+            pool.append_regexp_unicode_property_image();
         }
-        pool.append_regexp_case_folding_tables();
-        pool.append_regexp_unicode_property_image();
         if compiled_standard_builtins.iter().any(|builtin| {
             matches!(
                 builtin,
@@ -1873,9 +2097,9 @@ impl CompilerOwnedPool {
         // The `Temporal.PlainYearMonth` and `Temporal.PlainMonthDay` families
         // each share one prototype, and a realm bootstrap installs the whole
         // family without every member showing up in
-        // `compiled_standard_builtins`, so these are interned unconditionally,
-        // the same way the `Temporal.PlainTime` set above is.
-        {
+        // `compiled_standard_builtins`, so these are interned when Temporal or
+        // Intl is active.
+        if has_temporal || has_intl {
             for value in [
                 "",
                 "+",
@@ -1969,9 +2193,9 @@ impl CompilerOwnedPool {
         }
         // The `Temporal.PlainTime` family shares one prototype, and a realm
         // bootstrap installs the whole family without every member showing up
-        // in `compiled_standard_builtins`, so these are interned
-        // unconditionally, the same way the Duration set below is.
-        {
+        // in `compiled_standard_builtins`, so these are interned when Temporal
+        // or Intl is active.
+        if has_temporal || has_intl {
             for value in [
                 "PlainTime",
                 "Temporal.PlainTime",
@@ -2007,7 +2231,7 @@ impl CompilerOwnedPool {
         // it and every program touching `Temporal.ZonedDateTime` panics at emit;
         // give those five their own gate keyed on
         // `names::TEMPORAL_ZONED_DATE_TIME_PROTOTYPE_METHODS` at the same time.
-        {
+        if has_temporal || has_intl {
             for value in [
                 "PlainDateTime",
                 "iso8601",
@@ -2110,9 +2334,9 @@ impl CompilerOwnedPool {
         }
         // The `Temporal.Duration` family shares one prototype, and a realm
         // bootstrap installs the whole family without every member showing up
-        // in `compiled_standard_builtins`, so these are interned
-        // unconditionally rather than gated on a member reference.
-        {
+        // in `compiled_standard_builtins`, so these are interned when Temporal
+        // or Intl is active.
+        if has_temporal || has_intl {
             for value in [
                 "Duration",
                 "Temporal.Duration",
@@ -2269,31 +2493,52 @@ impl CompilerOwnedPool {
                 }
             }
         }
-        if compiled_standard_builtins.contains(&StandardBuiltinId::StringPrototypeNormalize) {
-            for form in StringNormalizationForm::ALL {
-                pool.intern_string(form.spelling());
+        if compiled_standard_builtins.iter().any(|builtin| {
+            matches!(
+                builtin,
+                StandardBuiltinId::StringPrototypeNormalize
+                    | StandardBuiltinId::StringPrototypeToLocaleLowerCase
+                    | StandardBuiltinId::StringPrototypeToLocaleUpperCase
+            )
+        }) {
+            if compiled_standard_builtins.contains(&StandardBuiltinId::StringPrototypeNormalize) {
+                for form in StringNormalizationForm::ALL {
+                    pool.intern_string(form.spelling());
+                }
             }
             pool.append_normalization_tables();
         }
-        for &(name, _) in scriptw_ir::UINT8_ARRAY_CODEC_STATIC_MEMBERS
-            .iter()
-            .chain(scriptw_ir::UINT8_ARRAY_CODEC_PROTOTYPE_MEMBERS.iter())
-        {
-            pool.intern_string(name);
-        }
-        for value in [
-            "alphabet",
-            "base64",
-            "base64url",
-            "lastChunkHandling",
-            "loose",
-            "strict",
-            "stop-before-partial",
-            "omitPadding",
-            "read",
-            "written",
-        ] {
-            pool.intern_string(value);
+        if compiled_standard_builtins.iter().any(|builtin| {
+            matches!(
+                builtin,
+                StandardBuiltinId::Uint8ArrayFromBase64
+                    | StandardBuiltinId::Uint8ArrayFromHex
+                    | StandardBuiltinId::Uint8ArrayPrototypeToBase64
+                    | StandardBuiltinId::Uint8ArrayPrototypeToHex
+                    | StandardBuiltinId::Uint8ArrayPrototypeSetFromBase64
+                    | StandardBuiltinId::Uint8ArrayPrototypeSetFromHex
+            )
+        }) {
+            for &(name, _) in scriptw_ir::UINT8_ARRAY_CODEC_STATIC_MEMBERS
+                .iter()
+                .chain(scriptw_ir::UINT8_ARRAY_CODEC_PROTOTYPE_MEMBERS.iter())
+            {
+                pool.intern_string(name);
+            }
+            for value in [
+                "alphabet",
+                "base64",
+                "base64url",
+                "lastChunkHandling",
+                "loose",
+                "strict",
+                "stop-before-partial",
+                "omitPadding",
+                "read",
+                "written",
+            ] {
+                pool.intern_string(value);
+            }
         }
         if uses_temporal_calendar {
             pool.append_temporal_east_asian_year_image()?;
@@ -2332,7 +2577,7 @@ impl CompilerOwnedPool {
         }
         // Names are complete and R-owned before installation keys are proved.
         // Seal the final static boundary only after appending checked metadata.
-        pool.collect_intrinsic_property_layout_strings()?;
+        pool.collect_intrinsic_property_layout_strings_for(function_metas, is_pruned_runtime)?;
         pool.seal_runtime_tables(function_metas)?;
         Ok(Self(pool))
     }
@@ -2547,7 +2792,10 @@ impl StringPool {
                     self.intern_string(&binding.source_name);
                 }
             }
-            Some(scriptw_ir::EvalEnvironmentRoleIr::WithObject { .. }) | None => {}
+            Some(scriptw_ir::EvalEnvironmentRoleIr::WithObject { .. }) => {
+                self.saw_with = true;
+            }
+            None => {}
         }
     }
 
@@ -2609,7 +2857,12 @@ impl StringPool {
                     self.collect_statement(statement);
                 }
             }
-            StatementIr::ModuleImportBinding(_) => self.uses_heap = true,
+            StatementIr::ModuleImportBinding(binding) => {
+                self.uses_heap = true;
+                if matches!(binding.target, scriptw_ir::ModuleCellIr::Namespace { .. }) {
+                    self.saw_module_namespace = true;
+                }
+            }
             StatementIr::ModuleUnitOnce { block, .. } => self.collect_block(block),
             StatementIr::AsyncModuleInstantiation
             | StatementIr::Empty
@@ -2655,6 +2908,7 @@ impl StringPool {
                 match form {
                     YieldForm::Plain => {}
                     YieldForm::Delegate(_) => {
+                        self.saw_for_of_or_spread = true;
                         for key in [
                             "Symbol.iterator",
                             "next",
@@ -2877,6 +3131,7 @@ impl StringPool {
             }
             StatementIr::OrdinaryGeneratorArrayDestructuring(plan) => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 for key in ["Symbol.iterator", "next", "done", "value", "return"] {
                     self.intern_string(key);
                 }
@@ -2895,6 +3150,7 @@ impl StringPool {
             }
             StatementIr::AsyncGeneratorArrayDestructuring(plan) => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 for key in ["Symbol.iterator", "next", "done", "value", "return"] {
                     self.intern_string(key);
                 }
@@ -2903,6 +3159,7 @@ impl StringPool {
             }
             StatementIr::AsyncFunctionArrayDestructuring(plan) => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 for key in ["Symbol.iterator", "next", "done", "value", "return"] {
                     self.intern_string(key);
                 }
@@ -2940,6 +3197,7 @@ impl StringPool {
             }
             StatementIr::AsyncGeneratorForOf(plan) => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 if plan.resource().is_some() {
                     for key in ["Symbol.dispose", "Symbol.asyncDispose"] {
                         self.intern_string(key);
@@ -2963,6 +3221,7 @@ impl StringPool {
             }
             StatementIr::ArrayDestructuringOperation(_) => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 for key in ["Symbol.iterator", "next", "done", "value", "return"] {
                     self.intern_string(key);
                 }
@@ -3013,6 +3272,7 @@ impl StringPool {
                 }
             }
             StatementIr::AsyncFunctionForOfIterator { iterable, plan } => {
+                self.saw_for_of_or_spread = true;
                 self.collect_for_in_of_environment(plan.head_environment());
                 self.collect_resumable_iteration_environment(plan.iteration_environment());
                 self.collect_expr(iterable);
@@ -3021,6 +3281,7 @@ impl StringPool {
                 }
             }
             StatementIr::GeneratorForOfIterator { iterable, plan } => {
+                self.saw_for_of_or_spread = true;
                 self.collect_for_in_of_environment(plan.head_environment());
                 self.collect_resumable_iteration_environment(plan.iteration_environment());
                 self.collect_expr(iterable);
@@ -3078,6 +3339,7 @@ impl StringPool {
                 body,
                 lexical_environment,
             } => {
+                self.saw_for_of_or_spread = true;
                 self.collect_for_in_of_environment(lexical_environment.as_ref());
                 match head {
                     ForOfIteratorHeadIr::Assignment { .. } => {}
@@ -3282,20 +3544,31 @@ impl StringPool {
             ExprIr::ModuleExecutionGraph(graph) => {
                 self.uses_heap = true;
                 for source in graph.source_records() {
+                    self.saw_module_namespace = true;
                     self.intern_string(source.source_tag());
                 }
             }
-            ExprIr::ModuleBindingRead(_)
-            | ExprIr::ModuleEvaluate(_)
+            ExprIr::ModuleBindingRead(target) => {
+                self.uses_heap = true;
+                if matches!(target, scriptw_ir::ModuleCellIr::Namespace { .. }) {
+                    self.saw_module_namespace = true;
+                }
+            }
+            ExprIr::ModuleEvaluate(_)
             | ExprIr::DeferredModuleEvaluate(_)
             | ExprIr::ModuleHasAsyncDependencies(_)
             | ExprIr::ModuleDeferredImportEvaluate(_) => {
                 self.uses_heap = true;
             }
-            ExprIr::ModuleNamespacePublish { namespace, .. } => self.collect_expr(namespace),
+            ExprIr::ModuleNamespacePublish { namespace, .. } => {
+                let prev = self.saw_module_namespace;
+                self.collect_expr(namespace);
+                self.saw_module_namespace = prev;
+            }
             ExprIr::ImportMeta { .. } => self.uses_heap = true,
             ExprIr::ModuleNamespace { exports, .. } => {
                 self.uses_heap = true;
+                self.saw_module_namespace = true;
                 self.collect_expr(exports);
                 self.intern_string("Module");
                 self.intern_string("then");
@@ -3305,6 +3578,7 @@ impl StringPool {
                 specifier, options, ..
             } => {
                 self.uses_heap = true;
+                self.saw_dynamic_import = true;
                 self.collect_expr(specifier);
                 if let Some(options) = options {
                     self.collect_expr(options);
@@ -3312,11 +3586,15 @@ impl StringPool {
             }
             ExprIr::Symbol { description } => {
                 self.uses_heap = true;
+                self.saw_symbol = true;
                 if let Some(description) = description {
                     self.collect_expr(description);
                 }
             }
-            ExprIr::WellKnownSymbol(_) => self.uses_heap = true,
+            ExprIr::WellKnownSymbol(_) => {
+                self.uses_heap = true;
+                self.saw_symbol = true;
+            }
             ExprIr::String(value) => {
                 self.uses_heap = true;
                 self.intern_string(value);
@@ -3338,6 +3616,7 @@ impl StringPool {
                 static_compilation,
             } => {
                 self.uses_heap = true;
+                self.saw_regexp_literal = true;
                 self.intern_string(source);
                 self.intern_string(flags);
                 match static_compilation {
@@ -3352,7 +3631,10 @@ impl StringPool {
                     None => {}
                 }
             }
-            ExprIr::BigInt(_) => self.uses_heap = true,
+            ExprIr::BigInt(_) => {
+                self.uses_heap = true;
+                self.saw_bigint_literal = true;
+            }
             ExprIr::ObjectLiteral(properties) => {
                 self.uses_heap = true;
                 for property in properties {
@@ -3417,7 +3699,10 @@ impl StringPool {
                     let value = match element {
                         ArrayAccumulationElementIr::Elision => continue,
                         ArrayAccumulationElementIr::Value(value) => value,
-                        ArrayAccumulationElementIr::Spread(spread) => &spread.value,
+                        ArrayAccumulationElementIr::Spread(spread) => {
+                            self.saw_for_of_or_spread = true;
+                            &spread.value
+                        }
                     };
                     collect_finite_string_choices(
                         value,
@@ -3627,6 +3912,7 @@ impl StringPool {
             }
             ExprIr::ArrayDestructure { value, pattern, .. } => {
                 self.uses_heap = true;
+                self.saw_for_of_or_spread = true;
                 // `enumerable` is needed by a nested object-rest target
                 // (`[{ a, ...rest }] = …`) reached through this pattern.
                 for key in [
@@ -3747,6 +4033,7 @@ impl StringPool {
             }
             ExprIr::CapturedArgumentList(list) => self.collect_expr(list.binding()),
             ExprIr::SpreadArgument(spread) => {
+                self.saw_for_of_or_spread = true;
                 self.uses_heap = true;
                 self.collect_expr(&spread.value);
             }
@@ -4032,6 +4319,7 @@ impl StringPool {
                 }
             }
             ExprIr::ClassDefinition(class) => {
+                self.saw_class = true;
                 match &class.name_inference {
                     ClassNameInferenceIr::FieldInitializer(ClassFieldNameIr::Static(name)) => {
                         self.intern_string(name);
@@ -4215,6 +4503,7 @@ impl StringPool {
         &mut self,
         pattern: &ArrayDestructuringPatternIr,
     ) {
+        self.saw_for_of_or_spread = true;
         for element in &pattern.elements {
             match element {
                 ArrayDestructuringElementIr::Elision => {}
@@ -4232,6 +4521,7 @@ impl StringPool {
                 self.collect_expr(value);
             }
             ObjectPropertyIr::Spread { source } => {
+                self.saw_for_of_or_spread = true;
                 self.collect_expr(source);
             }
             ObjectPropertyIr::Data { key, value, .. }
@@ -4814,16 +5104,23 @@ impl StringPool {
         scriptw_ir::decode_js_string_utf16(value)
     }
 
-    /// The UTF-16 units the passive image holds for an interned string.
+    /// Validated semantic code units of a collected literal, in wire byte order.
+    pub(crate) fn pooled_utf16(&self, value: &str) -> Result<&[[u8; 2]], EmitError> {
+        let span = self.pooled_code_units(value)?;
+        let start = span.byte_offset as usize;
+        let bytes = &self.pooled_code_unit_bytes[start..start + span.length as usize * 2];
+        let (units, remainder) = bytes.as_chunks::<2>();
+        debug_assert!(remainder.is_empty());
+        Ok(units)
+    }
+
     #[cfg(test)]
     pub(crate) fn pooled_utf16_for_test(&self, value: &str) -> Vec<u16> {
-        let units = self
-            .pooled_code_units(value)
-            .unwrap_or_else(|error| panic!("string `{value}` must exist in pool: {error:?}"));
-        let start = units.byte_offset as usize;
-        self.pooled_code_unit_bytes[start..start + units.length as usize * 2]
-            .chunks_exact(2)
-            .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+        self.pooled_utf16(value)
+            .unwrap_or_else(|error| panic!("string `{value}` must exist in pool: {error:?}"))
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect()
     }
 

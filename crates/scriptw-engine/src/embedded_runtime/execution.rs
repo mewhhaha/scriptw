@@ -190,17 +190,15 @@ impl ExecutionAdmission {
         if receipt.source != *expected_source()
             || receipt.layout != scriptw_aot_wasm::runtime_execution_layout_version()
             || receipt.profile != wire_profile
-            || package_evidence.is_some_and(|(package_length, _)| {
-                receipt.package_length != package_length
-            })
+            || package_evidence
+                .is_some_and(|(package_length, _)| receipt.package_length != package_length)
             || receipt.key != manifest.runtime_key
             || receipt.package_digest != manifest.package_digest
             || largest_code_body_bytes > receipt.wasm_length
             || Sha256::digest(manifest_bytes).as_slice() != receipt.manifest_digest
             || Sha256::digest(intl).as_slice() != receipt.intl_digest
-            || package_evidence.is_some_and(|(_, envelope_digest)| {
-                envelope_digest != receipt.envelope_digest
-            })
+            || package_evidence
+                .is_some_and(|(_, envelope_digest)| envelope_digest != receipt.envelope_digest)
             || receipt.frames.len() != IntlDataComponent::ALL.len()
             || receipt
                 .frames

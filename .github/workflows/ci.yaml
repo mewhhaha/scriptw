@@ -222,16 +222,15 @@ jobs:
       - name: Audit product dependency graph
         run: ./scripts/check-no-interpreter-in-product-graph.sh
 
-  pinned-conformance-closure:
-    name: Gate native release on fresh full pinned conformance
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    uses: ./.github/workflows/conformance-closure.yaml
-
+  # Full 72h pinned Test262 release closure runs manually via
+  # conformance-closure.yaml (workflow_dispatch) until a self-hosted runner is attached.
   native-release-build:
     name: Native release build (${{ matrix.artifact }})
-    needs: [validate, pinned-conformance-closure]
+    needs: [validate]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_BUILD_JOBS: '2'
     strategy:
       fail-fast: false
       matrix:
@@ -246,8 +245,15 @@ jobs:
             artifact: scriptw-windows-x86_64
             path: target/release/scriptw.exe
     steps:
+      - name: Preserve LF line endings for hashed repository data on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
-      - run: cargo build --release -p scriptw-cli
+      - uses: ./.github/actions/rust-verification
+        with:
+          shared-key: native-release-build
+      - name: Build release CLI
+        run: cargo build --locked --release -p scriptw-cli
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
