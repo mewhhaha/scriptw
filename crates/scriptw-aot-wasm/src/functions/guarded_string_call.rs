@@ -2,14 +2,14 @@
 //! dispatch in R. P only saves the evaluated operands and consumes the result.
 use super::*;
 use crate::gc_types::{
-    CodeUnitArray, GcI32Constant, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema,
-    ValueLocals,
+    CodeUnitArray, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema, ValueLocals,
 };
 use crate::runtime_helpers::{
     HelperParameters, LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
     StringGuardedEndsWith1Arguments, StringGuardedEndsWith1Parameters,
     StringGuardedIndexOf1Arguments, StringGuardedIndexOf1Parameters, StringGuardedSlice1Arguments,
     StringGuardedSlice1Parameters, StringGuardedSlice2Arguments, StringGuardedSlice2Parameters,
+    StringGuardedSplit1Arguments, StringGuardedSplit1Parameters,
     StringGuardedToLowerCase0Arguments, StringGuardedToLowerCase0Parameters,
     StringGuardedTrim0Arguments, StringGuardedTrim0Parameters,
 };
@@ -17,6 +17,7 @@ use crate::runtime_helpers::{
 pub(super) enum GuardedStringCall {
     IndexOf1,
     EndsWith1,
+    Split1,
     Slice1,
     Slice2,
     Trim0,
@@ -34,6 +35,7 @@ impl GuardedStringCall {
             0 if matches(StringPrototypeToLowerCase, "toLowerCase") => Some(Self::ToLowerCase0),
             1 if matches(StringPrototypeIndexOf, "indexOf") => Some(Self::IndexOf1),
             1 if matches(StringPrototypeEndsWith, "endsWith") => Some(Self::EndsWith1),
+            1 if matches(StringPrototypeSplit, "split") => Some(Self::Split1),
             1 if matches(StringPrototypeSlice, "slice") => Some(Self::Slice1),
             2 if matches(StringPrototypeSlice, "slice") => Some(Self::Slice2),
             _ => None,
@@ -95,6 +97,7 @@ impl GuardedStringCall {
         match (self, saved.as_slice()) {
             (Self::IndexOf1, [first]) => call!(StringGuardedIndexOf1Arguments, first),
             (Self::EndsWith1, [first]) => call!(StringGuardedEndsWith1Arguments, first),
+            (Self::Split1, [first]) => call!(StringGuardedSplit1Arguments, first),
             (Self::Slice1, [first]) => call!(StringGuardedSlice1Arguments, first),
             (Self::Slice2, [first, second]) => call!(StringGuardedSlice2Arguments, first, second),
             (Self::Trim0, []) => call!(StringGuardedTrim0Arguments),
@@ -225,6 +228,14 @@ guarded_string_helper!(
     StringPrototypeEndsWith,
     LocalCall1Arguments[first],
     emit_guarded_string_ends_with_unit[&p.first],
+    p
+);
+guarded_string_helper!(
+    compile_string_guarded_split1_helper,
+    StringGuardedSplit1Parameters,
+    StringPrototypeSplit,
+    LocalCall1Arguments[first],
+    emit_guarded_string_split_1[&p.first],
     p
 );
 

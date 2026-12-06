@@ -8,7 +8,15 @@ impl FunctionBuilder<'_> {
     pub(crate) fn compile_bigint_equality_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::BigIntEquality);
         let parameters = self.helper_parameters::<BigIntEqualityParameters>(&mut function);
-        self.emit_bigint_equality_kernel_i32(&parameters.left, &parameters.right, &mut function);
+        if self.has_bigint() {
+            self.emit_bigint_equality_kernel_i32(
+                &parameters.left,
+                &parameters.right,
+                &mut function,
+            );
+        } else {
+            function.instruction(&Instruction::Unreachable);
+        }
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))

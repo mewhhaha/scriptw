@@ -176,7 +176,6 @@ impl<'receipt> BuildMetadata<'receipt> {
             r.span(&wasm)?,
             r.span(&wasm)?,
             r.span(&wasm)?,
-            r.span(&wasm)?,
         ];
         if data[0].span.len() != utf16_len
             || data[1..]

@@ -903,13 +903,15 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I64Const(from_storage::PACKED_LENGTH_LIMIT));
         f.instruction(&Instruction::I64LeU);
-        source.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
+        if self.has_proxy() {
+            source.reference().load(f);
+            f.instruction(&Instruction::RefTestNonNull(
+                s.reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32And);
+        }
         self.emit_array_from_is_intrinsic_constructor(&constructor, f);
         f.instruction(&Instruction::I32And);
         reserve_packed.store(f);

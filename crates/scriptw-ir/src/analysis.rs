@@ -301,6 +301,7 @@ impl AnalysisAllocationState {
 pub(crate) struct Analysis<'a> {
     pub(crate) binding_inference: OwnerBindingInference<'a>,
     pub(crate) closed_inline_bindings: closed_inline_bindings::InlineBindings,
+    pub(crate) leading_const_bindings: BTreeMap<EnvironmentId, BTreeSet<String>>,
     pub(crate) module_local_candidates: BTreeMap<FunctionId, BTreeSet<String>>,
     pub(crate) module_cell_owners: ModuleCellOwners,
     pub(crate) template_source: Option<TemplateSourceIr>,
@@ -679,6 +680,7 @@ impl<'a> AnalysisBuilder<'a> {
         let mut analysis = Analysis {
             binding_inference,
             closed_inline_bindings: BTreeMap::new(),
+            leading_const_bindings: BTreeMap::new(),
             module_local_candidates: self.module_local_candidates,
             module_cell_owners,
             function_global_hints: Default::default(),
@@ -728,6 +730,11 @@ impl<'a> AnalysisBuilder<'a> {
         analysis.closed_inline_bindings =
             closed_inline_bindings::collect(&analysis, script, interner, dynamically_visible);
         closed_inline_bindings::retain_shared_captures(&mut analysis);
+        analysis.leading_const_bindings = environment_binding::collect_leading_const_bindings(
+            &analysis,
+            interner,
+            dynamically_visible,
+        );
         analysis
     }
 

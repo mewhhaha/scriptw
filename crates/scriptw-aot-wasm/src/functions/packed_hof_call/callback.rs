@@ -3,7 +3,24 @@ use super::*;
 use crate::function_entry::{
     LocalArgumentCallInputs, LocalArgumentsArity, PlannedLocalArgumentsEntry,
 };
-use crate::gc_types::{FunctionObject, GcLocal, I32Local, LocalArgumentsCallable, RealmRecord};
+use crate::gc_types::{
+    FunctionObject, GcLocal, I32Local, LocalArgumentsCallable, RealmRecord,
+    WideLocalArgumentsCallable,
+};
+
+pub(super) enum CallbackInputs<'a> {
+    Element {
+        element: &'a ValueLocals,
+        index: I32Local,
+        receiver: &'a ValueLocals,
+    },
+    Reduce {
+        accumulator: &'a ValueLocals,
+        element: &'a ValueLocals,
+        index: I32Local,
+        receiver: &'a ValueLocals,
+    },
+}
 
 pub(super) enum HofCallbackPlan<'a> {
     Inline(PackedHofBody),
@@ -13,24 +30,36 @@ pub(super) enum HofCallbackPlan<'a> {
 impl<'a> HofCallbackPlan<'a> {
     pub(super) fn for_literal(
         builder: &FunctionBuilder<'_>,
+        kind: PackedHof,
         id: &FunctionId,
         meta: &'a WasmFunctionMeta,
     ) -> Option<Self> {
-        if let Some(plan) = builder.functions.packed_hof_arrow(id) {
-            let body = PackedHofBody::Captured(plan.clone());
-            if body.can_inline(builder) {
-                return Some(Self::Inline(body));
-            }
-        }
         if let Some(body) =
-            PackedHofBody::from_small_source(meta).filter(|body| body.can_inline(builder))
+            PackedHofBody::from_small_source(kind, meta).filter(|body| body.can_inline(builder))
         {
             return Some(Self::Inline(body));
         }
+        if let Some(plan) = builder.functions.packed_hof_arrow(id) {
+            if plan.parameters.len() <= kind.max_inline_parameters() {
+                let body = PackedHofBody::Captured(plan.clone());
+                if body.can_inline(builder) {
+                    return Some(Self::Inline(body));
+                }
+            }
+        }
+        if builder.has_virtual_hof_parent(id) {
+            return None;
+        }
         // Other arrows keep their activation and call their P-local typed entry.
         let entry = meta.entry.local_arguments()?;
-        (entry.arity() == LocalArgumentsArity::Narrow && (1..=2).contains(&meta.length))
-            .then_some(Self::Direct(meta, entry))
+        let fits = match entry.arity() {
+            LocalArgumentsArity::Narrow => {
+                entry.counted_narrow_formals().is_none() && meta.length <= 2
+            }
+            LocalArgumentsArity::Wide => meta.length <= kind.max_direct_wide_parameters(),
+            LocalArgumentsArity::Extended => false,
+        };
+        fits.then_some(Self::Direct(meta, entry))
     }
 
     pub(super) fn prepare(
@@ -52,7 +81,7 @@ impl<'a> HofCallbackPlan<'a> {
                     callable,
                     realm: builder.load_current_realm(f),
                     undefined,
-                    takes_index: meta.length == 2,
+                    param_count: meta.length,
                 })
             }
         }
@@ -66,7 +95,7 @@ pub(super) enum PreparedCallback<'a> {
         callable: GcLocal<FunctionObject>,
         realm: GcLocal<RealmRecord>,
         undefined: ValueLocals,
-        takes_index: bool,
+        param_count: u64,
     },
 }
 
@@ -74,23 +103,33 @@ impl PreparedCallback<'_> {
     pub(super) fn emit(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        element: &ValueLocals,
-        index: I32Local,
+        inputs: CallbackInputs<'_>,
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let (entry, callable, realm, undefined, takes_index) = match self {
-            Self::Inline(body) => return body.emit(builder, element, index, output, f),
+        let (entry, callable, realm, undefined, param_count) = match self {
+            Self::Inline(body) => return body.emit(builder, inputs, output, f),
             Self::Direct {
                 entry,
                 callable,
                 realm,
                 undefined,
-                takes_index,
-            } => (entry, callable, realm, undefined, takes_index),
+                param_count,
+            } => (entry, callable, realm, undefined, *param_count),
         };
         let s = builder.runtime_schema();
-        let index_value = takes_index.then(|| {
+        let needs_index = match (entry.arity(), &inputs) {
+            (LocalArgumentsArity::Narrow, CallbackInputs::Element { .. }) => param_count == 2,
+            (LocalArgumentsArity::Narrow, CallbackInputs::Reduce { .. }) => false,
+            (LocalArgumentsArity::Wide, _) => true,
+            (LocalArgumentsArity::Extended, _) => unreachable!("extended arity is not admitted"),
+        };
+        let index_value = needs_index.then(|| {
+            let index = match &inputs {
+                CallbackInputs::Element { index, .. } | CallbackInputs::Reduce { index, .. } => {
+                    *index
+                }
+            };
             let number = s.reserve_value_local(f);
             index.load(f);
             f.instruction(&Instruction::F64ConvertI32U);
@@ -99,15 +138,74 @@ impl PreparedCallback<'_> {
             number.set_number(number.scalar(), f);
             number
         });
-        let args = [element, index_value.as_ref().unwrap_or(undefined)];
-        let inputs = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
-            undefined,
-            &args,
-            realm,
-            builder.current_program(),
-        );
         let result = s.reserve_completion(f);
-        result.store_call(inputs.emit_planned_call(callable, entry, s, f), f);
+        match (entry.arity(), inputs) {
+            (LocalArgumentsArity::Narrow, CallbackInputs::Element { element, .. }) => {
+                let args = [element, index_value.as_ref().unwrap_or(undefined)];
+                let call = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+                    undefined,
+                    &args,
+                    realm,
+                    builder.current_program(),
+                );
+                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+            }
+            (
+                LocalArgumentsArity::Narrow,
+                CallbackInputs::Reduce {
+                    accumulator,
+                    element,
+                    ..
+                },
+            ) => {
+                let args = [accumulator, element];
+                let call = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+                    undefined,
+                    &args,
+                    realm,
+                    builder.current_program(),
+                );
+                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+            }
+            (
+                LocalArgumentsArity::Wide,
+                CallbackInputs::Element {
+                    element, receiver, ..
+                },
+            ) => {
+                let index_value = index_value
+                    .as_ref()
+                    .expect("wide element call passes index");
+                let args = [element, index_value, receiver];
+                let call = LocalArgumentCallInputs::<WideLocalArgumentsCallable>::call(
+                    undefined,
+                    &args,
+                    realm,
+                    builder.current_program(),
+                );
+                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+            }
+            (
+                LocalArgumentsArity::Wide,
+                CallbackInputs::Reduce {
+                    accumulator,
+                    element,
+                    receiver,
+                    ..
+                },
+            ) => {
+                let index_value = index_value.as_ref().expect("wide reduce call passes index");
+                let args = [accumulator, element, index_value, receiver];
+                let call = LocalArgumentCallInputs::<WideLocalArgumentsCallable>::call(
+                    undefined,
+                    &args,
+                    realm,
+                    builder.current_program(),
+                );
+                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+            }
+            (LocalArgumentsArity::Extended, _) => unreachable!("extended arity is not admitted"),
+        }
         if let Some(i) = index_value {
             i.clear(f);
         }

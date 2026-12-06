@@ -174,31 +174,35 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let proxy = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<ProxyObject>(schema, function),
-            function,
-        );
-        self.emit_load_live_proxy_slots(
-            &proxy,
-            ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-            &pending,
-            function,
-            |builder, slots, function| {
-                builder.emit_proxy_own_keys(slots, &table, &pending, function)
-            },
-        )?;
-        proxy.clear(function);
-        function.instruction(&Instruction::Else);
-        self.emit_non_proxy_own_keys(target, &table, function)?;
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            target.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let proxy = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<ProxyObject>(schema, function),
+                function,
+            );
+            self.emit_load_live_proxy_slots(
+                &proxy,
+                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                &pending,
+                function,
+                |builder, slots, function| {
+                    builder.emit_proxy_own_keys(slots, &table, &pending, function)
+                },
+            )?;
+            proxy.clear(function);
+            function.instruction(&Instruction::Else);
+            self.emit_non_proxy_own_keys(target, &table, function)?;
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_non_proxy_own_keys(target, &table, function)?;
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         self.emit_own_keys_propagate_throw(&pending, function);
@@ -603,11 +607,7 @@ impl FunctionBuilder<'_> {
         boxed.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        if self
-            .functions
-            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
-            .is_some()
-        {
+        if self.has_typed_array() {
             target.reference().load(function);
             function.instruction(&Instruction::RefTestNonNull(
                 schema

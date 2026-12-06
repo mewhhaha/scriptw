@@ -1161,7 +1161,8 @@ macro_rules! runtime_helper_domain {
                     | Self::MapGetGuarded
                     | Self::NumberIsIntegerGuarded1
                     | Self::NumberIsFiniteGuarded1
-                    | Self::StringGuardedSlice1 => Self::LocalCall1,
+                    | Self::StringGuardedSlice1
+                    | Self::StringGuardedSplit1 => Self::LocalCall1,
                     Self::MapSetGuarded
                     | Self::ObjectHasOwnGuarded2
                     | Self::StringGuardedSlice2 => Self::LocalCall2,
@@ -1393,6 +1394,7 @@ runtime_helper_domain! {
     StringConcat / StringConcatArguments / StringConcatParameters / "string_concat" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable) } => (Ref StringValue NonNullable);
     StringConcatThree / StringConcatThreeArguments / StringConcatThreeParameters / "string_concat_three" { first:(Ref StringValue NonNullable),second:(Ref StringValue NonNullable),third:(Ref StringValue NonNullable) } => (Ref StringValue NonNullable);
     StringConcatStringNumber / StringConcatStringNumberArguments / StringConcatStringNumberParameters / "string_concat_string_number" { left:(Ref StringValue NonNullable),right_bits:I64 } => (Ref StringValue Nullable);
+    StringConcatTwoStringsNumber / StringConcatTwoStringsNumberArguments / StringConcatTwoStringsNumberParameters / "string_concat_two_strings_number" { first:(Ref StringValue NonNullable),second:(Ref StringValue NonNullable),right_bits:I64 } => (Ref StringValue Nullable);
     StringConcatChecked / StringConcatCheckedArguments / StringConcatCheckedParameters / "string_concat_checked" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     StringAppendValue / StringAppendValueArguments / StringAppendValueParameters / "string_append_value" { left:(Ref StringValue NonNullable),right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringToNumber / StringToNumberArguments / StringToNumberParameters / "string_to_number" { input:(Ref StringValue NonNullable) } => I64;
@@ -1547,6 +1549,7 @@ runtime_helper_domain! {
     NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringGuardedSplit1 / StringGuardedSplit1Arguments / StringGuardedSplit1Parameters / "string_guarded_split1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1679,6 +1682,7 @@ impl RuntimeHelperId {
             Self::StringConcat => HelperOwner::Runtime,
             Self::StringConcatThree => HelperOwner::Runtime,
             Self::StringConcatStringNumber => HelperOwner::Runtime,
+            Self::StringConcatTwoStringsNumber => HelperOwner::Runtime,
             Self::StringConcatChecked => HelperOwner::Runtime,
             Self::StringAppendValue => HelperOwner::Runtime,
             Self::StringToNumber => HelperOwner::Runtime,
@@ -1805,6 +1809,7 @@ impl RuntimeHelperId {
             | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedEndsWith1
+            | Self::StringGuardedSplit1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0
@@ -1922,6 +1927,7 @@ impl RuntimeHelperId {
             Self::StringConcat => true,
             Self::StringConcatThree => true,
             Self::StringConcatStringNumber => true,
+            Self::StringConcatTwoStringsNumber => true,
             Self::StringConcatChecked => true,
             Self::StringAppendValue => true,
             Self::StringToNumber => true,
@@ -2045,6 +2051,7 @@ impl RuntimeHelperId {
             | Self::NumberIsFiniteGuarded1
             | Self::StringGuardedIndexOf1
             | Self::StringGuardedEndsWith1
+            | Self::StringGuardedSplit1
             | Self::StringGuardedSlice1
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0

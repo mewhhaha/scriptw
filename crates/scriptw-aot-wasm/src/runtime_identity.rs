@@ -203,7 +203,9 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 120 allocates legacy reflection frames and parameter records on demand.
 // ABI 121 publishes a distinct counted narrow entry on executable code.
 // ABI 122 makes source activation call depth runtime-configurable via an R global and setter.
-pub(crate) const LAYOUT_VERSION: u32 = 122;
+// ABI 123 adds StringGuardedSplit1 and StringConcatTwoStringsNumber, moves RegExp case-folding
+// and Unicode case tables to lazy passive segments, and expands cold function placement hints.
+pub(crate) const LAYOUT_VERSION: u32 = 123;
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

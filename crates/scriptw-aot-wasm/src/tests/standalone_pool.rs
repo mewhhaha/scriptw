@@ -210,6 +210,6 @@ fn runtime_dependent_and_rooted_programs_retain_the_exact_runtime_pool() {
     .unwrap();
     expect_valid_module(&rooted, 0);
     assert!(std::sync::Arc::ptr_eq(runtime, rooted.runtime().unwrap()));
-    assert_eq!(wire_data_segment_counts(runtime.bytes()), (4, 4));
+    assert_eq!(wire_data_segment_counts(runtime.bytes()), (6, 1));
     assert_eq!(wire_data_segment_counts(&rooted.bytes), (4, 0));
 }

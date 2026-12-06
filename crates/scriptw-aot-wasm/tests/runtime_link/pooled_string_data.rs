@@ -329,7 +329,7 @@ fn calendar_rows_have_a_separate_lazy_passive_initializer() {
                             assert!(!matches!(op, Operator::DataDrop { data_index:3 }),
                                 "fresh R instances and late first reads retain the calendar segment");
                             let Operator::MemoryInit { data_index, mem: R_PRIVATE_MEMORY } = op else { continue };
-                            if !(1..=3).contains(data_index) { continue; }
+                            if !(1..=5).contains(data_index) { continue; }
                             assert!(index >= 6 && index + 2 < ops.len());
                             let Operator::GlobalGet { global_index } = ops[index-6] else {
                                 panic!("each image copy has its own instance-local readiness guard")
@@ -356,25 +356,25 @@ fn calendar_rows_have_a_separate_lazy_passive_initializer() {
                     _ => {}
                 }
             }
-            assert_eq!(segments.len(), 8, "four passive images and four unchanged-address active fragments");
-            assert!(segments[..4].iter().all(|(address,_)|address.is_none()));
-            assert!(segments[4..].iter().all(|(address,_)|address.is_some()));
+            assert_eq!(segments.len(), 7, "six passive images and one trailing active metadata segment");
+            assert!(segments[..6].iter().all(|(address,_)|address.is_none()));
+            assert!(segments[6..].iter().all(|(address,_)|address.is_some()));
             assert_eq!(segments[3].1, 133_712);
             assert!(calendar_sites >= 4, "both calendar helpers and retained serial consumers have physical guarded readers");
             assert_eq!(calendar_spans.len(), 1, "all readers install the same complete family range");
             let (start, length) = calendar_spans.into_iter().next().unwrap();
             let end = start.checked_add(length).unwrap();
-            for (address, bytes) in &segments[4..] {
+            for (address, bytes) in &segments[6..] {
                 let address = address.unwrap();
                 assert!(address + *bytes as u32 <= start || address >= end,
                     "ordinary instantiation leaves the calendar range cold instead of copying active calendar bytes");
             }
-            assert_eq!(readiness.len(), 3, "normalization, properties and calendars retain separate roles");
+            assert_eq!(readiness.len(), 5, "normalization, properties, calendars, regexp case-folding and unicode case retain separate roles");
             let bits = readiness.values().map(|bits| {
                 assert_eq!(bits.len(), 1, "each family has exactly one readiness bit");
                 *bits.iter().next().unwrap()
             }).collect::<BTreeSet<_>>();
-            assert_eq!(bits.len(), 3, "one family's first use cannot mark another family ready");
+            assert_eq!(bits.len(), 5, "one family's first use cannot mark another family ready");
             for bit in bits {
                 let (ty, init) = &globals[(bit-imported_globals) as usize];
                 assert!(ty.mutable && !ty.shared && ty.content_type == wasmparser::ValType::I32);

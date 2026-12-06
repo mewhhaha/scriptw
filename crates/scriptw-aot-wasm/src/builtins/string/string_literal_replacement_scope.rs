@@ -817,80 +817,23 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         let sep_unit = s.reserve_i32_local(f);
-        let last_end32 = s.reserve_i32_local(f);
-        let pos32 = s.reserve_i32_local(f);
-        last_end32.set_constant(0, f);
         s.array_type::<CodeUnitArray>()
-            .read(&needle_units, last_end32, s, f)
+            .read(&needle_units, crate::gc_types::GcIndex::Constant(0), s, f)
             .store(sep_unit, f);
-        let find_separator = |f: &mut Function| {
-            last_end32.load(f);
-            pos32.store(f);
-            crate::gc_types::emit_code_unit_find_kernel(
-                &input_units,
-                pos32,
-                input_len32,
-                sep_unit,
-                s,
-                f,
-            );
-            pos32.store(f);
-        };
-        find_separator(f);
-        pos32.load(f);
-        input_len32.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, f);
-        // Zero matches (including "".split(",")): exact 1-element Array reusing immutable input.
-        self.emit_singleton_string_array_to_output(input, output, f)?;
-        f.instruction(&Instruction::Else);
-        let fast_list = crate::gc_types::PackedValueListConstruction::allocate(s, f);
-        let remaining = s.reserve_i32_local(f);
-        max.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        remaining.store(f);
-        let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
-        let fast_next = self.open_frame(ControlFrameKind::Loop, f);
-        // A miss leaves input_len32 in pos32, so the final slice
-        // uses the same append as every match (including a trailing empty).
-        self.emit_code_units_slice_to_value(&input_units, last_end32, pos32, &value, f)?;
-        fast_list.append(&value, s, f);
-        pos32.load(f);
-        input_len32.load(f);
-        f.instruction(&Instruction::I32Eq);
-        self.emit_branch_if_to_target(fast_list_done, f);
-        remaining.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Sub);
-        remaining.store(f);
-        remaining.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(fast_list_done, f);
-        pos32.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        last_end32.store(f);
-        find_separator(f);
-        self.emit_branch_to_target(fast_next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        s.release_i32_local(remaining, f);
-        let prototype = self.emit_load_current_function_realm_array_prototype(f);
-        let array = s.reserve_gc_local(f).initialize(
-            self.emit_publish_packed_value_list_with_current_function_realm_prototype(
-                fast_list, prototype, f,
-            )?,
+        let realm = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_current_function_realm(f), f);
+        self.emit_single_unit_string_split(
+            &realm,
+            input,
+            &input_units,
+            input_len32,
+            sep_unit,
+            Some(max),
+            output,
             f,
-        );
-        value.set_reference(&array, s, f);
-        output.set_normal(&value, f);
-        array.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.release_i32_local(pos32, f);
-        s.release_i32_local(last_end32, f);
+        )?;
+        realm.clear(f);
         s.release_i32_local(sep_unit, f);
         self.emit_branch_to_target(split_done, f);
         self.pop_control(ControlFrameKind::If);
@@ -1028,6 +971,200 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    /// Primitive `String.prototype.split(separator)` with a single-code-unit
+    /// primitive String separator and no limit argument. Requires untouched
+    /// `%String.prototype%` and `%Object.prototype%` rows and links so
+    /// `GetMethod(separator, @@split)` is provably `undefined`.
+    pub(crate) fn emit_guarded_string_split_1(
+        &mut self,
+        input: &GcLocal<StringValue>,
+        separator: &ValueLocals,
+        output: &CompletionLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        separator.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let needle = s
+            .reserve_gc_local(f)
+            .initialize(separator.cast_reference::<StringValue>(s, f), f);
+        let needle_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&needle, s, f)
+                .reference(),
+            f,
+        );
+        needle.clear(f);
+        let units = s.array_type::<CodeUnitArray>();
+        units.length(&needle_units, s, f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        // GetMethod(separator, @@split) walks %String.prototype% -> %Object.prototype%.
+        self.emit_protected_prototype_rows_unchanged_or_branch(
+            crate::objects::ProtectedPrototypeRows {
+                object: true,
+                string: true,
+                ..Default::default()
+            },
+            miss,
+            f,
+        );
+        let sep_unit = s.reserve_i32_local(f);
+        units
+            .read(&needle_units, crate::gc_types::GcIndex::Constant(0), s, f)
+            .store(sep_unit, f);
+        needle_units.clear(f);
+        let input_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(input, s, f)
+                .reference(),
+            f,
+        );
+        let input_len32 = s.reserve_i32_local(f);
+        units.length(&input_units, s, f);
+        input_len32.store(f);
+        // The caller guard already proved callee's defining Realm equals the
+        // current execution Realm, so its %Array.prototype% is callee's.
+        let realm = self.load_current_realm(f);
+        self.emit_single_unit_string_split(
+            &realm,
+            input,
+            &input_units,
+            input_len32,
+            sep_unit,
+            None,
+            output,
+            f,
+        )?;
+        realm.clear(f);
+        s.release_i32_local(input_len32, f);
+        input_units.clear(f);
+        s.release_i32_local(sep_unit, f);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_single_unit_string_split(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        input: &GcLocal<StringValue>,
+        input_units: &GcLocal<CodeUnitArray>,
+        input_len32: I32Local,
+        sep_unit: I32Local,
+        max: Option<I64Local>,
+        output: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let last_end32 = s.reserve_i32_local(f);
+        let pos32 = s.reserve_i32_local(f);
+        last_end32.set_constant(0, f);
+        let find_separator = |f: &mut Function| {
+            last_end32.load(f);
+            pos32.store(f);
+            crate::gc_types::emit_code_unit_find_kernel(
+                input_units,
+                pos32,
+                input_len32,
+                sep_unit,
+                s,
+                f,
+            );
+            pos32.store(f);
+        };
+        find_separator(f);
+        pos32.load(f);
+        input_len32.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        // Zero matches (including "".split(",")): exact 1-element Array reusing immutable input.
+        self.emit_singleton_string_array_with_realm_to_output(realm, input, output, f)?;
+        f.instruction(&Instruction::Else);
+        let value = s.reserve_value_local(f);
+        let fast_list = crate::gc_types::PackedValueListConstruction::allocate(s, f);
+        let remaining = max.map(|max| {
+            let remaining = s.reserve_i32_local(f);
+            max.load(f);
+            f.instruction(&Instruction::I32WrapI64);
+            remaining.store(f);
+            remaining
+        });
+        let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
+        let fast_next = self.open_frame(ControlFrameKind::Loop, f);
+        // A miss leaves input_len32 in pos32, so the final slice
+        // uses the same append as every match (including a trailing empty).
+        self.emit_code_units_slice_to_value(input_units, last_end32, pos32, &value, f)?;
+        fast_list.append(&value, s, f);
+        pos32.load(f);
+        input_len32.load(f);
+        f.instruction(&Instruction::I32Eq);
+        self.emit_branch_if_to_target(fast_list_done, f);
+        if let Some(remaining) = remaining {
+            remaining.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Sub);
+            remaining.store(f);
+            remaining.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(fast_list_done, f);
+        }
+        pos32.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        last_end32.store(f);
+        find_separator(f);
+        self.emit_branch_to_target(fast_next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        if let Some(remaining) = remaining {
+            s.release_i32_local(remaining, f);
+        }
+        let array = s.reserve_gc_local(f).initialize(
+            self.emit_publish_packed_value_list_with_realm(realm, fast_list, f)?,
+            f,
+        );
+        value.set_reference(&array, s, f);
+        output.set_normal(&value, f);
+        array.clear(f);
+        value.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(pos32, f);
+        s.release_i32_local(last_end32, f);
+        Ok(())
+    }
+
+    fn emit_publish_packed_value_list_with_realm(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        list: crate::gc_types::PackedValueListConstruction,
+        f: &mut Function,
+    ) -> Result<GcStackReference<ArrayObject>, EmitError> {
+        let s = self.runtime_schema();
+        let prototype = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_load_realm_array_prototype(realm, f), f);
+        let proto_value = s.reserve_value_local(f);
+        proto_value.set_reference(&prototype, s, f);
+        let header = s.reserve_gc_local(f).initialize(
+            self.emit_alloc_plain_object_with_prototype(Some(&proto_value), f)?,
+            f,
+        );
+        let array = s
+            .struct_type::<ArrayObject>()
+            .with_packed_value_list(&header, list, s, f);
+        header.clear(f);
+        proto_value.clear(f);
+        prototype.clear(f);
+        Ok(array)
+    }
+
     /// CreateArrayFromList(« element ») with an exact 1-element PackedValues
     /// backing (capacity 1, a power of two), reusing the immutable `element`
     /// String with zero slice allocation.
@@ -1041,10 +1178,23 @@ impl FunctionBuilder<'_> {
         let realm = s
             .reserve_gc_local(f)
             .initialize(self.emit_current_function_realm(f), f);
+        let result =
+            self.emit_singleton_string_array_with_realm_to_output(&realm, element, output, f);
+        realm.clear(f);
+        result
+    }
+
+    fn emit_singleton_string_array_with_realm_to_output(
+        &mut self,
+        realm: &GcLocal<RealmRecord>,
+        element: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         let prototype = s
             .reserve_gc_local(f)
-            .initialize(self.emit_load_realm_array_prototype(&realm, f), f);
-        realm.clear(f);
+            .initialize(self.emit_load_realm_array_prototype(realm, f), f);
         let proto_value = s.reserve_value_local(f);
         proto_value.set_reference(&prototype, s, f);
         let header = s.reserve_gc_local(f).initialize(
@@ -1083,20 +1233,15 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let zero = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
         let end = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
+        end.set_constant(0, f);
         unit.set_constant(i32::from(separator), f);
         s.array_type::<CodeUnitArray>().length(&units, s, f);
         length.store(f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(&units, zero, length, unit),
-            self.runtime_helper_base()?,
-            f,
-        )
-        .store(end, f);
+        crate::gc_types::emit_code_unit_find_kernel(&units, end, length, unit, s, f);
+        end.store(f);
         end.load(f);
         length.load(f);
         f.instruction(&Instruction::I32Eq);
@@ -1112,8 +1257,11 @@ impl FunctionBuilder<'_> {
         output.set_reference(&empty, s, f);
         empty.clear(f);
         f.instruction(&Instruction::Else);
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
         let prefix = StringConstruction::allocate(s, s.reserve_gc_local(f), end, f);
         self.emit_split_copy_units(&prefix, &units, end, zero, f);
+        s.release_i32_local(zero, f);
         let prefix = s.reserve_gc_local(f).initialize(prefix.publish(s, f), f);
         output.set_reference(&prefix, s, f);
         prefix.clear(f);
@@ -1121,7 +1269,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        for local in [end, unit, length, zero] {
+        for local in [end, unit, length] {
             s.release_i32_local(local, f);
         }
         units.clear(f);

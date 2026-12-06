@@ -127,6 +127,13 @@ fn receipt_metadata_binds_canonical_pool_contents_not_only_dimensions() {
         .map(|index| receipt.data[index].span.len())
         .sum::<usize>();
     assert!(!receipt.data[3].span.is_empty());
+    assert!(!receipt.data[4].span.is_empty());
+    assert!(!receipt.data[5].span.is_empty());
+    let unicode_case_offset = RUNTIME_STATIC_SEGMENT_ORDER
+        .into_iter()
+        .take_while(|index| *index != 5)
+        .map(|index| receipt.data[index].span.len())
+        .sum::<usize>();
     let selection = IntlDataSelection::new(IntlCompilationProfile::Minimal);
     let identity = receipt.identity(&selection).unwrap().unwrap();
     let runtime = receipt.into_runtime(&identity).unwrap();
@@ -138,6 +145,12 @@ fn receipt_metadata_binds_canonical_pool_contents_not_only_dimensions() {
     wrong[0] ^= 1;
     assert_eq!(
         runtime.admitted_compiler_pool_matches(utf16, &wrong),
+        Some(false)
+    );
+    let mut wrong_unicode_case = data.to_vec();
+    wrong_unicode_case[unicode_case_offset] ^= 1;
+    assert_eq!(
+        runtime.admitted_compiler_pool_matches(utf16, &wrong_unicode_case),
         Some(false)
     );
     let mut wrong_calendar = data.to_vec();

@@ -785,7 +785,9 @@ impl FunctionBuilder<'_> {
                 function.instruction(&Instruction::End);
             };
         }
-        concrete_brand!(ArgumentsObject, "Arguments");
+        if self.runtime_bootstrap_plan.uses_arguments_object() {
+            concrete_brand!(ArgumentsObject, "Arguments");
+        }
         self.emit_is_callable_i32(&object, function)?;
         self.open_frame(ControlFrameKind::If, function);
         label.replace(
@@ -839,8 +841,12 @@ impl FunctionBuilder<'_> {
         boxed.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        concrete_brand!(DateObject, "Date");
-        concrete_brand!(RegExpObject, "RegExp");
+        if self.has_standard_builtin(StandardBuiltinId::DateConstructor) {
+            concrete_brand!(DateObject, "Date");
+        }
+        if self.has_regexp() {
+            concrete_brand!(RegExpObject, "RegExp");
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         let symbol = schema.reserve_gc_local(function).initialize(

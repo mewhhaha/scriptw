@@ -1,5 +1,8 @@
 //! A literal arrow whose result can use the enclosing emitter's live bindings.
 use super::super::*;
+use super::callback::CallbackInputs;
+use super::PackedHof;
+use crate::emit::LocalBindingId;
 use crate::gc_types::{I32Local, SourceDepthOverflow, ValueLocals};
 use crate::planning::PackedHofArrowPlan;
 use scriptw_ir::{SmallInlineBodyIr, SmallInlineEffects};
@@ -14,12 +17,14 @@ pub(super) enum PackedHofBody {
 }
 
 impl PackedHofBody {
-    pub(super) fn from_small_source(meta: &WasmFunctionMeta) -> Option<Self> {
+    pub(super) fn from_small_source(kind: PackedHof, meta: &WasmFunctionMeta) -> Option<Self> {
         if meta.protocol() != FunctionProtocolIr::Arrow || meta.template_source.is_some() {
             return None;
         }
         let source = meta.constant_leaf.as_ref()?.small_source()?;
-        if !(1..=2).contains(&source.parameters().len()) || !source.initializations().is_empty() {
+        if source.parameters().len() > kind.max_inline_parameters()
+            || !source.initializations().is_empty()
+        {
             return None;
         }
         // The small-body plan retains no capture addresses. Only parameter
@@ -57,8 +62,7 @@ impl PackedHofBody {
     pub(super) fn emit(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        element: &ValueLocals,
-        index: I32Local,
+        inputs: CallbackInputs<'_>,
         result: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -80,20 +84,36 @@ impl PackedHofBody {
         if let Self::Captured(plan) = self {
             captures::bind_captures(builder, plan);
         }
-        let element_binding = builder
-            .retain_expression_operand(&self.parameters()[0], element, f)
-            .1;
-        let index_binding = self.parameters().get(1).map(|name| {
-            let value = s.reserve_value_local(f);
-            index.load(f);
-            f.instruction(&Instruction::F64ConvertI32U);
-            f.instruction(&Instruction::I64ReinterpretF64);
-            value.scalar().store(f);
-            value.set_number(value.scalar(), f);
-            let binding = builder.retain_expression_operand(name, &value, f).1;
-            value.clear(f);
-            binding
-        });
+        let parameters = self.parameters();
+        let mut bindings = Vec::with_capacity(parameters.len());
+        match inputs {
+            CallbackInputs::Element { element, index, .. } => {
+                debug_assert!(parameters.len() <= 2);
+                if let Some(name) = parameters.first() {
+                    bindings.push(builder.retain_expression_operand(name, element, f).1);
+                }
+                if let Some(name) = parameters.get(1) {
+                    bindings.push(bind_index_parameter(builder, name, index, f));
+                }
+            }
+            CallbackInputs::Reduce {
+                accumulator,
+                element,
+                index,
+                ..
+            } => {
+                debug_assert!(parameters.len() <= 3);
+                if let Some(name) = parameters.first() {
+                    bindings.push(builder.retain_expression_operand(name, accumulator, f).1);
+                }
+                if let Some(name) = parameters.get(1) {
+                    bindings.push(builder.retain_expression_operand(name, element, f).1);
+                }
+                if let Some(name) = parameters.get(2) {
+                    bindings.push(bind_index_parameter(builder, name, index, f));
+                }
+            }
+        }
         if let Self::Captured(plan) = self {
             captures::bind_nested_parent(builder, plan);
         }
@@ -108,10 +128,9 @@ impl PackedHofBody {
             f.instruction(&Instruction::End);
         }
         builder.pop_scope();
-        if let Some(binding) = index_binding {
+        for binding in bindings.into_iter().rev() {
             builder.release_local_binding(binding, f);
         }
-        builder.release_local_binding(element_binding, f);
         if let Some(depth) = depth {
             depth.restore(f);
             depth.clear(f);
@@ -119,4 +138,22 @@ impl PackedHofBody {
         }
         Ok(())
     }
+}
+
+fn bind_index_parameter(
+    builder: &mut FunctionBuilder<'_>,
+    name: &str,
+    index: I32Local,
+    f: &mut Function,
+) -> LocalBindingId {
+    let s = builder.runtime_schema();
+    let value = s.reserve_value_local(f);
+    index.load(f);
+    f.instruction(&Instruction::F64ConvertI32U);
+    f.instruction(&Instruction::I64ReinterpretF64);
+    value.scalar().store(f);
+    value.set_number(value.scalar(), f);
+    let binding = builder.retain_expression_operand(name, &value, f).1;
+    value.clear(f);
+    binding
 }

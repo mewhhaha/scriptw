@@ -484,7 +484,37 @@ impl PrunedBuiltins {
             || has_name("getOwnPropertyDescriptors")
             || has_name("getOwnPropertySymbols");
 
-        let uses_temporal = dynamic_globals || has_name("Temporal");
+        let prune_methods = mode == WasiBuiltinPruning::Auto && !reflection_inspection;
+
+        let guard_has_family = |pred: fn(BuiltinFamily) -> bool| {
+            guard_builtins.iter().any(|&b| pred(classify_family(b)))
+        };
+        let uses_foreign_bytes = script.foreign_modules.functions().any(|(_, decl)| {
+            decl.parameters()
+                .iter()
+                .any(|p| matches!(p, scriptw_ir::foreign::ForeignValueType::Bytes))
+                || matches!(
+                    decl.result(),
+                    scriptw_ir::foreign::ForeignResultType::Bytes
+                        | scriptw_ir::foreign::ForeignResultType::MemoryBuffer
+                        | scriptw_ir::foreign::ForeignResultType::SharedBuffer
+                )
+        });
+        let uses_foreign_async = script.foreign_modules.functions().any(|(_, decl)| {
+            matches!(
+                decl.mode(),
+                scriptw_ir::foreign::ForeignFunctionMode::Asynchronous
+            )
+        });
+
+        let uses_date =
+            dynamic_globals || has_name("Date") || guard_has_family(|f| f == BuiltinFamily::Date);
+        let uses_date_to_temporal_instant =
+            uses_date && (!prune_methods || has_name("toTemporalInstant"));
+        let uses_temporal = dynamic_globals
+            || has_name("Temporal")
+            || uses_date_to_temporal_instant
+            || guard_has_family(|f| f == BuiltinFamily::Temporal);
         let uses_intl = dynamic_globals
             || has_name("Intl")
             || has_name("localeCompare")
@@ -493,13 +523,21 @@ impl PrunedBuiltins {
             || has_name("toLocaleTimeString")
             || has_name("toLocaleLowerCase")
             || has_name("toLocaleUpperCase");
-        let uses_date = dynamic_globals || has_name("Date");
         let uses_regexp = dynamic_globals
             || reach.has_regexp_literal
             || has_name("RegExp")
             || has_name("match")
             || has_name("matchAll")
-            || has_name("search");
+            || has_name("search")
+            || guard_has_family(|f| f == BuiltinFamily::RegExp)
+            || guard_builtins.iter().any(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::StringPrototypeMatch
+                        | StandardBuiltinId::StringPrototypeMatchAll
+                        | StandardBuiltinId::StringPrototypeSearch
+                )
+            });
         let uses_shadow_realm = dynamic_globals || has_name("ShadowRealm");
         let uses_disposable =
             dynamic_globals || has_name("DisposableStack") || has_name("AsyncDisposableStack");
@@ -521,10 +559,14 @@ impl PrunedBuiltins {
             || uses_shadow_realm
             || uses_web_streams
             || uses_disposable
+            || uses_foreign_async
+            || guard_has_family(|f| f == BuiltinFamily::PromiseAsync)
             || script
                 .module_entry_evaluation()
                 .is_some_and(|_| has_async_fn);
-        let uses_generator = dynamic_globals || has_generator_fn;
+        let uses_generator = dynamic_globals
+            || has_generator_fn
+            || guard_has_family(|f| f == BuiltinFamily::Generator);
         let uses_iterator = dynamic_globals || has_name("Iterator") || has_generator_fn;
         let uses_map = dynamic_globals || has_name("Map");
         let uses_set = dynamic_globals || has_name("Set");
@@ -533,18 +575,32 @@ impl PrunedBuiltins {
             || has_name("WeakSet")
             || has_name("WeakRef")
             || has_name("FinalizationRegistry");
-        let uses_proxy = dynamic_globals || has_name("Proxy");
+        let uses_proxy =
+            dynamic_globals || has_name("Proxy") || guard_has_family(|f| f == BuiltinFamily::Proxy);
         let uses_reflect = dynamic_globals || has_name("Reflect");
         let uses_atomics = dynamic_globals || has_name("Atomics");
         let uses_sab = dynamic_globals || uses_atomics || has_name("SharedArrayBuffer");
-        let uses_dataview = dynamic_globals || has_name("DataView");
+        let uses_dataview = dynamic_globals
+            || has_name("DataView")
+            || guard_has_family(|f| f == BuiltinFamily::DataView);
         let uses_text_decoder = dynamic_globals || has_name("TextDecoder");
         let uses_text_encoder = dynamic_globals || has_name("TextEncoder");
         let uses_bigint = dynamic_globals
             || reach.has_bigint_literal
             || has_name("BigInt")
             || has_name("BigInt64Array")
-            || has_name("BigUint64Array");
+            || has_name("BigUint64Array")
+            || uses_dataview
+            || uses_temporal
+            || guard_has_family(|f| {
+                matches!(
+                    f,
+                    BuiltinFamily::BigInt
+                        | BuiltinFamily::TypedArray(
+                            TypedArrayFamily::BigInt64 | TypedArrayFamily::BigUint64
+                        )
+                )
+            });
         let uses_math = dynamic_globals || has_name("Math");
         let uses_json = dynamic_globals || has_name("JSON");
         let uses_symbol = dynamic_globals || reach.has_symbol || has_name("Symbol");
@@ -571,7 +627,13 @@ impl PrunedBuiltins {
                 TypedArrayFamily::BigUint64,
             ]
             .into_iter()
-            .any(|ta| has_name(ta.global_name()));
+            .any(|ta| has_name(ta.global_name()))
+            || guard_has_family(|f| {
+                matches!(
+                    f,
+                    BuiltinFamily::TypedArrayBase | BuiltinFamily::TypedArray(_)
+                )
+            });
 
         let uses_array_buffer = dynamic_globals
             || any_typed_array
@@ -579,9 +641,9 @@ impl PrunedBuiltins {
             || uses_sab
             || uses_text_decoder
             || uses_text_encoder
+            || uses_web_streams
+            || uses_foreign_bytes
             || has_name("ArrayBuffer");
-
-        let prune_methods = mode == WasiBuiltinPruning::Auto && !reflection_inspection;
 
         let mut push_host = |id: HostBuiltinId| {
             if !host_builtins.contains(&id) {
@@ -679,13 +741,20 @@ impl PrunedBuiltins {
                 BuiltinFamily::DataView => uses_dataview,
                 BuiltinFamily::ArrayBuffer => uses_array_buffer,
                 BuiltinFamily::TypedArrayBase => {
-                    any_typed_array || uses_text_decoder || uses_text_encoder
+                    any_typed_array
+                        || uses_text_decoder
+                        || uses_text_encoder
+                        || uses_web_streams
+                        || uses_foreign_bytes
                 }
                 BuiltinFamily::TypedArray(ta) => {
                     dynamic_globals
                         || has_name(ta.global_name())
                         || (ta == TypedArrayFamily::Uint8
-                            && (uses_text_decoder || uses_text_encoder))
+                            && (uses_text_decoder
+                                || uses_text_encoder
+                                || uses_web_streams
+                                || uses_foreign_bytes))
                 }
                 BuiltinFamily::TextDecoder => uses_text_decoder,
                 BuiltinFamily::TextEncoder => uses_text_encoder,
@@ -859,7 +928,12 @@ pub(crate) fn is_demand_prototype_live(
 ) -> bool {
     use crate::heap::DemandPrototype;
     let has = |id: StandardBuiltinId| functions.get(&id.function_id()).is_some();
+    let has_host = |id: HostBuiltinId| functions.get(&id.function_id()).is_some();
     match demand {
+        // `Promise`, `Generator`, `GeneratorFunction`, and `AsyncFunction`
+        // prototypes stay live because ES modules execute via resumable
+        // generator/async entry machinery even when `Promise`/generators are
+        // unused in user source, and pruned `R` compiles without module metadata.
         DemandPrototype::Iterator
         | DemandPrototype::ArrayIterator
         | DemandPrototype::StringIterator
@@ -880,6 +954,7 @@ pub(crate) fn is_demand_prototype_live(
         DemandPrototype::AsyncIterator => has(StandardBuiltinId::PromiseConstructor),
         DemandPrototype::AsyncGeneratorFunction | DemandPrototype::AsyncGenerator => {
             has(StandardBuiltinId::AsyncGeneratorPrototypeNext)
+                || has_host(HostBuiltinId::AsyncGeneratorFunctionConstructor)
         }
         DemandPrototype::WeakMap => has(StandardBuiltinId::WeakMapConstructor),
         DemandPrototype::WeakSet => has(StandardBuiltinId::WeakSetConstructor),
@@ -907,5 +982,61 @@ pub(crate) fn is_demand_prototype_live(
         | DemandPrototype::ReadableByteStreamController => {
             has(StandardBuiltinId::ReadableStreamConstructor)
         }
+    }
+}
+
+impl crate::emit::FunctionBuilder<'_> {
+    /// Returns `true` unless compiling a heap-backed pruned runtime in which
+    /// `id` was excluded. Always `true` for `BuiltinFilter::All` (shared `R`
+    /// and ordinary `P`) so ordinary emission stays byte-identical.
+    #[inline]
+    pub(crate) fn has_standard_builtin(&self, id: StandardBuiltinId) -> bool {
+        !self.uses_heap
+            || self.runtime_bootstrap_plan.full_standard_globals
+            || self.functions.get(&id.function_id()).is_some()
+    }
+
+    #[inline]
+    pub(crate) fn has_proxy(&self) -> bool {
+        self.has_standard_builtin(StandardBuiltinId::ProxyConstructor)
+    }
+
+    #[inline]
+    pub(crate) fn has_bigint(&self) -> bool {
+        self.has_standard_builtin(StandardBuiltinId::BigIntConstructor)
+    }
+
+    #[inline]
+    pub(crate) fn has_regexp(&self) -> bool {
+        self.has_standard_builtin(StandardBuiltinId::RegExpConstructor)
+    }
+
+    #[inline]
+    pub(crate) fn has_typed_array(&self) -> bool {
+        !self.uses_heap
+            || self.runtime_bootstrap_plan.full_standard_globals
+            || [
+                StandardBuiltinId::TypedArrayConstructor,
+                StandardBuiltinId::ArrayBufferConstructor,
+                StandardBuiltinId::SharedArrayBufferConstructor,
+                StandardBuiltinId::DataViewConstructor,
+                StandardBuiltinId::Int8ArrayConstructor,
+                StandardBuiltinId::Uint8ArrayConstructor,
+                StandardBuiltinId::Uint8ClampedArrayConstructor,
+                StandardBuiltinId::Int16ArrayConstructor,
+                StandardBuiltinId::Uint16ArrayConstructor,
+                StandardBuiltinId::Int32ArrayConstructor,
+                StandardBuiltinId::Uint32ArrayConstructor,
+                StandardBuiltinId::Float16ArrayConstructor,
+                StandardBuiltinId::Float32ArrayConstructor,
+                StandardBuiltinId::Float64ArrayConstructor,
+                StandardBuiltinId::BigInt64ArrayConstructor,
+                StandardBuiltinId::BigUint64ArrayConstructor,
+                StandardBuiltinId::TextEncoderConstructor,
+                StandardBuiltinId::TextDecoderConstructor,
+                StandardBuiltinId::ReadableStreamConstructor,
+            ]
+            .into_iter()
+            .any(|id| self.functions.get(&id.function_id()).is_some())
     }
 }

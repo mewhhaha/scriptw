@@ -274,13 +274,21 @@ fn canonical_prefix_admission_checks_actual_data_bytes_not_just_the_boundary() {
 #[test]
 fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_addresses() {
     use wasmparser::{DataKind, Operator, Parser, Payload};
+    let cases: [(&[StandardBuiltinId], bool, bool); 3] = [
+        (&[], false, false),
+        (&[StandardBuiltinId::StringPrototypeNormalize], true, false),
+        (
+            &[
+                StandardBuiltinId::StringPrototypeToLowerCase,
+                StandardBuiltinId::StringPrototypeToUpperCase,
+                StandardBuiltinId::StringPrototypeNormalize,
+            ],
+            true,
+            true,
+        ),
+    ];
     for temporal in [false, true] {
-        for normalization in [false, true] {
-            let builtins = if normalization {
-                &[StandardBuiltinId::StringPrototypeNormalize][..]
-            } else {
-                &[]
-            };
+        for (builtins, normalization, unicode_case) in cases {
             let prefix = CompilerOwnedPool::collect(
                 &BTreeMap::new(),
                 builtins,
@@ -288,9 +296,22 @@ fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_a
                 &IntlDataSelection::new(IntlCompilationProfile::Minimal),
             )
             .unwrap();
+            let case_folding = prefix.0.regexp_case_folding_region();
+            let folding = case_folding.offsets();
+            assert!(!folding.is_empty());
+            let properties = prefix.0.regexp_unicode_property_region();
+            let property = properties.offsets();
+            assert!(!property.is_empty());
+            let case_region = prefix.0.unicode_case_region();
+            let case = case_region.offsets();
+            assert_eq!(!case.is_empty(), unicode_case);
             let region = prefix.0.normalization_image_region();
             let span = region.offsets();
             assert_eq!(region.length() > 0, normalization);
+            let years = prefix.0.temporal_east_asian_year_region();
+            let year = years.offsets();
+            assert_eq!(year.len(), if temporal { 133_712 } else { 0 });
+
             let bytes = runtime_data_module(&prefix);
             let mut rows = Vec::new();
             for payload in Parser::new(0).parse_all(&bytes) {
@@ -299,30 +320,28 @@ fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_a
                 }
             }
             assert_eq!(rows.len(), RUNTIME_DATA_SEGMENT_COUNT);
-            let years = prefix.0.temporal_east_asian_year_region();
-            let year = years.offsets();
-            assert_eq!(year.len(), if temporal { 133_712 } else { 0 });
-            assert!(matches!(
-                rows[years.segment().index() as usize].kind,
-                DataKind::Passive
-            ));
-            assert_eq!(
-                rows[years.segment().index() as usize].data,
-                &prefix.0.bytes[year.clone()]
-            );
+            for (segment, expected_span) in [
+                (region.segment(), &span),
+                (properties.segment(), &property),
+                (years.segment(), &year),
+                (case_folding.segment(), &folding),
+                (case_region.segment(), &case),
+            ] {
+                assert!(matches!(
+                    rows[segment.index() as usize].kind,
+                    DataKind::Passive
+                ));
+                assert_eq!(
+                    rows[segment.index() as usize].data,
+                    &prefix.0.bytes[expected_span.clone()]
+                );
+            }
             assert!(matches!(
                 &rows[PooledCodeUnits::DATA_SEGMENT.index() as usize].kind,
                 DataKind::Passive
             ));
-            assert!(matches!(
-                &rows[region.segment().index() as usize].kind,
-                DataKind::Passive
-            ));
-            assert_eq!(
-                rows[region.segment().index() as usize].data,
-                &prefix.0.bytes[span.clone()]
-            );
             let mut restored = vec![0u8; prefix.0.bytes.len()];
+            let mut active_segments = 0;
             let mut active_bytes = 0;
             for row in &rows {
                 if let DataKind::Active {
@@ -330,6 +349,7 @@ fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_a
                     offset_expr,
                 } = &row.kind
                 {
+                    active_segments += 1;
                     let Operator::I32Const { value } =
                         offset_expr.get_operators_reader().read().unwrap()
                     else {
@@ -337,48 +357,55 @@ fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_a
                     };
                     let offset = value as usize - STATIC_DATA_OFFSET as usize;
                     let end = offset + row.data.len();
-                    assert!(
-                        (end <= year.start || offset >= year.end)
-                            && (end <= span.start || offset >= span.end)
-                            && {
-                                let property = prefix.0.regexp_unicode_property_region().offsets();
-                                end <= property.start || offset >= property.end
-                            },
-                        "no active copy may touch the deferred span, including zero placeholders"
-                    );
+                    assert_eq!(offset, year.end);
+                    for deferred in [&folding, &property, &case, &span, &year] {
+                        assert!(
+                            end <= deferred.start || offset >= deferred.end,
+                            "no active copy may touch a deferred span, including zero placeholders"
+                        );
+                    }
                     restored[offset..end].copy_from_slice(row.data);
                     active_bytes += row.data.len();
                 }
             }
-            let properties = prefix.0.regexp_unicode_property_region();
-            let property = properties.offsets();
-            assert!(property.len() > 0);
-            assert!(matches!(
-                rows[properties.segment().index() as usize].kind,
-                DataKind::Passive
-            ));
             assert_eq!(
-                rows[properties.segment().index() as usize].data,
-                &prefix.0.bytes[property.clone()]
+                active_segments, 1,
+                "only the trailing metadata segment is active"
             );
             assert_eq!(
-                active_bytes + span.len() + property.len() + year.len(),
+                active_bytes
+                    + folding.len()
+                    + property.len()
+                    + case.len()
+                    + span.len()
+                    + year.len(),
                 restored.len()
             );
-            restored[year.clone()].copy_from_slice(rows[years.segment().index() as usize].data);
+            restored[folding.clone()]
+                .copy_from_slice(rows[case_folding.segment().index() as usize].data);
             restored[property.clone()]
                 .copy_from_slice(rows[properties.segment().index() as usize].data);
+            restored[case.clone()]
+                .copy_from_slice(rows[case_region.segment().index() as usize].data);
             restored[span.clone()].copy_from_slice(rows[region.segment().index() as usize].data);
+            restored[year.clone()].copy_from_slice(rows[years.segment().index() as usize].data);
             assert_eq!(restored, &prefix.0.bytes[..]);
             prefix.require_runtime_data(&bytes).unwrap();
-            if temporal {
+            for segment in [
+                Some(case_folding.segment()),
+                unicode_case.then_some(case_region.segment()),
+                temporal.then_some(years.segment()),
+            ]
+            .into_iter()
+            .flatten()
+            {
                 let mut corrupted = bytes.clone();
-                let row = &rows[years.segment().index() as usize];
-                let calendar_byte = row.range.end - row.data.len();
-                corrupted[calendar_byte] ^= 1;
+                let row = &rows[segment.index() as usize];
+                let target_byte = row.range.end - row.data.len();
+                corrupted[target_byte] ^= 1;
                 assert!(
                     prefix.require_runtime_data(&corrupted).is_err(),
-                    "calendar bytes must be admitted exactly"
+                    "passive segment {segment:?} bytes must be admitted exactly"
                 );
             }
             assert_eq!(

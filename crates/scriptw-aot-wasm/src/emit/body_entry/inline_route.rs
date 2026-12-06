@@ -127,6 +127,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::ArrayGuardedPush1
             | RuntimeHelperId::StringGuardedIndexOf1
             | RuntimeHelperId::StringGuardedEndsWith1
+            | RuntimeHelperId::StringGuardedSplit1
             | RuntimeHelperId::StringGuardedSlice1
             | RuntimeHelperId::StringGuardedSlice2
             | RuntimeHelperId::StringGuardedTrim0
@@ -237,6 +238,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree
             | RuntimeHelperId::StringConcatStringNumber
+            | RuntimeHelperId::StringConcatTwoStringsNumber
             | RuntimeHelperId::StringConcatChecked
             | RuntimeHelperId::StringAppendValue
             | RuntimeHelperId::ProgramLiteralsInitialize

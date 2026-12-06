@@ -10,16 +10,23 @@ pub(super) fn uses_only_bindings<'a>(value: &'a TypedExpr, names: &mut BTreeSet<
         | ExprIr::Number(_)
         | ExprIr::String(_) => true,
         ExprIr::Identifier(name) => names.contains(name.as_str()),
-        ExprIr::Void { expr } | ExprIr::TypeOf { expr } | ExprIr::LogicalNot { expr } => {
-            uses_only_bindings(expr, names)
-        }
+        ExprIr::Void { expr }
+        | ExprIr::TypeOf { expr }
+        | ExprIr::LogicalNot { expr }
+        | ExprIr::UnaryPlus { expr }
+        | ExprIr::UnaryMinusNumeric { expr }
+        | ExprIr::UnaryBitwiseNumeric { expr, .. } => uses_only_bindings(expr, names),
         ExprIr::StrictEquality { lhs, rhs, .. }
+        | ExprIr::LooseEquality { lhs, rhs, .. }
+        | ExprIr::CompareNumber { lhs, rhs, .. }
+        | ExprIr::CompareValue { lhs, rhs, .. }
         | ExprIr::LogicalShortCircuit { lhs, rhs, .. }
         | ExprIr::Comma { lhs, rhs }
         | ExprIr::CoerciveAdd { lhs, rhs }
         | ExprIr::StringConcat { lhs, rhs }
         | ExprIr::BinaryNumber { lhs, rhs, .. }
-        | ExprIr::CoerciveBinaryNumber { lhs, rhs, .. } => {
+        | ExprIr::CoerciveBinaryNumber { lhs, rhs, .. }
+        | ExprIr::BitwiseNumeric { lhs, rhs, .. } => {
             uses_only_bindings(lhs, names) && uses_only_bindings(rhs, names)
         }
         ExprIr::SpecOperation { operands, .. } => operands
@@ -38,10 +45,15 @@ pub(super) fn uses_only_bindings<'a>(value: &'a TypedExpr, names: &mut BTreeSet<
             ObjectPropertyIr::Data { value, .. } => uses_only_bindings(value, names),
             _ => false,
         }),
-        ExprIr::PropertyRead {
-            target,
-            key: PropertyKeyIr::StaticString(_),
-        } => uses_only_bindings(target, names),
+        ExprIr::PropertyRead { target, key } => {
+            uses_only_bindings(target, names)
+                && match key {
+                    PropertyKeyIr::StaticString(_) | PropertyKeyIr::ArrayLength => true,
+                    PropertyKeyIr::StringExpr(key) | PropertyKeyIr::ArrayIndex(key) => {
+                        uses_only_bindings(key, names)
+                    }
+                }
+        }
         ExprIr::MaterializeBinding { name, value, body } => {
             if !uses_only_bindings(value, names) || !names.insert(name) {
                 return false;

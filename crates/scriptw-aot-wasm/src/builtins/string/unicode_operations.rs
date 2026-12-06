@@ -1546,6 +1546,12 @@ impl FunctionBuilder<'_> {
                 s.release_i32_local(idx, f);
                 s.release_i32_local(len32, f);
             }
+            let unicode_case_region = b.strings.unicode_case_region();
+            assert!(
+                unicode_case_region.length() > 0,
+                "Unicode case builtins require the sealed Unicode case group"
+            );
+            s.ensure_unicode_case_tables(unicode_case_region, f);
             let result = b.emit_unicode_publish_string(output, exit, f, |b, sink, f| {
                 b.emit_unicode_case_pass(operation, locale, &units, length, sink, f)
             })?;

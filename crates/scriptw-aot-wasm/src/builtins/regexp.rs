@@ -1372,6 +1372,19 @@ impl<'a> FunctionBuilder<'a> {
             source.load(&mut function);
             destination.store(&mut function);
         }
+        let case_folding_region = self.strings.regexp_case_folding_region();
+        if case_folding_region.length() > 0 {
+            operand1.load(&mut function);
+            function.instruction(&Instruction::I64Const(
+                REGEXP_BACKREFERENCE_IGNORE_CASE as i64,
+            ));
+            function.instruction(&Instruction::I64And);
+            function.instruction(&Instruction::I32WrapI64);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.runtime_schema()
+                .ensure_regexp_case_folding(case_folding_region, &mut function);
+            function.instruction(&Instruction::End);
+        }
         function.instruction(&Instruction::Block(BlockType::Empty));
         function.instruction(&Instruction::Loop(BlockType::Empty));
         capture_utf16.load(&mut function);

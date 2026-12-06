@@ -202,32 +202,34 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        for (string_side, other) in [(&left, &right), (&right, &left)] {
-            self.emit_value_tag_is_i32(string_side, WasmRuntimeValueTag::String, function);
-            self.emit_value_tag_is_i32(other, WasmRuntimeValueTag::BigInt, function);
-            function.instruction(&Instruction::I32And);
-            self.open_frame(ControlFrameKind::If, function);
-            let text = schema.reserve_gc_local(function).initialize(
-                string_side.cast_reference::<StringValue>(schema, function),
-                function,
-            );
-            let parsed = schema.reserve_value_local(function);
-            let valid = schema.reserve_i32_local(function);
-            self.emit_string_to_bigint_locals(&text, &parsed, valid, function)?;
-            string_side.copy_from(&parsed, function);
-            valid.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            unordered.store(function);
-            schema.release_i32_local(valid, function);
-            parsed.clear(function);
-            text.clear(function);
-            unordered.load(function);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_branch_to_target(exit, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
+        if self.has_bigint() {
+            for (string_side, other) in [(&left, &right), (&right, &left)] {
+                self.emit_value_tag_is_i32(string_side, WasmRuntimeValueTag::String, function);
+                self.emit_value_tag_is_i32(other, WasmRuntimeValueTag::BigInt, function);
+                function.instruction(&Instruction::I32And);
+                self.open_frame(ControlFrameKind::If, function);
+                let text = schema.reserve_gc_local(function).initialize(
+                    string_side.cast_reference::<StringValue>(schema, function),
+                    function,
+                );
+                let parsed = schema.reserve_value_local(function);
+                let valid = schema.reserve_i32_local(function);
+                self.emit_string_to_bigint_locals(&text, &parsed, valid, function)?;
+                string_side.copy_from(&parsed, function);
+                valid.load(function);
+                function.instruction(&Instruction::I32Eqz);
+                unordered.store(function);
+                schema.release_i32_local(valid, function);
+                parsed.clear(function);
+                text.clear(function);
+                unordered.load(function);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_branch_to_target(exit, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
         }
         for value in [&left, &right] {
             self.emit_primitive_to_number_or_bigint(value, &pending, function)?;
@@ -238,39 +240,41 @@ impl FunctionBuilder<'_> {
             )?;
             value.copy_from(pending.value(), function);
         }
-        self.emit_value_tag_is_i32(&left, WasmRuntimeValueTag::BigInt, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let l = schema.reserve_gc_local(function).initialize(
-            left.cast_reference::<BigIntValue>(schema, function),
-            function,
-        );
-        self.emit_value_tag_is_i32(&right, WasmRuntimeValueTag::BigInt, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let r = schema.reserve_gc_local(function).initialize(
-            right.cast_reference::<BigIntValue>(schema, function),
-            function,
-        );
-        self.emit_bigint_compare(&l, &r, comparison, function);
-        r.clear(function);
-        function.instruction(&Instruction::Else);
-        self.emit_bigint_number_compare(&l, right.scalar(), comparison, unordered, function)?;
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        l.clear(function);
-        function.instruction(&Instruction::Else);
-        self.emit_value_tag_is_i32(&right, WasmRuntimeValueTag::BigInt, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let r = schema.reserve_gc_local(function).initialize(
-            right.cast_reference::<BigIntValue>(schema, function),
-            function,
-        );
-        self.emit_bigint_number_compare(&r, left.scalar(), comparison, unordered, function)?;
-        r.clear(function);
-        function.instruction(&Instruction::I32Const(0));
-        comparison.load(function);
-        function.instruction(&Instruction::I32Sub);
-        comparison.store(function);
-        function.instruction(&Instruction::Else);
+        if self.has_bigint() {
+            self.emit_value_tag_is_i32(&left, WasmRuntimeValueTag::BigInt, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let l = schema.reserve_gc_local(function).initialize(
+                left.cast_reference::<BigIntValue>(schema, function),
+                function,
+            );
+            self.emit_value_tag_is_i32(&right, WasmRuntimeValueTag::BigInt, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let r = schema.reserve_gc_local(function).initialize(
+                right.cast_reference::<BigIntValue>(schema, function),
+                function,
+            );
+            self.emit_bigint_compare(&l, &r, comparison, function);
+            r.clear(function);
+            function.instruction(&Instruction::Else);
+            self.emit_bigint_number_compare(&l, right.scalar(), comparison, unordered, function)?;
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            l.clear(function);
+            function.instruction(&Instruction::Else);
+            self.emit_value_tag_is_i32(&right, WasmRuntimeValueTag::BigInt, function);
+            self.open_frame(ControlFrameKind::If, function);
+            let r = schema.reserve_gc_local(function).initialize(
+                right.cast_reference::<BigIntValue>(schema, function),
+                function,
+            );
+            self.emit_bigint_number_compare(&r, left.scalar(), comparison, unordered, function)?;
+            r.clear(function);
+            function.instruction(&Instruction::I32Const(0));
+            comparison.load(function);
+            function.instruction(&Instruction::I32Sub);
+            comparison.store(function);
+            function.instruction(&Instruction::Else);
+        }
         for value in [&left, &right] {
             value.scalar().load(function);
             function.instruction(&Instruction::F64ReinterpretI64);
@@ -300,10 +304,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         comparison.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_bigint() {
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         // NaN represents the specification's unordered comparison. Every

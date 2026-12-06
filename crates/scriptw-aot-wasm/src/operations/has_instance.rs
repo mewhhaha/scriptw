@@ -1887,22 +1887,24 @@ impl FunctionBuilder<'_> {
         next.clear(function);
         header.clear(function);
         function.instruction(&Instruction::Else);
-        search.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_restart_through_method_if_direct(
-            direct,
-            call_method,
-            state_local,
-            dispatch,
-            function,
-        );
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            search.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_restart_through_method_if_direct(
+                direct,
+                call_method,
+                state_local,
+                dispatch,
+                function,
+            );
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         schema
             .call_helper(
                 ObjectGetPrototypeOfArguments::new(

@@ -183,14 +183,10 @@ impl StringPool {
         }) {
             image.region
         } else {
-            // Partial compiler test pools preserve all physical segment slots.
-            let end = STATIC_DATA_OFFSET
-                .checked_add(
-                    u32::try_from(self.compiler_owned.static_bytes)
-                        .expect("sealed image fits wasm32"),
-                )
-                .expect("sealed image address fits wasm32");
-            TemporalEastAsianYearRegion { start: end, end }
+            // Partial compiler test pools preserve all physical segment slots
+            // immediately after the normalization region (before sealed tables).
+            let start = self.normalization_image_region().end();
+            TemporalEastAsianYearRegion { start, end: start }
         }
     }
 

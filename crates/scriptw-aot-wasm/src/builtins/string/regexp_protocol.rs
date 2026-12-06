@@ -444,6 +444,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let pattern = s.reserve_value_local(f);
         let flags = s.reserve_value_local(f);
@@ -614,6 +618,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let pattern = s.reserve_value_local(f);
@@ -717,6 +725,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let pending = s.reserve_completion(f);
@@ -787,6 +799,10 @@ impl FunctionBuilder<'_> {
         flag: NativeRegExpFlag,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let output = s.reserve_completion(f);
@@ -890,6 +906,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let pending = s.reserve_completion(f);
@@ -1008,6 +1028,10 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let output = s.reserve_completion(f);
@@ -1092,6 +1116,10 @@ impl FunctionBuilder<'_> {
             &mut Function,
         ) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
+        if !self.has_regexp() {
+            f.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let s = self.runtime_schema();
         let receiver = s.reserve_value_local(f);
         let argument = s.reserve_value_local(f);

@@ -16,6 +16,7 @@ impl PackedResult {
         s: &RuntimeSchema,
         f: &mut Function,
     ) -> Self {
+        debug_assert!(kind.allocates_result_array());
         let count = s.reserve_i32_local(f);
         count.set_constant(0, f);
         let capacity = s.reserve_i32_local(f);

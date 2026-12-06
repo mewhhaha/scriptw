@@ -71,5 +71,9 @@ fn built_case_images_match_every_target_unicode_mapping_and_pool_alignment() {
         );
         assert_eq!(pool.uppercase_mapping_table_ptr, upper_address);
         assert_eq!(pool.uppercase_mapping_count, (upper.len() / 16) as u32);
+        let region = pool.unicode_case_region();
+        assert_eq!(region.start(), lower_address);
+        assert_eq!(region.end(), STATIC_DATA_OFFSET + expected.len() as u32);
+        assert_eq!(region.segment(), PassiveDataSegment::UnicodeCase);
     }
 }

@@ -181,9 +181,9 @@ impl StringPool {
                     .and_then(|prefix| prefix.regexp_unicode_property_image)
             })
             .map(|image| image.region)
-            .unwrap_or(RegExpUnicodePropertyRegion {
-                start: STATIC_DATA_OFFSET,
-                end: STATIC_DATA_OFFSET,
+            .unwrap_or_else(|| {
+                let start = self.regexp_case_folding_region().end();
+                RegExpUnicodePropertyRegion { start, end: start }
             })
     }
     pub(crate) fn regexp_unicode_property_image(&self) -> RegExpUnicodePropertyImage {

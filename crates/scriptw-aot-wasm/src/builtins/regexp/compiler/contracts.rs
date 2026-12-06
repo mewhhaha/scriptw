@@ -812,6 +812,13 @@ impl FunctionBuilder<'_> {
             fold_table,
             fold_count,
         };
+        let case_folding_region = self.strings.regexp_case_folding_region();
+        assert!(
+            case_folding_region.length() > 0,
+            "runtime RegExp compiler requires both character-mode folding tables"
+        );
+        self.runtime_schema()
+            .ensure_regexp_case_folding(case_folding_region, function);
         character_mode.emit_is_unicode(function);
         function.instruction(&Instruction::If(BlockType::Empty));
         for (index, folding) in [RegExpCaseFolding::Unicode, RegExpCaseFolding::Legacy]

@@ -62,19 +62,33 @@ impl FunctionBuilder<'_> {
     /// Advances over units that stand for themselves and leaves the first
     /// other one (`"`, `\`, a control unit, or -1 at the end) in `unit`.
     fn emit_json_string_run(&mut self, cursor: &JsonCursor<'_>, unit: I32Local, f: &mut Function) {
+        self.emit_json_plain_run_from(&cursor.units, cursor.at, cursor.end, unit, f);
+    }
+
+    /// Advances `pos` (`pos <= end`) over plain JSON string units and leaves
+    /// the first stopping unit (`"`, `\`, a control unit `< 0x20`, or -1 at
+    /// `end`) in `unit`.
+    fn emit_json_plain_run_from(
+        &mut self,
+        units: &GcLocal<CodeUnitArray>,
+        pos: I32Local,
+        end: I32Local,
+        unit: I32Local,
+        f: &mut Function,
+    ) {
         const INLINE_PREFIX: i32 = 8;
         let s = self.runtime_schema();
         let limit = s.reserve_i32_local(f);
-        cursor.end.load(f);
+        end.load(f);
         if self.runtime_helper_base.is_some() {
             // Scan short keys, values and runs here. Hand off only after
             // seeing eight consecutive plain units rather than on every token
             // that happens to have at least eight source units remaining.
-            cursor.at.load(f);
+            pos.load(f);
             f.instruction(&Instruction::I32Const(INLINE_PREFIX));
             f.instruction(&Instruction::I32Add);
-            cursor.end.load(f);
-            cursor.at.load(f);
+            end.load(f);
+            pos.load(f);
             f.instruction(&Instruction::I32Sub);
             f.instruction(&Instruction::I32Const(INLINE_PREFIX));
             f.instruction(&Instruction::I32LeU);
@@ -84,16 +98,19 @@ impl FunctionBuilder<'_> {
         let done = self.open_frame(ControlFrameKind::Block, f);
         let prefixed = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.at.load(f);
+        pos.load(f);
         limit.load(f);
         f.instruction(&Instruction::I32Eq);
         self.emit_branch_if_to_target(prefixed, f);
         s.array_type::<CodeUnitArray>()
-            .read(&cursor.units, cursor.at, s, f)
+            .read(units, pos, s, f)
             .store(unit, f);
         emit_json_string_run_stop(unit, f);
         self.emit_branch_if_to_target(done, f);
-        cursor.advance(f);
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        pos.store(f);
         self.emit_branch_to_target(next, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
@@ -101,21 +118,25 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         unit.set_constant(-1, f);
         if let Some(base) = self.runtime_helper_base {
-            cursor.at.load(f);
-            cursor.end.load(f);
+            pos.load(f);
+            end.load(f);
             f.instruction(&Instruction::I32LtU);
             self.open_frame(ControlFrameKind::If, f);
             s.call_helper(
-                crate::runtime_helpers::JsonParsePlainRunArguments::new(
-                    &cursor.units,
-                    cursor.at,
-                    cursor.end,
-                ),
+                crate::runtime_helpers::JsonParsePlainRunArguments::new(units, pos, end),
                 base,
                 f,
             )
-            .store(cursor.at, f);
-            cursor.peek(unit, s, f);
+            .store(pos, f);
+            pos.load(f);
+            end.load(f);
+            f.instruction(&Instruction::I32LtU);
+            self.open_frame(ControlFrameKind::If, f);
+            s.array_type::<CodeUnitArray>()
+                .read(units, pos, s, f)
+                .store(unit, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
@@ -126,8 +147,9 @@ impl FunctionBuilder<'_> {
 
     /// Decodes a token whose first run, `start..at`, stopped at `unit`, which
     /// is not `"`. Every escape spans at least two raw units and decodes to
-    /// one, so the raw span up to the first `"` outside a backslash pair
-    /// bounds the units written before the closing quote or the first error.
+    /// one, so the raw span up to the first `"` or unescaped control unit
+    /// outside a backslash pair bounds the units written before the closing
+    /// quote or the first error.
     fn emit_json_escaped_string(
         &mut self,
         cursor: &JsonCursor<'_>,
@@ -137,12 +159,23 @@ impl FunctionBuilder<'_> {
         message: RuntimeErrorMessage,
         f: &mut Function,
     ) -> Result<GcLocal<StringValue>, EmitError> {
+        // The first plain run already ruled out `"` and plain units, so
+        // anything other than `\` is an unescaped control unit or EOF.
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(92));
+        f.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_json_bad_text(realm, message, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         let s = self.runtime_schema();
         let scan = s.reserve_i32_local(f);
         let probe = s.reserve_i32_local(f);
         let escape_count = s.reserve_i32_local(f);
-        escape_count.set_constant(0, f);
+        escape_count.set_constant(1, f);
         cursor.at.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
         scan.store(f);
         let scanned = self.open_frame(ControlFrameKind::Block, f);
         let step = self.open_frame(ControlFrameKind::Loop, f);
@@ -150,25 +183,17 @@ impl FunctionBuilder<'_> {
         cursor.end.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(scanned, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&cursor.units, scan, s, f)
-            .store(probe, f);
-        probe.load(f);
-        f.instruction(&Instruction::I32Const(34));
-        f.instruction(&Instruction::I32Eq);
-        self.emit_branch_if_to_target(scanned, f);
+        self.emit_json_plain_run_from(&cursor.units, scan, cursor.end, probe, f);
         probe.load(f);
         f.instruction(&Instruction::I32Const(92));
-        f.instruction(&Instruction::I32Eq);
-        probe.store(f);
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(scanned, f);
         escape_count.load(f);
-        probe.load(f);
+        f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
         escape_count.store(f);
         scan.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        probe.load(f);
+        f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Add);
         scan.store(f);
         self.emit_branch_to_target(step, f);

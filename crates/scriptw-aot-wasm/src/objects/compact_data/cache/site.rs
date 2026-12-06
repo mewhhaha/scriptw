@@ -6,7 +6,8 @@
 //! objects can answer the first record's own slot inline. Loop sites also
 //! probe the second record and closed tails inline. R handles the remaining
 //! candidates and prototype holders. A write site can replace an existing
-//! writable own slot inline.
+//! writable own slot or perform a cached inline shape-transition add above a
+//! closed prototype tail inline.
 #[cfg(test)]
 use super::proof_trace::ProofStep;
 use super::*;
@@ -527,8 +528,10 @@ impl FunctionBuilder<'_> {
     /// Stores `value` and falls through when the record proves that
     /// OrdinarySet(target, key, value, receiver) only replaces the value of
     /// an existing writable own compact data property (with all needed SoA
-    /// backings present for array storage). Every other case branches to
-    /// `miss` having written nothing and retaining no temporary root.
+    /// backings present for array storage) or adds the key by a cached shape
+    /// transition into inline compact storage above a closed prototype tail.
+    /// Every other case branches to `miss` having written nothing and
+    /// retaining no temporary root.
     fn emit_own_compact_record_store(
         &mut self,
         target: &ValueLocals,
@@ -547,14 +550,17 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(miss, f);
         }
-        let object = target.sealed_reference_or_branch::<OrdinaryObject>(
-            s,
-            self.local_branch_label(miss),
+        let object = s.reserve_non_null_gc_local(f).initialize(
+            target.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(miss),
+                f,
+            ),
             f,
         );
         let properties = s.reserve_non_null_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read_top(object, f)
+                .read(&object, s, f)
                 .reference(),
             f,
         );
@@ -569,11 +575,13 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
+        let stored = self.open_frame(ControlFrameKind::Block, f);
+        let add = self.open_frame(ControlFrameKind::Block, f);
         let _ = live_shape.load(s, f);
         s.field(OwnDataReadCacheSchema::SHAPE).read(record, s, f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(miss, f);
+        self.emit_branch_if_to_target(add, f);
         let slot = s.reserve_i32_local(f);
         s.field(OwnDataReadCacheSchema::SLOT)
             .read(record, s, f)
@@ -588,8 +596,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32And);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
-        live_shape.clear(f);
-        let stored = self.open_frame(ControlFrameKind::Block, f);
         let array_store = self.open_frame(ControlFrameKind::Block, f);
         let inline = s.reserve_non_null_gc_local(f).initialize(
             storage.sealed_subtype_or_branch::<InlineCompactDataStorage>(
@@ -612,9 +618,206 @@ impl FunctionBuilder<'_> {
         );
         self.emit_array_compact_backed_store_or_branch(&array, slot, value, miss, f);
         array.clear(f);
+        s.release_i32_local(slot, f);
+        self.emit_branch_to_target(stored, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(slot, f);
+
+        // Cached shape-transition add into inline compact storage above a
+        // closed prototype tail (no intermediate holder, inline capacity only).
+        let _ = live_shape.load(s, f);
+        s.field(OwnDataReadCacheSchema::ADD_PARENT)
+            .read(record, s, f);
+        f.instruction(&Instruction::RefEq);
+        s.field(OrdinaryObjectSchema::EXTENSIBLE)
+            .read(&object, s, f);
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+        s.field(OwnDataReadCacheSchema::ADD_HOLDER)
+            .read(record, s, f);
+        f.instruction(&Instruction::I32Const(super::write::AddHolder::None.word()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let inline = s.reserve_non_null_gc_local(f).initialize(
+            storage.sealed_subtype_or_branch::<InlineCompactDataStorage>(
+                s,
+                self.local_branch_label(miss),
+                f,
+            ),
+            f,
+        );
+        let count = s.reserve_i32_local(f);
+        s.array_type::<CompactShapeKeys>().length_top(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&live_shape, s, f)
+                .reference(),
+            f,
+        );
+        count.store(f);
+        count.load(f);
+        f.instruction(&Instruction::I32Const(
+            super::super::INLINE_COMPACT_FIELDS as i32,
+        ));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(miss, f);
+        let child = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OwnDataReadCacheSchema::ADD_CHILD)
+                .read(record, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(miss), f),
+            f,
+        );
+        let tail = s.reserve_i32_local(f);
+        s.field(OwnDataReadCacheSchema::ADD_TAIL)
+            .read(record, s, f)
+            .store(tail, f);
+        self.emit_inline_closed_tail_or_branch(&object, tail, miss, f);
+        s.release_i32_local(tail, f);
+        self.emit_inline_compact_record_append(&object, &inline, &child, count, value, f);
+        child.clear(f);
+        s.release_i32_local(count, f);
+        inline.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        live_shape.clear(f);
         storage.clear(f);
+        object.clear(f);
+    }
+
+    /// Publishes an inline compact storage for `child` (`count + 1 <=
+    /// INLINE_COMPACT_FIELDS` keys) extending `inline` with `value` at slot
+    /// `count`, and installs it on `object`.
+    fn emit_inline_compact_record_append(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        inline: &GcLocal<InlineCompactDataStorage>,
+        child: &GcLocal<CompactDataShape>,
+        count: I32Local,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        count.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        // Fast 1 -> 2 inline construction: initialize slot 1 at birth without
+        // mutating GC reference fields in a separate store.
+        let tags = s.reserve_i32_local(f);
+        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
+            .read(inline, s, f);
+        f.instruction(&Instruction::I32Const(!(0xff << 8)));
+        f.instruction(&Instruction::I32And);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Or);
+        tags.store(f);
+        let first = s.reserve_value_local(f);
+        s.field(InlineCompactDataStorageSchema::SCALAR0)
+            .read(inline, s, f)
+            .store_i64(first.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE0)
+            .read(inline, s, f)
+            .store_eq(first.reference(), f);
+        let next = s.reserve_non_null_gc_local(f).initialize(
+            s.struct_type::<InlineCompactDataStorage>()
+                .construct(
+                    (
+                        GcOperand::reference(child, s),
+                        GcOperand::i32_local(tags),
+                        GcOperand::i64_local(first.scalar()),
+                        GcOperand::i64_local(value.scalar()),
+                        GcOperand::i64(0),
+                        GcOperand::i64(0),
+                        GcOperand::eq_reference(first.reference()),
+                        GcOperand::eq_reference(value.reference()),
+                        GcOperand::null_eq(),
+                        GcOperand::null_eq(),
+                    ),
+                    f,
+                )
+                .upcast::<CompactDataStorage>()
+                .upcast(),
+            f,
+        );
+        first.clear(f);
+        s.release_i32_local(tags, f);
+        s.field(OrdinaryObjectSchema::PROPERTIES).write(
+            object,
+            GcOperand::reference(&next, s),
+            s,
+            f,
+        );
+        next.clear(f);
+        f.instruction(&Instruction::Else);
+        let first = s.reserve_value_local(f);
+        let second = s.reserve_value_local(f);
+        let third = s.reserve_value_local(f);
+        let fourth = s.reserve_value_local(f);
+        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
+            .read(inline, s, f)
+            .store(first.tag(), f);
+        s.field(InlineCompactDataStorageSchema::SCALAR0)
+            .read(inline, s, f)
+            .store_i64(first.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::SCALAR1)
+            .read(inline, s, f)
+            .store_i64(second.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::SCALAR2)
+            .read(inline, s, f)
+            .store_i64(third.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::SCALAR3)
+            .read(inline, s, f)
+            .store_i64(fourth.scalar(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE0)
+            .read(inline, s, f)
+            .store_eq(first.reference(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE1)
+            .read(inline, s, f)
+            .store_eq(second.reference(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE2)
+            .read(inline, s, f)
+            .store_eq(third.reference(), f);
+        s.field(InlineCompactDataStorageSchema::REFERENCE3)
+            .read(inline, s, f)
+            .store_eq(fourth.reference(), f);
+        let grown = s.reserve_non_null_gc_local(f).initialize(
+            s.struct_type::<InlineCompactDataStorage>().construct(
+                (
+                    GcOperand::reference(child, s),
+                    GcOperand::i32_local(first.tag()),
+                    GcOperand::i64_local(first.scalar()),
+                    GcOperand::i64_local(second.scalar()),
+                    GcOperand::i64_local(third.scalar()),
+                    GcOperand::i64_local(fourth.scalar()),
+                    GcOperand::eq_reference(first.reference()),
+                    GcOperand::eq_reference(second.reference()),
+                    GcOperand::eq_reference(third.reference()),
+                    GcOperand::eq_reference(fourth.reference()),
+                ),
+                f,
+            ),
+            f,
+        );
+        fourth.clear(f);
+        third.clear(f);
+        second.clear(f);
+        first.clear(f);
+        self.emit_inline_compact_recorded_store_at(&grown, count, value, f);
+        let next = s
+            .reserve_non_null_gc_local(f)
+            .initialize(grown.load(s, f).upcast::<CompactDataStorage>().upcast(), f);
+        grown.clear(f);
+        s.field(OrdinaryObjectSchema::PROPERTIES).write(
+            object,
+            GcOperand::reference(&next, s),
+            s,
+            f,
+        );
+        next.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
     }
 }

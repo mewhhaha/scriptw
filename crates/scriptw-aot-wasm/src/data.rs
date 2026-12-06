@@ -64,6 +64,7 @@ pub(crate) use compact_array_recipes::{
 mod normalization;
 mod unicode_case_tables;
 use normalization::NormalizationMapping;
+pub(crate) use unicode_case_tables::UnicodeCaseRegion;
 
 pub(crate) const UNHANDLED_REJECTION_TOSTRING_THROWN_MESSAGE: &str =
     "unhandled rejection diagnostic ToString threw";
@@ -81,6 +82,8 @@ pub(crate) enum PassiveDataSegment {
     Normalization,
     RegExpUnicodeProperties,
     TemporalEastAsianYears,
+    RegExpCaseFolding,
+    UnicodeCase,
 }
 impl PassiveDataSegment {
     pub(crate) const fn index(self) -> u32 {
@@ -89,13 +92,44 @@ impl PassiveDataSegment {
             Self::Normalization => 1,
             Self::RegExpUnicodeProperties => 2,
             Self::TemporalEastAsianYears => 3,
+            Self::RegExpCaseFolding => 4,
+            Self::UnicodeCase => 5,
         }
     }
 }
 
-pub(crate) const RUNTIME_DATA_SEGMENT_COUNT: usize = 8;
+pub(crate) const RUNTIME_DATA_SEGMENT_COUNT: usize = 7;
 /// R's static arena in virtual-address order, excluding its UTF-16 segment.
-pub(crate) const RUNTIME_STATIC_SEGMENT_ORDER: [usize; 7] = [4, 2, 5, 1, 6, 3, 7];
+/// All five cold table families are passive (4, 2, 5, 1, 3); only the trailing
+/// runtime metadata tables (6) are active.
+pub(crate) const RUNTIME_STATIC_SEGMENT_ORDER: [usize; 6] = [4, 2, 5, 1, 3, 6];
+
+/// The exact virtual address range reserved by the sealed RegExp case-folding
+/// tables. Bytes remain in the canonical arena for address/identity admission
+/// but R installs them only on the first case-insensitive backreference or
+/// runtime RegExp compilation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RegExpCaseFoldingRegion {
+    start: u32,
+    end: u32,
+}
+impl RegExpCaseFoldingRegion {
+    pub(crate) const fn start(self) -> u32 {
+        self.start
+    }
+    pub(crate) const fn end(self) -> u32 {
+        self.end
+    }
+    pub(crate) const fn length(self) -> u32 {
+        self.end - self.start
+    }
+    pub(crate) const fn segment(self) -> PassiveDataSegment {
+        PassiveDataSegment::RegExpCaseFolding
+    }
+    fn offsets(self) -> std::ops::Range<usize> {
+        (self.start - STATIC_DATA_OFFSET) as usize..(self.end - STATIC_DATA_OFFSET) as usize
+    }
+}
 
 /// The exact virtual address range reserved by the sealed normalization group.
 /// Bytes remain in the canonical arena for address/identity admission but R
@@ -524,6 +558,7 @@ pub(crate) struct StringPool {
     pending_regexp_programs: Vec<RegExpProgramStaticKey>,
     needed_regexp_case_folding: BTreeSet<RegExpCaseFolding>,
     regexp_case_folding_tables: BTreeMap<RegExpCaseFolding, RegExpCaseFoldingTable>,
+    pub(crate) regexp_case_folding_region: Option<RegExpCaseFoldingRegion>,
     regexp_unicode_property_image: Option<RegExpUnicodePropertyImage>,
     temporal_east_asian_year_image: Option<TemporalEastAsianYearImage>,
     runtime_regexp_programs: Vec<(String, String, RuntimeRegExpEntry)>,
@@ -546,6 +581,7 @@ pub(crate) struct StringPool {
     pub(crate) cased_range_count: u32,
     pub(crate) case_ignorable_range_table_ptr: u32,
     pub(crate) case_ignorable_range_count: u32,
+    pub(crate) unicode_case_region: Option<UnicodeCaseRegion>,
     pub(crate) normalization_region: Option<NormalizationRegion>,
     pub(crate) canonical_decomposition_table_ptr: u32,
     pub(crate) canonical_decomposition_count: u32,
@@ -4887,6 +4923,7 @@ impl StringPool {
     }
 
     fn append_regexp_case_folding_tables(&mut self) {
+        let mut region_start = None;
         for folding in self.needed_regexp_case_folding.clone() {
             if self.regexp_case_folding_table(folding).is_some() {
                 continue;
@@ -4894,6 +4931,7 @@ impl StringPool {
             let mappings = folding.mappings();
             self.align_bytes(8);
             let ptr = STATIC_DATA_OFFSET + self.bytes.len() as u32;
+            region_start.get_or_insert(ptr);
             for &(source, canonical) in mappings {
                 self.bytes.extend_from_slice(&source.to_le_bytes());
                 self.bytes.extend_from_slice(&canonical.to_le_bytes());
@@ -4906,6 +4944,29 @@ impl StringPool {
                 },
             );
         }
+        if let Some(start) = region_start {
+            let end = STATIC_DATA_OFFSET + self.bytes.len() as u32;
+            let start = self.regexp_case_folding_region.map_or(start, |existing| {
+                assert_eq!(
+                    existing.end, start,
+                    "RegExp case folding tables must be contiguous"
+                );
+                existing.start
+            });
+            self.regexp_case_folding_region = Some(RegExpCaseFoldingRegion { start, end });
+        }
+    }
+
+    pub(crate) fn regexp_case_folding_region(&self) -> RegExpCaseFoldingRegion {
+        self.regexp_case_folding_region
+            .or_else(|| {
+                self.runtime_prefix()
+                    .and_then(|prefix| prefix.regexp_case_folding_region)
+            })
+            .unwrap_or(RegExpCaseFoldingRegion {
+                start: STATIC_DATA_OFFSET,
+                end: STATIC_DATA_OFFSET,
+            })
     }
 
     pub(crate) fn regexp_case_folding_table(
@@ -4945,12 +5006,17 @@ impl StringPool {
     }
 
     /// Partial compiler-only test pools keep the same physical segment roles
-    /// with an empty deferred region before the following calendar image.
+    /// with an empty deferred region immediately after Unicode case tables.
     pub(super) fn normalization_image_region(&self) -> NormalizationRegion {
-        self.normalization_region.unwrap_or_else(|| {
-            let end = self.temporal_east_asian_year_region().start();
-            NormalizationRegion { start: end, end }
-        })
+        self.normalization_region
+            .or_else(|| {
+                self.runtime_prefix()
+                    .and_then(|prefix| prefix.normalization_region)
+            })
+            .unwrap_or_else(|| {
+                let start = self.unicode_case_region().end();
+                NormalizationRegion { start, end: start }
+            })
     }
 
     /// Publish cold images without initializing their reserved linear ranges.
@@ -4962,13 +5028,21 @@ impl StringPool {
                 .iter()
                 .copied(),
         );
-        let normalization = self.normalization_image_region();
-        let norm = normalization.offsets();
+        let case_folding = self.regexp_case_folding_region();
+        let folding = case_folding.offsets();
         let properties = self.regexp_unicode_property_region();
         let property = properties.offsets();
+        let unicode_case = self.unicode_case_region();
+        let case = unicode_case.offsets();
+        let normalization = self.normalization_image_region();
+        let norm = normalization.offsets();
         let years = self.temporal_east_asian_year_region();
         let year = years.offsets();
-        assert!(property.end <= norm.start && norm.end <= year.start);
+        assert_eq!(folding.start, 0);
+        assert_eq!(folding.end, property.start);
+        assert_eq!(property.end, case.start);
+        assert_eq!(case.end, norm.start);
+        assert_eq!(norm.end, year.start);
         assert!(year.end <= boundary.static_bytes);
         assert_eq!(section.len(), normalization.segment().index());
         section.passive(self.bytes[norm.clone()].iter().copied());
@@ -4976,18 +5050,15 @@ impl StringPool {
         section.passive(self.bytes[property.clone()].iter().copied());
         assert_eq!(section.len(), years.segment().index());
         section.passive(self.bytes[year.clone()].iter().copied());
-        for (span, address) in [
-            (0..property.start, STATIC_DATA_OFFSET),
-            (property.end..norm.start, properties.end()),
-            (norm.end..year.start, normalization.end()),
-            (year.end..boundary.static_bytes, years.end()),
-        ] {
-            section.active(
-                0,
-                &wasm_encoder::ConstExpr::i32_const(address as i32),
-                self.bytes[span].iter().copied(),
-            );
-        }
+        assert_eq!(section.len(), case_folding.segment().index());
+        section.passive(self.bytes[folding.clone()].iter().copied());
+        assert_eq!(section.len(), unicode_case.segment().index());
+        section.passive(self.bytes[case.clone()].iter().copied());
+        section.active(
+            0,
+            &wasm_encoder::ConstExpr::i32_const(years.end() as i32),
+            self.bytes[year.end..boundary.static_bytes].iter().copied(),
+        );
         assert_eq!(section.len() as usize, RUNTIME_DATA_SEGMENT_COUNT);
     }
 

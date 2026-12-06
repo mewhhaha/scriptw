@@ -79,6 +79,7 @@ pub(super) fn compile(
         ArrayPrototypePush => ArrayGuardedPush1, compile_array_guarded_push1_helper;
         StringPrototypeIndexOf => StringGuardedIndexOf1, compile_string_guarded_index_of1_helper;
         StringPrototypeEndsWith => StringGuardedEndsWith1, compile_string_guarded_ends_with1_helper;
+        StringPrototypeSplit => StringGuardedSplit1, compile_string_guarded_split1_helper;
         StringPrototypeSlice => StringGuardedSlice1, compile_string_guarded_slice1_helper;
         StringPrototypeSlice => StringGuardedSlice2, compile_string_guarded_slice2_helper;
         StringPrototypeTrim => StringGuardedTrim0, compile_string_guarded_trim0_helper;

@@ -76,52 +76,60 @@ impl FunctionBuilder<'_> {
         let descriptor = schema
             .reserve_gc_local::<PropertyDescriptor, Nullable>(function)
             .initialize_null(schema, function);
-        let pending = schema.reserve_completion(function);
-        pending.initialize(function);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let proxy = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<ProxyObject>(schema, function),
-            function,
-        );
-        self.emit_load_live_proxy_slots(
-            &proxy,
-            ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-            &pending,
-            function,
-            |builder, slots, function| {
-                builder.emit_proxy_get_own_property_descriptor(
-                    slots,
-                    key,
-                    &descriptor,
-                    &pending,
-                    function,
-                )
-            },
-        )?;
-        proxy.clear(function);
-        function.instruction(&Instruction::Else);
-        let source = self
-            .emit_non_proxy_own_descriptor(target, key, function)?
-            .into_descriptor();
-        descriptor.replace(source.load(schema, function), function);
-        source.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        pending.kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        self.completion().copy_from(&pending, function);
-        self.emit_propagate_current_throw(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        pending.clear(function);
+        if self.has_proxy() {
+            let pending = schema.reserve_completion(function);
+            pending.initialize(function);
+            target.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let proxy = schema.reserve_gc_local(function).initialize(
+                target.cast_reference::<ProxyObject>(schema, function),
+                function,
+            );
+            self.emit_load_live_proxy_slots(
+                &proxy,
+                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                &pending,
+                function,
+                |builder, slots, function| {
+                    builder.emit_proxy_get_own_property_descriptor(
+                        slots,
+                        key,
+                        &descriptor,
+                        &pending,
+                        function,
+                    )
+                },
+            )?;
+            proxy.clear(function);
+            function.instruction(&Instruction::Else);
+            let source = self
+                .emit_non_proxy_own_descriptor(target, key, function)?
+                .into_descriptor();
+            descriptor.replace(source.load(schema, function), function);
+            source.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            pending.kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            self.completion().copy_from(&pending, function);
+            self.emit_propagate_current_throw(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            pending.clear(function);
+        } else {
+            let source = self
+                .emit_non_proxy_own_descriptor(target, key, function)?
+                .into_descriptor();
+            descriptor.replace(source.load(schema, function), function);
+            source.clear(function);
+        }
         Ok(descriptor)
     }
 }

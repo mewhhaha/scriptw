@@ -215,9 +215,8 @@ enum Defect {
     FunctionResult,
     ExportKind,
     ForeignImport,
-    DataOffset,
-    MiddleDataOffset,
-    SuffixDataOffset,
+    ActiveCaseFoldingImage,
+    ActiveUnicodeCaseImage,
     PostCalendarDataOffset,
     ActiveCalendarImage,
     CalendarImageLength,
@@ -342,32 +341,29 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
             data.passive([31, 32, 33, 34]); // Chinese/Dangi retained rows
         }
     }
-    data.active(
-        PRIVATE,
-        &ConstExpr::i32_const(
-            STATIC_DATA_OFFSET as i32 + i32::from(matches!(defect, Defect::DataOffset)),
-        ),
-        [0, 65],
-    );
-    data.active(
-        PRIVATE,
-        &ConstExpr::i32_const(
-            STATIC_DATA_OFFSET as i32 + 5 + i32::from(matches!(defect, Defect::MiddleDataOffset)),
-        ),
-        [66],
-    );
-    data.active(
-        PRIVATE,
-        &ConstExpr::i32_const(
-            STATIC_DATA_OFFSET as i32 + 8 + i32::from(matches!(defect, Defect::SuffixDataOffset)),
-        ),
-        [67],
-    );
+    if matches!(defect, Defect::ActiveCaseFoldingImage) {
+        data.active(
+            PRIVATE,
+            &ConstExpr::i32_const(STATIC_DATA_OFFSET as i32),
+            [41, 42],
+        );
+    } else {
+        data.passive([41, 42]); // RegExp case folding image
+    }
+    if matches!(defect, Defect::ActiveUnicodeCaseImage) {
+        data.active(
+            PRIVATE,
+            &ConstExpr::i32_const(STATIC_DATA_OFFSET as i32 + 5),
+            [51],
+        );
+    } else {
+        data.passive([51]); // Unicode case image
+    }
     data.active(
         PRIVATE,
         &ConstExpr::i32_const(
             STATIC_DATA_OFFSET as i32
-                + 13
+                + 12
                 + i32::from(matches!(defect, Defect::PostCalendarDataOffset)),
         ),
         [68],
@@ -395,7 +391,7 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
             1,
             vec![0],
             vec![global_type],
-            PoolBoundary::from_runtime_cache(14, 4, 2).unwrap(),
+            PoolBoundary::from_runtime_cache(13, 4, 2).unwrap(),
         ),
     ))
 }
@@ -415,15 +411,12 @@ fn runtime_cache_reconstructs_calendar_rows_between_exact_active_fragments() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(data.len(), 8);
+    assert_eq!(data.len(), RUNTIME_DATA_SEGMENT_COUNT);
     let image = RUNTIME_STATIC_SEGMENT_ORDER
         .into_iter()
         .flat_map(|index| data[index].iter().copied())
         .collect::<Vec<_>>();
-    assert_eq!(
-        image,
-        [0, 65, 21, 22, 23, 66, 11, 12, 67, 31, 32, 33, 34, 68]
-    );
+    assert_eq!(image, [41, 42, 21, 22, 23, 51, 11, 12, 31, 32, 33, 34, 68]);
     let identity = identity();
     let key = identity.cache_key(&[17; 32]);
     let admitted = decode(&encode(&runtime, key), key, &identity).unwrap();
@@ -574,9 +567,8 @@ fn runtime_cache_rejects_validly_checksummed_wrong_abi_or_unvalidated_wasm() {
         Defect::FunctionResult,
         Defect::ExportKind,
         Defect::ForeignImport,
-        Defect::DataOffset,
-        Defect::MiddleDataOffset,
-        Defect::SuffixDataOffset,
+        Defect::ActiveCaseFoldingImage,
+        Defect::ActiveUnicodeCaseImage,
         Defect::PostCalendarDataOffset,
         Defect::ActiveCalendarImage,
         Defect::CalendarImageLength,

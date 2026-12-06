@@ -10,6 +10,7 @@ const CALLS: &str = r#"
 function pushOne(a, item) { const result = a.push(item()); return result; }
 function endsOne(s, search) { const result = s.endsWith(search); return result; }
 function indexOne(s, search) { const result = s.indexOf(search); return result; }
+function splitOne(s, separator) { const result = s.split(separator); return result; }
 function sliceOne(s, from) { const result = s.slice(from); return result; }
 function sliceTwo(s, from, to) { const result = s.slice(from, to); return result; }
 function arraySliceTwo(value, end) { const result = [value].slice(0, end); return result; }
@@ -71,6 +72,35 @@ const originalEndsWith = String.prototype.endsWith;
 String.prototype.endsWith = function(suffix) { return this.length + suffix; };
 expect(endsOne("a/", 3), 5);
 String.prototype.endsWith = originalEndsWith;
+expect(splitOne("a/b/c", "/").join("|"), "a|b|c");
+expect(splitOne("", "/").join("|"), "");
+expect(splitOne("", "/").length, 1);
+expect(splitOne("abc", "/").join("|"), "abc");
+expect(splitOne("/a/", "/").join("|"), "|a|");
+expect(splitOne("//", "/").join("|"), "||");
+expect(splitOne("a😀b", "\ud83d")[1].charCodeAt(0), 0xde00);
+expect(splitOne("a😀b", "😀").join("|"), "a|b");
+expect(splitOne("ab", "").join("|"), "a|b");
+expect(splitOne("a/b", undefined).join("|"), "a/b");
+expect(splitOne("a/b", /\/+/).join("|"), "a|b");
+expect(splitOne("a/b", { [Symbol.split]() { return ["custom"]; } })[0], "custom");
+Object.defineProperty(String.prototype, Symbol.split, {
+    configurable: true,
+    value() { return ["string-proto"]; },
+});
+expect(splitOne("a/b", "/")[0], "string-proto");
+delete String.prototype[Symbol.split];
+Object.defineProperty(Object.prototype, Symbol.split, {
+    configurable: true,
+    value() { return ["object-proto"]; },
+});
+expect(splitOne("a/b", "/")[0], "object-proto");
+delete Object.prototype[Symbol.split];
+const originalSplit = String.prototype.split;
+String.prototype.split = function(sep) { return [this, sep]; };
+expect(splitOne("a/b", "/").join("|"), "a/b|/");
+String.prototype.split = originalSplit;
+expect(splitOne({ toString() { return "a/b"; }, split: String.prototype.split }, "/").join("|"), "a|b");
 expect(sliceOne("abcd", -3), "bcd");
 expect(sliceOne("abcd", -1e20), "abcd");
 expect(sliceOne("abcd", 1.9), "bcd");
@@ -204,6 +234,7 @@ fn guarded_fixed_calls_keep_native_guards_and_fallback_in_runtime() {
                 ("pushOne", "array_guarded_push1", "local_call_1"),
                 ("indexOne", "string_guarded_index_of1", "local_call_1"),
                 ("endsOne", "string_guarded_ends_with1", "local_call_1"),
+                ("splitOne", "string_guarded_split1", "local_call_1"),
                 ("sliceOne", "string_guarded_slice1", "local_call_1"),
                 ("sliceTwo", "string_guarded_slice2", "local_call_2"),
                 ("trimZero", "string_guarded_trim0", "local_call_0"),

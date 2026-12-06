@@ -159,9 +159,10 @@ fn captured_binding_initialization_proves_only_instantiated_bindings() {
             let lexical = 2;
             const constant = 3;
             class Klass {}
+            const lateConstant = Math.abs(4);
             function declared() { return 0; }
             return function read() {
-                return [hoisted, lexical, constant, Klass, declared, simple,
+                return [hoisted, lexical, constant, lateConstant, Klass, declared, simple,
                     moduleLexical, moduleDeclared];
             };
         }
@@ -179,7 +180,7 @@ fn captured_binding_initialization_proves_only_instantiated_bindings() {
             .unwrap_or_else(|| panic!("{function} captures {source}"))
             .initialization
     };
-    for source in ["hoisted", "declared", "simple"] {
+    for source in ["hoisted", "constant", "declared", "simple"] {
         assert_eq!(
             capture("read", source),
             Initialization::BeforeAnyReference,
@@ -187,10 +188,10 @@ fn captured_binding_initialization_proves_only_instantiated_bindings() {
         );
     }
     // Module function declarations stay checked: a cyclic import can reach
-    // them before the module body runs.
+    // them before the module body runs. Non-leading/impure `const` stays checked.
     for source in [
         "lexical",
-        "constant",
+        "lateConstant",
         "Klass",
         "moduleLexical",
         "moduleDeclared",

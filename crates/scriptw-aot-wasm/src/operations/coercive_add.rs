@@ -17,7 +17,8 @@ enum StringAddSite<'a> {
     /// One operand is expected to be a String.
     Expected { side: StringAddSide },
     /// `(a + b) + c` whose inner addition is an `Expected` site: three
-    /// Strings concatenate into one result without the intermediate one.
+    /// Strings, or two Strings followed by a Number, concatenate into one
+    /// result without the intermediate one.
     Chain {
         inner_lhs: &'a TypedExpr,
         inner_rhs: &'a TypedExpr,
@@ -372,11 +373,59 @@ impl FunctionBuilder<'_> {
                 function.instruction(&Instruction::I32Eq);
                 self.open_frame(ControlFrameKind::If, function);
                 // ToString(Number) is Number::toString, which cannot throw.
-                third.replace(
-                    self.emit_number_to_string_payload(right.scalar(), function)?
-                        .nullable(),
+                // Fuse prefix String(s) and the Number into one helper call
+                // and one allocation; null signals `MAX_STRING_LENGTH`.
+                let first_string = schema.reserve_gc_local(function).initialize(
+                    first.load(schema, function).require_non_null(function),
                     function,
                 );
+                second.load(schema, function).is_null(function);
+                self.open_frame(ControlFrameKind::If, function);
+                text.replace(
+                    schema.helper_reference_on_stack(schema.call_helper(
+                        crate::runtime_helpers::StringConcatStringNumberArguments::new(
+                            &first_string,
+                            right.scalar(),
+                        ),
+                        self.runtime_helper_base()?,
+                        function,
+                    )),
+                    function,
+                );
+                function.instruction(&Instruction::Else);
+                let second_string = schema.reserve_gc_local(function).initialize(
+                    second.load(schema, function).require_non_null(function),
+                    function,
+                );
+                text.replace(
+                    schema.helper_reference_on_stack(schema.call_helper(
+                        crate::runtime_helpers::StringConcatTwoStringsNumberArguments::new(
+                            &first_string,
+                            &second_string,
+                            right.scalar(),
+                        ),
+                        self.runtime_helper_base()?,
+                        function,
+                    )),
+                    function,
+                );
+                second_string.clear(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                first_string.clear(function);
+                text.load(schema, function).is_null(function);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_throw_runtime_error(
+                    scriptw_ir::NativeErrorKind::RangeError,
+                    RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
+                    result,
+                    function,
+                )?;
+                function.instruction(&Instruction::Else);
+                self.emit_string_add_result(&text, result, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                self.emit_branch_to_target(done, function);
                 function.instruction(&Instruction::Else);
                 // The kernel takes the inner result as its left operand.
                 second.load(schema, function).is_null(function);
@@ -664,46 +713,119 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::StringConcatStringNumberParameters>(
                 &mut f,
             );
+        let result = self.emit_string_concat_prefixes_number(&[&p.left], p.right_bits, &mut f)?;
+        let _result = result;
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// Concatenates two Strings and a Number into one String, with null
+    /// signaling that the combined length exceeds `MAX_STRING_LENGTH`.
+    pub(crate) fn compile_string_concat_two_strings_number_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut f = self.begin_helper_body(RuntimeHelperId::StringConcatTwoStringsNumber);
+        let p = self
+            .helper_parameters::<crate::runtime_helpers::StringConcatTwoStringsNumberParameters>(
+                &mut f,
+            );
+        let result =
+            self.emit_string_concat_prefixes_number(&[&p.first, &p.second], p.right_bits, &mut f)?;
+        let _result = result;
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// Shared implementation for `StringConcatStringNumber` (one prefix) and
+    /// `StringConcatTwoStringsNumber` (two prefixes): empty prefixes return
+    /// `Number::toString` directly, exact `u32` Numbers format into a single
+    /// `StringValue`, other Numbers fall back to `emit_number_to_string_payload`
+    /// plus concatenation, and `null` signals `total > MAX_STRING_LENGTH`.
+    fn emit_string_concat_prefixes_number(
+        &mut self,
+        prefixes: &[&GcLocal<StringValue>],
+        right_bits: I64Local,
+        f: &mut Function,
+    ) -> Result<crate::gc_types::GcStackReference<StringValue, crate::gc_types::Nullable>, EmitError>
+    {
+        assert!(
+            matches!(prefixes.len(), 1 | 2),
+            "fused String + Number helpers take one or two prefix Strings"
+        );
         let s = self.runtime_schema();
         let output = s
-            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(&mut f)
-            .initialize_null(s, &mut f);
-        let left_units = s.reserve_gc_local(&mut f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&p.left, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let left_len = s.reserve_i32_local(&mut f);
-        s.array_type::<CodeUnitArray>()
-            .length(&left_units, s, &mut f);
-        left_len.store(&mut f);
+            .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(f)
+            .initialize_null(s, f);
+        let mut prefix_units = Vec::with_capacity(prefixes.len());
+        let mut prefix_lengths = Vec::with_capacity(prefixes.len());
+        for &prefix in prefixes {
+            let units = s.reserve_gc_local(f).initialize(
+                s.field(StringValueSchema::CODE_UNITS)
+                    .read(prefix, s, f)
+                    .reference(),
+                f,
+            );
+            let len = s.reserve_i32_local(f);
+            s.array_type::<CodeUnitArray>().length(&units, s, f);
+            len.store(f);
+            prefix_units.push(units);
+            prefix_lengths.push(len);
+        }
 
-        let done = self.open_frame(ControlFrameKind::Block, &mut f);
-        left_len.load(&mut f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, &mut f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        match prefix_lengths.as_slice() {
+            [left_len] => {
+                // Keep `[LocalGet, I32Eqz, If]` exact for empty-prefix tests.
+                left_len.load(f);
+                f.instruction(&Instruction::I32Eqz);
+            }
+            [first_len, second_len] => {
+                first_len.load(f);
+                second_len.load(f);
+                f.instruction(&Instruction::I32Or);
+                f.instruction(&Instruction::I32Eqz);
+            }
+            _ => unreachable!("checked above"),
+        }
+        self.open_frame(ControlFrameKind::If, f);
         output.replace(
-            self.emit_number_to_string_payload(p.right_bits, &mut f)?
+            self.emit_number_to_string_payload(right_bits, f)?
                 .nullable(),
-            &mut f,
+            f,
         );
-        self.emit_branch_to_target(done, &mut f);
+        self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
-        let small = s.reserve_i32_local(&mut f);
-        p.right_bits.load(&mut f);
+        let emit_prefix_len64 = |f: &mut Function| match prefix_lengths.as_slice() {
+            [left_len] => {
+                left_len.load(f);
+                f.instruction(&Instruction::I64ExtendI32U);
+            }
+            [first_len, second_len] => {
+                first_len.load(f);
+                f.instruction(&Instruction::I64ExtendI32U);
+                second_len.load(f);
+                f.instruction(&Instruction::I64ExtendI32U);
+                f.instruction(&Instruction::I64Add);
+            }
+            _ => unreachable!("checked above"),
+        };
+
+        let small = s.reserve_i32_local(f);
+        right_bits.load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
         f.instruction(&Instruction::I32TruncSatF64U);
-        small.store(&mut f);
-        small.load(&mut f);
+        small.store(f);
+        small.load(f);
         f.instruction(&Instruction::F64ConvertI32U);
-        p.right_bits.load(&mut f);
+        right_bits.load(f);
         f.instruction(&Instruction::F64ReinterpretI64);
         f.instruction(&Instruction::F64Eq);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let digits = s.reserve_i32_local(&mut f);
+        self.open_frame(ControlFrameKind::If, f);
+        let digits = s.reserve_i32_local(f);
         f.instruction(&Instruction::I32Const(1));
         for threshold in [
             10u32,
@@ -716,126 +838,145 @@ impl FunctionBuilder<'_> {
             100_000_000,
             1_000_000_000,
         ] {
-            small.load(&mut f);
+            small.load(f);
             f.instruction(&Instruction::I32Const(threshold as i32));
             f.instruction(&Instruction::I32GeU);
             f.instruction(&Instruction::I32Add);
         }
-        digits.store(&mut f);
-        let total64 = s.reserve_i64_local(&mut f);
-        left_len.load(&mut f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        digits.load(&mut f);
+        digits.store(f);
+        let total64 = s.reserve_i64_local(f);
+        emit_prefix_len64(f);
+        digits.load(f);
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::I64Add);
-        total64.store(&mut f);
-        total64.load(&mut f);
+        total64.store(f);
+        total64.load(f);
         f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64LeU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let total = s.reserve_i32_local(&mut f);
-        let cursor = s.reserve_i32_local(&mut f);
-        let rem = s.reserve_i32_local(&mut f);
-        let quot = s.reserve_i32_local(&mut f);
-        let unit = s.reserve_i32_local(&mut f);
-        total64.load(&mut f);
+        self.open_frame(ControlFrameKind::If, f);
+        let total = s.reserve_i32_local(f);
+        let cursor = s.reserve_i32_local(f);
+        let rem = s.reserve_i32_local(f);
+        let quot = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        total64.load(f);
         f.instruction(&Instruction::I32WrapI64);
-        total.store(&mut f);
-        let text = crate::gc_types::StringConstruction::allocate(
-            s,
-            s.reserve_gc_local(&mut f),
-            total,
-            &mut f,
-        );
-        cursor.set_constant(0, &mut f);
-        text.copy_concatenated_units_from(cursor, &left_units, left_len, s, &mut f);
-        small.load(&mut f);
+        total.store(f);
+        let text =
+            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), total, f);
+        let digit_start = match prefix_lengths.as_slice() {
+            [left_len] => {
+                cursor.set_constant(0, f);
+                text.copy_concatenated_units_from(cursor, &prefix_units[0], *left_len, s, f);
+                *left_len
+            }
+            [first_len, second_len] => {
+                let prefix_len = s.reserve_i32_local(f);
+                cursor.set_constant(0, f);
+                text.copy_concatenated_units_from(cursor, &prefix_units[0], *first_len, s, f);
+                first_len.load(f);
+                cursor.store(f);
+                text.copy_concatenated_units_from(cursor, &prefix_units[1], *second_len, s, f);
+                // Safe in i32: total64 <= MAX_STRING_LENGTH < 2^28.
+                first_len.load(f);
+                second_len.load(f);
+                f.instruction(&Instruction::I32Add);
+                prefix_len.store(f);
+                prefix_len
+            }
+            _ => unreachable!("checked above"),
+        };
+        small.load(f);
         f.instruction(&Instruction::I32Const(10));
         f.instruction(&Instruction::I32LtU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        small.load(&mut f);
+        self.open_frame(ControlFrameKind::If, f);
+        small.load(f);
         f.instruction(&Instruction::I32Const(48));
         f.instruction(&Instruction::I32Add);
-        unit.store(&mut f);
-        text.write(left_len, unit, s, &mut f);
+        unit.store(f);
+        text.write(digit_start, unit, s, f);
         f.instruction(&Instruction::Else);
-        total.load(&mut f);
-        cursor.store(&mut f);
-        small.load(&mut f);
-        rem.store(&mut f);
-        let digit_loop = self.open_frame(ControlFrameKind::Loop, &mut f);
-        cursor.load(&mut f);
+        total.load(f);
+        cursor.store(f);
+        small.load(f);
+        rem.store(f);
+        let digit_loop = self.open_frame(ControlFrameKind::Loop, f);
+        cursor.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Sub);
-        cursor.store(&mut f);
-        rem.load(&mut f);
+        cursor.store(f);
+        rem.load(f);
         f.instruction(&Instruction::I32Const(10));
         f.instruction(&Instruction::I32DivU);
-        quot.store(&mut f);
-        rem.load(&mut f);
-        quot.load(&mut f);
+        quot.store(f);
+        rem.load(f);
+        quot.load(f);
         f.instruction(&Instruction::I32Const(10));
         f.instruction(&Instruction::I32Mul);
         f.instruction(&Instruction::I32Sub);
         f.instruction(&Instruction::I32Const(48));
         f.instruction(&Instruction::I32Add);
-        unit.store(&mut f);
-        text.write(cursor, unit, s, &mut f);
-        quot.load(&mut f);
-        rem.store(&mut f);
-        cursor.load(&mut f);
-        left_len.load(&mut f);
+        unit.store(f);
+        text.write(cursor, unit, s, f);
+        quot.load(f);
+        rem.store(f);
+        cursor.load(f);
+        digit_start.load(f);
         f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(digit_loop, &mut f);
+        self.emit_branch_if_to_target(digit_loop, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        output.replace(text.publish(s, &mut f).nullable(), &mut f);
-        s.release_i32_local(unit, &mut f);
-        s.release_i32_local(quot, &mut f);
-        s.release_i32_local(rem, &mut f);
-        s.release_i32_local(cursor, &mut f);
-        s.release_i32_local(total, &mut f);
+        output.replace(text.publish(s, f).nullable(), f);
+        if prefix_lengths.len() == 2 {
+            s.release_i32_local(digit_start, f);
+        }
+        s.release_i32_local(unit, f);
+        s.release_i32_local(quot, f);
+        s.release_i32_local(rem, f);
+        s.release_i32_local(cursor, f);
+        s.release_i32_local(total, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i64_local(total64, &mut f);
-        s.release_i32_local(digits, &mut f);
+        s.release_i64_local(total64, f);
+        s.release_i32_local(digits, f);
         f.instruction(&Instruction::Else);
-        let right_text = s.reserve_gc_local(&mut f).initialize(
-            self.emit_number_to_string_payload(p.right_bits, &mut f)?,
-            &mut f,
-        );
-        let right_len = s.reserve_i64_local(&mut f);
-        self.emit_native_gc_string_length(&right_text, right_len, &mut f);
-        left_len.load(&mut f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        right_len.load(&mut f);
+        let right_text = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_number_to_string_payload(right_bits, f)?, f);
+        let right_len = s.reserve_i64_local(f);
+        self.emit_native_gc_string_length(&right_text, right_len, f);
+        emit_prefix_len64(f);
+        right_len.load(f);
         f.instruction(&Instruction::I64Add);
         f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64LeU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        output.replace(
-            self.emit_concat_gc_strings(&p.left, &right_text, &mut f)
-                .nullable(),
-            &mut f,
-        );
+        self.open_frame(ControlFrameKind::If, f);
+        let combined = match prefixes {
+            [left] => self.emit_concat_gc_strings(left, &right_text, f),
+            [first, second] => self.emit_concat_three_gc_strings([first, second, &right_text], f),
+            _ => unreachable!("checked above"),
+        };
+        output.replace(combined.nullable(), f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i64_local(right_len, &mut f);
-        right_text.clear(&mut f);
+        s.release_i64_local(right_len, f);
+        right_text.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i32_local(small, &mut f);
+        s.release_i32_local(small, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(left_len, &mut f);
-        left_units.clear(&mut f);
-        output.load(s, &mut f);
-        output.clear(&mut f);
-        p.release(&mut f);
-        f.instruction(&Instruction::End);
-        Ok(self.finish_function(f))
+        for len in prefix_lengths.into_iter().rev() {
+            s.release_i32_local(len, f);
+        }
+        for units in prefix_units.into_iter().rev() {
+            units.clear(f);
+        }
+        let value = output.load(s, f);
+        output.clear(f);
+        Ok(value)
     }
 
     /// Concatenation of two Strings with `MAX_STRING_LENGTH` check and RangeError

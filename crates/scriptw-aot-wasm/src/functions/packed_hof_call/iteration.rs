@@ -1,28 +1,59 @@
 //! A dense source and a private intrinsic result. A mutation during the
 //! callback changes only how the next source index is read.
+use super::callback::CallbackInputs;
 use super::{HofCallbackPlan, PackedHof};
 use crate::data::RNamedDataProperty;
 use crate::functions::*;
 use crate::gc_types::{
     ArrayObject, ArrayObjectSchema, FunctionObject, GcLocal, I32Local, I64Local, Nullable,
-    PackedValueTable, StoredValue, ValueLocals,
+    PackedValueTable, ScalarValue, StoredValue, ValueLocals,
 };
 mod guards;
 mod result;
 use result::PackedResult;
 
+pub(super) enum PackedHofMethodGuard<'a> {
+    /// No user JS has run yet; prove `Get(receiver, name)` is the untouched
+    /// intrinsic method on `%Array.prototype%` (and species for Filter/Map).
+    DeferredGet(RNamedDataProperty),
+    /// `callee` and any side-effecting second argument were already evaluated
+    /// in JS order; prove `callee` is the current Realm's intrinsic builtin
+    /// (and species for Filter/Map using `property` to verify `%Array.prototype%`).
+    PreEvaluated {
+        callee: &'a ValueLocals,
+        property: RNamedDataProperty,
+    },
+}
+
+pub(super) enum ReduceInitialValue<'a> {
+    /// 1-arg `reduce(cb)`: initialize accumulator from `backing[0]` and start
+    /// at index 1; branch to `miss` when `length == 0`.
+    FirstElement,
+    /// 2-arg `reduce(cb, literal)` on the deferred-Get path: evaluate the pure
+    /// literal after guards pass and start at index 0.
+    DeferredLiteral(&'a TypedExpr),
+    /// 2-arg `reduce(cb, expr)` on the pre-evaluated path: copy the evaluated
+    /// local into accumulator and start at index 0.
+    PreEvaluated(&'a ValueLocals),
+}
+
 impl FunctionBuilder<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_packed_hof_iteration(
         &mut self,
         kind: PackedHof,
-        property: RNamedDataProperty,
+        method_guard: PackedHofMethodGuard<'_>,
         receiver: &ValueLocals,
         body: &HofCallbackPlan,
+        initial_value: Option<ReduceInitialValue<'_>>,
         output: &ValueLocals,
         miss: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
+        if let PackedHofMethodGuard::PreEvaluated { callee, .. } = method_guard {
+            self.emit_packed_hof_pre_evaluated_callee(kind, callee, miss, f);
+        }
         let array = s.reserve_gc_local(f).initialize(
             receiver.sealed_reference_or_branch::<ArrayObject>(s, self.local_branch_label(miss), f),
             f,
@@ -49,7 +80,27 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I64LtU);
         self.emit_branch_if_to_target(miss, f);
-        let prototype = self.emit_packed_hof_method(kind, &array, property, miss, f)?;
+        if matches!(
+            (kind, &initial_value),
+            (PackedHof::Reduce, Some(ReduceInitialValue::FirstElement))
+        ) {
+            // 1-arg reduce on an empty array throws %TypeError% in the method's Realm.
+            length.load(f);
+            f.instruction(&Instruction::I64Eqz);
+            self.emit_branch_if_to_target(miss, f);
+        }
+        let prototype = match method_guard {
+            PackedHofMethodGuard::DeferredGet(property) => {
+                self.emit_packed_hof_method(kind, &array, property, miss, f)?
+            }
+            PackedHofMethodGuard::PreEvaluated { property, .. } => {
+                if kind.allocates_result_array() {
+                    self.emit_packed_hof_method(kind, &array, property, miss, f)?
+                } else {
+                    None
+                }
+            }
+        };
         s.emit_source_activation_admission_test(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
@@ -73,47 +124,140 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32WrapI64);
         iterator_length.store(f);
-        let result =
-            (kind != PackedHof::Find).then(|| PackedResult::new(kind, iterator_length, s, f));
-        let edge = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize_null(s, f);
+        let result = kind
+            .allocates_result_array()
+            .then(|| PackedResult::new(kind, iterator_length, s, f));
+        let edge = (kind == PackedHof::Filter).then(|| {
+            s.reserve_gc_local::<StoredValue, Nullable>(f)
+                .initialize_null(s, f)
+        });
         let index = s.reserve_i32_local(f);
-        index.set_constant(0, f);
         let element = s.reserve_value_local(f);
-        let answer = s.reserve_value_local(f);
-        if kind == PackedHof::Find {
-            output.set_undefined(f);
-        }
+        let answer = (kind != PackedHof::Reduce).then(|| s.reserve_value_local(f));
+        let accumulator = match (kind, initial_value) {
+            (PackedHof::Reduce, Some(initial)) => {
+                let acc = s.reserve_value_local(f);
+                match initial {
+                    ReduceInitialValue::DeferredLiteral(expr) => {
+                        self.compile_expr_to_value(expr, &acc, f)?;
+                        index.set_constant(0, f);
+                    }
+                    ReduceInitialValue::PreEvaluated(value) => {
+                        acc.copy_from(value, f);
+                        index.set_constant(0, f);
+                    }
+                    ReduceInitialValue::FirstElement => {
+                        // COUNT == LENGTH > 0 and backing.len >= LENGTH prove
+                        // backing[0] is present before any callback runs.
+                        index.set_constant(0, f);
+                        let first = s.reserve_gc_local(f).initialize(
+                            s.array_type::<PackedValueTable>()
+                                .read(&backing, index, s, f)
+                                .reference()
+                                .require_non_null(f),
+                            f,
+                        );
+                        s.struct_type::<StoredValue>().read_into(&first, &acc, s, f);
+                        first.clear(f);
+                        index.set_constant(1, f);
+                    }
+                }
+                Some(acc)
+            }
+            (PackedHof::Reduce, None) => unreachable!("reduce requires an initial value mode"),
+            (_, None) => {
+                index.set_constant(0, f);
+                None
+            }
+            (_, Some(_)) => unreachable!("only reduce accepts an initial value"),
+        };
         let exit = self.open_frame(ControlFrameKind::Block, f);
+        let exhausted = self.open_frame(ControlFrameKind::Block, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
         iterator_length.load(f);
         f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(exit, f);
+        self.emit_branch_if_to_target(exhausted, f);
         let skip = self.open_frame(ControlFrameKind::Block, f);
         self.emit_packed_hof_read(
-            kind, receiver, &array, &backing, index, &edge, &element, skip, f,
+            kind,
+            receiver,
+            &array,
+            &backing,
+            index,
+            edge.as_ref(),
+            &element,
+            skip,
+            f,
         )?;
-        callback.emit(self, &element, index, &answer, f)?;
-        match (&result, kind) {
-            (None, PackedHof::Find) => {
-                self.compile_truthy_tagged_i32(&answer, f)?;
-                self.open_frame(ControlFrameKind::If, f);
-                output.copy_from(&element, f);
-                self.emit_branch_to_target(exit, f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+        match (&result, &accumulator, &answer, kind) {
+            (None, Some(accumulator), None, PackedHof::Reduce) => {
+                callback.emit(
+                    self,
+                    CallbackInputs::Reduce {
+                        accumulator,
+                        element: &element,
+                        index,
+                        receiver,
+                    },
+                    accumulator,
+                    f,
+                )?;
             }
-            (Some(result), PackedHof::Filter) => {
-                self.compile_truthy_tagged_i32(&answer, f)?;
-                self.open_frame(ControlFrameKind::If, f);
-                result.append_filter(&edge, s, f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+            (_, None, Some(answer), _) => {
+                callback.emit(
+                    self,
+                    CallbackInputs::Element {
+                        element: &element,
+                        index,
+                        receiver,
+                    },
+                    answer,
+                    f,
+                )?;
+                match (&result, kind) {
+                    (None, PackedHof::Find) => {
+                        self.compile_truthy_tagged_i32(answer, f)?;
+                        self.open_frame(ControlFrameKind::If, f);
+                        output.copy_from(&element, f);
+                        self.emit_branch_to_target(exit, f);
+                        self.pop_control(ControlFrameKind::If);
+                        f.instruction(&Instruction::End);
+                    }
+                    (Some(result), PackedHof::Filter) => {
+                        self.compile_truthy_tagged_i32(answer, f)?;
+                        self.open_frame(ControlFrameKind::If, f);
+                        result.append_filter(
+                            edge.as_ref().expect("filter tracks stored element edge"),
+                            s,
+                            f,
+                        );
+                        self.pop_control(ControlFrameKind::If);
+                        f.instruction(&Instruction::End);
+                    }
+                    (Some(result), PackedHof::Map) => result.write_map(index, answer, s, f),
+                    (None, PackedHof::ForEach) => {}
+                    (None, PackedHof::Some) => {
+                        self.compile_truthy_tagged_i32(answer, f)?;
+                        self.open_frame(ControlFrameKind::If, f);
+                        output.set_scalar(ScalarValue::Boolean(true), f);
+                        self.emit_branch_to_target(exit, f);
+                        self.pop_control(ControlFrameKind::If);
+                        f.instruction(&Instruction::End);
+                    }
+                    (None, PackedHof::Every) => {
+                        self.compile_truthy_tagged_i32(answer, f)?;
+                        f.instruction(&Instruction::I32Eqz);
+                        self.open_frame(ControlFrameKind::If, f);
+                        output.set_scalar(ScalarValue::Boolean(false), f);
+                        self.emit_branch_to_target(exit, f);
+                        self.pop_control(ControlFrameKind::If);
+                        f.instruction(&Instruction::End);
+                    }
+                    _ => unreachable!("only map and filter create a result array"),
+                }
             }
-            (Some(result), PackedHof::Map) => result.write_map(index, &answer, s, f),
-            _ => unreachable!("only map and filter create a result array"),
+            _ => unreachable!("accumulator belongs exclusively to reduce"),
         }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -126,9 +270,35 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        if let Some(result) = &result {
-            result.publish(self, kind, length, &prototype, output, f)?;
+        match (&result, &accumulator, kind) {
+            (Some(result), None, PackedHof::Filter | PackedHof::Map) => {
+                result.publish(
+                    self,
+                    kind,
+                    length,
+                    prototype
+                        .as_ref()
+                        .expect("result array requires canonical prototype"),
+                    output,
+                    f,
+                )?;
+            }
+            (None, None, PackedHof::Find | PackedHof::ForEach) => {
+                output.set_undefined(f);
+            }
+            (None, None, PackedHof::Some) => {
+                output.set_scalar(ScalarValue::Boolean(false), f);
+            }
+            (None, None, PackedHof::Every) => {
+                output.set_scalar(ScalarValue::Boolean(true), f);
+            }
+            (None, Some(accumulator), PackedHof::Reduce) => {
+                output.copy_from(accumulator, f);
+            }
+            _ => unreachable!("packed HOF completion state must match its kind"),
         }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -138,12 +308,21 @@ impl FunctionBuilder<'_> {
         if let Some(result) = result {
             result.clear(s, f);
         }
-        answer.clear(f);
+        if let Some(accumulator) = accumulator {
+            accumulator.clear(f);
+        }
+        if let Some(answer) = answer {
+            answer.clear(f);
+        }
         element.clear(f);
         s.release_i32_local(index, f);
-        edge.clear(f);
+        if let Some(edge) = edge {
+            edge.clear(f);
+        }
         s.release_i32_local(iterator_length, f);
-        prototype.clear(f);
+        if let Some(prototype) = prototype {
+            prototype.clear(f);
+        }
         s.release_i64_local(length, f);
         backing.clear(f);
         array.clear(f);
@@ -151,6 +330,7 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_packed_hof_read(
         &mut self,
         kind: PackedHof,
@@ -158,7 +338,7 @@ impl FunctionBuilder<'_> {
         array: &GcLocal<ArrayObject>,
         backing: &GcLocal<PackedValueTable>,
         index: I32Local,
-        edge: &GcLocal<StoredValue, Nullable>,
+        edge: Option<&GcLocal<StoredValue, Nullable>>,
         element: &ValueLocals,
         skip: ControlTarget,
         f: &mut Function,
@@ -183,7 +363,7 @@ impl FunctionBuilder<'_> {
         );
         s.struct_type::<StoredValue>()
             .read_into(&stored, element, s, f);
-        if kind == PackedHof::Filter {
+        if let Some(edge) = edge {
             edge.replace(stored.load(s, f).nullable(), f);
         }
         stored.clear(f);
@@ -194,14 +374,14 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I64ExtendI32U);
         wide.store(f);
-        if kind != PackedHof::Find {
+        if kind.skips_absent_elements() {
             self.emit_packed_hof_skip_absent(receiver, wide, skip, f)?;
         }
         let pending = s.reserve_completion(f);
         self.emit_typed_array_or_object_index_read_from_locals(receiver, wide, &pending, f)?;
         self.emit_propagate_pending_throw(&pending, &[], f);
         element.copy_from(pending.value(), f);
-        if kind == PackedHof::Filter {
+        if let Some(edge) = edge {
             edge.replace(
                 s.struct_type::<StoredValue>()
                     .from_value(element, f)

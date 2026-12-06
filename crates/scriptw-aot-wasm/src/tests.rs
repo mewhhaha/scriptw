@@ -2120,24 +2120,24 @@ fn runtime_virtual_static_image(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(
         rows.len(),
         RUNTIME_DATA_SEGMENT_COUNT,
-        "R owns four passive images and four active fragments"
+        "R owns six passive images and one trailing active segment"
     );
     assert!(
-        rows[1..4].iter().all(|row| !row.data.is_empty()),
-        "full R retains all three sealed cold catalogs"
+        rows[1..6].iter().all(|row| !row.data.is_empty()),
+        "full R retains all five sealed cold catalogs"
     );
-    for index in 0..4 {
+    for index in 0..6 {
         assert!(matches!(rows[index].kind, DataKind::Passive));
     }
     let mut image = Vec::new();
     for index in RUNTIME_STATIC_SEGMENT_ORDER {
-        if index >= RUNTIME_STATIC_SEGMENT_ORDER[0] {
+        if index == RUNTIME_DATA_SEGMENT_COUNT - 1 {
             let DataKind::Active {
                 memory_index: crate::runtime_private_memory::RUNTIME_PRIVATE_MEMORY_INDEX,
                 offset_expr,
             } = &rows[index].kind
             else {
-                panic!("active fragments target the private memory R defines")
+                panic!("active fragment targets the private memory R defines")
             };
             let mut ops = offset_expr.get_operators_reader();
             assert!(
@@ -3096,8 +3096,8 @@ fn string_script_emits_memory_and_data() {
 
 /// `(passive, active)` segment counts. Active fragments, which only R has, use
 /// increasing, nonoverlapping constant addresses in the private memory R
-/// defines; the first starts
-/// at the shared static base. R's gaps are checked by runtime_virtual_static_image.
+/// defines, at or after the shared static base. R's gaps are checked by
+/// runtime_virtual_static_image.
 fn wire_data_segment_counts(bytes: &[u8]) -> (usize, usize) {
     let mut passive_segments = 0;
     let mut active_segments = 0;
@@ -3127,7 +3127,7 @@ fn wire_data_segment_counts(bytes: &[u8]) -> (usize, usize) {
                     if let Some(end) = previous_end {
                         assert!(start >= end, "active fragments cannot overlap");
                     } else {
-                        assert_eq!(start, STATIC_DATA_OFFSET as usize);
+                        assert!(start >= STATIC_DATA_OFFSET as usize);
                     }
                     previous_end = Some(start.checked_add(segment.data.len()).unwrap());
                     assert!(matches!(
@@ -3169,8 +3169,8 @@ fn preseeded_wire_data_stays_in_private_memory() {
     assert_eq!(data_segment_at(&standalone.bytes, 0), [b',', 0]);
     assert!(memory_initial_pages(&standalone.bytes).is_empty());
 
-    // A heap program's preseed is R's active prefix; later active fragments
-    // skip all three passive cold-table images. P retains passive images.
+    // A heap program's preseed skips all five passive cold-table images,
+    // leaving one trailing active metadata segment. P retains passive images.
     let artifact = emit_script("({ value: \",\" });").expect("emit should work");
     expect_valid_module(&artifact, 0);
     let runtime = artifact.runtime().expect("heap program links R");
@@ -3186,7 +3186,7 @@ fn preseeded_wire_data_stays_in_private_memory() {
     assert!(!runtime_static
         .windows(expected_prefix.len())
         .any(|window| window == expected_prefix));
-    assert_eq!(wire_data_segment_counts(runtime.bytes()), (4, 4));
+    assert_eq!(wire_data_segment_counts(runtime.bytes()), (6, 1));
     assert_eq!(wire_data_segment_counts(&artifact.bytes), (4, 0));
     assert!(data_segment_at(&artifact.bytes, 3).is_empty());
     assert!(artifact

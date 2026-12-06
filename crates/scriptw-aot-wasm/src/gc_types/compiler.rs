@@ -27,6 +27,10 @@ mod normalization_tables;
 use normalization_tables::NormalizationTablesGlobal;
 mod temporal_east_asian_years;
 use temporal_east_asian_years::TemporalEastAsianYearsGlobal;
+mod regexp_case_folding;
+use regexp_case_folding::RegExpCaseFoldingGlobal;
+mod unicode_case_tables;
+use unicode_case_tables::UnicodeCaseTablesGlobal;
 
 mod value;
 pub(crate) use value::*;
@@ -535,6 +539,8 @@ impl RuntimeGcTypes {
         let regexp_unicode_properties = RegExpUnicodePropertiesGlobal::declare(&mut globals);
         let normalization_tables = NormalizationTablesGlobal::declare(&mut globals);
         let temporal_east_asian_years = TemporalEastAsianYearsGlobal::declare(&mut globals);
+        let regexp_case_folding = RegExpCaseFoldingGlobal::declare(&mut globals);
+        let unicode_case_tables = UnicodeCaseTablesGlobal::declare(&mut globals);
         let pooled_strings = GcRootGlobal::declare(&self.layouts, &mut globals);
         let well_known_symbols = GcRootGlobal::declare(&self.layouts, &mut globals);
         let registered_symbols = GcRootGlobal::declare(&self.layouts, &mut globals);
@@ -580,6 +586,8 @@ impl RuntimeGcTypes {
             normalization_tables,
             temporal_east_asian_years,
             regexp_unicode_properties,
+            regexp_case_folding,
+            unicode_case_tables,
             pooled_strings,
             well_known_symbols,
             registered_symbols,
@@ -921,6 +929,8 @@ pub(crate) struct RuntimeSchema {
     normalization_tables: NormalizationTablesGlobal,
     temporal_east_asian_years: TemporalEastAsianYearsGlobal,
     regexp_unicode_properties: RegExpUnicodePropertiesGlobal,
+    regexp_case_folding: RegExpCaseFoldingGlobal,
+    unicode_case_tables: UnicodeCaseTablesGlobal,
     pooled_strings: GcRootGlobal<PooledStringTable>,
     well_known_symbols: GcRootGlobal<WellKnownSymbolTable>,
     registered_symbols: GcRootGlobal<RegisteredSymbolTable>,

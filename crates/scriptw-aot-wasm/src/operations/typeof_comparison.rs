@@ -122,25 +122,39 @@ impl FunctionBuilder<'_> {
                     function.instruction(&Instruction::End);
                 }
                 TypeofSpelling::Object => {
-                    value.tag().load(function);
-                    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
-                    function.instruction(&Instruction::I32Eq);
-                    function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-                    self.emit_object_tag_proxy_call_capability_i32(&value, function);
-                    function.instruction(&Instruction::I32Eqz);
-                    function.instruction(&Instruction::Else);
-                    // A Function-tagged value is callable or [[IsHTMLDDA]];
-                    // either way its typeof is not "object".
-                    crate::gc_types::emit_tag_in(
-                        value.tag(),
-                        crate::gc_types::TagSet::of(&[
-                            WasmRuntimeValueTag::Null,
-                            WasmRuntimeValueTag::Array,
-                            WasmRuntimeValueTag::Arguments,
-                        ]),
-                        function,
-                    );
-                    function.instruction(&Instruction::End);
+                    if self.has_proxy() {
+                        value.tag().load(function);
+                        function
+                            .instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
+                        function.instruction(&Instruction::I32Eq);
+                        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                        self.emit_object_tag_proxy_call_capability_i32(&value, function);
+                        function.instruction(&Instruction::I32Eqz);
+                        function.instruction(&Instruction::Else);
+                        // A Function-tagged value is callable or [[IsHTMLDDA]];
+                        // either way its typeof is not "object".
+                        crate::gc_types::emit_tag_in(
+                            value.tag(),
+                            crate::gc_types::TagSet::of(&[
+                                WasmRuntimeValueTag::Null,
+                                WasmRuntimeValueTag::Array,
+                                WasmRuntimeValueTag::Arguments,
+                            ]),
+                            function,
+                        );
+                        function.instruction(&Instruction::End);
+                    } else {
+                        crate::gc_types::emit_tag_in(
+                            value.tag(),
+                            crate::gc_types::TagSet::of(&[
+                                WasmRuntimeValueTag::Null,
+                                WasmRuntimeValueTag::Object,
+                                WasmRuntimeValueTag::Array,
+                                WasmRuntimeValueTag::Arguments,
+                            ]),
+                            function,
+                        );
+                    }
                 }
                 TypeofSpelling::Function => {
                     value.tag().load(function);
@@ -151,7 +165,11 @@ impl FunctionBuilder<'_> {
                     self.emit_function_tag_is_htmldda_i32(&value, function);
                     function.instruction(&Instruction::I32Eqz);
                     function.instruction(&Instruction::Else);
-                    self.emit_object_tag_is_callable_proxy_i32(&value, function);
+                    if self.has_proxy() {
+                        self.emit_object_tag_is_callable_proxy_i32(&value, function);
+                    } else {
+                        function.instruction(&Instruction::I32Const(0));
+                    }
                     function.instruction(&Instruction::End);
                 }
                 TypeofSpelling::Never => {
@@ -431,15 +449,17 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(0xf));
         function.instruction(&Instruction::I32And);
         class.store(function);
-        value.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_object_tag_proxy_call_capability_i32(value, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        class.set_constant(TypeofClass::Function.code() as i32, function);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
+        if self.has_proxy() {
+            value.tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_object_tag_proxy_call_capability_i32(value, function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            class.set_constant(TypeofClass::Function.code() as i32, function);
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::Else);
+        }
         value.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
         function.instruction(&Instruction::I32Eq);
@@ -449,7 +469,9 @@ impl FunctionBuilder<'_> {
         class.set_constant(TypeofClass::Undefined.code() as i32, function);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            function.instruction(&Instruction::End);
+        }
         class.load(function);
         schema.release_i32_local(class, function);
     }

@@ -62,6 +62,10 @@ impl FunctionBuilder<'_> {
         target: &GcLocal<TypedArrayObject>,
         function: &mut Function,
     ) {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return;
+        }
         let schema = self.runtime_schema();
         let immutable = schema.reserve_i32_local(function);
         function.instruction(&Instruction::I32Const(0));
@@ -123,12 +127,18 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn compiled_typed_array_kinds(&self) -> Vec<TypedArrayElementKind> {
+        if !self.has_typed_array() {
+            return Vec::new();
+        }
+        let has_bigint = self.has_bigint();
         TypedArrayElementKind::ALL
             .into_iter()
             .filter(|kind| {
-                self.functions
-                    .get(&kind.constructor().function_id())
-                    .is_some()
+                (has_bigint || kind.content_type() != TypedArrayContentType::BigInt)
+                    && self
+                        .functions
+                        .get(&kind.constructor().function_id())
+                        .is_some()
             })
             .collect()
     }
@@ -139,11 +149,7 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if self
-            .functions
-            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
-            .is_none()
-        {
+        if !self.has_typed_array() {
             function.instruction(&Instruction::Unreachable);
             return Ok(());
         }
@@ -170,6 +176,10 @@ impl FunctionBuilder<'_> {
         valid: I32Local,
         function: &mut Function,
     ) {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return;
+        }
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
         access.in_bounds.load(function);
@@ -196,6 +206,10 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         self.emit_validate_typed_array_writable_buffer(target, result, function)?;
         result.kind().load(function);
@@ -230,6 +244,10 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         self.emit_validate_typed_array_writable_buffer(target, result, function)?;
         result.kind().load(function);
@@ -361,6 +379,10 @@ impl FunctionBuilder<'_> {
         target: &GcLocal<TypedArrayObject>,
         function: &mut Function,
     ) {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return;
+        }
         let schema = self.runtime_schema();
         let view = schema.reserve_gc_local(function).initialize(
             schema
@@ -548,6 +570,10 @@ impl FunctionBuilder<'_> {
         output: I64Local,
         function: &mut Function,
     ) {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return;
+        }
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
         function.instruction(&Instruction::I64Const(0));
@@ -568,6 +594,10 @@ impl FunctionBuilder<'_> {
         valid: I32Local,
         function: &mut Function,
     ) {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return;
+        }
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
         access.length.load(function);
@@ -584,11 +614,7 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if self
-            .functions
-            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
-            .is_none()
-        {
+        if !self.has_typed_array() {
             function.instruction(&Instruction::Unreachable);
             return Ok(());
         }
@@ -632,6 +658,10 @@ impl FunctionBuilder<'_> {
         valid: I32Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_typed_array() {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         self.emit_integer_index_or_invalid(number, index, function);
         let schema = self.runtime_schema();
         let access = self.acquire_typed_array_element_access(target, function);
@@ -889,11 +919,7 @@ impl FunctionBuilder<'_> {
         result: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if self
-            .functions
-            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
-            .is_none()
-        {
+        if !self.has_typed_array() {
             function.instruction(&Instruction::Unreachable);
             return Ok(());
         }
@@ -1035,6 +1061,10 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if !self.has_bigint() {
+            function.instruction(&Instruction::Unreachable);
+            return Ok(());
+        }
         self.emit_value_to_bigint_locals(
             input,
             BigIntNumberPolicy::RejectNumber,
@@ -1104,11 +1134,7 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if self
-            .functions
-            .get(&StandardBuiltinId::TypedArrayConstructor.function_id())
-            .is_none()
-        {
+        if !self.has_typed_array() {
             function.instruction(&Instruction::Unreachable);
             return Ok(());
         }

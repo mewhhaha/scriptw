@@ -71,23 +71,25 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(next, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        current.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_function_or_proxy_construct_with_argv(
-            &current,
-            &actual_new_target,
-            &list,
-            result,
-            function,
-        )?;
-        self.emit_branch_to_target(done, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            current.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_function_or_proxy_construct_with_argv(
+                &current,
+                &actual_new_target,
+                &list,
+                result,
+                function,
+            )?;
+            self.emit_branch_to_target(done, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         let callable = schema.reserve_gc_local(function).initialize(
             current.cast_reference::<FunctionObject>(schema, function),
             function,
@@ -381,22 +383,30 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        current.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_prepared_tail_call(&current, &receiver, &list, function)?;
-        function.instruction(&Instruction::Else);
-        self.emit_proxy_execution_realm_type_error(
-            RuntimeErrorMessage::VALUE_IS_NOT_CALLABLE,
-            result,
-            function,
-        )?;
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            current.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_prepared_tail_call(&current, &receiver, &list, function)?;
+            function.instruction(&Instruction::Else);
+            self.emit_proxy_execution_realm_type_error(
+                RuntimeErrorMessage::VALUE_IS_NOT_CALLABLE,
+                result,
+                function,
+            )?;
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_proxy_execution_realm_type_error(
+                RuntimeErrorMessage::VALUE_IS_NOT_CALLABLE,
+                result,
+                function,
+            )?;
+        }
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::Loop);
         function.instruction(&Instruction::End);
@@ -523,116 +533,120 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        current.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let proxy = schema.reserve_gc_local(function).initialize(
-            current.cast_reference::<ProxyObject>(schema, function),
-            function,
-        );
-        self.emit_load_live_proxy_slots(
-            &proxy,
-            ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-            result,
-            function,
-            |builder, slots, function| {
-                let key = builder.emit_function_string_key(operation.trap_name(), function)?;
-                builder.emit_object_read_with_throw_routing(
-                    slots.handler(),
-                    slots.handler(),
-                    &key,
-                    &pending,
-                    AccessorThrowRouting::LeaveInCompletion,
-                    function,
-                )?;
-                key.clear(function);
-                builder.emit_bind_metadata_abrupt_exit(&pending, result, done, function);
-                trap.copy_from(pending.value(), function);
-                builder.compile_nullish_tagged_i32(trap.tag(), function)?;
-                builder.open_frame(ControlFrameKind::If, function);
-                current.copy_from(slots.target(), function);
-                builder.emit_branch_to_target(next, function);
-                builder.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-                builder.emit_is_callable_i32(&trap, function)?;
-                function.instruction(&Instruction::I32Eqz);
-                builder.open_frame(ControlFrameKind::If, function);
-                builder.emit_proxy_execution_realm_type_error(
-                    operation.invalid_trap(),
-                    result,
-                    function,
-                )?;
-                builder.emit_branch_to_target(done, function);
-                builder.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-                let argument_array = builder.emit_array_from_argument_list(arguments, function)?;
-                let argument_array_value = schema.reserve_value_local(function);
-                argument_array_value.set_reference(&argument_array, schema, function);
-                let trap_arguments = match operation {
-                    ProxyInvocation::Call => builder.emit_pre_evaluated_arg_vector(
-                        &[
-                            slots.target(),
-                            receiver_or_new_target,
-                            &argument_array_value,
-                        ],
-                        function,
-                    ),
-                    ProxyInvocation::Construct => builder.emit_pre_evaluated_arg_vector(
-                        &[
-                            slots.target(),
-                            &argument_array_value,
-                            receiver_or_new_target,
-                        ],
-                        function,
-                    ),
-                };
-                match operation {
-                    ProxyInvocation::Call => builder.emit_prepared_tail_call(
-                        &trap,
+        if self.has_proxy() {
+            current.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<ProxyObject>(GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let proxy = schema.reserve_gc_local(function).initialize(
+                current.cast_reference::<ProxyObject>(schema, function),
+                function,
+            );
+            self.emit_load_live_proxy_slots(
+                &proxy,
+                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                result,
+                function,
+                |builder, slots, function| {
+                    let key = builder.emit_function_string_key(operation.trap_name(), function)?;
+                    builder.emit_object_read_with_throw_routing(
                         slots.handler(),
-                        &trap_arguments,
-                        function,
-                    )?,
-                    ProxyInvocation::Construct => builder.emit_function_or_proxy_call_with_argv(
-                        &trap,
                         slots.handler(),
-                        &trap_arguments,
-                        result,
+                        &key,
+                        &pending,
+                        AccessorThrowRouting::LeaveInCompletion,
                         function,
-                    )?,
-                }
-                trap_arguments.clear(function);
-                argument_array_value.clear(function);
-                argument_array.clear(function);
-                if let ProxyInvocation::Construct = operation {
-                    result.kind().load(function);
-                    function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
-                    function.instruction(&Instruction::I32Ne);
+                    )?;
+                    key.clear(function);
+                    builder.emit_bind_metadata_abrupt_exit(&pending, result, done, function);
+                    trap.copy_from(pending.value(), function);
+                    builder.compile_nullish_tagged_i32(trap.tag(), function)?;
                     builder.open_frame(ControlFrameKind::If, function);
-                    builder.emit_object_value_i32(result.value(), function);
+                    current.copy_from(slots.target(), function);
+                    builder.emit_branch_to_target(next, function);
+                    builder.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    builder.emit_is_callable_i32(&trap, function)?;
                     function.instruction(&Instruction::I32Eqz);
                     builder.open_frame(ControlFrameKind::If, function);
                     builder.emit_proxy_execution_realm_type_error(
-                        RuntimeErrorMessage::PROXY_CONSTRUCT_TRAP_RETURNED_NON_OBJECT,
+                        operation.invalid_trap(),
                         result,
                         function,
                     )?;
+                    builder.emit_branch_to_target(done, function);
                     builder.pop_control(ControlFrameKind::If);
                     function.instruction(&Instruction::End);
-                    builder.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                }
-                Ok(())
-            },
-        )?;
-        proxy.clear(function);
-        self.emit_branch_to_target(done, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+                    let argument_array =
+                        builder.emit_array_from_argument_list(arguments, function)?;
+                    let argument_array_value = schema.reserve_value_local(function);
+                    argument_array_value.set_reference(&argument_array, schema, function);
+                    let trap_arguments = match operation {
+                        ProxyInvocation::Call => builder.emit_pre_evaluated_arg_vector(
+                            &[
+                                slots.target(),
+                                receiver_or_new_target,
+                                &argument_array_value,
+                            ],
+                            function,
+                        ),
+                        ProxyInvocation::Construct => builder.emit_pre_evaluated_arg_vector(
+                            &[
+                                slots.target(),
+                                &argument_array_value,
+                                receiver_or_new_target,
+                            ],
+                            function,
+                        ),
+                    };
+                    match operation {
+                        ProxyInvocation::Call => builder.emit_prepared_tail_call(
+                            &trap,
+                            slots.handler(),
+                            &trap_arguments,
+                            function,
+                        )?,
+                        ProxyInvocation::Construct => builder
+                            .emit_function_or_proxy_call_with_argv(
+                                &trap,
+                                slots.handler(),
+                                &trap_arguments,
+                                result,
+                                function,
+                            )?,
+                    }
+                    trap_arguments.clear(function);
+                    argument_array_value.clear(function);
+                    argument_array.clear(function);
+                    if let ProxyInvocation::Construct = operation {
+                        result.kind().load(function);
+                        function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
+                        function.instruction(&Instruction::I32Ne);
+                        builder.open_frame(ControlFrameKind::If, function);
+                        builder.emit_object_value_i32(result.value(), function);
+                        function.instruction(&Instruction::I32Eqz);
+                        builder.open_frame(ControlFrameKind::If, function);
+                        builder.emit_proxy_execution_realm_type_error(
+                            RuntimeErrorMessage::PROXY_CONSTRUCT_TRAP_RETURNED_NON_OBJECT,
+                            result,
+                            function,
+                        )?;
+                        builder.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                        builder.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                    }
+                    Ok(())
+                },
+            )?;
+            proxy.clear(function);
+            self.emit_branch_to_target(done, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         match operation {
             ProxyInvocation::Call => {
                 let base = self.runtime_helper_base.ok_or_else(|| {

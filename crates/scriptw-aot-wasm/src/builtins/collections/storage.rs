@@ -333,6 +333,93 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(hashed, f);
 
+        self.emit_small_string_map_scan_entries(
+            record,
+            &needle_units,
+            length,
+            history,
+            done,
+            |entry, s, f| Self::emit_map_entry_value(entry, value, s, f),
+            f,
+        );
+        s.release_i32_local(length, f);
+        needle_units.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i64_local(history, f);
+        value.set_undefined(f);
+        self.emit_branch_to_target(done, f);
+    }
+
+    /// Matching in-place update fast path for `Map.prototype.set`: avoids
+    /// FNV hashing when a fresh short String updates an existing entry in a
+    /// 1- or 2-slot Map. Misses (including empty Maps) fall through to the
+    /// hashed insertion path so `HASH_INDEX` and `RAW_KEY_HASH` stay exact.
+    fn emit_small_string_map_update(
+        &mut self,
+        record: &GcLocal<MapObject>,
+        needle: &GcLocal<StringValue>,
+        value: &ValueLocals,
+        done: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let history = s.reserve_i64_local(f);
+        s.field(MapObjectSchema::HISTORY_LENGTH)
+            .read(record, s, f)
+            .store_i64(history, f);
+        // Only 1 or 2 physical slots can hold a live match; an empty Map
+        // always inserts and needs the full hashed path.
+        history.load(f);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Sub);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64LeU);
+        self.open_frame(ControlFrameKind::If, f);
+        let needle_units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(needle, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        length.store(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Const(16));
+        f.instruction(&Instruction::I32LeU);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_small_string_map_scan_entries(
+            record,
+            &needle_units,
+            length,
+            history,
+            done,
+            |entry, s, f| Self::emit_update_map_entry(entry, value, s, f),
+            f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(length, f);
+        needle_units.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i64_local(history, f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_small_string_map_scan_entries(
+        &mut self,
+        record: &GcLocal<MapObject>,
+        needle_units: &GcLocal<CodeUnitArray>,
+        length: I32Local,
+        history: I64Local,
+        done: ControlTarget,
+        on_hit: impl FnOnce(&GcLocal<MapEntry>, &RuntimeSchema, &mut Function),
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let units = s.array_type::<CodeUnitArray>();
         let entries = s.reserve_gc_local(f).initialize(
             s.field(MapObjectSchema::ENTRIES)
                 .read(record, s, f)
@@ -373,11 +460,11 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(next, f);
-        crate::gc_types::emit_code_unit_equal_kernel(&candidate_units, &needle_units, length, s, f);
+        crate::gc_types::emit_code_unit_equal_kernel(&candidate_units, needle_units, length, s, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(next, f);
         candidate_units.clear(f);
-        Self::emit_map_entry_value(&entry, value, s, f);
+        on_hit(&entry, s, f);
         entry.clear(f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
@@ -395,13 +482,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         s.release_i32_local(position, f);
         entries.clear(f);
-        s.release_i32_local(length, f);
-        needle_units.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        s.release_i64_local(history, f);
-        value.set_undefined(f);
-        self.emit_branch_to_target(done, f);
     }
 
     pub(super) fn emit_collection_find_map(
@@ -859,11 +939,37 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        let prepared = self.emit_collection_prepare_key(key, f);
+        let s = self.runtime_schema();
+        let prepared = PreparedCollectionKey {
+            value: s.reserve_value_local(f),
+            hash: s.reserve_i64_local(f),
+        };
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        prepared.value.copy_from(key, f);
+        self.emit_collection_key_hash_with_string(
+            &prepared.value,
+            prepared.hash,
+            |builder, text, hash, f| {
+                // A cached hash can go straight to the original bucket probe.
+                s.field(StringValueSchema::RAW_KEY_HASH)
+                    .read(text, s, f)
+                    .store_i64(hash, f);
+                hash.load(f);
+                f.instruction(&Instruction::I64Eqz);
+                builder.open_frame(ControlFrameKind::If, f);
+                builder.emit_small_string_map_update(record, text, value, done, f);
+                builder.emit_string_key_hash(text, hash, f);
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+            },
+            f,
+        );
         self.emit_collection_normalize_zero(&prepared.value, f);
-        let result = self.emit_collection_put_prepared_map(record, &prepared, value, f);
+        self.emit_collection_put_prepared_map(record, &prepared, value, f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         prepared.release(self, f);
-        result
+        Ok(())
     }
 
     fn emit_update_map_entry(

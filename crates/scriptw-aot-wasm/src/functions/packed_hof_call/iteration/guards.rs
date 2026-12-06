@@ -1,11 +1,64 @@
 use super::*;
 use crate::gc_types::{
-    FunctionObjectSchema, IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema,
-    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
-    RealmProtectorsSchema, RealmRecordSchema,
+    ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObjectSchema,
+    GcI32Constant, IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema, OrdinaryObjectSchema,
+    OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, RealmProtectorsSchema,
+    RealmRecordSchema,
 };
 
 impl FunctionBuilder<'_> {
+    /// Proves that an already-evaluated `callee` is the current Realm's
+    /// intrinsic Array prototype method for `kind`, branching to `miss`
+    /// otherwise.
+    pub(super) fn emit_packed_hof_pre_evaluated_callee(
+        &mut self,
+        kind: PackedHof,
+        callee: &ValueLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        callee.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        let callable = s.reserve_gc_local(f).initialize(
+            callee.sealed_reference_or_branch::<FunctionObject>(s, label, f),
+            f,
+        );
+        let code = s.reserve_gc_local(f).initialize(
+            s.field(FunctionObjectSchema::CODE)
+                .read(&callable, s, f)
+                .reference(),
+            f,
+        );
+        s.field(ExecutableCodeSchema::KIND).read(&code, s, f);
+        f.instruction(&Instruction::I32Const(
+            ExecutableCodeKind::StandardBuiltin.encode(),
+        ));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        s.field(ExecutableCodeSchema::STANDARD_BUILTIN)
+            .read(&code, s, f);
+        f.instruction(&Instruction::I32Const(kind.standard_builtin().encode()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+        code.clear(f);
+        let current_realm = self.load_current_realm(f);
+        let context = s
+            .field(FunctionObjectSchema::CONTEXT)
+            .read(&callable, s, f)
+            .reference();
+        s.field(FunctionContextSchema::REALM).read_top(context, f);
+        let _ = current_realm.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        current_realm.clear(f);
+        callable.clear(f);
+        self.emit_branch_if_to_target(miss, f);
+    }
+
     /// The empty named dictionary and the original prototype rows prove Get.
     /// The original layout proves the native DATA method even when its
     /// identity has never been observed or materialized.
@@ -16,7 +69,7 @@ impl FunctionBuilder<'_> {
         property: RNamedDataProperty,
         miss: ControlTarget,
         f: &mut Function,
-    ) -> Result<GcLocal<ArrayObject>, EmitError> {
+    ) -> Result<Option<GcLocal<ArrayObject>>, EmitError> {
         let s = self.runtime_schema();
         let label = self.local_branch_label(miss);
         let header = s.reserve_gc_local(f).initialize(
@@ -79,7 +132,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
         intrinsic.clear(f);
-        if kind != PackedHof::Find {
+        let prototype = if kind.allocates_result_array() {
             // %Array.prototype%.constructor and %Array%[@@species] remain
             // the initial data property and getter. Loading the canonical
             // constructor can initialize its Realm slot without executing JS.
@@ -112,7 +165,11 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Ne);
             self.emit_branch_if_to_target(miss, f);
             canonical.clear(f);
-        }
+            Some(prototype)
+        } else {
+            prototype.clear(f);
+            None
+        };
         realm.clear(f);
         Ok(prototype)
     }

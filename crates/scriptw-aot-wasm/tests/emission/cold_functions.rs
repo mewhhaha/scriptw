@@ -57,6 +57,7 @@ fn cold_indices_resolve_to_errors_reflection_and_guard_misses() {
     let bodies = module_bodies(runtime);
     assert_defined_indices(&cold, &bodies);
     for (name, expected) in [
+        // Existing cold and hot invariants.
         ("helper::runtime_error_for_throw", true),
         ("helper::legacy_reflection_resolve", true),
         ("helper::legacy_parameter_environment_allocate", true),
@@ -66,6 +67,51 @@ fn cold_indices_resolve_to_errors_reflection_and_guard_misses() {
         ("helper::map_set_guarded", false),
         ("builtin::Array.prototype.push", false),
         ("builtin::JSON.stringify", false),
+        // Cold standard builtin families.
+        ("builtin::Temporal.PlainDate", true),
+        ("builtin::Intl.DateTimeFormat", true),
+        ("builtin::Date.prototype.toISOString", true),
+        ("builtin::DataView.prototype.getUint32", true),
+        ("builtin::BigInt", true),
+        ("builtin::Atomics.load", true),
+        ("builtin::Reflect.apply", true),
+        ("builtin::DisposableStack", true),
+        ("builtin::ShadowRealm", true),
+        ("builtin::WeakRef", true),
+        ("builtin::Generator.prototype.next", true),
+        ("builtin::Iterator.prototype.map", true),
+        ("builtin::Int32Array", true),
+        ("builtin::Uint8Array.fromBase64", true),
+        ("builtin::String.prototype.anchor", true),
+        ("builtin::Error.prototype.toString", true),
+        // Cold runtime helpers.
+        ("helper::temporal_calendar_identifier", true),
+        ("helper::bigint_arithmetic", true),
+        ("helper::realm_ensure_temporal", true),
+        ("helper::with_environment_has_binding", true),
+        ("helper::async_generator_start_body", true),
+        ("helper::decimal_to_binary64", true),
+        ("helper::program_checkpoint_run", true),
+        ("helper::global_lexical_declaration_check", true),
+        // Hot edge/RSC builtins and helpers must remain hot.
+        ("builtin::Array.prototype.map", false),
+        ("builtin::String.prototype.split", false),
+        ("builtin::Map.prototype.get", false),
+        ("builtin::WeakMap.prototype.get", false),
+        ("builtin::JSON.parse", false),
+        ("builtin::Promise.prototype.then", false),
+        ("builtin::Array Iterator.prototype.next", false),
+        ("builtin::String Iterator.prototype.next", false),
+        ("builtin::Map Iterator.prototype.next", false),
+        ("builtin::Set Iterator.prototype.next", false),
+        ("builtin::Uint8Array", false),
+        ("builtin::ArrayBuffer.isView", false),
+        ("builtin::ReadableStream", false),
+        ("builtin::TextEncoderPrototypeEncode", false),
+        ("helper::string_concat", false),
+        ("helper::cached_property_read", false),
+        ("helper::cached_property_add", false),
+        ("helper::string_guarded_split1", false),
     ] {
         let body = bodies.iter().find(|f| f.name == name).expect(name);
         assert_eq!(cold.contains(&body.index), expected, "{name}");

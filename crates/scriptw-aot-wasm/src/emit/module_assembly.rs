@@ -1522,6 +1522,10 @@ fn emit_script_module_with_factory(
             StringConcatStringNumber,
             compile_string_concat_string_number_helper
         );
+        register_runtime_helper!(
+            StringConcatTwoStringsNumber,
+            compile_string_concat_two_strings_number_helper
+        );
         register_runtime_helper!(StringConcatChecked, compile_string_concat_checked_helper);
         register_runtime_helper!(StringAppendValue, compile_string_append_value_helper);
         register_runtime_helper!(

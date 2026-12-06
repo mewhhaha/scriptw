@@ -122,7 +122,7 @@ impl CompilerOwnedPool {
     pub(crate) fn from_build_prefix(
         prefix: &[u8],
         utf16: &[u8],
-        static_parts: [&[u8]; 7],
+        static_parts: [&[u8]; RUNTIME_STATIC_SEGMENT_ORDER.len()],
         boundary: PoolBoundary,
         functions: &BTreeMap<FunctionId, WasmFunctionMeta>,
         selection: &IntlDataSelection,
@@ -156,7 +156,7 @@ impl CompilerOwnedPool {
     fn decode_build_prefix<'a>(
         prefix: &[u8],
         utf16: &[u8],
-        static_parts: [&'a [u8]; 7],
+        static_parts: [&'a [u8]; RUNTIME_STATIC_SEGMENT_ORDER.len()],
         boundary: PoolBoundary,
     ) -> Option<(StringPool, &'a [u8], bool)> {
         let mut reader = PrefixReader(prefix);
@@ -194,16 +194,24 @@ impl CompilerOwnedPool {
         }
         let (last_prefix, expected_tail) =
             last.split_at_checked((start as usize).checked_sub(before_last)?)?;
-        // The virtual order places normalization after the first active
-        // fragment, Unicode properties, and the second active fragment.
-        let normalization_start = STATIC_DATA_OFFSET.checked_add(
-            u32::try_from(
-                static_parts[..3]
-                    .iter()
-                    .try_fold(0usize, |sum, part| sum.checked_add(part.len()))?,
-            )
-            .ok()?,
-        )?;
+        // Virtual order places case folding, Unicode properties, Unicode case,
+        // normalization, East Asian calendar years, then trailing active tables.
+        let case_folding_start = STATIC_DATA_OFFSET;
+        let case_folding_end =
+            case_folding_start.checked_add(u32::try_from(static_parts[0].len()).ok()?)?;
+        let regexp_case_folding_region =
+            (case_folding_start != case_folding_end).then_some(RegExpCaseFoldingRegion {
+                start: case_folding_start,
+                end: case_folding_end,
+            });
+        let property_end =
+            case_folding_end.checked_add(u32::try_from(static_parts[1].len()).ok()?)?;
+        let unicode_case_start = property_end;
+        let unicode_case_end =
+            unicode_case_start.checked_add(u32::try_from(static_parts[2].len()).ok()?)?;
+        let unicode_case_region = (unicode_case_start != unicode_case_end)
+            .then_some(UnicodeCaseRegion::new(unicode_case_start, unicode_case_end));
+        let normalization_start = unicode_case_end;
         let normalization_end =
             normalization_start.checked_add(u32::try_from(static_parts[3].len()).ok()?)?;
         let normalization_region =
@@ -255,6 +263,8 @@ impl CompilerOwnedPool {
             pooled_code_unit_bytes: utf16.to_vec().into(),
             refs,
             uses_heap,
+            regexp_case_folding_region,
+            unicode_case_region,
             normalization_region,
             lowercase_mapping_table_ptr,
             lowercase_mapping_count,
@@ -326,10 +336,14 @@ impl CompilerOwnedPool {
                     return Err(error());
                 }
                 found = true;
+                let case_folding = self.0.regexp_case_folding_region();
+                let folding = case_folding.offsets();
                 let region = self.0.normalization_image_region();
                 let span = region.offsets();
                 let properties = self.0.regexp_unicode_property_region();
                 let property = properties.offsets();
+                let unicode_case = self.0.unicode_case_region();
+                let case = unicode_case.offsets();
                 let years = self.0.temporal_east_asian_year_region();
                 let year = years.offsets();
                 let expected = [
@@ -337,12 +351,8 @@ impl CompilerOwnedPool {
                     (&self.0.bytes[span.clone()], None),
                     (&self.0.bytes[property.clone()], None),
                     (&self.0.bytes[year.clone()], None),
-                    (&self.0.bytes[..property.start], Some(STATIC_DATA_OFFSET)),
-                    (
-                        &self.0.bytes[property.end..span.start],
-                        Some(properties.end()),
-                    ),
-                    (&self.0.bytes[span.end..year.start], Some(region.end())),
+                    (&self.0.bytes[folding.clone()], None),
+                    (&self.0.bytes[case.clone()], None),
                     (&self.0.bytes[year.end..], Some(years.end())),
                 ];
                 for (row, (bytes, address)) in section.into_iter().zip(expected) {
@@ -418,6 +428,7 @@ impl StringPool {
             pooled_code_unit_bytes: base.pooled_code_unit_bytes.program_overlay(),
             refs: base.refs.program_overlay(),
             uses_heap: base.uses_heap,
+            regexp_case_folding_region: base.regexp_case_folding_region,
             lowercase_mapping_table_ptr: base.lowercase_mapping_table_ptr,
             lowercase_mapping_count: base.lowercase_mapping_count,
             uppercase_mapping_table_ptr: base.uppercase_mapping_table_ptr,
@@ -426,6 +437,7 @@ impl StringPool {
             cased_range_count: base.cased_range_count,
             case_ignorable_range_table_ptr: base.case_ignorable_range_table_ptr,
             case_ignorable_range_count: base.case_ignorable_range_count,
+            unicode_case_region: base.unicode_case_region,
             normalization_region: base.normalization_region,
             canonical_decomposition_table_ptr: base.canonical_decomposition_table_ptr,
             canonical_decomposition_count: base.canonical_decomposition_count,

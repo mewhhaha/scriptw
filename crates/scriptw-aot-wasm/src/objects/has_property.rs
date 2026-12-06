@@ -82,30 +82,32 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        object.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::ProxyObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let proxy = schema.reserve_gc_local(function).initialize(
-            object.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
-            function,
-        );
-        self.emit_load_live_proxy_slots(
-            &proxy,
-            ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-            result,
-            function,
-            |builder, slots, function| builder.emit_proxy_has(slots, key, result, function),
-        )?;
-        proxy.clear(function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_proxy() {
+            object.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<crate::gc_types::ProxyObject>(
+                        crate::gc_types::GcNullability::NonNullable,
+                    )
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            let proxy = schema.reserve_gc_local(function).initialize(
+                object.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
+                function,
+            );
+            self.emit_load_live_proxy_slots(
+                &proxy,
+                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                result,
+                function,
+                |builder, slots, function| builder.emit_proxy_has(slots, key, result, function),
+            )?;
+            proxy.clear(function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         if self.runtime_bootstrap_plan.uses_module_namespace() {
             self.emit_is_module_namespace_i32(object, function);
             self.open_frame(ControlFrameKind::If, function);
@@ -137,23 +139,25 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        object.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::TypedArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_canonical_numeric_property_key_i32(key, function)?;
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_object_boolean_result(boolean, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        if self.has_typed_array() {
+            object.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                schema
+                    .reference_type::<crate::gc_types::TypedArrayObject>(
+                        crate::gc_types::GcNullability::NonNullable,
+                    )
+                    .heap_type,
+            ));
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_canonical_numeric_property_key_i32(key, function)?;
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_object_boolean_result(boolean, result, function);
+            self.emit_branch_to_target(exit, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
         self.emit_ordinary_get_prototype_of(object, &value, function);
         value.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));

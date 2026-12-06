@@ -492,9 +492,9 @@ fn decode_layout(
                     let data = data.ok()?;
                     let address = match (data_count, data.kind) {
                         (0, DataKind::Passive) if data.data.len() == pool.code_unit_len() => None,
-                        (1..=3, DataKind::Passive) => None,
+                        (1..=5, DataKind::Passive) => None,
                         (
-                            4..=7,
+                            6,
                             DataKind::Active {
                                 memory_index:
                                     crate::runtime_private_memory::RUNTIME_PRIVATE_MEMORY_INDEX,
