@@ -134,7 +134,8 @@ impl<'a> Module<'a> {
             .expect("guarded call module validates");
         let mut module = Self::default();
         let mut function = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(section) => {
                     for import in section.into_imports() {

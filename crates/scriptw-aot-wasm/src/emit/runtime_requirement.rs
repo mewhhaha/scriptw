@@ -439,7 +439,12 @@ mod tests {
         let mut imports = 0;
         let mut memory_export = false;
         let mut image = None;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(section) => {
                     for entry in section.into_imports() {

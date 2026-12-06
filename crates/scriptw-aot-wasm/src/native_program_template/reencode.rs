@@ -195,7 +195,7 @@ pub(super) fn encode(bytes: &[u8], plan: &Plan) -> Result<Vec<u8>, NativeProgram
     };
     let mut module = wasm_encoder::Module::new();
     encoder
-        .parse_core_module(&mut module, wasmparser::Parser::new(0), bytes)
+        .parse_core_module(&mut module, super::parser(), bytes)
         .map_err(invalid)?;
     Ok(module.finish())
 }

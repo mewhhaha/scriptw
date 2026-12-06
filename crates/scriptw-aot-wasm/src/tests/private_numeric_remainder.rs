@@ -11,7 +11,12 @@ fn with_bodies(source: &str, name: &str, mut check: impl FnMut(&WasmArtifact, &[
     assert!(!names.is_empty(), "the actual source body is named");
     let mut index = imported_function_count(&artifact);
     let mut inspected = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.expect("P parses") {
             if names.contains_key(&index) {
                 let operators = crate::tests::emitted_operators(&body);
@@ -31,7 +36,12 @@ fn runtime_helper_import(artifact: &WasmArtifact, requested: &str) -> u32 {
         .find_map(|(index, name)| (name == requested).then_some(index))
         .expect("the actual runtime helper is named");
     let mut exported = None;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -43,7 +53,12 @@ fn runtime_helper_import(artifact: &WasmArtifact, requested: &str) -> u32 {
     }
     let exported = exported.expect("R exports the helper");
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();

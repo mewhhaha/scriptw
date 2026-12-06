@@ -1705,7 +1705,7 @@ mod tests {
         let artifact = crate::emit(&ir).unwrap();
         let runtime = artifact.runtime().unwrap();
         let names = crate::tests::function_names_in_bytes(runtime.bytes());
-        let imports = Parser::new(0)
+        let imports = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .filter_map(|p| match p.unwrap() {
                 Payload::ImportSection(reader) => Some(reader.into_imports()),
@@ -1740,7 +1740,7 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("P imports {name}")) as u32
         });
-        let bodies = Parser::new(0)
+        let bodies = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .filter_map(|p| match p.unwrap() {
                 Payload::CodeSectionEntry(body) => Some(body),
@@ -1800,7 +1800,7 @@ mod tests {
             })
             .expect("run fallback")
             .wasm_index;
-        let body = Parser::new(0)
+        let body = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .filter_map(|payload| match payload.unwrap() {
                 Payload::CodeSectionEntry(body) => Some(body),

@@ -32,6 +32,7 @@ fn inspect_async_for_in_artifact(source: &str, requires_reference: bool) {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }

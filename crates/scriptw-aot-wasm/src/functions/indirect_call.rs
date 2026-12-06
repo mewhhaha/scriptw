@@ -1299,7 +1299,9 @@ mod tests {
             let mut fallback = None;
             let mut index = imported_function_count_in_bytes(&artifact.bytes);
             let mut guarded_calls = 0;
-            for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            for payload in crate::runtime_identity::wasm_parser_with_compact_imports()
+                .parse_all(&artifact.bytes)
+            {
                 match payload.unwrap() {
                     Payload::ImportSection(section) => {
                         for row in section.into_imports().map(Result::unwrap) {

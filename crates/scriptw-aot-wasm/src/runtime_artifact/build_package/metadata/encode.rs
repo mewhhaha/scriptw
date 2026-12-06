@@ -1,7 +1,7 @@
 //! Receipt emission runs only after complete raw producer admission.
 use super::*;
 use wasm_encoder::Encode;
-use wasmparser::{Parser, Payload};
+use wasmparser::Payload;
 
 fn word(out: &mut Vec<u8>, value: usize) {
     out.extend_from_slice(&(value as u64).to_le_bytes());
@@ -90,6 +90,10 @@ impl RuntimeBuildArtifact {
         for global in &layout.globals {
             global.encode(&mut out);
         }
+        out.extend_from_slice(&(layout.tags.len() as u32).to_le_bytes());
+        for tag in &layout.tags {
+            tag.encode(&mut out);
+        }
         field(
             &mut out,
             self.compiler_prefix.as_deref().unwrap_or_default(),
@@ -114,7 +118,9 @@ impl RuntimeBuildArtifact {
             let mut largest_body = 0;
             let mut data = Vec::new();
             let mut frames = std::collections::BTreeMap::new();
-            for payload in Parser::new(0).parse_all(wasm) {
+            for payload in
+                crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(wasm)
+            {
                 match payload.map_err(|error| EmitError::unsupported(error.to_string()))? {
                     Payload::CodeSectionEntry(body) => {
                         largest_body = largest_body.max(body.range().len())

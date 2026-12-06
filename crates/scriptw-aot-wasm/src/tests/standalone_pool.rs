@@ -30,7 +30,12 @@ fn standalone_literal_units_copy_one_exact_passive_image_into_a_fresh_array() {
         let mut copies = Vec::new();
         let mut images = Vec::new();
         let mut body_bytes = None;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::MemorySection(_) => {
                     panic!("standalone literal needs no linear memory: {length}")
@@ -124,7 +129,12 @@ fn standalone_primitive_expressions_validate_without_runtime_or_linear_images() 
         expect_valid_module(&artifact, 0);
         assert!(artifact.runtime().is_none(), "{source}");
         let mut data_segments = 0;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             match payload.expect("standalone module decodes") {
                 Payload::MemorySection(_) => {
                     panic!("standalone primitive needs no linear memory: {source}")

@@ -39,7 +39,7 @@ impl WasmArtifactFootprint {
         let parse_error = |error: wasmparser::BinaryReaderError| {
             EngineError::new(format!("cannot inspect emitted Wasm: {error}"))
         };
-        for payload in WasmParser::new(0).parse_all(bytes) {
+        for payload in crate::wasm_parser().parse_all(bytes) {
             match payload.map_err(parse_error)? {
                 WasmPayload::ImportSection(reader) => {
                     for import in reader.into_imports() {

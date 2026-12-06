@@ -69,6 +69,11 @@ impl GcNullability {
 /// Constructor-only invocation phase before any source continuation state.
 pub(crate) const INITIALIZING_RESUME_POINT: i32 = -1;
 
+/// Tag index of the shared JS exception tag (`$js_exn`) in R (defined at index 0)
+/// and P (imported as `scriptw_runtime.t0` at index 0 before any foreign error tag).
+#[allow(dead_code)]
+pub(crate) const JS_EXCEPTION_TAG_INDEX: u32 = 0;
+
 /// Actual function operands. Concrete layout references resolve only after the
 /// complete callable/layout index domain has been assigned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1036,6 +1041,17 @@ impl RuntimeSchema {
         signature: crate::module::StaticSignature,
     ) -> crate::module::StaticSignatureDefinition {
         signature.definition(&self.types.layouts)
+    }
+
+    /// Type index of the shared JS exception tag signature `(param i32 i64 eqref) -> ()`.
+    pub(crate) const fn js_exception_tag_type_index(&self) -> u32 {
+        crate::module::StaticSignature::JsExceptionTag.type_index()
+    }
+
+    /// Tag index of the shared JS exception tag (`$js_exn`) in R and P.
+    #[allow(dead_code)]
+    pub(crate) const fn js_exception_tag_index(&self) -> u32 {
+        JS_EXCEPTION_TAG_INDEX
     }
 
     fn throw_diagnostic_root(

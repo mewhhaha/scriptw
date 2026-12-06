@@ -6,7 +6,14 @@ use wasmparser::{Operator, Parser, Payload, TypeRef, Validator, WasmFeatures};
 
 fn body_operators(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     let mut next_function = 0;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("guarded update module decodes") {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {

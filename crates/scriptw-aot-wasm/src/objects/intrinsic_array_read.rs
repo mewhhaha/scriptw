@@ -164,8 +164,9 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let exit = self.open_frame(ControlFrameKind::Block, f);
+        let exit_label = self.local_branch_label(exit);
         let array = s.reserve_gc_local(f).initialize(
-            receiver.sealed_reference_or_branch::<ArrayObject>(s, self.local_branch_label(exit), f),
+            receiver.sealed_reference_or_branch::<ArrayObject>(s, exit_label, f),
             f,
         );
         let header = s.reserve_gc_local(f).initialize(
@@ -180,11 +181,8 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        own.is_subtype::<OrdinaryPropertyStorage>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, f);
         let ordinary = s.reserve_gc_local(f).initialize(
-            own.load(s, f).cast_subtype::<OrdinaryPropertyStorage>(s, f),
+            own.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, exit_label, f),
             f,
         );
         let length = s.reserve_i32_local(f);
@@ -199,12 +197,10 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        prototype.is_subtype::<ArrayObject>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, f);
-        let prototype_array = s
-            .reserve_gc_local(f)
-            .initialize(prototype.load(s, f).cast_subtype::<ArrayObject>(s, f), f);
+        let prototype_array = s.reserve_gc_local(f).initialize(
+            prototype.sealed_subtype_or_branch::<ArrayObject>(s, exit_label, f),
+            f,
+        );
         let prototype_header = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::OBJECT)
                 .read(&prototype_array, s, f)
@@ -217,12 +213,8 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        base.is_subtype::<IntrinsicPropertyStorage>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, f);
         let storage = s.reserve_gc_local(f).initialize(
-            base.load(s, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(s, f),
+            base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(s, exit_label, f),
             f,
         );
         let word = s.reserve_i32_local(f);
@@ -246,11 +238,9 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        cache.load(s, f).is_null(f);
-        self.emit_branch_if_to_target(exit, f);
         let cache_ref = s
             .reserve_gc_local(f)
-            .initialize(cache.load(s, f).require_non_null(f), f);
+            .initialize(cache.non_null_or_branch(exit_label, f), f);
         let value = s.reserve_gc_local(f).initialize(
             s.array_type::<IntrinsicPropertyValueCache>()
                 .read(&cache_ref, group, s, f)
@@ -258,12 +248,10 @@ impl FunctionBuilder<'_> {
             f,
         );
         // A nonnull cache entry may still be a descriptor-observed recipe.
-        value.is_subtype::<StoredValue>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, f);
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(value.load(s, f).cast_subtype::<StoredValue>(s, f), f);
+        let stored = s.reserve_gc_local(f).initialize(
+            value.sealed_subtype_or_branch::<StoredValue>(s, exit_label, f),
+            f,
+        );
         hit(&stored, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);

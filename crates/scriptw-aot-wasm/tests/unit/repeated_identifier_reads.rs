@@ -21,7 +21,8 @@ fn large_repeated_read_body_retains_bounded_valid_wasm_code() {
                 | WasmFeatures::THREADS
                 | WasmFeatures::FUNCTION_REFERENCES
                 | WasmFeatures::GC
-                | WasmFeatures::EXCEPTIONS;
+                | WasmFeatures::EXCEPTIONS
+                | WasmFeatures::COMPACT_IMPORTS;
             Validator::new_with_features(features)
                 .validate_all(&artifact.bytes)
                 .expect("compact repeated reads have valid Wasm control flow");

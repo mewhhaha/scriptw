@@ -251,7 +251,7 @@ fn native_function_and_regexp_eval_resolve_new_exports_from_the_original_r() {
     })
     .unwrap();
     // The reserved RegExp factory is intentionally not an ordinary P import.
-    for payload in wasmparser::Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in crate::wasm_parser().parse_all(&artifact.bytes) {
         if let wasmparser::Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();

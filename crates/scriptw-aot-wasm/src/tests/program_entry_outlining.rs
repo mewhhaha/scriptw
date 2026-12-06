@@ -5,7 +5,12 @@ use super::*;
 fn bodies(bytes: &[u8]) -> Vec<(u32, Vec<Operator<'_>>)> {
     let mut index = imported_function_count_in_bytes(bytes);
     let mut result = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             let ops = crate::tests::emitted_operators(&body);
             result.push((index, ops));
@@ -126,7 +131,12 @@ fn program_keeps_only_called_host_functions_and_every_compiler_authority_import(
         }
     }
     let mut function = 0u32;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::ImportSection(reader) = payload.unwrap() else {
             continue;
         };

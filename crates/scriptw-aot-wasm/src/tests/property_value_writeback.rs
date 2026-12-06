@@ -271,11 +271,61 @@ fn observed_data_recipes_write_back_the_resolved_record_without_warming_promotio
     let mut descriptor_writes = 0;
     let mut cache_writes = 0;
     for (index, op) in operators.iter().enumerate() {
-        if !matches!(op, Operator::RefTestNonNull { hty } if *hty == stored_heap) {
+        let (fast, deferred) = if matches!(op, Operator::RefTestNonNull { hty } if *hty == stored_heap)
+        {
+            assert!(matches!(operators[index + 1], Operator::If { .. }));
+            if_arms(&operators, index + 1).unwrap()
+        } else if matches!(
+            op,
+            Operator::BrOnCastFail {
+                relative_depth: 0,
+                to_ref_type,
+                ..
+            } if !to_ref_type.is_nullable() && to_ref_type.heap_type() == stored_heap
+        ) {
+            // `try_if_cast_else`: Block(Empty) { Block(Result) { <load>, BrOnCastFail 0, <fast>, Br 1 }, Drop, <deferred> }
+            let mut depth = 0usize;
+            let fast_end = (index + 1..operators.len())
+                .find(|&pos| {
+                    match &operators[pos] {
+                        Operator::Block { .. }
+                        | Operator::Loop { .. }
+                        | Operator::If { .. }
+                        | Operator::TryTable { .. } => depth += 1,
+                        Operator::End if depth == 0 => return true,
+                        Operator::End => depth -= 1,
+                        _ => {}
+                    }
+                    false
+                })
+                .expect("fast cast block closes");
+            let mut outer_depth = 0usize;
+            let outer_end = (fast_end + 1..operators.len())
+                .find(|&pos| {
+                    match &operators[pos] {
+                        Operator::Block { .. }
+                        | Operator::Loop { .. }
+                        | Operator::If { .. }
+                        | Operator::TryTable { .. } => outer_depth += 1,
+                        Operator::End if outer_depth == 0 => return true,
+                        Operator::End => outer_depth -= 1,
+                        _ => {}
+                    }
+                    false
+                })
+                .expect("outer cast block closes");
+            let deferred_start = if matches!(operators.get(fast_end + 1), Some(Operator::Drop)) {
+                fast_end + 2
+            } else {
+                fast_end + 1
+            };
+            (
+                &operators[index + 1..fast_end],
+                &operators[deferred_start..outer_end],
+            )
+        } else {
             continue;
-        }
-        assert!(matches!(operators[index + 1], Operator::If { .. }));
-        let (fast, deferred) = if_arms(&operators, index + 1).unwrap();
+        };
         assert!(
             !fast.iter().any(|op| matches!(
                 op,

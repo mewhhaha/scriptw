@@ -276,7 +276,7 @@ fn safe_package_replacement_rejects_self_checksummed_invalid_bodies_after_a_trus
     let package = fixture();
     let identity = minimal_identity();
     let mut bytes = package.wasm().to_vec();
-    let offset = wasmparser::Parser::new(0)
+    let offset = crate::runtime_identity::wasm_parser_with_compact_imports()
         .parse_all(&bytes)
         .find_map(|payload| match payload.unwrap() {
             wasmparser::Payload::CodeSectionEntry(body) => {
@@ -296,6 +296,7 @@ fn safe_package_replacement_rejects_self_checksummed_invalid_bodies_after_a_trus
             layout.imported_functions,
             layout.function_types.clone(),
             layout.globals.clone(),
+            layout.tags.clone(),
             layout.pool,
         ),
     );

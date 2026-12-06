@@ -6,9 +6,7 @@ use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
 use wasm_encoder::{
     CodeSection, Encode, Function, HeapType, Instruction, Module, RawSection, RefType, ValType,
 };
-use wasmparser::{
-    BinaryReader, CompositeInnerType, FunctionBody, Operator, Parser, Payload, TypeRef,
-};
+use wasmparser::{BinaryReader, CompositeInnerType, FunctionBody, Operator, Payload, TypeRef};
 
 const MAX_FIELDS: usize = 16;
 const MIN_SITES: usize = 8;
@@ -40,7 +38,8 @@ impl<'a> Plan<'a> {
             bodies: Vec::new(),
             imports: 0,
         };
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             match payload.map_err(err)? {
                 Payload::TypeSection(reader) => {
                     for group in reader {
@@ -260,7 +259,7 @@ pub(super) fn outline(bytes: &[u8]) -> Result<Option<Vec<u8>>, String> {
         code.function(factory);
     }
     let mut module = Module::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes) {
         if let Some((id, range)) = payload.map_err(err)?.as_section() {
             let section = &bytes[range];
             match id {

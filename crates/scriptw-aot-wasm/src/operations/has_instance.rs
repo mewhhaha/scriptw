@@ -4,13 +4,13 @@ use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
     ArrayObject, ArrayObjectSchema, BoundFunction, BoundFunctionSchema, CompactDataStorage,
     CompletionLocals, EqRefLocal, ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema,
-    GcI32Constant, GcNullability, GcOperand, GcStackReference, GcSubtype, IntrinsicPropertyStorage,
-    IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache, JavaScriptObject,
-    JavaScriptReference, NonNullable, Nullable, ObjectPropertyStorage, OrdinaryObject,
-    OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema, OwnDataReadCache,
-    OwnDataReadCacheSchema, OwnDataReadCacheTable, PropertyDescriptor, PropertyDescriptorSchema,
-    PropertyEntry, PropertyEntrySchema, PropertyTable, PropertyValue, RealmRecord, StoredValue,
-    StoredValueSchema, SymbolValue, SymbolValueSchema,
+    GcI32Constant, GcLayout, GcNullability, GcOperand, GcStackReference, GcSubtype,
+    IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
+    JavaScriptObject, JavaScriptReference, NonNullable, Nullable, ObjectPropertyStorage,
+    OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage, OrdinaryPropertyStorageSchema,
+    OwnDataReadCache, OwnDataReadCacheSchema, OwnDataReadCacheTable, PropertyDescriptor,
+    PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema, PropertyTable, PropertyValue,
+    RealmRecord, StoredValue, StoredValueSchema, SymbolValue, SymbolValueSchema,
 };
 use crate::runtime_helpers::{
     HasInstanceArguments, HasInstanceParameters, HelperParameters, InstanceofEntryArguments,
@@ -96,28 +96,17 @@ enum ChainObject<'a> {
 }
 
 impl ChainObject<'_> {
-    fn has_layout<T: JavaScriptReference>(self, schema: &RuntimeSchema, f: &mut Function) {
-        match self {
-            Self::Value(value) => {
-                value.reference().load(f);
-                f.instruction(&Instruction::RefTestNonNull(
-                    schema
-                        .reference_type::<T>(GcNullability::NonNullable)
-                        .heap_type,
-                ));
-            }
-            Self::Prototype(reference) => reference.has_layout::<T>(schema, f),
-        }
-    }
-
-    fn cast_layout<T: JavaScriptReference>(
+    fn project_ordinary_header_or_null(
         self,
+        layouts: &[GcLayout],
         schema: &RuntimeSchema,
         f: &mut Function,
-    ) -> GcStackReference<T> {
+    ) -> GcStackReference<OrdinaryObject, Nullable> {
         match self {
-            Self::Value(value) => value.cast_reference::<T>(schema, f),
-            Self::Prototype(reference) => reference.cast_layout::<T>(schema, f),
+            Self::Value(value) => value.project_ordinary_header_or_null(layouts, schema, f),
+            Self::Prototype(reference) => {
+                reference.project_ordinary_header_or_null(layouts, schema, f)
+            }
         }
     }
 }
@@ -1170,16 +1159,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(0));
         function.instruction(&Instruction::I32LtS);
         self.emit_branch_if_to_target(lean, function);
-        constructor.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(lean, function);
         let callable = schema.reserve_gc_local(function).initialize(
-            constructor.cast_reference::<FunctionObject>(schema, function),
+            constructor.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(lean),
+                function,
+            ),
             function,
         );
         let header = schema.reserve_gc_local(function).initialize(
@@ -1238,11 +1223,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(MAX_DEFAULT_HAS_INSTANCE_HOPS));
         function.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(lean, function);
-        edge.has_layout::<FunctionObject>(schema, function);
-        function.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(lean, function);
         let callable = schema.reserve_gc_local(function).initialize(
-            edge.cast_layout::<FunctionObject>(schema, function),
+            edge.sealed_subtype_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(lean),
+                function,
+            ),
             function,
         );
         holder.replace(
@@ -1342,67 +1328,69 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
+        let storage_done = self.open_frame(ControlFrameKind::Block, function);
         storage.is_subtype::<CompactDataStorage>(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         lacks.set_constant(1, function);
-        function.instruction(&Instruction::Else);
-        storage.is_subtype::<IntrinsicPropertyStorage>(schema, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let intrinsic = schema.reserve_gc_local(function).initialize(
-            storage
-                .load(schema, function)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, function),
+        self.emit_branch_to_target(storage_done, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        storage.if_subtype::<IntrinsicPropertyStorage>(
+            schema,
             function,
+            |intrinsic_ref, function| {
+                let intrinsic = schema
+                    .reserve_gc_local(function)
+                    .initialize(intrinsic_ref, function);
+                schema
+                    .field(IntrinsicPropertyStorageSchema::ADDRESS)
+                    .read(&intrinsic, schema, function)
+                    .store(lacks, function);
+                intrinsic.clear(function);
+                lacks.load(function);
+                function.instruction(&Instruction::I32Const(function_prototype_address as i32));
+                function.instruction(&Instruction::I32Ne);
+                lacks.store(function);
+                self.emit_branch_to_target(storage_done, function);
+            },
         );
-        schema
-            .field(IntrinsicPropertyStorageSchema::ADDRESS)
-            .read(&intrinsic, schema, function)
-            .store(lacks, function);
-        intrinsic.clear(function);
-        lacks.load(function);
-        function.instruction(&Instruction::I32Const(function_prototype_address as i32));
-        function.instruction(&Instruction::I32Ne);
-        lacks.store(function);
-        function.instruction(&Instruction::Else);
         lacks.set_constant(0, function);
-        storage.is_subtype::<OrdinaryPropertyStorage>(schema, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let symbol = schema.reserve_gc_local(function).initialize(
-            self.emit_well_known_symbol_reference(
-                scriptw_ir::WellKnownSymbol::HasInstance,
-                function,
-            )?,
+        storage.try_if_subtype::<OrdinaryPropertyStorage>(
+            schema,
             function,
-        );
-        // Every dictionary entry stores its key's hash, and a Symbol is given
-        // its hash identity the first time it is hashed.
-        schema
-            .field(crate::gc_types::SymbolValueSchema::KEY_HASH_ID)
-            .read(&symbol, schema, function);
-        function.instruction(&Instruction::I64Eqz);
-        lacks.store(function);
-        lacks.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let dictionary = schema.reserve_gc_local(function).initialize(
-            storage
-                .load(schema, function)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, function),
-            function,
-        );
-        let key = PropertyKeyLocals::from_symbol(schema, &symbol, function);
-        self.emit_ordinary_property_index_lacks_key_i32(&dictionary, &key, function);
-        lacks.store(function);
-        key.clear(function);
-        dictionary.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        symbol.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+            |dictionary_ref, function| {
+                let dictionary = schema
+                    .reserve_gc_local(function)
+                    .initialize(dictionary_ref, function);
+                let symbol = schema.reserve_gc_local(function).initialize(
+                    self.emit_well_known_symbol_reference(
+                        scriptw_ir::WellKnownSymbol::HasInstance,
+                        function,
+                    )?,
+                    function,
+                );
+                // Every dictionary entry stores its key's hash, and a Symbol is given
+                // its hash identity the first time it is hashed.
+                schema
+                    .field(crate::gc_types::SymbolValueSchema::KEY_HASH_ID)
+                    .read(&symbol, schema, function);
+                function.instruction(&Instruction::I64Eqz);
+                lacks.store(function);
+                lacks.load(function);
+                function.instruction(&Instruction::I32Eqz);
+                self.open_frame(ControlFrameKind::If, function);
+                let key = PropertyKeyLocals::from_symbol(schema, &symbol, function);
+                self.emit_ordinary_property_index_lacks_key_i32(&dictionary, &key, function);
+                lacks.store(function);
+                key.clear(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                symbol.clear(function);
+                dictionary.clear(function);
+                Ok(())
+            },
+        )?;
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         storage.clear(function);
         Ok(lacks)
@@ -1437,66 +1425,85 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        storage.is_subtype::<OrdinaryPropertyStorage>(schema, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let dictionary = schema.reserve_gc_local(function).initialize(
-            storage
-                .load(schema, function)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, function),
+        let storage_done = self.open_frame(ControlFrameKind::Block, function);
+        storage.try_if_subtype::<OrdinaryPropertyStorage>(
+            schema,
             function,
-        );
-        let position = schema.reserve_i32_local(function);
-        schema
-            .field(OwnDataReadCacheSchema::DICTIONARY_POSITION)
-            .read(&cache, schema, function)
-            .store(position, function);
-        self.emit_dictionary_position_read(&dictionary, position, &key, value, found, function);
-        found.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let entry = self.emit_ordinary_property_entry(header, &key, function)?;
-        entry.load(schema, function).is_null(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let present = schema.reserve_gc_local(function).initialize(
-            entry.load(schema, function).require_non_null(function),
+            |dictionary_ref, function| {
+                let dictionary = schema
+                    .reserve_gc_local(function)
+                    .initialize(dictionary_ref, function);
+                let position = schema.reserve_i32_local(function);
+                schema
+                    .field(OwnDataReadCacheSchema::DICTIONARY_POSITION)
+                    .read(&cache, schema, function)
+                    .store(position, function);
+                self.emit_dictionary_position_read(
+                    &dictionary,
+                    position,
+                    &key,
+                    value,
+                    found,
+                    function,
+                );
+                found.load(function);
+                function.instruction(&Instruction::I32Eqz);
+                self.open_frame(ControlFrameKind::If, function);
+                let entry = self.emit_ordinary_property_entry(header, &key, function)?;
+                entry.load(schema, function).is_null(function);
+                function.instruction(&Instruction::I32Eqz);
+                self.open_frame(ControlFrameKind::If, function);
+                let present = schema.reserve_gc_local(function).initialize(
+                    entry.load(schema, function).require_non_null(function),
+                    function,
+                );
+                schema
+                    .field(PropertyEntrySchema::POSITION)
+                    .read(&present, schema, function)
+                    .store(position, function);
+                present.clear(function);
+                schema
+                    .field(OwnDataReadCacheSchema::DICTIONARY_POSITION)
+                    .write(&cache, GcOperand::i32_local(position), schema, function);
+                self.emit_dictionary_position_read(
+                    &dictionary,
+                    position,
+                    &key,
+                    value,
+                    found,
+                    function,
+                );
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                entry.clear(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                schema.release_i32_local(position, function);
+                dictionary.clear(function);
+                self.emit_branch_to_target(storage_done, function);
+                Ok(())
+            },
+        )?;
+        storage.try_if_subtype::<IntrinsicPropertyStorage>(
+            schema,
             function,
-        );
-        schema
-            .field(PropertyEntrySchema::POSITION)
-            .read(&present, schema, function)
-            .store(position, function);
-        present.clear(function);
-        schema
-            .field(OwnDataReadCacheSchema::DICTIONARY_POSITION)
-            .write(&cache, GcOperand::i32_local(position), schema, function);
-        self.emit_dictionary_position_read(&dictionary, position, &key, value, found, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        entry.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(position, function);
-        dictionary.clear(function);
-        function.instruction(&Instruction::Else);
-        storage.is_subtype::<IntrinsicPropertyStorage>(schema, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let intrinsic = schema.reserve_gc_local(function).initialize(
-            storage
-                .load(schema, function)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, function),
-            function,
-        );
-        self.emit_own_intrinsic_record_read(&intrinsic, &key, &cache, value, found, function)?;
-        intrinsic.clear(function);
-        function.instruction(&Instruction::Else);
+            |intrinsic_ref, function| {
+                let intrinsic = schema
+                    .reserve_gc_local(function)
+                    .initialize(intrinsic_ref, function);
+                self.emit_own_intrinsic_record_read(
+                    &intrinsic, &key, &cache, value, found, function,
+                )?;
+                intrinsic.clear(function);
+                self.emit_branch_to_target(storage_done, function);
+                Ok(())
+            },
+        )?;
         let own = self.emit_ordinary_header_own_data_read_i32(header, &key, value, function)?;
         own.load(function);
         found.store(function);
         schema.release_i32_local(own, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         storage.clear(function);
         cache.clear(function);
@@ -1515,71 +1522,32 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        ordinary.set_constant(1, function);
-        subject.has_layout::<OrdinaryObject>(schema, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let header = schema.reserve_gc_local(function).initialize(
-            subject.cast_layout::<OrdinaryObject>(schema, function),
-            function,
-        );
-        next.replace(
-            schema
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        header.clear(function);
-        function.instruction(&Instruction::Else);
-        subject.has_layout::<ArrayObject>(schema, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let array = schema.reserve_gc_local(function).initialize(
-            subject.cast_layout::<ArrayObject>(schema, function),
-            function,
-        );
-        let header = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(ArrayObjectSchema::OBJECT)
-                .read(&array, schema, function)
-                .reference(),
-            function,
-        );
-        array.clear(function);
-        next.replace(
-            schema
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        header.clear(function);
-        function.instruction(&Instruction::Else);
-        subject.has_layout::<FunctionObject>(schema, function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let callable = schema.reserve_gc_local(function).initialize(
-            subject.cast_layout::<FunctionObject>(schema, function),
-            function,
-        );
-        let header = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(FunctionObjectSchema::OBJECT)
-                .read(&callable, schema, function)
-                .reference(),
-            function,
-        );
-        callable.clear(function);
-        next.replace(
-            schema
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        header.clear(function);
-        function.instruction(&Instruction::Else);
         ordinary.set_constant(0, function);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let miss = function.label_depth();
+        let header = schema.reserve_non_null_gc_local(function).initialize(
+            subject
+                .project_ordinary_header_or_null(
+                    &[
+                        GcLayout::OrdinaryObject,
+                        GcLayout::ArrayObject,
+                        GcLayout::FunctionObject,
+                    ],
+                    schema,
+                    function,
+                )
+                .non_null_or_branch(miss, function),
+            function,
+        );
+        next.replace(
+            schema
+                .field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&header, schema, function)
+                .reference(),
+            function,
+        );
+        header.clear(function);
+        ordinary.set_constant(1, function);
         function.instruction(&Instruction::End);
     }
 
@@ -1772,41 +1740,39 @@ impl FunctionBuilder<'_> {
         self.emit_is_callable_i32(&constructor, function)?;
         function.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(exit, function);
-        constructor.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<BoundFunction>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let bound_slot = schema.reserve_gc_local(function);
-        let bound = bound_slot.initialize(
-            constructor.cast_reference::<BoundFunction>(schema, function),
+        constructor.if_sealed_reference::<BoundFunction>(
+            schema,
             function,
+            |bound_ref, function| {
+                let bound = schema
+                    .reserve_gc_local(function)
+                    .initialize(bound_ref, function);
+                let target_slot = schema.reserve_gc_local(function);
+                let target = target_slot.initialize(
+                    schema
+                        .struct_type::<BoundFunction>()
+                        .field(BoundFunctionSchema::TARGET)
+                        .read(&bound, schema, function)
+                        .reference(),
+                    function,
+                );
+                schema.struct_type::<StoredValue>().read_into(
+                    &target,
+                    &constructor,
+                    schema,
+                    function,
+                );
+                target.clear(function);
+                bound.clear(function);
+                function.instruction(&Instruction::I32Const(
+                    HasInstanceRuntimeState::InstanceofOperator.runtime_code(),
+                ));
+                state_local.store(function);
+                direct.set_constant(0, function);
+                call_method.set_constant(0, function);
+                self.emit_branch_to_target(dispatch, function);
+            },
         );
-        let target_slot = schema.reserve_gc_local(function);
-        let target = target_slot.initialize(
-            schema
-                .struct_type::<BoundFunction>()
-                .field(BoundFunctionSchema::TARGET)
-                .read(&bound, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .struct_type::<StoredValue>()
-            .read_into(&target, &constructor, schema, function);
-        target.clear(function);
-        bound.clear(function);
-        function.instruction(&Instruction::I32Const(
-            HasInstanceRuntimeState::InstanceofOperator.runtime_code(),
-        ));
-        state_local.store(function);
-        direct.set_constant(0, function);
-        call_method.set_constant(0, function);
-        self.emit_branch_to_target(dispatch, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
         self.emit_is_heap_object_like_tag_i32(object.tag(), function);
         function.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(exit, function);
@@ -1864,61 +1830,59 @@ impl FunctionBuilder<'_> {
         let base = self.runtime_helper_base()?;
         // An ordinary header's [[GetPrototypeOf]] observes nothing; composite
         // and exotic objects keep the shared owner.
-        search.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let header = schema.reserve_gc_local(function).initialize(
-            search.cast_reference::<OrdinaryObject>(schema, function),
+        search.if_sealed_reference_else::<OrdinaryObject, _>(
+            schema,
+            self,
             function,
-        );
-        let next = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<OrdinaryObject>()
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        schema.prototype_reference_into(&next, call_result.value(), function);
-        next.clear(function);
-        header.clear(function);
-        function.instruction(&Instruction::Else);
-        if self.has_proxy() {
-            search.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
+            |header_ref, _, function| {
+                let header = schema
+                    .reserve_gc_local(function)
+                    .initialize(header_ref, function);
+                let next = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .struct_type::<OrdinaryObject>()
+                        .field(OrdinaryObjectSchema::PROTOTYPE)
+                        .read(&header, schema, function)
+                        .reference(),
+                    function,
+                );
+                schema.prototype_reference_into(&next, call_result.value(), function);
+                next.clear(function);
+                header.clear(function);
+            },
+            |builder, function| {
+                if builder.has_proxy() {
+                    search.reference().load(function);
+                    function.instruction(&Instruction::RefTestNonNull(
+                        schema
+                            .reference_type::<ProxyObject>(GcNullability::NonNullable)
+                            .heap_type,
+                    ));
+                    builder.open_frame(ControlFrameKind::If, function);
+                    builder.emit_restart_through_method_if_direct(
+                        direct,
+                        call_method,
+                        state_local,
+                        dispatch,
+                        function,
+                    );
+                    builder.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                }
                 schema
-                    .reference_type::<ProxyObject>(GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_restart_through_method_if_direct(
-                direct,
-                call_method,
-                state_local,
-                dispatch,
-                function,
-            );
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
-        schema
-            .call_helper(
-                ObjectGetPrototypeOfArguments::new(
-                    &search,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                base,
-                function,
-            )
-            .store(&call_result, function);
-        self.emit_has_instance_abrupt_exit(&call_result, result, exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+                    .call_helper(
+                        ObjectGetPrototypeOfArguments::new(
+                            &search,
+                            builder.current_environment(),
+                            builder.current_program(),
+                        ),
+                        base,
+                        function,
+                    )
+                    .store(&call_result, function);
+                builder.emit_has_instance_abrupt_exit(&call_result, result, exit, function);
+            },
+        );
         call_result.value().tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null as i32));
         function.instruction(&Instruction::I32Eq);
@@ -2020,16 +1984,12 @@ impl FunctionBuilder<'_> {
         symbol.clear(function);
         let done = self.open_frame(ControlFrameKind::Block, function);
         let walk = self.open_frame(ControlFrameKind::Loop, function);
-        cursor.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(done, function);
         let callable = schema.reserve_gc_local(function).initialize(
-            cursor.cast_reference::<FunctionObject>(schema, function),
+            cursor.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(done),
+                function,
+            ),
             function,
         );
         let header = schema.reserve_gc_local(function).initialize(
@@ -2047,28 +2007,32 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
+        let storage_done = self.open_frame(ControlFrameKind::Block, function);
         storage.is_subtype::<CompactDataStorage>(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         absent.set_constant(1, function);
-        function.instruction(&Instruction::Else);
-        storage.is_subtype::<IntrinsicPropertyStorage>(schema, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let intrinsic = schema.reserve_gc_local(function).initialize(
-            storage
-                .load(schema, function)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, function),
+        self.emit_branch_to_target(storage_done, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        storage.if_subtype::<IntrinsicPropertyStorage>(
+            schema,
             function,
+            |intrinsic_ref, function| {
+                let intrinsic = schema
+                    .reserve_gc_local(function)
+                    .initialize(intrinsic_ref, function);
+                schema
+                    .field(IntrinsicPropertyStorageSchema::ADDRESS)
+                    .read(&intrinsic, schema, function)
+                    .store(absent, function);
+                intrinsic.clear(function);
+                absent.load(function);
+                function.instruction(&Instruction::I32Const(function_prototype_address as i32));
+                function.instruction(&Instruction::I32Ne);
+                absent.store(function);
+                self.emit_branch_to_target(storage_done, function);
+            },
         );
-        schema
-            .field(IntrinsicPropertyStorageSchema::ADDRESS)
-            .read(&intrinsic, schema, function)
-            .store(absent, function);
-        intrinsic.clear(function);
-        absent.load(function);
-        function.instruction(&Instruction::I32Const(function_prototype_address as i32));
-        function.instruction(&Instruction::I32Ne);
-        absent.store(function);
-        function.instruction(&Instruction::Else);
         symbol_hash.load(function);
         function.instruction(&Instruction::I64Eqz);
         self.open_frame(ControlFrameKind::If, function);
@@ -2081,9 +2045,7 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(dictionary_absent, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         storage.clear(function);
         absent.load(function);
@@ -2141,74 +2103,70 @@ impl FunctionBuilder<'_> {
         let is_default = schema.reserve_i32_local(function);
         function.instruction(&Instruction::I32Const(0));
         is_default.store(function);
-        handler.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let callable = schema.reserve_gc_local(function).initialize(
-            handler.cast_reference::<FunctionObject>(schema, function),
+        handler.if_sealed_reference::<FunctionObject>(
+            schema,
             function,
+            |callable_ref, function| {
+                let callable = schema
+                    .reserve_gc_local(function)
+                    .initialize(callable_ref, function);
+                let code = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(FunctionObjectSchema::CODE)
+                        .read(&callable, schema, function)
+                        .reference(),
+                    function,
+                );
+                let context = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(FunctionObjectSchema::CONTEXT)
+                        .read(&callable, schema, function)
+                        .reference(),
+                    function,
+                );
+                let handler_realm = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(FunctionContextSchema::REALM)
+                        .read(&context, schema, function)
+                        .reference(),
+                    function,
+                );
+                let kind = schema.reserve_i32_local(function);
+                let builtin = schema.reserve_i32_local(function);
+                schema
+                    .field(ExecutableCodeSchema::KIND)
+                    .read(&code, schema, function)
+                    .store(kind, function);
+                schema
+                    .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+                    .read(&code, schema, function)
+                    .store(builtin, function);
+                kind.load(function);
+                function.instruction(&Instruction::I32Const(
+                    ExecutableCodeKind::StandardBuiltin.encode(),
+                ));
+                function.instruction(&Instruction::I32Eq);
+                builtin.load(function);
+                function.instruction(&Instruction::I32Const(
+                    scriptw_ir::StandardBuiltinId::FunctionPrototypeSymbolHasInstance.encode(),
+                ));
+                function.instruction(&Instruction::I32Eq);
+                function.instruction(&Instruction::I32And);
+                let realm = self.emit_execution_realm(function);
+                let _ = handler_realm.load(schema, function);
+                let _ = realm.load(schema, function);
+                function.instruction(&Instruction::RefEq);
+                function.instruction(&Instruction::I32And);
+                is_default.store(function);
+                realm.clear(function);
+                schema.release_i32_local(builtin, function);
+                schema.release_i32_local(kind, function);
+                handler_realm.clear(function);
+                context.clear(function);
+                code.clear(function);
+                callable.clear(function);
+            },
         );
-        let code = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(FunctionObjectSchema::CODE)
-                .read(&callable, schema, function)
-                .reference(),
-            function,
-        );
-        let context = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(FunctionObjectSchema::CONTEXT)
-                .read(&callable, schema, function)
-                .reference(),
-            function,
-        );
-        let handler_realm = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(FunctionContextSchema::REALM)
-                .read(&context, schema, function)
-                .reference(),
-            function,
-        );
-        let kind = schema.reserve_i32_local(function);
-        let builtin = schema.reserve_i32_local(function);
-        schema
-            .field(ExecutableCodeSchema::KIND)
-            .read(&code, schema, function)
-            .store(kind, function);
-        schema
-            .field(ExecutableCodeSchema::STANDARD_BUILTIN)
-            .read(&code, schema, function)
-            .store(builtin, function);
-        kind.load(function);
-        function.instruction(&Instruction::I32Const(
-            ExecutableCodeKind::StandardBuiltin.encode(),
-        ));
-        function.instruction(&Instruction::I32Eq);
-        builtin.load(function);
-        function.instruction(&Instruction::I32Const(
-            scriptw_ir::StandardBuiltinId::FunctionPrototypeSymbolHasInstance.encode(),
-        ));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::I32And);
-        let realm = self.emit_execution_realm(function);
-        let _ = handler_realm.load(schema, function);
-        let _ = realm.load(schema, function);
-        function.instruction(&Instruction::RefEq);
-        function.instruction(&Instruction::I32And);
-        is_default.store(function);
-        realm.clear(function);
-        schema.release_i32_local(builtin, function);
-        schema.release_i32_local(kind, function);
-        handler_realm.clear(function);
-        context.clear(function);
-        code.clear(function);
-        callable.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
         is_default
     }
 

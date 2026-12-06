@@ -31,6 +31,7 @@ fn inspect_actual_enumeration_artifact(source: &str) {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }

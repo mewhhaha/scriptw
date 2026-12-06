@@ -98,7 +98,7 @@ fn receipt_metadata_preserves_complete_raw_layout_keys_and_actual_frame_views() 
     );
 }
 fn receipt_largest_body() -> usize {
-    wasmparser::Parser::new(0)
+    crate::runtime_identity::wasm_parser_with_compact_imports()
         .parse_all(producer().wasm())
         .filter_map(|payload| match payload.unwrap() {
             wasmparser::Payload::CodeSectionEntry(body) => Some(body.range().len()),

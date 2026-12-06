@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use wasm_encoder::{
     CodeSection, ConstExpr, CustomSection, DataSection, ExportKind, ExportSection, Function,
     FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemorySection,
-    MemoryType, Module, TypeSection, ValType,
+    MemoryType, Module, TagKind, TagSection, TagType, TypeSection, ValType,
 };
 
 #[test]
@@ -266,6 +266,7 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
     let mut module = Module::new();
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
+    types.ty().function([ValType::I32], []);
     module.section(&types);
     let mut imports = ImportSection::new();
     imports.import(
@@ -302,6 +303,13 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
         page_size_log2: None,
     });
     module.section(&memories);
+    let tag_type = TagType {
+        kind: TagKind::Exception,
+        func_type_idx: 1,
+    };
+    let mut tags = TagSection::new();
+    tags.tag(tag_type);
+    module.section(&tags);
     let global_type = GlobalType {
         val_type: ValType::I32,
         mutable: true,
@@ -317,6 +325,7 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
         exports.export("f1", ExportKind::Func, 1);
     }
     exports.export("g0", ExportKind::Global, 0);
+    exports.export("t0", ExportKind::Tag, 0);
     module.section(&exports);
     let mut body = Function::new([]);
     if matches!(defect, Defect::FunctionResult) {
@@ -391,6 +400,7 @@ fn fixture(defect: Defect) -> Arc<RuntimeArtifact> {
             1,
             vec![0],
             vec![global_type],
+            vec![tag_type],
             PoolBoundary::from_runtime_cache(13, 4, 2).unwrap(),
         ),
     ))

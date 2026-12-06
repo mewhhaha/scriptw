@@ -25,6 +25,7 @@ fn provider_import_counts(
                 WasmFeatures::GC,
                 WasmFeatures::EXCEPTIONS,
                 WasmFeatures::TAIL_CALL,
+                WasmFeatures::COMPACT_IMPORTS,
             ] {
                 features.set(feature, true);
             }
@@ -39,7 +40,15 @@ fn provider_import_counts(
                         .validate_all(bytes)
                         .expect("the host import set must preserve R/P function and call indices");
                     let mut count = 0;
-                    for payload in Parser::new(0).parse_all(bytes) {
+                    for payload in (|mut p: wasmparser::Parser| {
+                        p.set_features(
+                            wasmparser::WasmFeatures::default()
+                                | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+                        );
+                        p
+                    })(Parser::new(0))
+                    .parse_all(bytes)
+                    {
                         if let Payload::ImportSection(section) =
                             payload.expect("section must decode")
                         {

@@ -128,7 +128,7 @@ impl EmbeddedRuntime {
             let mut metadata = None;
             let mut imports_runtime = false;
             let mut profile_sites = execution_profile::ProfileSitesScan::default();
-            for payload in WasmParser::new(0).parse_all(bytes) {
+            for payload in crate::wasm_parser().parse_all(bytes) {
                 match payload.map_err(|error| EngineError::new(error.to_string()))? {
                     WasmPayload::StartSection { .. } => {
                         return Err(EngineError::new(

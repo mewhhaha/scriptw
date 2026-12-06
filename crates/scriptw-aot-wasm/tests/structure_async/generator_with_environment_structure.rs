@@ -34,6 +34,7 @@ fn inspect_actual_with_artifact(source: &str, check_shared_global_reads: bool) {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }
@@ -45,7 +46,14 @@ fn inspect_actual_with_artifact(source: &str, check_shared_global_reads: bool) {
     }
     let mut structures = BTreeMap::<u32, StructType>::new();
     let mut next_type = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::TypeSection(reader) = payload.unwrap() {
             for group in reader {
                 for ty in group.unwrap().types() {
@@ -121,7 +129,14 @@ fn inspect_actual_with_artifact(source: &str, check_shared_global_reads: bool) {
     let mut parent_reads = 0;
     let mut saved_reads = 0;
     let mut saved_writes = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             for instruction in body.get_operators_reader().unwrap() {
                 match instruction.unwrap() {
@@ -167,7 +182,14 @@ fn inspect_shared_global_reads(artifact: &scriptw_aot_wasm::WasmArtifact) {
         Validator::new_with_features(WasmFeatures::all())
             .validate_all(bytes)
             .expect("both linked With modules validate");
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             if let Payload::CustomSection(section) = payload.expect("module decodes") {
                 if let KnownCustom::Name(subsections) = section.as_known() {
                     for subsection in subsections {
@@ -208,7 +230,14 @@ fn inspect_shared_global_reads(artifact: &scriptw_aot_wasm::WasmArtifact) {
     let mut main_calls = BTreeSet::new();
     for (module, bytes) in modules.into_iter().enumerate() {
         let mut next_function = 0u32;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             match payload.expect("shared global read artifact decodes") {
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {

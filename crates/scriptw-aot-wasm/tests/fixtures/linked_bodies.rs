@@ -13,7 +13,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scriptw_aot_wasm::WasmArtifact;
-use wasmparser::{FunctionBody, KnownCustom, Name, Operator, Parser, Payload, TypeRef};
+use wasmparser::{
+    FunctionBody, KnownCustom, Name, Operator, Parser, Payload, TypeRef, WasmFeatures,
+};
+
+pub fn parser() -> Parser {
+    let mut parser = Parser::new(0);
+    parser.set_features(WasmFeatures::default() | WasmFeatures::COMPACT_IMPORTS);
+    parser
+}
 
 pub struct EncodedBody<'a> {
     pub index: u32,
@@ -69,7 +77,7 @@ pub fn module_bodies(bytes: &[u8]) -> Vec<EncodedBody<'_>> {
     let mut names = BTreeMap::new();
     let mut next = 0u32;
     let mut bodies = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in parser().parse_all(bytes) {
         match payload.expect("module decodes") {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -121,7 +129,7 @@ pub struct LinkedBodies<'a> {
 /// Actual P function-import index -> actual R exported function index.
 pub fn runtime_function_imports(program: &[u8], runtime: &[u8]) -> BTreeMap<u32, u32> {
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime) {
+    for payload in parser().parse_all(runtime) {
         if let Payload::ExportSection(reader) = payload.expect("R decodes") {
             for export in reader {
                 let export = export.expect("R export decodes");
@@ -133,7 +141,7 @@ pub fn runtime_function_imports(program: &[u8], runtime: &[u8]) -> BTreeMap<u32,
     }
     let mut result = BTreeMap::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(program) {
+    for payload in parser().parse_all(program) {
         if let Payload::ImportSection(reader) = payload.expect("P decodes") {
             for import in reader.into_imports() {
                 let import = import.expect("P import decodes");

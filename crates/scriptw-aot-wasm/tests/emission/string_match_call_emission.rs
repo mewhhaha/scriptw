@@ -24,7 +24,8 @@ fn match_caller_bytes(call: &str, repetitions: usize) -> u32 {
                 | WasmFeatures::THREADS
                 | WasmFeatures::FUNCTION_REFERENCES
                 | WasmFeatures::GC
-                | WasmFeatures::EXCEPTIONS;
+                | WasmFeatures::EXCEPTIONS
+                | WasmFeatures::COMPACT_IMPORTS;
             for bytes in [
                 &artifact.runtime().expect("match calls link R").bytes()[..],
                 artifact.bytes.as_slice(),

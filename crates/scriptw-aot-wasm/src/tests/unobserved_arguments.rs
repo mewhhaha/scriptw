@@ -27,7 +27,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
             .iter()
             .find_map(|(index, name)| (name == requested).then_some(*index))
             .expect("actual runtime helper definition");
-        for payload in Parser::new(0).parse_all(runtime.bytes()) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(runtime.bytes())
+        {
             if let Payload::ExportSection(exports) = payload.expect("R decodes") {
                 for export in exports {
                     let export = export.expect("R export decodes");
@@ -44,7 +49,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
     let mut append_import = None;
     let mut reusable_env_import = None;
     let mut imported = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.expect("P decodes") {
             for import in imports.into_imports() {
                 let import = import.expect("P import decodes");
@@ -103,7 +113,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
         .find_map(|(index, name)| name.starts_with("js::make#").then_some(index))
         .expect("actual source body make");
     let mut index = imported;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P body decodes") else {
             continue;
         };

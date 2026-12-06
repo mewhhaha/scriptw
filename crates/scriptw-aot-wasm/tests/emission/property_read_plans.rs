@@ -28,7 +28,14 @@ impl<'a> Module<'a> {
     pub(super) fn read(bytes: &'a [u8], operators: bool) -> Self {
         let mut module = Self::default();
         let mut next_function = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             match payload.expect("property-read module decodes") {
                 Payload::TypeSection(reader) => {
                     for group in reader {

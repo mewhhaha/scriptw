@@ -316,7 +316,8 @@ mod tests {
                 | WasmFeatures::THREADS
                 | WasmFeatures::FUNCTION_REFERENCES
                 | WasmFeatures::GC
-                | WasmFeatures::EXCEPTIONS;
+                | WasmFeatures::EXCEPTIONS
+                | WasmFeatures::COMPACT_IMPORTS;
             Validator::new_with_features(features)
                 .validate_all(&artifact.bytes)
                 .expect("coalesced table validates");

@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::{btree_map::Entry, BTreeSet};
-use wasmparser::{KnownCustom, Name, Parser, Payload, TypeRef};
+use wasmparser::{KnownCustom, Name, Payload, TypeRef};
 
 pub(super) struct Mapping {
     pub functions: Vec<u32>,
@@ -24,7 +24,7 @@ impl Mapping {
         let mut types = Vec::new();
         let mut bodies = Vec::new();
         let mut scripts = BTreeSet::new();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in super::super::parser().parse_all(bytes) {
             match payload.map_err(invalid)? {
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {

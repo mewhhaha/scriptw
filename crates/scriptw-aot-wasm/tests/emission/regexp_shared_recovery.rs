@@ -45,7 +45,7 @@ fn regexp_failure_routes_converge_on_one_encoded_snapshot_restore_tail() {
         let target = matches[0].index;
         let mut next_function = 0;
         let mut checked = false;
-        for payload in Parser::new(0).parse_all(runtime.bytes()) {
+        for payload in (|mut p: wasmparser::Parser| { p.set_features(wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS); p })(Parser::new(0)).parse_all(runtime.bytes()) {
             match payload.unwrap() {
                 Payload::ImportSection(imports) => {
                     for import in imports.into_imports() {

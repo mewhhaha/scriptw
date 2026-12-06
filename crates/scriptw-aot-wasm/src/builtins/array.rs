@@ -2332,10 +2332,12 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let finished = self.open_frame(ControlFrameKind::Block, f);
+        index.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I64GeU);
+        self.emit_branch_if_to_target(finished, f);
         let general = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_packed_array_fill_empty_prefix_or_branch(
-            &receiver, index, end, &value, general, f,
-        );
+        self.emit_packed_array_fill_or_branch(&receiver, index, end, &value, general, f);
         self.emit_branch_to_target(finished, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);

@@ -18,7 +18,14 @@ fn exports(
 ) {
     let mut rows = Vec::new();
     let mut globals = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::ExportSection(section) => {
                 rows.extend(section.into_iter().map(|row| {
@@ -38,7 +45,14 @@ fn exports(
 fn exported_function_type(bytes: &[u8], function_index: u32) -> wasmparser::FuncType {
     let mut types = Vec::new();
     let mut functions = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(section) => {
                 for group in section {

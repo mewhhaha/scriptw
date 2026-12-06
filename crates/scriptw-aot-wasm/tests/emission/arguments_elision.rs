@@ -9,7 +9,14 @@ use wasmparser::{
 
 fn local_types(bytes: &[u8], index: u32, parameters: &[ValType]) -> Vec<ValType> {
     let mut next = 0;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("P decodes") {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {

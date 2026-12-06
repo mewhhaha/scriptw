@@ -14,7 +14,12 @@ fn source_body_definition_calls(expression: &str) -> (usize, usize, usize) {
     let runtime = artifact.runtime().expect("literal links R");
     let runtime_names = function_names_in_bytes(runtime.bytes());
     let mut runtime_exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.expect("runtime parses") {
             for export in exports {
                 let export = export.expect("runtime export parses");
@@ -26,7 +31,12 @@ fn source_body_definition_calls(expression: &str) -> (usize, usize, usize) {
     }
     let mut program_imports = BTreeMap::new();
     let mut next_import = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.expect("program parses") {
             for import in imports.into_imports() {
                 let import = import.expect("program import parses");
@@ -83,7 +93,12 @@ fn source_body_definition_calls(expression: &str) -> (usize, usize, usize) {
         .find_map(|(index, name)| name.starts_with("js::make#").then_some(index))
         .expect("source body has its actual Wasm name");
     let mut index = imported_function_count(&artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("module parses") else {
             continue;
         };

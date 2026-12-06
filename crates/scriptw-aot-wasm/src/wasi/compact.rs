@@ -20,7 +20,7 @@ use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{
     CodeSection, ConstExpr, DataCountSection, DataSection, ElementSection, Elements, EntityType,
     ExportSection, FunctionSection, GlobalSection, ImportSection, MemorySection, MemoryType,
-    Module, TypeSection,
+    Module, TagSection, TagType, TypeSection,
 };
 use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef};
 
@@ -45,6 +45,7 @@ struct BodyEdges {
     funcs: Vec<u32>,
     ref_funcs: Vec<u32>,
     globals: Vec<u32>,
+    tags: Vec<u32>,
     data: Vec<u32>,
 }
 
@@ -52,6 +53,7 @@ fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, Emit
     let mut funcs = Vec::new();
     let mut ref_funcs = Vec::new();
     let mut globals = Vec::new();
+    let mut tags = Vec::new();
     let mut data = Vec::new();
     for op in body.get_operators_reader().map_err(err)? {
         match op.map_err(err)? {
@@ -64,6 +66,20 @@ fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, Emit
             }
             Operator::GlobalGet { global_index } | Operator::GlobalSet { global_index } => {
                 globals.push(global_index);
+            }
+            Operator::Throw { tag_index } => {
+                tags.push(tag_index);
+            }
+            Operator::TryTable { try_table } => {
+                for catch in try_table.catches {
+                    match catch {
+                        wasmparser::Catch::One { tag, .. }
+                        | wasmparser::Catch::OneRef { tag, .. } => {
+                            tags.push(tag);
+                        }
+                        wasmparser::Catch::All { .. } | wasmparser::Catch::AllRef { .. } => {}
+                    }
+                }
             }
             Operator::ArrayNewData {
                 array_data_index, ..
@@ -83,6 +99,7 @@ fn scan_operators(body: &wasmparser::FunctionBody<'_>) -> Result<BodyEdges, Emit
         funcs,
         ref_funcs,
         globals,
+        tags,
         data,
     })
 }
@@ -105,6 +122,7 @@ struct FullRemapper<'a> {
     type_map: &'a BTreeMap<u32, u32>,
     func_map: &'a BTreeMap<u32, u32>,
     global_map: &'a BTreeMap<u32, u32>,
+    tag_map: &'a BTreeMap<u32, u32>,
     data_map: &'a BTreeMap<u32, u32>,
 }
 
@@ -132,6 +150,13 @@ impl Reencode for FullRemapper<'_> {
             .ok_or_else(|| user_err(format!("missing compacted global index {global}")))
     }
 
+    fn tag_index(&mut self, tag: u32) -> Result<u32, reencode::Error<String>> {
+        self.tag_map
+            .get(&tag)
+            .copied()
+            .ok_or_else(|| user_err(format!("missing compacted tag index {tag}")))
+    }
+
     fn data_index(&mut self, data: u32) -> Result<u32, reencode::Error<String>> {
         self.data_map
             .get(&data)
@@ -144,8 +169,10 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     // --- 1. Parse all sections of the merged module ---
     let mut rec_groups: Vec<wasmparser::RecGroup> = Vec::new();
     let mut func_imports: Vec<(String, String, u32)> = Vec::new();
+    let mut tag_imports: Vec<(String, String, TagType)> = Vec::new();
     let mut def_func_types: Vec<u32> = Vec::new();
     let mut memories: Vec<MemoryType> = Vec::new();
+    let mut def_tags: Vec<TagType> = Vec::new();
     let mut globals: Vec<wasmparser::Global<'_>> = Vec::new();
     let mut exports: Vec<(String, ExternalKind, u32)> = Vec::new();
     let mut bodies: Vec<wasmparser::FunctionBody<'_>> = Vec::new();
@@ -165,7 +192,14 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
                         TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
                             func_imports.push((imp.module.to_owned(), imp.name.to_owned(), ty));
                         }
-                        _ => return Err(err("unexpected non-function import in WASI module")),
+                        TypeRef::Tag(tag) => {
+                            tag_imports.push((
+                                imp.module.to_owned(),
+                                imp.name.to_owned(),
+                                TagType::try_from(tag).map_err(err)?,
+                            ));
+                        }
+                        _ => return Err(err("unexpected non-function/tag import in WASI module")),
                     }
                 }
             }
@@ -184,6 +218,11 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
                         shared: mem.shared,
                         page_size_log2: mem.page_size_log2,
                     });
+                }
+            }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    def_tags.push(TagType::try_from(tag.map_err(err)?).map_err(err)?);
                 }
             }
             Payload::GlobalSection(reader) => {
@@ -210,11 +249,13 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     }
 
     let num_imports = func_imports.len() as u32;
+    let num_tag_imports = tag_imports.len() as u32;
 
     // --- 2. Reachability DCE from exported functions + active data segments ---
     let mut live_funcs = BTreeSet::new();
     let mut live_ref_funcs = BTreeSet::new();
     let mut live_globals = BTreeSet::new();
+    let mut live_tags = BTreeSet::new();
     let mut live_data = BTreeSet::new();
     let mut func_queue = VecDeque::new();
     let mut global_queue = VecDeque::new();
@@ -230,6 +271,9 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
                 if live_globals.insert(*idx) {
                     global_queue.push_back(*idx);
                 }
+            }
+            ExternalKind::Tag => {
+                live_tags.insert(*idx);
             }
             _ => {}
         }
@@ -259,6 +303,9 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
                 if live_globals.insert(gidx) {
                     global_queue.push_back(gidx);
                 }
+            }
+            for tidx in edges.tags {
+                live_tags.insert(tidx);
             }
             for didx in edges.data {
                 live_data.insert(didx);
@@ -293,12 +340,29 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
             )));
         }
     }
+    for (i, (module, name, _)) in tag_imports.iter().enumerate() {
+        if module == UNSUPPORTED_HOST_MODULE && live_tags.contains(&(i as u32)) {
+            return Err(EmitError::unsupported(format!(
+                "WASI target does not yet support reachable host tag import `{name}`"
+            )));
+        }
+    }
 
     // --- 3. Collect live types and compute transitive closure over TypeSection ---
     let mut type_collector = TypeCollector::default();
     for (i, (_, _, ty)) in func_imports.iter().enumerate() {
         if live_funcs.contains(&(i as u32)) {
             type_collector.types.insert(*ty);
+        }
+    }
+    for (i, (_, _, tag)) in tag_imports.iter().enumerate() {
+        if live_tags.contains(&(i as u32)) {
+            type_collector.types.insert(tag.func_type_idx);
+        }
+    }
+    for (i, tag) in def_tags.iter().enumerate() {
+        if live_tags.contains(&(num_tag_imports + i as u32)) {
+            type_collector.types.insert(tag.func_type_idx);
         }
     }
     for (i, &ty) in def_func_types.iter().enumerate() {
@@ -371,6 +435,22 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
         global_map.insert(old_idx, new_idx as u32);
     }
 
+    let mut tag_map = BTreeMap::new();
+    let mut next_tag = 0u32;
+    for i in 0..num_tag_imports {
+        if live_tags.contains(&i) {
+            tag_map.insert(i, next_tag);
+            next_tag += 1;
+        }
+    }
+    for i in 0..def_tags.len() as u32 {
+        let old = num_tag_imports + i;
+        if live_tags.contains(&old) {
+            tag_map.insert(old, next_tag);
+            next_tag += 1;
+        }
+    }
+
     let mut data_map = BTreeMap::new();
     for (new_idx, &old_idx) in live_data.iter().enumerate() {
         data_map.insert(old_idx, new_idx as u32);
@@ -381,6 +461,7 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
         type_map: &type_map,
         func_map: &func_map,
         global_map: &global_map,
+        tag_map: &tag_map,
         data_map: &data_map,
     };
 
@@ -410,12 +491,25 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
         }
     }
 
-    // ImportSection
+    // ImportSection (always standard Imports::Single for V8 / Wasmtime 47 compatibility)
     let mut imports = ImportSection::new();
     for (i, (module, name, ty)) in func_imports.iter().enumerate() {
         if live_funcs.contains(&(i as u32)) {
             let mapped_ty = remapper.type_index(*ty).map_err(err)?;
             imports.import(module, name, EntityType::Function(mapped_ty));
+        }
+    }
+    for (i, (module, name, tag)) in tag_imports.iter().enumerate() {
+        if live_tags.contains(&(i as u32)) {
+            let mapped_ty = remapper.type_index(tag.func_type_idx).map_err(err)?;
+            imports.import(
+                module,
+                name,
+                EntityType::Tag(TagType {
+                    kind: tag.kind,
+                    func_type_idx: mapped_ty,
+                }),
+            );
         }
     }
 
@@ -431,6 +525,17 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     let mut memory_section = MemorySection::new();
     for mem in &memories {
         memory_section.memory(*mem);
+    }
+
+    // TagSection (strictly after MemorySection and before GlobalSection)
+    let mut tag_section = TagSection::new();
+    for (i, tag) in def_tags.iter().enumerate() {
+        if live_tags.contains(&(num_tag_imports + i as u32)) {
+            tag_section.tag(TagType {
+                kind: tag.kind,
+                func_type_idx: remapper.type_index(tag.func_type_idx).map_err(err)?,
+            });
+        }
     }
 
     // GlobalSection
@@ -454,6 +559,10 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
             ExternalKind::Global => (
                 wasm_encoder::ExportKind::Global,
                 remapper.global_index(*idx).map_err(err)?,
+            ),
+            ExternalKind::Tag => (
+                wasm_encoder::ExportKind::Tag,
+                remapper.tag_index(*idx).map_err(err)?,
             ),
             _ => continue,
         };
@@ -532,6 +641,9 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     if !memories.is_empty() {
         out.section(&memory_section);
     }
+    if tag_section.len() > 0 {
+        out.section(&tag_section);
+    }
     if global_section.len() > 0 {
         out.section(&global_section);
     }
@@ -553,6 +665,15 @@ pub(super) fn compact_wasi_module(bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
 
     let final_bytes = out.finish();
     super::validate_wasi_bytes(&final_bytes)?;
+    let mut portable_features = crate::runtime_artifact::program_validation_features();
+    portable_features.remove(wasmparser::WasmFeatures::COMPACT_IMPORTS);
+    wasmparser::Validator::new_with_features(portable_features)
+        .validate_all(&final_bytes)
+        .map_err(|error| {
+            EmitError::unsupported(format!(
+                "WASI Wasm output must not require compact-imports: {error}"
+            ))
+        })?;
     Ok(final_bytes)
 }
 
@@ -718,4 +839,132 @@ fn compact_runtime_string_pool(
     }
     owned_data[0] = Some(new_seg0);
     owned_data[desc_seg_idx] = Some(new_seg2);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::borrow::Cow;
+    use wasm_encoder::{
+        BlockType, Catch, ExportKind, Function, GlobalType, Instruction, TagKind, ValType,
+    };
+
+    #[test]
+    fn compact_wasi_preserves_live_tags_drops_dead_tags_and_keeps_section_order() {
+        let mut types = TypeSection::new();
+        types.ty().function([], []); // 0: _start
+        types.ty().function([ValType::I64], []); // 1: dead tag signature
+        types.ty().function([ValType::I32], []); // 2: live tag signature
+
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: Some(1),
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+
+        let mut tags = TagSection::new();
+        tags.tag(TagType {
+            kind: TagKind::Exception,
+            func_type_idx: 1,
+        });
+        tags.tag(TagType {
+            kind: TagKind::Exception,
+            func_type_idx: 2,
+        });
+
+        let mut globals = GlobalSection::new();
+        globals.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: false,
+                shared: false,
+            },
+            &ConstExpr::i32_const(7),
+        );
+
+        let mut exports = ExportSection::new();
+        exports.export("_start", ExportKind::Func, 0);
+        exports.export("memory", ExportKind::Memory, 0);
+
+        let mut body = Function::new([]);
+        body.instruction(&Instruction::GlobalGet(0));
+        body.instruction(&Instruction::Drop);
+        body.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
+        body.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            Cow::Borrowed(&[Catch::One { tag: 1, label: 0 }]),
+        ));
+        body.instruction(&Instruction::I32Const(42));
+        body.instruction(&Instruction::Throw(1));
+        body.instruction(&Instruction::End);
+        body.instruction(&Instruction::I32Const(0));
+        body.instruction(&Instruction::End);
+        body.instruction(&Instruction::Drop);
+        body.instruction(&Instruction::End);
+
+        let mut code = CodeSection::new();
+        code.function(&body);
+
+        let mut module = Module::new();
+        module
+            .section(&types)
+            .section(&functions)
+            .section(&memories)
+            .section(&tags)
+            .section(&globals)
+            .section(&exports)
+            .section(&code);
+        let input = module.finish();
+
+        let compacted =
+            compact_wasi_module(&input).expect("WASI compaction handles live/dead tags");
+
+        let mut section_ids = Vec::new();
+        let mut tag_count = 0u32;
+        let mut saw_throw_zero = false;
+        let mut saw_catch_zero = false;
+        for payload in parser().parse_all(&compacted) {
+            let payload = payload.unwrap();
+            if let Some((id, _)) = payload.as_section() {
+                section_ids.push(id);
+            }
+            match payload {
+                Payload::TagSection(reader) => tag_count = reader.count(),
+                Payload::CodeSectionEntry(entry) => {
+                    for op in entry.get_operators_reader().unwrap() {
+                        match op.unwrap() {
+                            Operator::Throw { tag_index } => {
+                                assert_eq!(tag_index, 0);
+                                saw_throw_zero = true;
+                            }
+                            Operator::TryTable { try_table } => {
+                                assert_eq!(
+                                    try_table.catches,
+                                    vec![wasmparser::Catch::One { tag: 0, label: 0 }]
+                                );
+                                saw_catch_zero = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(tag_count, 1, "dead tag 0 must be stripped");
+        assert!(saw_throw_zero && saw_catch_zero);
+        let mem_pos = section_ids.iter().position(|&id| id == 5).unwrap();
+        let tag_pos = section_ids.iter().position(|&id| id == 13).unwrap();
+        let glob_pos = section_ids.iter().position(|&id| id == 6).unwrap();
+        assert!(
+            mem_pos < tag_pos && tag_pos < glob_pos,
+            "TagSection (13) must appear strictly between MemorySection (5) and GlobalSection (6): {section_ids:?}"
+        );
+    }
 }

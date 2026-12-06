@@ -33,6 +33,7 @@ impl Module {
             WasmFeatures::GC,
             WasmFeatures::EXCEPTIONS,
             WasmFeatures::TAIL_CALL,
+            WasmFeatures::COMPACT_IMPORTS,
         ] {
             features.set(feature, true);
         }
@@ -41,7 +42,14 @@ impl Module {
             .expect("complete module validates");
         let mut module = Self::default();
         let mut next_function = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             match payload.expect("module decodes") {
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {

@@ -587,7 +587,12 @@ mod tests {
         let artifact = crate::emit(&scriptw_ir::lower(&script)).unwrap();
         let runtime = artifact.runtime().unwrap();
         let mut export = None;
-        for payload in Parser::new(0).parse_all(runtime.bytes()) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(runtime.bytes())
+        {
             if let Payload::CustomSection(section) = payload.unwrap() {
                 if let KnownCustom::Name(names) = section.as_known() {
                     for subsection in names {
@@ -606,7 +611,12 @@ mod tests {
         let export = export.expect("one named helper in R");
         let mut helper = None;
         let mut calls = 0;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(reader) => {
                     let functions = reader
@@ -671,7 +681,12 @@ mod tests {
         let mut imports = Vec::new();
         let mut sizes = artifact.function_sizes.iter();
         let mut seen = [false; 2];
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(section) => {
                     for row in section.into_imports().map(Result::unwrap) {

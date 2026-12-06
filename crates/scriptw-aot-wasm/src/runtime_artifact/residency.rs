@@ -80,6 +80,7 @@ mod tests {
                 0,
                 vec![],
                 vec![],
+                vec![],
                 PoolBoundary::from_runtime_cache(0, 0, 1).unwrap(),
             ),
         ));

@@ -44,6 +44,7 @@ fn product_validator() -> Validator {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }

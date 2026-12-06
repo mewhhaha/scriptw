@@ -153,7 +153,7 @@ fn validate_wasm(wasm: &[u8]) -> Result<(), EngineError> {
         ))
     };
     let mut imports_runtime = false;
-    for payload in WasmParser::new(0).parse_all(wasm) {
+    for payload in crate::wasm_parser().parse_all(wasm) {
         match payload.map_err(invalid)? {
             WasmPayload::Version {
                 encoding: wasmparser::Encoding::Component,

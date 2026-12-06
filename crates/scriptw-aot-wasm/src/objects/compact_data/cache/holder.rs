@@ -17,11 +17,8 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, CodeUnitArray, FunctionObject, FunctionObjectSchema,
-    GcNullability, IntrinsicPropertyValueCache, JavaScriptObject, MapObject, MapObjectSchema,
-    PrimitiveBox, PrimitiveBoxSchema, PromiseObject, PromiseObjectSchema, PropertyValue,
-    RealmRecord, SetObject, SetObjectSchema, StringValue, StringValueSchema, WeakMapObject,
-    WeakMapObjectSchema, WeakSetObject, WeakSetObjectSchema,
+    CodeUnitArray, GcLayout, IntrinsicPropertyValueCache, JavaScriptObject, PropertyValue,
+    RealmRecord, StringValue, StringValueSchema,
 };
 pub(super) use crate::profile::dump_slot::HolderReceiverKind;
 
@@ -47,28 +44,17 @@ enum LayoutSubject<'a> {
 }
 
 impl LayoutSubject<'_> {
-    fn has_layout<T: JavaScriptReference>(self, schema: &RuntimeSchema, f: &mut Function) {
-        match self {
-            Self::Value(value) => {
-                value.reference().load(f);
-                f.instruction(&Instruction::RefTestNonNull(
-                    schema
-                        .reference_type::<T>(GcNullability::NonNullable)
-                        .heap_type,
-                ));
-            }
-            Self::Prototype(reference) => reference.has_layout::<T>(schema, f),
-        }
-    }
-
-    fn cast_layout<T: JavaScriptReference>(
+    fn project_ordinary_header_or_null(
         self,
+        layouts: &[GcLayout],
         schema: &RuntimeSchema,
         f: &mut Function,
-    ) -> GcStackReference<T> {
+    ) -> GcStackReference<OrdinaryObject, Nullable> {
         match self {
-            Self::Value(value) => value.cast_reference::<T>(schema, f),
-            Self::Prototype(reference) => reference.cast_layout::<T>(schema, f),
+            Self::Value(value) => value.project_ordinary_header_or_null(layouts, schema, f),
+            Self::Prototype(reference) => {
+                reference.project_ordinary_header_or_null(layouts, schema, f)
+            }
         }
     }
 }
@@ -84,48 +70,24 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> GcLocal<OrdinaryObject, Nullable> {
         let schema = self.runtime_schema();
-        let result = schema
-            .reserve_gc_local::<OrdinaryObject, Nullable>(f)
-            .initialize_null(schema, f);
-        target.has_layout::<OrdinaryObject>(schema, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        result.replace(
-            target.cast_layout::<OrdinaryObject>(schema, f).nullable(),
+        schema.reserve_gc_local(f).initialize(
+            target.project_ordinary_header_or_null(
+                &[
+                    GcLayout::OrdinaryObject,
+                    GcLayout::FunctionObject,
+                    GcLayout::ArrayObject,
+                    GcLayout::PrimitiveBox,
+                    GcLayout::MapObject,
+                    GcLayout::WeakMapObject,
+                    GcLayout::SetObject,
+                    GcLayout::WeakSetObject,
+                    GcLayout::PromiseObject,
+                ],
+                schema,
+                f,
+            ),
             f,
-        );
-        let mut open = 1usize;
-        macro_rules! composite {
-            ($layout:ty, $field:expr) => {{
-                f.instruction(&Instruction::Else);
-                target.has_layout::<$layout>(schema, f);
-                f.instruction(&Instruction::If(BlockType::Empty));
-                let composite = schema
-                    .reserve_gc_local(f)
-                    .initialize(target.cast_layout::<$layout>(schema, f), f);
-                result.replace(
-                    schema
-                        .field($field)
-                        .read(&composite, schema, f)
-                        .reference()
-                        .nullable(),
-                    f,
-                );
-                composite.clear(f);
-                open += 1;
-            }};
-        }
-        composite!(FunctionObject, FunctionObjectSchema::OBJECT);
-        composite!(ArrayObject, ArrayObjectSchema::OBJECT);
-        composite!(PrimitiveBox, PrimitiveBoxSchema::OBJECT);
-        composite!(MapObject, MapObjectSchema::OBJECT);
-        composite!(WeakMapObject, WeakMapObjectSchema::OBJECT);
-        composite!(SetObject, SetObjectSchema::OBJECT);
-        composite!(WeakSetObject, WeakSetObjectSchema::OBJECT);
-        composite!(PromiseObject, PromiseObjectSchema::OBJECT);
-        for _ in 0..open {
-            f.instruction(&Instruction::End);
-        }
-        result
+        )
     }
 
     /// Reads the data value of the dictionary entry at `position` when that
@@ -365,62 +327,51 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        base.is_subtype::<CompactDataStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        own_compact.replace(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f)
-                .nullable(),
-            f,
-        );
-        let compact = schema
-            .reserve_gc_local(f)
-            .initialize(own_compact.load(schema, f).require_non_null(f), f);
-        shape.replace(
+        let storage_done = self.open_frame(ControlFrameKind::Block, f);
+        base.if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            own_compact.replace(compact.load(schema, f).nullable(), f);
+            shape.replace(
+                schema
+                    .field(CompactDataStorageSchema::SHAPE)
+                    .read(&compact, schema, f)
+                    .reference()
+                    .nullable(),
+                f,
+            );
+            compact.clear(f);
+            live_kind.set_constant(HolderReceiverKind::Object.word(), f);
+            self.emit_branch_to_target(storage_done, f);
+        });
+        base.try_if_subtype::<OrdinaryPropertyStorage>(schema, f, |dictionary_ref, f| {
+            let dictionary = schema.reserve_gc_local(f).initialize(dictionary_ref, f);
+            let length = schema.reserve_i32_local(f);
             schema
-                .field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, schema, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        compact.clear(f);
-        live_kind.set_constant(HolderReceiverKind::Object.word(), f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<OrdinaryPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let dictionary = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, f),
-            f,
-        );
-        let length = schema.reserve_i32_local(f);
-        schema
-            .field(OrdinaryPropertyStorageSchema::LENGTH)
-            .read(&dictionary, schema, f)
-            .store(length, f);
-        dictionary.clear(f);
-        // Every live entry sits below the insertion extent: zero means the
-        // dictionary has no entries now. A dictionary with entries is asked
-        // for the key: only one without an own property for it, data or
-        // accessor, reads through its prototype.
-        length.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        live_kind.set_constant(HolderReceiverKind::Object.word(), f);
-        f.instruction(&Instruction::Else);
-        let own = self.emit_ordinary_property_entry(&object, key, f)?;
-        own.load(schema, f).is_null(f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        live_kind.set_constant(HolderReceiverKind::Probed.word(), f);
-        f.instruction(&Instruction::End);
-        own.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(length, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+                .field(OrdinaryPropertyStorageSchema::LENGTH)
+                .read(&dictionary, schema, f)
+                .store(length, f);
+            dictionary.clear(f);
+            // Every live entry sits below the insertion extent: zero means the
+            // dictionary has no entries now. A dictionary with entries is asked
+            // for the key: only one without an own property for it, data or
+            // accessor, reads through its prototype.
+            length.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            live_kind.set_constant(HolderReceiverKind::Object.word(), f);
+            f.instruction(&Instruction::Else);
+            let own = self.emit_ordinary_property_entry(&object, key, f)?;
+            own.load(schema, f).is_null(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            live_kind.set_constant(HolderReceiverKind::Probed.word(), f);
+            f.instruction(&Instruction::End);
+            own.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(length, f);
+            Ok(())
+        })?;
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         let prototype = schema
             .reserve_gc_local::<JavaScriptObject, Nullable>(f)
@@ -563,49 +514,50 @@ impl FunctionBuilder<'_> {
         let absent = schema.reserve_i32_local(f);
         absent.set_constant(0, f);
 
-        holder_base.is_subtype::<CompactDataStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let compact = schema.reserve_gc_local(f).initialize(
-            holder_base
-                .load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        self.emit_compact_slot_probe(&compact, key, holder_slot, found, f)?;
-        holder_shape.replace(
+        let holder_done = self.open_frame(ControlFrameKind::Block, f);
+        holder_base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            self.emit_compact_slot_probe(&compact, key, holder_slot, found, f)?;
+            holder_shape.replace(
+                schema
+                    .field(CompactDataStorageSchema::SHAPE)
+                    .read(&compact, schema, f)
+                    .reference()
+                    .nullable(),
+                f,
+            );
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_compact_value_at(&compact, holder_slot, &value, f);
+            f.instruction(&Instruction::Else);
+            absent.set_constant(1, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            compact.clear(f);
+            self.emit_branch_to_target(holder_done, f);
+            Ok(())
+        })?;
+        holder_base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            // A found row records its value group, where the layout keeps the
+            // materialized value.
+            self.emit_intrinsic_row_data_value(
+                &intrinsic,
+                key,
+                &value,
+                holder_slot,
+                found,
+                absent,
+                f,
+            )?;
             schema
-                .field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, schema, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_compact_value_at(&compact, holder_slot, &value, f);
-        f.instruction(&Instruction::Else);
-        absent.set_constant(1, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        compact.clear(f);
-        f.instruction(&Instruction::Else);
-        holder_base.is_subtype::<IntrinsicPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let intrinsic = schema.reserve_gc_local(f).initialize(
-            holder_base
-                .load(schema, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, f),
-            f,
-        );
-        // A found row records its value group, where the layout keeps the
-        // materialized value.
-        self.emit_intrinsic_row_data_value(&intrinsic, key, &value, holder_slot, found, absent, f)?;
-        schema
-            .field(IntrinsicPropertyStorageSchema::ADDRESS)
-            .read(&intrinsic, schema, f)
-            .store(holder_layout, f);
-        intrinsic.clear(f);
-        f.instruction(&Instruction::Else);
+                .field(IntrinsicPropertyStorageSchema::ADDRESS)
+                .read(&intrinsic, schema, f)
+                .store(holder_layout, f);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(holder_done, f);
+            Ok(())
+        })?;
         // A dictionary holder: remember the entry position, checked by key.
         // Global rows and appended entries do not share one position domain.
         let dictionary = schema.reserve_gc_local(f).initialize(
@@ -633,9 +585,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         entry.clear(f);
         dictionary.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
         // The holder lacks the key. The read is undefined when the rest of
@@ -910,75 +860,65 @@ impl FunctionBuilder<'_> {
             .field(OwnDataReadCacheSchema::HOLDER_SLOT)
             .read(cache, schema, f)
             .store(slot, f);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        // An intrinsic layout is immutable: storage at the same layout
-        // address has the same rows, and keeps each materialized value in
-        // its row's group.
-        let intrinsic = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, f),
-            f,
-        );
-        schema
-            .field(IntrinsicPropertyStorageSchema::ADDRESS)
-            .read(&intrinsic, schema, f);
-        schema
-            .field(OwnDataReadCacheSchema::HOLDER_LAYOUT)
-            .read(cache, schema, f);
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_materialized_intrinsic_group(&intrinsic, slot, value, found, f);
-        f.instruction(&Instruction::Else);
-        self.emit_recorded_absence(holder, slot, value, found, f)?;
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
-        intrinsic.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<CompactDataStorage>(schema, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        // A compact shape is immutable: the same shape has the key at the same slot.
-        let compact = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        schema
-            .field(CompactDataStorageSchema::SHAPE)
-            .read(&compact, schema, f);
-        schema
-            .field(OwnDataReadCacheSchema::HOLDER_SHAPE)
-            .read(cache, schema, f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_compact_value_at(&compact, slot, value, f);
-        found.set_constant(1, f);
-        f.instruction(&Instruction::Else);
-        self.emit_recorded_absence(holder, slot, value, found, f)?;
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
-        compact.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<OrdinaryPropertyStorage>(schema, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        // A dictionary entry is confirmed by its own key at the position.
-        let dictionary = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, f),
-            f,
-        );
-        self.emit_dictionary_position_read(&dictionary, slot, key, value, found, f);
-        dictionary.clear(f);
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
+        let storage_done = self.open_frame(ControlFrameKind::Block, f);
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
+            // An intrinsic layout is immutable: storage at the same layout
+            // address has the same rows, and keeps each materialized value in
+            // its row's group.
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            schema
+                .field(IntrinsicPropertyStorageSchema::ADDRESS)
+                .read(&intrinsic, schema, f);
+            schema
+                .field(OwnDataReadCacheSchema::HOLDER_LAYOUT)
+                .read(cache, schema, f);
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            slot.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_materialized_intrinsic_group(&intrinsic, slot, value, found, f);
+            f.instruction(&Instruction::Else);
+            self.emit_recorded_absence(holder, slot, value, found, f)?;
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::End);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+            // A compact shape is immutable: the same shape has the key at the same slot.
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            schema
+                .field(CompactDataStorageSchema::SHAPE)
+                .read(&compact, schema, f);
+            schema
+                .field(OwnDataReadCacheSchema::HOLDER_SHAPE)
+                .read(cache, schema, f);
+            f.instruction(&Instruction::RefEq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            slot.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_compact_value_at(&compact, slot, value, f);
+            found.set_constant(1, f);
+            f.instruction(&Instruction::Else);
+            self.emit_recorded_absence(holder, slot, value, found, f)?;
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::End);
+            compact.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+            Ok(())
+        })?;
+        base.if_subtype::<OrdinaryPropertyStorage>(schema, f, |dictionary_ref, f| {
+            // A dictionary entry is confirmed by its own key at the position.
+            let dictionary = schema.reserve_gc_local(f).initialize(dictionary_ref, f);
+            self.emit_dictionary_position_read(&dictionary, slot, key, value, found, f);
+            dictionary.clear(f);
+        });
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         schema.release_i32_local(slot, f);
         base.clear(f);

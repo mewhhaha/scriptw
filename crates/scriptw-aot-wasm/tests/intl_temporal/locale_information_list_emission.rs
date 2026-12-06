@@ -22,7 +22,15 @@ fn validate_provider_caller(source: &'static str, policy: HostSurfacePolicy) {
                         "checked list loops and defining-Realm allocation must form valid Wasm",
                     );
                 let mut provider_imports = 0;
-                for payload in Parser::new(0).parse_all(bytes) {
+                for payload in (|mut p: wasmparser::Parser| {
+                    p.set_features(
+                        wasmparser::WasmFeatures::default()
+                            | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+                    );
+                    p
+                })(Parser::new(0))
+                .parse_all(bytes)
+                {
                     if let Payload::ImportSection(section) = payload.expect("section should decode")
                     {
                         for import in section.into_imports() {

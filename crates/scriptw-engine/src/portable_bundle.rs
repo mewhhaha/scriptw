@@ -42,7 +42,7 @@ fn validate_program(bytes: &[u8], linked: bool) -> Result<(), EngineError> {
         return Err(EngineError::new("bundle requires portable compiled Wasm"));
     }
     let mut imports_runtime = false;
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         if let WasmPayload::ImportSection(section) = payload.map_err(|_| invalid())? {
             for import in section.into_imports() {
                 imports_runtime |=

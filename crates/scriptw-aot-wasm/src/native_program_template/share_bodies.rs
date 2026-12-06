@@ -51,7 +51,7 @@ fn transform(
     let mut encoder = Encoder { mapping, body: 0 };
     let mut module = wasm_encoder::Module::new();
     encoder
-        .parse_core_module(&mut module, wasmparser::Parser::new(0), &bytes)
+        .parse_core_module(&mut module, super::parser(), &bytes)
         .map_err(invalid)?;
     Ok(module.finish())
 }

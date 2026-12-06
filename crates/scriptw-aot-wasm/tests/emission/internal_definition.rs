@@ -16,7 +16,14 @@ use wasmparser::{ExternalKind, Operator, Parser, Payload, TypeRef, Validator, Wa
 /// R identity before looking for calls, rather than inventing a function index.
 fn optional_runtime_import(program: &[u8], runtime: &[u8], definition: u32) -> Option<u32> {
     let mut exports = Vec::new();
-    for payload in Parser::new(0).parse_all(runtime) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(runtime)
+    {
         if let Payload::ExportSection(section) = payload.expect("R section decodes") {
             for export in section {
                 let export = export.expect("R export decodes");
@@ -31,7 +38,14 @@ fn optional_runtime_import(program: &[u8], runtime: &[u8], definition: u32) -> O
     }
     let mut next_function = 0;
     let mut found = None;
-    for payload in Parser::new(0).parse_all(program) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(program)
+    {
         if let Payload::ImportSection(section) = payload.expect("P section decodes") {
             for import in section.into_imports() {
                 let import = import.expect("P import decodes");

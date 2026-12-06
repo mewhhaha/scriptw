@@ -98,6 +98,63 @@ fn foreign_metadata_admits_exact_scalar_imports_and_optional_error_tag() {
     assert!(foreign_registry_from_module(&Module::new().finish())
         .unwrap()
         .is_empty());
+
+    // Runtime exception tag (`scriptw_runtime.t0`) and compact imports are admitted
+    // alongside foreign functions and optional foreign error tag.
+    let mut types = TypeSection::new();
+    types
+        .ty()
+        .function([ValType::F64, ValType::F64], [ValType::F64]);
+    types.ty().function(
+        [
+            ValType::I32,
+            ValType::I64,
+            ValType::Ref(wasm_encoder::RefType::EQREF),
+        ],
+        [],
+    );
+    types.ty().function([ValType::I32], []);
+    let mut imports = ImportSection::new();
+    imports.imports(wasm_encoder::Imports::Compact1 {
+        module: crate::RUNTIME_IMPORT_NAMESPACE,
+        items: Cow::Borrowed(&[
+            wasm_encoder::ImportCompact {
+                name: "f0",
+                ty: EntityType::Function(0),
+            },
+            wasm_encoder::ImportCompact {
+                name: "t0",
+                ty: EntityType::Tag(TagType {
+                    kind: TagKind::Exception,
+                    func_type_idx: 1,
+                }),
+            },
+        ]),
+    });
+    imports.import("dd", "add", EntityType::Function(0));
+    imports.import(
+        "scriptw_foreign",
+        "error_v1",
+        EntityType::Tag(TagType {
+            kind: TagKind::Exception,
+            func_type_idx: 2,
+        }),
+    );
+    let mut compact_module = Module::new();
+    compact_module.section(&types);
+    compact_module.section(&imports);
+    compact_module.section(&CustomSection {
+        name: Cow::Borrowed(FOREIGN_MODULES_CUSTOM_SECTION),
+        data: Cow::Owned(fallible.to_normalized_json()),
+    });
+    let compact_bytes = compact_module.finish();
+    wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
+        .validate_all(&compact_bytes)
+        .expect("compact runtime tag + foreign error tag module validates");
+    assert_eq!(
+        foreign_registry_from_module(&compact_bytes).unwrap(),
+        fallible
+    );
 }
 
 #[test]

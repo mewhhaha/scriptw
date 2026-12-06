@@ -114,7 +114,7 @@ impl WasmIntlKernel {
 #[cfg(feature = "compiler")]
 pub(crate) fn for_standalone(bytes: &[u8]) -> Result<WasmIntlKernel, EngineError> {
     let mut has_intl = false;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.map_err(|_| invalid_image())? {
             Payload::CustomSection(section) => {
                 has_intl |= section.name().starts_with("scriptw.intl")
@@ -149,7 +149,7 @@ pub(crate) fn for_standalone(bytes: &[u8]) -> Result<WasmIntlKernel, EngineError
     let mut has_component = false;
     let mut imports_intl = false;
     let mut matches = true;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.map_err(|_| invalid_image())? {
             Payload::CustomSection(section) if section.name().starts_with("scriptw.intl") => {
                 if section.name() != scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION {

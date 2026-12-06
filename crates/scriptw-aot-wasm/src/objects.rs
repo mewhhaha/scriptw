@@ -372,16 +372,12 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(exit, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        current.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(exit, function);
         let proxy = schema.reserve_gc_local(function).initialize(
-            current.cast_reference::<ProxyObject>(schema, function),
+            current.sealed_reference_or_branch::<ProxyObject>(
+                schema,
+                self.local_branch_label(exit),
+                function,
+            ),
             function,
         );
         self.emit_load_live_proxy_slots(
@@ -1236,34 +1232,36 @@ impl<'a> FunctionBuilder<'a> {
         // never satisfy the concrete Array reference test.
         let found = schema.reserve_i32_local(&mut function);
         found.set_constant(0, &mut function);
-        parameters.target.reference().load(&mut function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::ArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
         parameters.index.load(&mut function);
         function.instruction(&Instruction::I64Const(u32::MAX as i64));
         function.instruction(&Instruction::I64LtU);
-        function.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, &mut function);
-        let array = schema.reserve_gc_local(&mut function).initialize(
-            parameters
-                .target
-                .cast_reference::<crate::gc_types::ArrayObject>(schema, &mut function),
-            &mut function,
-        );
-        let value = schema.reserve_value_local(&mut function);
-        self.emit_array_own_indexed_value(&array, parameters.index, &value, found, &mut function);
-        found.load(&mut function);
-        self.open_frame(ControlFrameKind::If, &mut function);
-        result.set_normal(&value, &mut function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        value.clear(&mut function);
-        array.clear(&mut function);
+        parameters
+            .target
+            .if_sealed_reference::<crate::gc_types::ArrayObject>(
+                schema,
+                &mut function,
+                |array_ref, function| {
+                    let array = schema
+                        .reserve_gc_local(function)
+                        .initialize(array_ref, function);
+                    let value = schema.reserve_value_local(function);
+                    self.emit_array_own_indexed_value(
+                        &array,
+                        parameters.index,
+                        &value,
+                        found,
+                        function,
+                    );
+                    found.load(function);
+                    self.open_frame(ControlFrameKind::If, function);
+                    result.set_normal(&value, function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    value.clear(function);
+                    array.clear(function);
+                },
+            );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         found.load(&mut function);
@@ -1759,33 +1757,30 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         if self.has_proxy() {
-            lookup.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::ProxyObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy = schema.reserve_gc_local(function).initialize(
-                lookup.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
+            lookup.try_if_sealed_reference_else::<crate::gc_types::ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_get(slots, receiver, key, result, function)
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_get(slots, receiver, key, result, function)
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    builder.emit_non_proxy_object_get(&lookup, receiver, key, result, function)
                 },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-            self.emit_non_proxy_object_get(&lookup, receiver, key, result, function)?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         } else {
             self.emit_non_proxy_object_get(&lookup, receiver, key, result, function)?;
         }
@@ -2393,31 +2388,30 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_object_operation_abrupt_exit(&pending, result, exit, function);
         lookup.copy_from(pending.value(), function);
         if self.has_proxy() {
-            lookup.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy = schema.reserve_gc_local(function).initialize(
-                lookup.cast_reference::<ProxyObject>(schema, function),
+            lookup.try_if_sealed_reference_else::<ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_set(slots, receiver, key, value, result, function)
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_set(slots, receiver, key, value, result, function)
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    builder.emit_non_proxy_set(&lookup, receiver, key, value, result, function)
                 },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-            self.emit_non_proxy_set(&lookup, receiver, key, value, result, function)?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         } else {
             self.emit_non_proxy_set(&lookup, receiver, key, value, result, function)?;
         }
@@ -2455,109 +2449,102 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         let closed = schema.reserve_i32_local(function);
         closed.set_constant(0, function);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let object = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<OrdinaryObject>(schema, function),
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        target.try_if_sealed_reference::<OrdinaryObject>(
+            schema,
             function,
-        );
-        let mode = self.emit_negative_cache_mode(target, &object, Some(key), function)?;
-        self.emit_is_object_prototype_tail_i32(mode, function);
-        closed.store(function);
-        schema.release_i32_local(mode, function);
-        object.clear(function);
-        function.instruction(&Instruction::Else);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::ArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let index = schema.reserve_i32_local(function);
-        let indexed = schema.reserve_i32_local(function);
-        self.emit_property_key_array_index(key, index, indexed, function)?;
-        indexed.load(function);
-        schema.release_i32_local(indexed, function);
-        schema.release_i32_local(index, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let array = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
+            |object_ref, function| {
+                let object = schema
+                    .reserve_gc_local(function)
+                    .initialize(object_ref, function);
+                let mode = self.emit_negative_cache_mode(target, &object, Some(key), function)?;
+                self.emit_is_object_prototype_tail_i32(mode, function);
+                closed.store(function);
+                schema.release_i32_local(mode, function);
+                object.clear(function);
+                self.emit_branch_to_target(done, function);
+                Ok(())
+            },
+        )?;
+        target.try_if_sealed_reference::<crate::gc_types::ArrayObject>(
+            schema,
             function,
-        );
-        let header = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(crate::gc_types::ArrayObjectSchema::OBJECT)
-                .read(&array, schema, function)
-                .reference(),
-            function,
-        );
-        array.clear(function);
-        let parent = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROTOTYPE)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        header.clear(function);
-        let parent_value = schema.reserve_value_local(function);
-        schema.prototype_reference_into(&parent, &parent_value, function);
-        parent.clear(function);
-        parent_value.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<crate::gc_types::ArrayObject>(
-                    crate::gc_types::GcNullability::NonNullable,
-                )
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let parent_array = schema.reserve_gc_local(function).initialize(
-            parent_value.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
-            function,
-        );
-        let count = schema.reserve_i64_local(function);
-        schema
-            .field(crate::gc_types::ArrayObjectSchema::COUNT)
-            .read(&parent_array, schema, function)
-            .store_i64(count, function);
-        count.load(function);
-        function.instruction(&Instruction::I64Eqz);
-        schema.release_i64_local(count, function);
-        self.open_frame(ControlFrameKind::If, function);
-        let parent_header = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(crate::gc_types::ArrayObjectSchema::OBJECT)
-                .read(&parent_array, schema, function)
-                .reference(),
-            function,
-        );
-        let parent_header_value = schema.reserve_value_local(function);
-        parent_header_value.set_reference(&parent_header, schema, function);
-        let mode =
-            self.emit_negative_cache_mode(&parent_header_value, &parent_header, None, function)?;
-        self.emit_is_object_prototype_tail_i32(mode, function);
-        closed.store(function);
-        schema.release_i32_local(mode, function);
-        parent_header_value.clear(function);
-        parent_header.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        parent_array.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        parent_value.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
+            |array_ref, function| {
+                let array = schema
+                    .reserve_gc_local(function)
+                    .initialize(array_ref, function);
+                let index = schema.reserve_i32_local(function);
+                let indexed = schema.reserve_i32_local(function);
+                self.emit_property_key_array_index(key, index, indexed, function)?;
+                indexed.load(function);
+                schema.release_i32_local(indexed, function);
+                schema.release_i32_local(index, function);
+                self.open_frame(ControlFrameKind::If, function);
+                let header = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(crate::gc_types::ArrayObjectSchema::OBJECT)
+                        .read(&array, schema, function)
+                        .reference(),
+                    function,
+                );
+                let parent = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(OrdinaryObjectSchema::PROTOTYPE)
+                        .read(&header, schema, function)
+                        .reference(),
+                    function,
+                );
+                header.clear(function);
+                parent.try_if_subtype::<crate::gc_types::ArrayObject>(
+                    schema,
+                    function,
+                    |parent_array_ref, function| {
+                        let parent_array = schema
+                            .reserve_gc_local(function)
+                            .initialize(parent_array_ref, function);
+                        let count = schema.reserve_i64_local(function);
+                        schema
+                            .field(crate::gc_types::ArrayObjectSchema::COUNT)
+                            .read(&parent_array, schema, function)
+                            .store_i64(count, function);
+                        count.load(function);
+                        function.instruction(&Instruction::I64Eqz);
+                        schema.release_i64_local(count, function);
+                        self.open_frame(ControlFrameKind::If, function);
+                        let parent_header = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(crate::gc_types::ArrayObjectSchema::OBJECT)
+                                .read(&parent_array, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        let parent_header_value = schema.reserve_value_local(function);
+                        parent_header_value.set_reference(&parent_header, schema, function);
+                        let mode = self.emit_negative_cache_mode(
+                            &parent_header_value,
+                            &parent_header,
+                            None,
+                            function,
+                        )?;
+                        self.emit_is_object_prototype_tail_i32(mode, function);
+                        closed.store(function);
+                        schema.release_i32_local(mode, function);
+                        parent_header_value.clear(function);
+                        parent_header.clear(function);
+                        self.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                        parent_array.clear(function);
+                        Ok(())
+                    },
+                )?;
+                parent.clear(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                array.clear(function);
+                self.emit_branch_to_target(done, function);
+                Ok(())
+            },
+        )?;
         // A Map, Set, WeakMap, WeakSet or Promise: the call-free walk asks
         // each object above it for the key, as it does for a computed add.
         let header = self.emit_plain_composite_header(target, function);
@@ -2573,9 +2560,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         header.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         Ok(closed)
     }
@@ -2813,28 +2798,25 @@ impl<'a> FunctionBuilder<'a> {
         // default data property is writable and takes the value through
         // {[[Value]]}, and an absent eligible key is created by
         // CreateDataProperty. It declines without mutation otherwise.
-        receiver.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let object = schema.reserve_gc_local(function).initialize(
-            receiver.cast_reference::<OrdinaryObject>(schema, function),
+        receiver.try_if_sealed_reference::<OrdinaryObject>(
+            schema,
             function,
-        );
-        let handled = self.emit_compact_data_define_call(&object, key, value, function)?;
-        object.clear(function);
-        handled.load(function);
-        self.open_frame(ControlFrameKind::If, function);
-        self.emit_object_boolean_result(handled, result, function);
-        self.emit_branch_to_target(exit, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(handled, function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+            |object_ref, function| {
+                let object = schema
+                    .reserve_gc_local(function)
+                    .initialize(object_ref, function);
+                let handled = self.emit_compact_data_define_call(&object, key, value, function)?;
+                object.clear(function);
+                handled.load(function);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_object_boolean_result(handled, result, function);
+                self.emit_branch_to_target(exit, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                schema.release_i32_local(handled, function);
+                Ok(())
+            },
+        )?;
         let descriptor = self.emit_proxy_target_own_descriptor(receiver, key, function)?;
         descriptor.emit_found_i32(schema, function);
         self.open_frame(ControlFrameKind::If, function);
@@ -2924,38 +2906,37 @@ impl<'a> FunctionBuilder<'a> {
             && !classify(incoming)
                 .terms(DescriptorSide::Accessor)
                 .statically_true;
+        let done = self.open_frame(ControlFrameKind::Block, function);
         if inline_array {
-            receiver.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::ArrayObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let array = schema.reserve_gc_local(function).initialize(
-                receiver.cast_reference::<crate::gc_types::ArrayObject>(schema, function),
+            receiver.try_if_sealed_reference::<crate::gc_types::ArrayObject>(
+                schema,
                 function,
-            );
-            self.emit_array_define_own_property(&array, key, incoming, result, None, function)?;
-            array.clear(function);
-            function.instruction(&Instruction::Else);
+                |array_ref, function| {
+                    let array = schema
+                        .reserve_gc_local(function)
+                        .initialize(array_ref, function);
+                    self.emit_array_define_own_property(
+                        &array, key, incoming, result, None, function,
+                    )?;
+                    array.clear(function);
+                    self.emit_branch_to_target(done, function);
+                    Ok(())
+                },
+            )?;
         }
-        receiver.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let object = schema.reserve_gc_local(function).initialize(
-            receiver.cast_reference::<OrdinaryObject>(schema, function),
+        receiver.try_if_sealed_reference::<OrdinaryObject>(
+            schema,
             function,
-        );
-        self.emit_ordinary_define_own_property(&object, key, incoming, result, function)?;
-        object.clear(function);
-        function.instruction(&Instruction::Else);
+            |object_ref, function| {
+                let object = schema
+                    .reserve_gc_local(function)
+                    .initialize(object_ref, function);
+                self.emit_ordinary_define_own_property(&object, key, incoming, result, function)?;
+                object.clear(function);
+                self.emit_branch_to_target(done, function);
+                Ok(())
+            },
+        )?;
         let meta = self
             .functions
             .get(&StandardBuiltinId::ReflectDefineProperty.function_id())
@@ -2980,12 +2961,8 @@ impl<'a> FunctionBuilder<'a> {
         )?;
         descriptor.clear(function);
         carrier.clear(function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        if inline_array {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
         Ok(())
     }
 
@@ -3116,29 +3093,30 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         if self.has_proxy() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy = schema.reserve_gc_local(function).initialize(
-                object.cast_reference::<ProxyObject>(schema, function),
+            object.try_if_sealed_reference_else::<ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| builder.emit_proxy_delete(slots, key, result, function),
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_delete(slots, key, result, function)
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    builder.emit_delete_ordinary_by_tag(object, key, result, function)
+                },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-            self.emit_delete_ordinary_by_tag(object, key, result, function)?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         } else {
             self.emit_delete_ordinary_by_tag(object, key, result, function)?;
         }
@@ -3396,86 +3374,84 @@ impl<'a> FunctionBuilder<'a> {
         boolean.store(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
         if self.runtime_bootstrap_plan.uses_module_namespace() {
-            self.emit_is_module_namespace_i32(object, function);
-            self.open_frame(ControlFrameKind::If, function);
-            let namespace = schema.reserve_gc_local(function).initialize(
-                object.cast_reference::<crate::gc_types::ModuleNamespaceObject>(schema, function),
+            object.try_if_sealed_reference::<crate::gc_types::ModuleNamespaceObject>(
+                schema,
                 function,
-            );
-            let present = schema.reserve_i32_local(function);
-            let pending = schema.reserve_completion(function);
-            self.emit_namespace_property(
-                &namespace,
-                key,
-                NamespaceBindingRead::Presence,
-                present,
-                &pending,
-                function,
+                |namespace_ref, function| {
+                    let namespace = schema
+                        .reserve_gc_local(function)
+                        .initialize(namespace_ref, function);
+                    let present = schema.reserve_i32_local(function);
+                    let pending = schema.reserve_completion(function);
+                    self.emit_namespace_property(
+                        &namespace,
+                        key,
+                        NamespaceBindingRead::Presence,
+                        present,
+                        &pending,
+                        function,
+                    )?;
+                    present.load(function);
+                    function.instruction(&Instruction::I32Eqz);
+                    boolean.store(function);
+                    pending.kind().load(function);
+                    function
+                        .instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+                    function.instruction(&Instruction::I32Eq);
+                    self.open_frame(ControlFrameKind::If, function);
+                    result.copy_from(&pending, function);
+                    function.instruction(&Instruction::Else);
+                    self.emit_object_boolean_result(boolean, result, function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    pending.clear(function);
+                    schema.release_i32_local(present, function);
+                    namespace.clear(function);
+                    self.emit_branch_to_target(exit, function);
+                    Ok(())
+                },
             )?;
-            present.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            boolean.store(function);
-            pending.kind().load(function);
-            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            result.copy_from(&pending, function);
-            function.instruction(&Instruction::Else);
-            self.emit_object_boolean_result(boolean, result, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            pending.clear(function);
-            schema.release_i32_local(present, function);
-            namespace.clear(function);
-            self.emit_branch_to_target(exit, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         }
         if self.has_typed_array() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::TypedArrayObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let typed = schema.reserve_gc_local(function).initialize(
-                object.cast_reference::<crate::gc_types::TypedArrayObject>(schema, function),
+            object.try_if_sealed_reference::<crate::gc_types::TypedArrayObject>(
+                schema,
                 function,
-            );
-            let number = schema.reserve_i64_local(function);
-            let integer = schema.reserve_i64_local(function);
-            let handled = schema.reserve_i32_local(function);
-            let valid = schema.reserve_i32_local(function);
-            self.emit_typed_array_canonical_numeric_index_i32(
-                object, key, number, handled, function,
+                |typed_ref, function| {
+                    let typed = schema
+                        .reserve_gc_local(function)
+                        .initialize(typed_ref, function);
+                    let number = schema.reserve_i64_local(function);
+                    let integer = schema.reserve_i64_local(function);
+                    let handled = schema.reserve_i32_local(function);
+                    let valid = schema.reserve_i32_local(function);
+                    self.emit_typed_array_canonical_numeric_index_i32(
+                        object, key, number, handled, function,
+                    )?;
+                    handled.load(function);
+                    self.open_frame(ControlFrameKind::If, function);
+                    self.emit_typed_array_valid_integer_index_i32(
+                        &typed, number, integer, valid, function,
+                    )?;
+                    valid.load(function);
+                    function.instruction(&Instruction::I32Eqz);
+                    boolean.store(function);
+                    self.emit_object_boolean_result(boolean, result, function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    handled.load(function);
+                    schema.release_i32_local(valid, function);
+                    schema.release_i32_local(handled, function);
+                    schema.release_i64_local(integer, function);
+                    schema.release_i64_local(number, function);
+                    typed.clear(function);
+                    // The decision is retained on the stack while its private roots retire.
+                    self.open_frame(ControlFrameKind::If, function);
+                    self.emit_branch_to_target(exit, function);
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
+                    Ok(())
+                },
             )?;
-            handled.load(function);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_typed_array_valid_integer_index_i32(
-                &typed, number, integer, valid, function,
-            )?;
-            valid.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            boolean.store(function);
-            self.emit_object_boolean_result(boolean, result, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            handled.load(function);
-            schema.release_i32_local(valid, function);
-            schema.release_i32_local(handled, function);
-            schema.release_i64_local(integer, function);
-            schema.release_i64_local(number, function);
-            typed.clear(function);
-            // The decision is retained on the stack while its private roots retire.
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_branch_to_target(exit, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         }
         // Packed Number entries are always configurable. Avoid asking for a
         // mutable descriptor (and promoting the backing) merely to delete one.
@@ -3771,39 +3747,39 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         if self.has_proxy() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::ProxyObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy_slot = schema.reserve_gc_local(function);
-            let proxy = proxy_slot.initialize(
-                object.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
+            object.try_if_sealed_reference_else::<crate::gc_types::ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_get_prototype_of(slots, result, function)
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_get_prototype_of(slots, result, function)
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    let prototype = schema.reserve_value_local(function);
+                    builder.emit_ordinary_get_prototype_of(object, &prototype, function);
+                    result.set_normal(&prototype, function);
+                    prototype.clear(function);
+                    Ok(())
                 },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-        }
-        let prototype = schema.reserve_value_local(function);
-        self.emit_ordinary_get_prototype_of(object, &prototype, function);
-        result.set_normal(&prototype, function);
-        prototype.clear(function);
-        if self.has_proxy() {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
+        } else {
+            let prototype = schema.reserve_value_local(function);
+            self.emit_ordinary_get_prototype_of(object, &prototype, function);
+            result.set_normal(&prototype, function);
+            prototype.clear(function);
         }
         Ok(())
     }
@@ -4051,36 +4027,40 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         if self.has_proxy() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<ProxyObject>(crate::gc_types::GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy = schema.reserve_gc_local(function).initialize(
-                object.cast_reference::<ProxyObject>(schema, function),
+            object.try_if_sealed_reference_else::<ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_set_prototype_of(slots, prototype, result, function)
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_set_prototype_of(slots, prototype, result, function)
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    let boolean = schema.reserve_i32_local(function);
+                    builder
+                        .emit_ordinary_set_prototype_of_i32(object, prototype, boolean, function)?;
+                    builder.emit_object_boolean_result(boolean, result, function);
+                    schema.release_i32_local(boolean, function);
+                    Ok(())
                 },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-        }
-        let boolean = schema.reserve_i32_local(function);
-        self.emit_ordinary_set_prototype_of_i32(object, prototype, boolean, function)?;
-        self.emit_object_boolean_result(boolean, result, function);
-        schema.release_i32_local(boolean, function);
-        if self.has_proxy() {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
+        } else {
+            let boolean = schema.reserve_i32_local(function);
+            self.emit_ordinary_set_prototype_of_i32(object, prototype, boolean, function)?;
+            self.emit_object_boolean_result(boolean, result, function);
+            schema.release_i32_local(boolean, function);
         }
         Ok(())
     }
@@ -4306,45 +4286,13 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
-    fn emit_object_prevent_extensions_kernel(
+    fn emit_ordinary_prevent_extensions_kernel(
         &mut self,
         object: &ValueLocals,
         result: &CompletionLocals,
         function: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) {
         let schema = self.runtime_schema();
-        if self.has_proxy() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::ProxyObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy_slot = schema.reserve_gc_local(function);
-            let proxy = proxy_slot.initialize(
-                object.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
-                function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_extensibility_operation(
-                        slots,
-                        ProxyExtensibilityOperation::PreventExtensions,
-                        result,
-                        function,
-                    )
-                },
-            )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
-        }
         let header_slot = schema.reserve_gc_local(function);
         let header = header_slot.initialize(
             self.emit_object_header_projection(object, function),
@@ -4354,24 +4302,18 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(1));
         boolean.store(function);
         if self.has_typed_array() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::TypedArrayObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let array = schema.reserve_gc_local(function).initialize(
-                object.cast_reference::<crate::gc_types::TypedArrayObject>(schema, function),
+            object.if_sealed_reference::<crate::gc_types::TypedArrayObject>(
+                schema,
                 function,
+                |array_ref, function| {
+                    let array = schema
+                        .reserve_gc_local(function)
+                        .initialize(array_ref, function);
+                    self.emit_typed_array_fixed_length_i32(&array, function);
+                    boolean.store(function);
+                    array.clear(function);
+                },
             );
-            self.emit_typed_array_fixed_length_i32(&array, function);
-            boolean.store(function);
-            array.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
         }
         boolean.load(function);
         self.open_frame(ControlFrameKind::If, function);
@@ -4384,14 +4326,9 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_object_boolean_result(boolean, result, function);
         schema.release_i32_local(boolean, function);
         header.clear(function);
-        if self.has_proxy() {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
-        Ok(())
     }
 
-    fn emit_object_is_extensible_kernel(
+    fn emit_object_prevent_extensions_kernel(
         &mut self,
         object: &ValueLocals,
         result: &CompletionLocals,
@@ -4399,37 +4336,49 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         if self.has_proxy() {
-            object.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<crate::gc_types::ProxyObject>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, function);
-            let proxy_slot = schema.reserve_gc_local(function);
-            let proxy = proxy_slot.initialize(
-                object.cast_reference::<crate::gc_types::ProxyObject>(schema, function),
+            object.try_if_sealed_reference_else::<crate::gc_types::ProxyObject, _>(
+                schema,
+                self,
                 function,
-            );
-            self.emit_load_live_proxy_slots(
-                &proxy,
-                ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
-                result,
-                function,
-                |builder, slots, function| {
-                    builder.emit_proxy_extensibility_operation(
-                        slots,
-                        ProxyExtensibilityOperation::IsExtensible,
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
                         result,
                         function,
-                    )
+                        |builder, slots, function| {
+                            builder.emit_proxy_extensibility_operation(
+                                slots,
+                                ProxyExtensibilityOperation::PreventExtensions,
+                                result,
+                                function,
+                            )
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    builder.emit_ordinary_prevent_extensions_kernel(object, result, function);
+                    Ok(())
                 },
             )?;
-            proxy.clear(function);
-            function.instruction(&Instruction::Else);
+        } else {
+            self.emit_ordinary_prevent_extensions_kernel(object, result, function);
         }
+        Ok(())
+    }
+
+    fn emit_ordinary_is_extensible_kernel(
+        &self,
+        object: &ValueLocals,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
         let header_slot = schema.reserve_gc_local(function);
         let header = header_slot.initialize(
             self.emit_object_header_projection(object, function),
@@ -4444,9 +4393,48 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_object_boolean_result(boolean, result, function);
         schema.release_i32_local(boolean, function);
         header.clear(function);
+    }
+
+    fn emit_object_is_extensible_kernel(
+        &mut self,
+        object: &ValueLocals,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         if self.has_proxy() {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
+            object.try_if_sealed_reference_else::<crate::gc_types::ProxyObject, _>(
+                schema,
+                self,
+                function,
+                |proxy_ref, builder, function| {
+                    let proxy = schema
+                        .reserve_gc_local(function)
+                        .initialize(proxy_ref, function);
+                    builder.emit_load_live_proxy_slots(
+                        &proxy,
+                        ProxyRevocationRoute::ProxyExecutionRealmToActiveHandler,
+                        result,
+                        function,
+                        |builder, slots, function| {
+                            builder.emit_proxy_extensibility_operation(
+                                slots,
+                                ProxyExtensibilityOperation::IsExtensible,
+                                result,
+                                function,
+                            )
+                        },
+                    )?;
+                    proxy.clear(function);
+                    Ok(())
+                },
+                |builder, function| {
+                    builder.emit_ordinary_is_extensible_kernel(object, result, function);
+                    Ok(())
+                },
+            )?;
+        } else {
+            self.emit_ordinary_is_extensible_kernel(object, result, function);
         }
         Ok(())
     }
@@ -4588,18 +4576,22 @@ impl<'a> FunctionBuilder<'a> {
                     )
                     .heap_type,
             ));
-            key.value().tag().load(function);
-            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
-            function.instruction(&Instruction::I32Eq);
-            function.instruction(&Instruction::I32And);
             self.open_frame(ControlFrameKind::If, function);
-            let string = schema.reserve_gc_local(function).initialize(
-                key.value()
-                    .cast_reference::<crate::gc_types::StringValue>(schema, function),
-                function,
-            );
-            self.emit_canonical_numeric_index_string(&string, number, handled, function)?;
-            string.clear(function);
+            key.value()
+                .try_if_sealed_reference::<crate::gc_types::StringValue>(
+                    schema,
+                    function,
+                    |string_ref, function| {
+                        let string = schema
+                            .reserve_gc_local(function)
+                            .initialize(string_ref, function);
+                        self.emit_canonical_numeric_index_string(
+                            &string, number, handled, function,
+                        )?;
+                        string.clear(function);
+                        Ok(())
+                    },
+                )?;
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }

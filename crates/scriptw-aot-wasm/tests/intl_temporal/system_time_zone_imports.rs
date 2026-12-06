@@ -24,7 +24,15 @@ fn assert_system_zone_import(source: &'static str, policy: HostSurfacePolicy) {
                     .expect("the fixed host import set must preserve type and function indices");
                 let mut system_imports = 0;
                 let mut identities = 0;
-                for payload in Parser::new(0).parse_all(bytes) {
+                for payload in (|mut p: wasmparser::Parser| {
+                    p.set_features(
+                        wasmparser::WasmFeatures::default()
+                            | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+                    );
+                    p
+                })(Parser::new(0))
+                .parse_all(bytes)
+                {
                     match payload.expect("section should decode") {
                         Payload::ImportSection(section) => {
                             for import in section.into_imports() {

@@ -21,6 +21,24 @@ pub use scriptw_runtime::rooted_snapshot::{SnapshotCompletion, SnapshotLimits, S
 use scriptw_runtime::AgentHostOperation;
 use sha2::{Digest, Sha256};
 use wasmparser::{Parser as WasmParser, Payload as WasmPayload};
+
+/// Core Wasm parser configured for Scriptw R/P modules (including `compact-imports`).
+pub(crate) fn wasm_parser() -> WasmParser {
+    use wasmparser::WasmFeatures as F;
+    let mut parser = WasmParser::new(0);
+    parser.set_features(
+        F::default()
+            | F::THREADS
+            | F::MULTI_MEMORY
+            | F::REFERENCE_TYPES
+            | F::FUNCTION_REFERENCES
+            | F::GC
+            | F::EXCEPTIONS
+            | F::TAIL_CALL
+            | F::COMPACT_IMPORTS,
+    );
+    parser
+}
 #[cfg(any(feature = "compiler", test))]
 use wasmtime::Config as WasmtimeConfig;
 use wasmtime::{
@@ -1576,7 +1594,7 @@ fn describe_largest_wasm_code_body(bytes: &[u8]) -> Option<String> {
     let mut largest: Option<WasmCodeBodyFacts> = None;
     let mut most_locals: Option<WasmCodeBodyFacts> = None;
 
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         match payload.ok()? {
             WasmPayload::ImportSection(reader) => {
                 // `into_imports` rather than iterating the section directly:
@@ -1624,7 +1642,7 @@ fn describe_largest_wasm_code_body(bytes: &[u8]) -> Option<String> {
 #[cfg(any(feature = "compiler", test))]
 fn largest_wasm_code_body_size(bytes: &[u8]) -> Option<usize> {
     let mut largest_code_body_bytes = 0;
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         let payload = payload.ok()?;
         if let WasmPayload::CodeSectionEntry(body) = payload {
             largest_code_body_bytes = largest_code_body_bytes.max(body.range().len());
@@ -2760,7 +2778,7 @@ fn validate_wasm_intl_artifact_identity(
     let mut identity_matches = false;
     let expected = expected.artifact_identity();
 
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         let payload = payload.map_err(|error| {
             EngineError::new(format!(
                 "failed to inspect Wasm Intl artifact identity before instantiation: {error}"

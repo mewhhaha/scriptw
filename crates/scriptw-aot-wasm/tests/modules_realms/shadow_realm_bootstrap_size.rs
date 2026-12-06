@@ -40,6 +40,7 @@ fn shadow_realm_bootstrap_is_shared_and_keeps_every_body_below_native_size_switc
                 WasmFeatures::GC,
                 WasmFeatures::EXCEPTIONS,
                 WasmFeatures::TAIL_CALL,
+                WasmFeatures::COMPACT_IMPORTS,
             ] {
                 features.set(feature, true);
             }

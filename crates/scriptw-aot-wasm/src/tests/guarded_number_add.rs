@@ -7,7 +7,12 @@ fn source_body<'a>(artifact: &'a WasmArtifact, name: &str) -> Vec<Operator<'a>> 
         .find_map(|(index, actual)| actual.starts_with(&format!("js::{name}#")).then_some(index))
         .expect("actual named source function");
     let mut next = imported_function_count(artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -25,7 +30,12 @@ fn addition_import(artifact: &WasmArtifact) -> u32 {
         .find_map(|(index, actual)| (actual == "helper::coercive_add").then_some(index))
         .unwrap();
     let mut export_name = None;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -37,7 +47,12 @@ fn addition_import(artifact: &WasmArtifact) -> u32 {
     }
     let export_name = export_name.expect("the actual coercive owner is exported by R");
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();

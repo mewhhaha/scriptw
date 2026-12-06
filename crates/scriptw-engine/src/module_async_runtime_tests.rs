@@ -31,7 +31,7 @@ fn read_uleb(bytes: &[u8], cursor: &mut usize) -> u32 {
 
 fn function_names(bytes: &[u8]) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         let WasmPayload::CustomSection(section) = payload.unwrap() else {
             continue;
         };
@@ -63,7 +63,7 @@ fn runtime_helper_export(bytes: &[u8], helper: &str) -> String {
     };
     let name = format!("f{index}");
     let mut found = 0;
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         if let WasmPayload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -93,7 +93,7 @@ fn paused_before_entry_evaluation(bytes: &[u8]) -> (Vec<u8>, u32) {
     let mut imported = 0;
     let mut global_count = 0;
     let mut main = None;
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.unwrap() {
             WasmPayload::TypeSection(groups) => {
                 for group in groups {
@@ -153,7 +153,7 @@ fn paused_before_entry_evaluation(bytes: &[u8]) -> (Vec<u8>, u32) {
     let mut defined = 0;
     let mut main_body = None;
     let mut calls = Vec::new();
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         if let WasmPayload::CodeSectionEntry(body) = payload.unwrap() {
             let index = imported + defined;
             defined += 1;
@@ -1134,7 +1134,7 @@ fn graphless_scripts_have_only_unreachable_module_slots_and_no_edges_to_them() {
             let mut imported = 0;
             let mut defined = 0;
             let mut total_module_bytes = 0;
-            for payload in WasmParser::new(0).parse_all(&bytes) {
+            for payload in crate::wasm_parser().parse_all(&bytes) {
                 match payload.unwrap() {
                     WasmPayload::ImportSection(imports) => {
                         for import in imports.into_imports() {
@@ -1217,7 +1217,7 @@ fn synchronous_module_graph_roots_real_evaluation_bodies_and_private_generator_r
         let mut imported = 0;
         let mut defined = 0;
         let mut sizes = Vec::new();
-        for payload in WasmParser::new(0).parse_all(&bytes) {
+        for payload in crate::wasm_parser().parse_all(&bytes) {
             match payload.unwrap() {
                 WasmPayload::ImportSection(imports) => {
                     for import in imports.into_imports() {

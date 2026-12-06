@@ -33,6 +33,7 @@ fn inspect_switch_artifact(source: &str, requires_abrupt_reference: bool) {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }

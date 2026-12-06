@@ -31,7 +31,7 @@ fn replace_gc_program(bytes: &[u8], original: &[u8], replacement: &[u8]) -> Vec<
     let mut byte_array_types = std::collections::BTreeSet::new();
     let mut type_index = 0;
     let mut matches = Vec::new();
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.unwrap() {
             WasmPayload::TypeSection(groups) => {
                 for group in groups {
@@ -73,7 +73,7 @@ fn replace_gc_program(bytes: &[u8], original: &[u8], replacement: &[u8]) -> Vec<
     let (data_index, segment_length, span_start, file_offset) = matches[0];
     let mut initialized_types = std::collections::BTreeSet::new();
     let mut copied_types = std::collections::BTreeSet::new();
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         let WasmPayload::CodeSectionEntry(body) = payload.unwrap() else {
             continue;
         };

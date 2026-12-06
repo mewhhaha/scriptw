@@ -1,13 +1,14 @@
 //! Shared by the library and emission tests that use R's type indices in P.
 use super::RUNTIME_IMPORT_NAMESPACE;
 use std::collections::{BTreeMap, BTreeSet};
-use wasmparser::{ExternalKind, GlobalType, Parser, Payload, TypeRef};
+use wasmparser::{ExternalKind, GlobalType, Parser, Payload, TagType, TypeRef};
 
 #[derive(Default)]
 struct Module<'a> {
     groups: Vec<&'a [u8]>,
     functions: Vec<u32>,
     globals: Vec<GlobalType>,
+    tags: Vec<TagType>,
     imports: BTreeMap<&'a str, TypeRef>,
     exports: BTreeMap<&'a str, (ExternalKind, u32)>,
     group_for_type: Vec<usize>,
@@ -15,7 +16,11 @@ struct Module<'a> {
 
 fn read(bytes: &[u8]) -> Module<'_> {
     let mut module = Module::default();
-    for payload in Parser::new(0).parse_all(bytes) {
+    let mut parser = Parser::new(0);
+    parser.set_features(
+        wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+    );
+    for payload in parser.parse_all(bytes) {
         match payload.unwrap() {
             Payload::TypeSection(types) => {
                 let mut groups = types.into_iter();
@@ -36,6 +41,7 @@ fn read(bytes: &[u8]) -> Module<'_> {
                     match import.ty {
                         TypeRef::Func(ty) | TypeRef::FuncExact(ty) => module.functions.push(ty),
                         TypeRef::Global(ty) => module.globals.push(ty),
+                        TypeRef::Tag(ty) => module.tags.push(ty),
                         _ => {}
                     }
                     if import.module == RUNTIME_IMPORT_NAMESPACE {
@@ -49,6 +55,7 @@ fn read(bytes: &[u8]) -> Module<'_> {
             Payload::GlobalSection(globals) => module
                 .globals
                 .extend(globals.into_iter().map(|g| g.unwrap().ty)),
+            Payload::TagSection(tags) => module.tags.extend(tags.into_iter().map(Result::unwrap)),
             Payload::ExportSection(exports) => {
                 for export in exports {
                     let export = export.unwrap();
@@ -103,6 +110,14 @@ pub(crate) fn assert_linked_core_types(program: &[u8], runtime: &[u8]) {
             TypeRef::Global(ty) => {
                 assert_eq!(kind, ExternalKind::Global, "{name}");
                 assert_eq!(ty, r.globals[index as usize], "{name} global type");
+            }
+            TypeRef::Tag(ty) => {
+                assert_eq!(kind, ExternalKind::Tag, "{name}");
+                assert_eq!(ty, r.tags[index as usize], "{name} tag type");
+                assert!(
+                    !retired.contains(&r.group_for_type[ty.func_type_idx as usize]),
+                    "{name} tag signature retired"
+                );
             }
             _ => panic!("unexpected runtime import {name}"),
         }

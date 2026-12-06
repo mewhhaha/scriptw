@@ -49,7 +49,14 @@ fn called_operations(
     let mut exports = Vec::new();
     let mut imported_functions = 0u32;
     let mut next_type = 0;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         match payload.expect("array-pattern runtime decodes") {
             Payload::TypeSection(reader) => {
                 for group in reader {
@@ -112,7 +119,14 @@ fn called_operations(
     let mut program_bodies = Vec::new();
     let mut program_signatures = BTreeMap::new();
     let mut next_type = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.expect("array-pattern program decodes") {
             Payload::TypeSection(reader) => {
                 for group in reader {

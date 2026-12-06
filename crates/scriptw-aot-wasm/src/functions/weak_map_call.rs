@@ -571,7 +571,8 @@ mod tests {
             | WasmFeatures::THREADS
             | WasmFeatures::FUNCTION_REFERENCES
             | WasmFeatures::GC
-            | WasmFeatures::EXCEPTIONS;
+            | WasmFeatures::EXCEPTIONS
+            | WasmFeatures::COMPACT_IMPORTS;
         Validator::new_with_features(features)
             .validate_all(&artifact.bytes)
             .expect("emitted module validates");
@@ -579,7 +580,8 @@ mod tests {
 
     fn imported_function_count(bytes: &[u8]) -> u32 {
         let mut count = 0u32;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             let Payload::ImportSection(reader) = payload.expect("module parses") else {
                 continue;
             };
@@ -598,7 +600,8 @@ mod tests {
 
     fn function_names(bytes: &[u8]) -> BTreeMap<u32, String> {
         let mut names = BTreeMap::new();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             let Payload::CustomSection(section) = payload.expect("module parses") else {
                 continue;
             };
@@ -623,7 +626,8 @@ mod tests {
         let names = function_names(bytes);
         let mut index = imports;
         let mut bodies = Vec::new();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             if let Payload::CodeSectionEntry(body) = payload.expect("module parses") {
                 if names
                     .get(&index)

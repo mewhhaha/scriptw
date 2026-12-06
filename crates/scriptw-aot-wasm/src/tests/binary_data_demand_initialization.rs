@@ -65,7 +65,12 @@ fn reference(index: u32, nullable: bool) -> wasmparser::ValType {
 
 fn body(bytes: &[u8], target: u32) -> Vec<Operator<'_>> {
     let mut index = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if index == target {
                 return crate::tests::emitted_operators(&body);
@@ -78,7 +83,12 @@ fn body(bytes: &[u8], target: u32) -> Vec<Operator<'_>> {
 
 fn inventory(bytes: &[u8]) -> (Vec<wasmparser::SubType>, Vec<u32>, BTreeSet<u32>) {
     let (mut types, mut declarations, mut exports) = (Vec::new(), Vec::new(), BTreeSet::new());
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(groups) => {
                 for group in groups {
@@ -439,24 +449,30 @@ fn physical_canonical_binary_data_reads_ensure_the_same_realm_before_table_acces
     let realm = type_index::<RealmRecord>(schema);
     let field = GcSnapshotField::RealmIntrinsics.index();
     let slots: BTreeSet<_> = BINARY_DATA_SLOTS.into_iter().map(Slot::gc_index).collect();
-    let export = Parser::new(0)
-        .parse_all(runtime)
-        .find_map(|payload| {
-            if let Payload::ExportSection(entries) = payload.unwrap() {
-                return entries
-                    .into_iter()
-                    .map(Result::unwrap)
-                    .find(|entry| {
-                        entry.kind == wasmparser::ExternalKind::Func && entry.index == ensure
-                    })
-                    .map(|entry| entry.name);
-            }
-            None
-        })
-        .unwrap();
+    let export = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime)
+    .find_map(|payload| {
+        if let Payload::ExportSection(entries) = payload.unwrap() {
+            return entries
+                .into_iter()
+                .map(Result::unwrap)
+                .find(|entry| entry.kind == wasmparser::ExternalKind::Func && entry.index == ensure)
+                .map(|entry| entry.name);
+        }
+        None
+    })
+    .unwrap();
     let mut program_ensure = None;
     let mut import = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(entries) = payload.unwrap() {
             for entry in entries.into_imports() {
                 let entry = entry.unwrap();
@@ -478,7 +494,12 @@ fn physical_canonical_binary_data_reads_ensure_the_same_realm_before_table_acces
         (artifact.bytes.as_slice(), program_ensure, None),
     ] {
         let mut function = imported_function_count_in_bytes(bytes);
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             let Payload::CodeSectionEntry(body) = payload.unwrap() else {
                 continue;
             };

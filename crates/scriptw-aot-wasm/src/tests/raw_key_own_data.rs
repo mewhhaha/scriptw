@@ -5,7 +5,12 @@ fn runtime_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     let runtime = artifact.runtime().expect("property program links R");
     let names = function_names_in_bytes(runtime.bytes());
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(section) = payload.unwrap() {
             for export in section {
                 let export = export.unwrap();
@@ -19,7 +24,12 @@ fn runtime_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     }
     let mut imports = BTreeMap::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.unwrap() {
             for import in section.into_imports() {
                 let import = import.unwrap();
@@ -104,7 +114,12 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
         let mut checked = 0;
         let object_tag = WasmRuntimeValueTag::Object as i32;
         let string_tag = WasmRuntimeValueTag::String as i32;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             let Payload::CodeSectionEntry(body) = payload.unwrap() else {
                 continue;
             };
@@ -256,7 +271,12 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
     };
     let mut next = imported_function_count_in_bytes(runtime.bytes());
     let mut verified_runtime = false;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         let Payload::CodeSectionEntry(body) = payload.unwrap() else {
             continue;
         };
@@ -318,7 +338,12 @@ fn indexed_callees_read_packed_elements_inline_and_keep_the_complete_get() {
         let names = function_names(&artifact);
         let mut index = imported_function_count(&artifact);
         let mut checked = 0;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             let Payload::CodeSectionEntry(body) = payload.unwrap() else {
                 continue;
             };

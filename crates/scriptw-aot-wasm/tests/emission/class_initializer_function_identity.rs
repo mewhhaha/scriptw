@@ -81,7 +81,8 @@ fn class_initializers_in_resumable_owners_emit_one_body_per_function_id() {
                         | WasmFeatures::FUNCTION_REFERENCES
                         | WasmFeatures::GC
                         | WasmFeatures::EXCEPTIONS
-                        | WasmFeatures::TAIL_CALL,
+                        | WasmFeatures::TAIL_CALL
+                        | WasmFeatures::COMPACT_IMPORTS,
                 )
                 .validate_all(&artifact.bytes)
                 .expect("every body uses its declared entry signature and index");

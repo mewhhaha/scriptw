@@ -367,7 +367,12 @@ mod tests {
             (artifact.bytes.as_slice(), false),
         ] {
             let mut found = std::collections::BTreeSet::new();
-            for payload in Parser::new(0).parse_all(bytes) {
+            for payload in (|mut p: wasmparser::Parser| {
+                p.set_features(crate::runtime_identity::required_wasm_features());
+                p
+            })(Parser::new(0))
+            .parse_all(bytes)
+            {
                 if let Payload::ImportSection(imports) = payload.unwrap() {
                     for import in imports.into_imports() {
                         let import = import.unwrap();

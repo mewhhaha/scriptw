@@ -36,7 +36,12 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
     let record = concrete(schema.reference_type::<OwnDataReadCache>(GcNullability::NonNullable));
     let mut index = 0;
     let mut checked = 0;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
                 index += imports
@@ -114,7 +119,12 @@ fn static_sites_keep_records_in_program_globals_that_only_r_allocates() {
     let mut record_globals = std::collections::BTreeSet::new();
     let mut imported_globals = 0;
     let mut stores = std::collections::BTreeMap::<u32, u32>::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
                 imported_globals += imports

@@ -14,6 +14,12 @@ use wasmparser::{
     CompositeInnerType, Operator, Parser, Payload, SubType, TypeRef, Validator, WasmFeatures,
 };
 
+fn wasm_parser() -> Parser {
+    let mut parser = Parser::new(0);
+    parser.set_features(WasmFeatures::default() | WasmFeatures::COMPACT_IMPORTS);
+    parser
+}
+
 fn compile(export: &str, native_name: &str, fallible: bool) -> WasmArtifact {
     let declaration = ForeignFunctionDeclaration::new(
         export,
@@ -84,7 +90,7 @@ fn asynchronous_foreign_wrapper_emits_intrinsic_capability_and_void_host_signatu
             let types = types(&artifact.bytes);
             let mut foreign_index = None;
             let mut next = 0;
-            for payload in Parser::new(0).parse_all(&artifact.bytes) {
+            for payload in wasm_parser().parse_all(&artifact.bytes) {
                 if let Payload::ImportSection(imports) = payload.unwrap() {
                     for import in imports.into_imports() {
                         let import = import.unwrap();
@@ -133,7 +139,7 @@ fn asynchronous_foreign_wrapper_emits_intrinsic_capability_and_void_host_signatu
 
 fn types(bytes: &[u8]) -> Vec<SubType> {
     let mut types = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         if let Payload::TypeSection(groups) = payload.unwrap() {
             for group in groups {
                 types.extend(group.unwrap().into_types());
@@ -174,7 +180,7 @@ fn assert_foreign_wrappers() {
     let mut host_prefix = Vec::new();
     let mut runtime_function_types = Vec::new();
     let mut runtime_exports = std::collections::BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in wasm_parser().parse_all(runtime.bytes()) {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
@@ -219,7 +225,7 @@ fn assert_foreign_wrappers() {
             .expect("persisted actual ABI admits without original source");
         assert_eq!(admitted.error_tag().is_some(), fallible);
         let mut functions = Vec::new();
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in wasm_parser().parse_all(&artifact.bytes) {
             if let Payload::ImportSection(imports) = payload.unwrap() {
                 for import in imports.into_imports() {
                     let import = import.unwrap();
@@ -312,15 +318,15 @@ fn assert_foreign_wrappers() {
         // Decode the body itself instead of asserting compiler source text.
         let mut next = functions.len() as u32;
         let mut actual_tag_catch = false;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in wasm_parser().parse_all(&artifact.bytes) {
             if let Payload::CodeSectionEntry(body) = payload.unwrap() {
                 if next == wrapper.index {
                     for operator in body.get_operators_reader().unwrap() {
                         if let Operator::TryTable { try_table } = operator.unwrap() {
                             assert_eq!(
                                 try_table.catches,
-                                vec![wasmparser::Catch::One { tag: 0, label: 0 }],
-                                "wrapper catches only the declared i32-code tag and never catch_all"
+                                vec![wasmparser::Catch::One { tag: 1, label: 0 }],
+                                "wrapper catches only the declared i32-code tag (after runtime tag t0) and never catch_all"
                             );
                             actual_tag_catch = true;
                         }

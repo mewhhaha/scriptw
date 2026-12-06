@@ -46,7 +46,12 @@ fn declaration_only_global_scripts_share_checks_and_do_not_allocate_var_frame_ca
         Validator::new_with_features(WasmFeatures::all())
             .validate_all(artifact.bytes())
             .unwrap();
-        for payload in Parser::new(0).parse_all(artifact.bytes()) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(artifact.bytes())
+        {
             if let Payload::CodeSectionEntry(body) = payload.unwrap() {
                 let locals = body
                     .get_locals_reader()
@@ -132,7 +137,12 @@ fn emitted_native_global_scripts_are_fresh_valid_p_with_owned_hook_factory_and_i
             let mut imported = 0u32;
             let mut defined = 0u32;
             let mut calls = BTreeMap::<u32, Vec<u32>>::new();
-            for payload in Parser::new(0).parse_all(artifact.bytes()) {
+            for payload in (|mut p: wasmparser::Parser| {
+                p.set_features(crate::runtime_identity::required_wasm_features());
+                p
+            })(Parser::new(0))
+            .parse_all(artifact.bytes())
+            {
                 match payload.unwrap() {
                     Payload::TypeSection(reader) => {
                         for group in reader {
@@ -246,7 +256,12 @@ fn emitted_native_global_scripts_are_fresh_valid_p_with_owned_hook_factory_and_i
 fn actual_runtime_declares_both_compiler_imports_with_distinct_types() {
     let runtime = minimal_runtime();
     let mut found = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ImportSection(reader) = payload.unwrap() {
             for import in reader.into_imports() {
                 let import = import.unwrap();

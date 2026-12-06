@@ -3,7 +3,7 @@ use crate::{CompileOptions, Engine, RealmBuilder};
 
 #[test]
 fn gc_shared_decimal_helper_executes_the_full_unsigned_magnitude_domain() {
-    use wasmparser::{ExternalKind, KnownCustom, Name, Parser, Payload};
+    use wasmparser::{ExternalKind, KnownCustom, Name, Payload};
     use wasmtime::Val;
 
     crate::configure_compilation_jobs(1).unwrap();
@@ -15,7 +15,7 @@ fn gc_shared_decimal_helper_executes_the_full_unsigned_magnitude_domain() {
     let raw = artifact.runtime.as_ref().unwrap().bytes();
     let mut helper_index = None;
     let mut exports = Vec::new();
-    for payload in Parser::new(0).parse_all(raw) {
+    for payload in crate::wasm_parser().parse_all(raw) {
         match payload.unwrap() {
             Payload::CustomSection(section) => {
                 if let KnownCustom::Name(subsections) = section.as_known() {

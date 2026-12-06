@@ -208,6 +208,7 @@ impl CompiledModulePackage {
             imports,
             callable_function_table,
             memories,
+            tags,
             exports,
             data,
             imported_globals,
@@ -220,6 +221,9 @@ impl CompiledModulePackage {
         module.section(&functions);
         if let Some(memories) = memories {
             module.section(&memories);
+        }
+        if let Some(tags) = tags {
+            module.section(&tags);
         }
         module.section(
             &runtime
@@ -265,6 +269,7 @@ pub(crate) struct ModuleAssemblySections {
     imports: ImportSection,
     callable_function_table: CallableFunctionTableSections,
     memories: Option<MemorySection>,
+    tags: Option<wasm_encoder::TagSection>,
     exports: ExportSection,
     data: Option<DataSection>,
     /// Globals the module imports from the runtime; the global section
@@ -281,6 +286,7 @@ impl ModuleAssemblySections {
         imports: ImportSection,
         defined_functions: std::ops::Range<u32>,
         memories: Option<MemorySection>,
+        tags: Option<wasm_encoder::TagSection>,
         exports: ExportSection,
         data: Option<DataSection>,
         imported_globals: u32,
@@ -290,6 +296,7 @@ impl ModuleAssemblySections {
             imports,
             callable_function_table: CallableFunctionTableSections::new(defined_functions),
             memories,
+            tags,
             exports,
             data,
             imported_globals,
@@ -311,6 +318,7 @@ const _: fn(
     ImportSection,
     std::ops::Range<u32>,
     Option<MemorySection>,
+    Option<wasm_encoder::TagSection>,
     ExportSection,
     Option<DataSection>,
     u32,

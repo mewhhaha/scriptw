@@ -456,7 +456,9 @@ mod tests {
         let mut array_lanes = Vec::new();
         let mut functions = artifact.function_sizes.iter();
         let mut writes = [0; 3];
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in
+            crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::TypeSection(section) => {
                     for group in section {
@@ -547,7 +549,9 @@ mod tests {
         // R exports physical functions as f<index>. Resolve both write helpers
         // through their R names and P's actual compacted import indices.
         let mut helpers = std::collections::BTreeMap::new();
-        for payload in Parser::new(0).parse_all(artifact.runtime().unwrap().bytes()) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports()
+            .parse_all(artifact.runtime().unwrap().bytes())
+        {
             if let Payload::CustomSection(custom) = payload.unwrap() {
                 if let KnownCustom::Name(names) = custom.as_known() {
                     for subsection in names {
@@ -570,7 +574,9 @@ mod tests {
         let mut imports = Vec::new();
         let mut functions = artifact.function_sizes.iter();
         let mut seen = [false; 2];
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in
+            crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&artifact.bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(section) => {
                     for import in section.into_imports() {

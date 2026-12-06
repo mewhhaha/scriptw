@@ -401,8 +401,16 @@ fn emit_script_module_with_factory(
     let (module_types, foreign_types) = ModuleTypeRegistry::new(kind)
         .with_global_prelude(compile_program && script.module_prelude.is_some())
         .with_foreign_modules(&script.foreign_modules)?;
-    let foreign_imports =
-        crate::foreign::ForeignImportPlan::new(&script.foreign_modules, foreign_types, &layout)?;
+    let imported_runtime_tags = match kind {
+        ModuleKind::Program(runtime) => runtime.layout().tag_count(),
+        ModuleKind::Standalone(_) | ModuleKind::Runtime(_) => 0,
+    };
+    let foreign_imports = crate::foreign::ForeignImportPlan::new(
+        &script.foreign_modules,
+        foreign_types,
+        &layout,
+        imported_runtime_tags,
+    )?;
     let function_metas = FunctionMetaRegistry::new(
         build_function_metas(
             &source,
@@ -2115,7 +2123,17 @@ fn emit_script_module_with_factory(
             page_size_log2: None,
         });
     }
+    let mut runtime_tags = Vec::new();
+    let mut tags = None;
     if compile_runtime {
+        let js_exception_tag = wasm_encoder::TagType {
+            kind: wasm_encoder::TagKind::Exception,
+            func_type_idx: module_package.schema().js_exception_tag_type_index(),
+        };
+        let mut tag_section = wasm_encoder::TagSection::new();
+        tag_section.tag(js_exception_tag);
+        runtime_tags.push(js_exception_tag);
+        tags = Some(tag_section);
         exports.export(
             crate::NATIVE_REGEXP_LITERAL_FACTORY_EXPORT,
             ExportKind::Func,
@@ -2126,6 +2144,7 @@ fn emit_script_module_with_factory(
             &mut exports,
             layout.defined_functions().start..layout.first_program_index(),
             runtime_global_types.len() as u32,
+            runtime_tags.len() as u32,
         );
     }
 
@@ -2141,6 +2160,7 @@ fn emit_script_module_with_factory(
                 layout.defined_functions()
             },
             memories,
+            tags,
             exports,
             data,
             match kind {
@@ -2342,6 +2362,7 @@ fn emit_script_module_with_factory(
             layout.defined_functions().start,
             function_table.type_indices().to_vec(),
             runtime_global_types,
+            runtime_tags,
             string_pool.compiler_owned_boundary(),
         )
     });

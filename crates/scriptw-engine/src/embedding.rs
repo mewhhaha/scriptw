@@ -466,7 +466,7 @@ impl EmbeddedRuntime {
             .flatten()
             {
                 let program = std::ptr::eq(bytes, artifact.bytes.as_slice());
-                for payload in WasmParser::new(0).parse_all(bytes) {
+                for payload in crate::wasm_parser().parse_all(bytes) {
                     match payload.map_err(|error| EngineError::new(error.to_string()))? {
                         WasmPayload::StartSection { .. } => {
                             return Err(EngineError::new(

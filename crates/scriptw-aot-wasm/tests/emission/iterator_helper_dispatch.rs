@@ -231,8 +231,10 @@ fn iterator_helper_class_receiver_call_emits_a_valid_module() {
         "new Source().reduce(function (a, b) { return a + b; }, 0);",
     ] {
         let (_, bytes) = main_body_bytes_and_module(probe(statement));
-        wasmparser::Validator::new()
-            .validate_all(&bytes)
-            .unwrap_or_else(|err| panic!("emitted module must validate for `{statement}`: {err}"));
+        wasmparser::Validator::new_with_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        )
+        .validate_all(&bytes)
+        .unwrap_or_else(|err| panic!("emitted module must validate for `{statement}`: {err}"));
     }
 }

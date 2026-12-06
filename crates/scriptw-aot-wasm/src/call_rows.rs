@@ -431,7 +431,8 @@ mod tests {
                     | WasmFeatures::THREADS
                     | WasmFeatures::FUNCTION_REFERENCES
                     | WasmFeatures::GC
-                    | WasmFeatures::EXCEPTIONS;
+                    | WasmFeatures::EXCEPTIONS
+                    | WasmFeatures::COMPACT_IMPORTS;
                 for bytes in [
                     &artifact.runtime().expect("source has R").bytes()[..],
                     artifact.bytes.as_slice(),

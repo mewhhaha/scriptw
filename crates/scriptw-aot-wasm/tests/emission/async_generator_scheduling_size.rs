@@ -117,7 +117,14 @@ fn nested_array_requests_share_bounded_async_generator_scheduling_helpers() {
             .validate_all(bytes)
             .expect("both scheduling modules validate");
         let mut next_function = 0u32;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             match payload.expect("emitted module decodes") {
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {

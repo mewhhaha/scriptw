@@ -45,42 +45,64 @@ impl RuntimeSchema {
         function: &mut Function,
     ) -> GcStackReference<OrdinaryObject> {
         let output = self.reference_type::<OrdinaryObject>(GcNullability::NonNullable);
-        let mut branches = 0usize;
         let ordered = FREQUENT_OBJECT_LAYOUTS.iter().chain(
             GcLayout::ALL
                 .iter()
                 .filter(|layout| !FREQUENT_OBJECT_LAYOUTS.contains(layout)),
         );
+        let mut cases = Vec::new();
         for layout in ordered {
             let Some(projection) = layout.object_projection() else {
                 continue;
             };
-            let heap_type = self
+            cases.push((*layout, projection));
+        }
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
+        let done = function.label_depth();
+        let mut labels = Vec::with_capacity(cases.len());
+        for &(layout, ref projection) in cases.iter().rev() {
+            let target = self
                 .types
                 .layouts
-                .reference(*layout, GcNullability::NonNullable)
-                .heap_type;
-            value.reference.load(function);
-            function.instruction(&Instruction::RefTestNonNull(heap_type));
-            function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(output))));
-            value.reference.load(function);
-            function.instruction(&Instruction::RefCastNonNull(heap_type));
+                .reference(layout, GcNullability::NonNullable);
+            let label = match projection {
+                ObjectHeaderProjection::Own => done,
+                ObjectHeaderProjection::Field(_) => {
+                    function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                        target,
+                    ))));
+                    function.label_depth()
+                }
+            };
+            labels.push((target, label));
+        }
+        labels.reverse();
+        value.reference.load(function);
+        for &(target, label) in &labels {
+            function.branch_on_cast_to_label(label, RefType::EQREF, target);
+        }
+        function.instruction(&Instruction::Unreachable);
+        let mut remaining = cases
+            .iter()
+            .filter(|(_, projection)| matches!(projection, ObjectHeaderProjection::Field(_)))
+            .count();
+        for (layout, projection) in cases {
             match projection {
                 ObjectHeaderProjection::Own => {}
                 ObjectHeaderProjection::Field(field) => {
+                    function.instruction(&Instruction::End);
                     function.instruction(&Instruction::StructGet {
-                        struct_type_index: self.types.layouts.layout_index(*layout),
+                        struct_type_index: self.types.layouts.layout_index(layout),
                         field_index: field.raw(),
                     });
+                    remaining -= 1;
+                    if remaining > 0 {
+                        function.branch_to_label(done);
+                    }
                 }
             }
-            function.instruction(&Instruction::Else);
-            branches += 1;
         }
-        function.instruction(&Instruction::Unreachable);
-        for _ in 0..branches {
-            function.instruction(&Instruction::End);
-        }
+        function.instruction(&Instruction::End);
         GcStackReference::new()
     }
 }

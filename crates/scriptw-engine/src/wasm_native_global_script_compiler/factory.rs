@@ -32,7 +32,7 @@ pub(super) fn instantiate_and_execute(
             "new global Script P is not linked to the exact admitted R",
         ));
     }
-    for payload in WasmParser::new(0).parse_all(artifact.bytes()) {
+    for payload in crate::wasm_parser().parse_all(artifact.bytes()) {
         if matches!(
             payload.map_err(abi_error)?,
             WasmPayload::StartSection { .. }

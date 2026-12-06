@@ -108,7 +108,7 @@ fn checked_literal_operands_share_code_but_ordinary_numbers_remain_code() {
     let mut global_name_index = None;
     let mut unrelated = false;
     let mut relocated_gets = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(&encoded) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&encoded) {
         match payload.unwrap() {
             wasmparser::Payload::ExportSection(exports) => {
                 for export in exports {

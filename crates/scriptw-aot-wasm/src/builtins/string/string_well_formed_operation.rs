@@ -26,6 +26,13 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         self.emit_with_native_string_receiver(f, |b, string, output, _, f| {
             let s = b.runtime_schema();
+            let units = s.reserve_gc_local(f).initialize(
+                s.struct_type::<StringValue>()
+                    .field(StringValueSchema::CODE_UNITS)
+                    .read(string, s, f)
+                    .reference(),
+                f,
+            );
             let length = s.reserve_i64_local(f);
             let allocation_length = s.reserve_i32_local(f);
             let index = s.reserve_i64_local(f);
@@ -50,6 +57,7 @@ impl FunctionBuilder<'_> {
             length.load(f);
             f.instruction(&Instruction::I64GeU);
             b.emit_branch_if_to_target(done, f);
+            emit_skip_surrogate_free_chunks(b, &units, allocation_length, index, None, done, f);
             b.emit_gc_string_code_unit_i32(string, index, f);
             unit.store(f);
             f.instruction(&Instruction::I32Const(0));
@@ -142,6 +150,15 @@ impl FunctionBuilder<'_> {
                     length.load(f);
                     f.instruction(&Instruction::I64GeU);
                     b.emit_branch_if_to_target(repair_done, f);
+                    emit_skip_surrogate_free_chunks(
+                        b,
+                        &units,
+                        allocation_length,
+                        index,
+                        Some(&construction),
+                        repair_done,
+                        f,
+                    );
                     b.emit_gc_string_code_unit_i32(string, index, f);
                     unit.store(f);
                     f.instruction(&Instruction::I32Const(0));
@@ -239,7 +256,113 @@ impl FunctionBuilder<'_> {
             s.release_i64_local(index, f);
             s.release_i32_local(allocation_length, f);
             s.release_i64_local(length, f);
+            units.clear(f);
             Ok(())
         })
     }
+}
+
+/// Advances `index` past surrogate-free 8-unit chunks when at least 16 units
+/// remain, optionally bulk-copying the skipped span into `construction`.
+/// Branches to `done` if the scan reaches `allocation_length`.
+///
+/// Soundness across chunk boundaries: a chunk where `(u & 0xF800) != 0xD800`
+/// for all 8 lanes contains neither a high surrogate (`0xD800..=0xDBFF`) nor a
+/// low surrogate (`0xDC00..=0xDFFF`), so it cannot hold either half of a
+/// surrogate pair straddling a boundary.
+fn emit_skip_surrogate_free_chunks(
+    builder: &mut FunctionBuilder<'_>,
+    units: &GcLocal<CodeUnitArray>,
+    allocation_length: I32Local,
+    index: I64Local,
+    construction: Option<&StringConstruction>,
+    done: ControlTarget,
+    f: &mut Function,
+) {
+    let s = builder.runtime_schema();
+    let idx32 = s.reserve_i32_local(f);
+    let simd_done = builder.open_frame(ControlFrameKind::Block, f);
+    index.load(f);
+    f.instruction(&Instruction::I32WrapI64);
+    idx32.store(f);
+    allocation_length.load(f);
+    idx32.load(f);
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_THRESHOLD));
+    f.instruction(&Instruction::I32LtU);
+    builder.emit_branch_if_to_target(simd_done, f);
+
+    let span_start = construction.map(|_| {
+        let start = s.reserve_i32_local(f);
+        idx32.load(f);
+        start.store(f);
+        start
+    });
+    let vector = f.reserve_typed_local(ValType::V128);
+    let lane_index = s.reserve_i32_local(f);
+    let mask = s.reserve_i32_local(f);
+    let scan_done = builder.open_frame(ControlFrameKind::Block, f);
+    let simd_loop = builder.open_frame(ControlFrameKind::Loop, f);
+    allocation_length.load(f);
+    idx32.load(f);
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+    f.instruction(&Instruction::I32LtU);
+    builder.emit_branch_if_to_target(scan_done, f);
+    emit_load_code_unit_x8(units, idx32, lane_index, vector, s, f);
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u16(0xF800)));
+    f.instruction(&Instruction::V128And);
+    f.instruction(&Instruction::V128Const(splat_u16(0xD800)));
+    f.instruction(&Instruction::I16x8Eq);
+    f.instruction(&Instruction::I16x8Bitmask);
+    mask.store(f);
+    mask.load(f);
+    builder.open_frame(ControlFrameKind::If, f);
+    idx32.load(f);
+    mask.load(f);
+    f.instruction(&Instruction::I32Ctz);
+    f.instruction(&Instruction::I32Add);
+    idx32.store(f);
+    builder.emit_branch_to_target(scan_done, f);
+    builder.pop_control(ControlFrameKind::If);
+    f.instruction(&Instruction::End);
+    idx32.load(f);
+    f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+    f.instruction(&Instruction::I32Add);
+    idx32.store(f);
+    builder.emit_branch_to_target(simd_loop, f);
+    builder.pop_control(ControlFrameKind::Loop);
+    f.instruction(&Instruction::End);
+    builder.pop_control(ControlFrameKind::Block);
+    f.instruction(&Instruction::End);
+    s.release_i32_local(mask, f);
+    s.release_i32_local(lane_index, f);
+    f.release_typed_local(vector);
+
+    if let (Some(construction), Some(start)) = (construction, span_start) {
+        let copied = s.reserve_i32_local(f);
+        idx32.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        copied.store(f);
+        copied.load(f);
+        builder.open_frame(ControlFrameKind::If, f);
+        construction.copy_units_range_from(start, units, start, copied, s, f);
+        builder.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(copied, f);
+        s.release_i32_local(start, f);
+    }
+
+    idx32.load(f);
+    f.instruction(&Instruction::I64ExtendI32U);
+    index.store(f);
+    idx32.load(f);
+    allocation_length.load(f);
+    f.instruction(&Instruction::I32GeU);
+    builder.emit_branch_if_to_target(done, f);
+    builder.pop_control(ControlFrameKind::Block);
+    f.instruction(&Instruction::End);
+    s.release_i32_local(idx32, f);
 }

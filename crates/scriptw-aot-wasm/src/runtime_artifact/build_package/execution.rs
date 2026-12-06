@@ -1,7 +1,7 @@
 //! Producer-only compact execution facts, independent of compiler pool/layout vectors.
 use super::*;
 use scriptw_intl::IntlDataComponent;
-use wasmparser::{Parser, Payload};
+use wasmparser::Payload;
 #[path = "../../../../scriptw-runtime-image/src/execution.rs"]
 mod wire;
 
@@ -56,7 +56,9 @@ impl RuntimeBuildArtifact {
             let start = self.package.len() - 32 - self.wasm().len();
             let wasm = &self.package[start..self.package.len() - 32];
             let mut sections = std::collections::BTreeMap::new();
-            for payload in Parser::new(0).parse_all(wasm) {
+            for payload in
+                crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(wasm)
+            {
                 if let Payload::CustomSection(section) =
                     payload.map_err(|error| EmitError::unsupported(error.to_string()))?
                 {

@@ -22,7 +22,7 @@ fn deferred_method_descriptors_are_fresh_in_one_shared_publication_body() {
             let mut next=0;
             let mut names=BTreeMap::new();
             let mut bodies=BTreeMap::new();
-            for payload in Parser::new(0).parse_all(bytes) {
+            for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes) {
                 match payload.unwrap() {
                     Payload::ImportSection(reader)=>for import in reader.into_imports() {
                         if matches!(import.unwrap().ty, TypeRef::Func(_)|TypeRef::FuncExact(_)) {next+=1;}

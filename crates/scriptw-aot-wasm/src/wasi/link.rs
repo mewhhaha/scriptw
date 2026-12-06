@@ -13,7 +13,8 @@ use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{
     BlockType, CodeSection, ConstExpr, DataCountSection, DataSection, ElementSection, Elements,
     EntityType, ExportKind, ExportSection, Function, FunctionSection, GlobalSection, GlobalType,
-    ImportSection, Instruction, MemArg, MemorySection, MemoryType, Module, TypeSection, ValType,
+    ImportSection, Instruction, MemArg, MemorySection, MemoryType, Module, TagSection, TagType,
+    TypeSection, ValType,
 };
 use wasmparser::{CompositeInnerType, ExternalKind, Operator, Parser, Payload, TypeRef};
 
@@ -69,11 +70,14 @@ struct ParsedModule<'a> {
     type_count: u32,
     func_imports: Vec<ParsedImport>,
     global_imports: Vec<(String, String)>,
+    tag_imports: Vec<(String, String, TagType)>,
     func_types: Vec<u32>,
     memories: Vec<MemoryType>,
+    tags: Vec<TagType>,
     globals: Vec<wasmparser::Global<'a>>,
     func_exports: BTreeMap<String, u32>,
     global_exports: BTreeMap<String, u32>,
+    tag_exports: BTreeMap<String, u32>,
     bodies: Vec<wasmparser::FunctionBody<'a>>,
     data_segments: Vec<ParsedData>,
 }
@@ -83,11 +87,14 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
     let mut type_count = 0u32;
     let mut func_imports = Vec::new();
     let mut global_imports = Vec::new();
+    let mut tag_imports = Vec::new();
     let mut func_types = Vec::new();
     let mut memories = Vec::new();
+    let mut tags = Vec::new();
     let mut globals = Vec::new();
     let mut func_exports = BTreeMap::new();
     let mut global_exports = BTreeMap::new();
+    let mut tag_exports = BTreeMap::new();
     let mut bodies = Vec::new();
     let mut data_segments = Vec::new();
 
@@ -115,8 +122,15 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
                             global_imports.push((import.module.to_owned(), import.name.to_owned()));
                         }
                         TypeRef::Memory(_) => {}
-                        TypeRef::Table(_) | TypeRef::Tag(_) => {
-                            return Err(err("unexpected table or tag import"));
+                        TypeRef::Tag(tag) => {
+                            tag_imports.push((
+                                import.module.to_owned(),
+                                import.name.to_owned(),
+                                TagType::try_from(tag).map_err(err)?,
+                            ));
+                        }
+                        TypeRef::Table(_) => {
+                            return Err(err("unexpected table import"));
                         }
                     }
                 }
@@ -138,6 +152,11 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
                     });
                 }
             }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    tags.push(TagType::try_from(tag.map_err(err)?).map_err(err)?);
+                }
+            }
             Payload::GlobalSection(reader) => {
                 for global in reader {
                     globals.push(global.map_err(err)?);
@@ -152,6 +171,9 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
                         }
                         ExternalKind::Global => {
                             global_exports.insert(export.name.to_owned(), export.index);
+                        }
+                        ExternalKind::Tag => {
+                            tag_exports.insert(export.name.to_owned(), export.index);
                         }
                         _ => {}
                     }
@@ -199,11 +221,14 @@ fn parse_module<'a>(bytes: &'a [u8]) -> Result<ParsedModule<'a>, EmitError> {
         type_count,
         func_imports,
         global_imports,
+        tag_imports,
         func_types,
         memories,
+        tags,
         globals,
         func_exports,
         global_exports,
+        tag_exports,
         bodies,
         data_segments,
     })
@@ -245,6 +270,7 @@ impl Reencode for IdentityReencoder {
 struct BodyRemapper<'a> {
     func_map: &'a [u32],
     global_map: &'a [u32],
+    tag_map: &'a [u32],
     data_offset: u32,
     ref_funcs: &'a mut BTreeSet<u32>,
 }
@@ -264,6 +290,13 @@ impl Reencode for BodyRemapper<'_> {
             .get(global as usize)
             .copied()
             .ok_or_else(|| user_err(format!("out-of-range global index {global}")))
+    }
+
+    fn tag_index(&mut self, tag: u32) -> Result<u32, reencode::Error<String>> {
+        self.tag_map
+            .get(tag as usize)
+            .copied()
+            .ok_or_else(|| user_err(format!("out-of-range tag index {tag}")))
     }
 
     fn data_index(&mut self, data: u32) -> Result<u32, reencode::Error<String>> {
@@ -287,7 +320,7 @@ impl Reencode for BodyRemapper<'_> {
 /// WASI `_start () -> ()` entry point.
 pub(super) fn wrap_standalone_to_wasi(standalone_bytes: &[u8]) -> Result<Vec<u8>, EmitError> {
     let parsed = parse_module(standalone_bytes)?;
-    if !parsed.func_imports.is_empty() {
+    if !parsed.func_imports.is_empty() || !parsed.tag_imports.is_empty() {
         return Err(err("standalone runtime-free module had unexpected imports"));
     }
     let main_idx = *parsed
@@ -318,10 +351,12 @@ pub(super) fn wrap_standalone_to_wasi(standalone_bytes: &[u8]) -> Result<Vec<u8>
     let mut ref_funcs = BTreeSet::new();
     let func_map: Vec<u32> = (0..parsed.func_types.len() as u32).collect();
     let global_map: Vec<u32> = (0..parsed.globals.len() as u32).collect();
+    let tag_map: Vec<u32> = (0..parsed.tags.len() as u32).collect();
     for body in &parsed.bodies {
         let mut remapper = BodyRemapper {
             func_map: &func_map,
             global_map: &global_map,
+            tag_map: &tag_map,
             data_offset: 0,
             ref_funcs: &mut ref_funcs,
         };
@@ -341,6 +376,13 @@ pub(super) fn wrap_standalone_to_wasi(standalone_bytes: &[u8]) -> Result<Vec<u8>
 
     let mut module = Module::new();
     module.section(&types).section(&functions);
+    if !parsed.tags.is_empty() {
+        let mut tags = TagSection::new();
+        for &tag in &parsed.tags {
+            tags.tag(tag);
+        }
+        module.section(&tags);
+    }
     if !parsed.globals.is_empty() {
         let mut globals = GlobalSection::new();
         for g in &parsed.globals {
@@ -535,6 +577,61 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         }
     }
 
+    // --- 2b. Tags: resolve P's runtime tag imports to R's defined tags; any
+    // non-runtime tag imports become unsupported marker imports (DCE-able if unused). ---
+    if !r.tag_imports.is_empty() {
+        return Err(err("R_pruned had unexpected tag imports"));
+    }
+    let mut unsupported_tag_imports: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut next_import_tag = 0u32;
+    for (module, name, tag_ty) in &p.tag_imports {
+        if module == crate::RUNTIME_IMPORT_NAMESPACE {
+            continue;
+        }
+        let key = (module.clone(), name.clone());
+        if !unsupported_tag_imports.contains_key(&key) {
+            let idx = next_import_tag;
+            next_import_tag += 1;
+            let label = format!("{module}.{name}");
+            imports.import(UNSUPPORTED_HOST_MODULE, &label, EntityType::Tag(*tag_ty));
+            unsupported_tag_imports.insert(key, idx);
+        }
+    }
+    let r_tags_start = next_import_tag;
+    let p_tags_start = r_tags_start + r.tags.len() as u32;
+    let r_tag_map: Vec<u32> = (0..r.tags.len() as u32).map(|i| r_tags_start + i).collect();
+    let mut r_export_tag_merged = BTreeMap::new();
+    for (name, &old_idx) in &r.tag_exports {
+        let mapped = *r_tag_map
+            .get(old_idx as usize)
+            .ok_or_else(|| err(format!("R tag export {name} index {old_idx} out of range")))?;
+        r_export_tag_merged.insert(name.as_str(), mapped);
+    }
+    let mut p_tag_map = Vec::with_capacity(p.tag_imports.len() + p.tags.len());
+    for (module, name, _) in &p.tag_imports {
+        if module == crate::RUNTIME_IMPORT_NAMESPACE {
+            let target = *r_export_tag_merged.get(name.as_str()).ok_or_else(|| {
+                err(format!(
+                    "P imports tag scriptw_runtime.{name} which R_pruned did not export"
+                ))
+            })?;
+            p_tag_map.push(target);
+        } else {
+            let key = (module.clone(), name.clone());
+            let idx = *unsupported_tag_imports
+                .get(&key)
+                .ok_or_else(|| err(format!("unresolved tag import {module}.{name}")))?;
+            p_tag_map.push(idx);
+        }
+    }
+    for i in 0..p.tags.len() as u32 {
+        p_tag_map.push(p_tags_start + i);
+    }
+    let mut tag_section = TagSection::new();
+    for &tag in r.tags.iter().chain(p.tags.iter()) {
+        tag_section.tag(tag);
+    }
+
     // --- 3. Assign merged function indices ---
     // Layout:
     //   [0..next_import_func)                          : WASI imports + unsupported marker imports
@@ -653,6 +750,7 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         let mut remapper = BodyRemapper {
             func_map: &r_func_map,
             global_map: &r_global_map,
+            tag_map: &r_tag_map,
             data_offset: 0,
             ref_funcs: &mut ref_funcs,
         };
@@ -669,6 +767,7 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         let mut remapper = BodyRemapper {
             func_map: &p_func_map,
             global_map: &p_global_map,
+            tag_map: &p_tag_map,
             data_offset: r.data_segments.len() as u32,
             ref_funcs: &mut ref_funcs,
         };
@@ -711,6 +810,7 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         let mut remapper = BodyRemapper {
             func_map: &r_func_map,
             global_map: &r_global_map,
+            tag_map: &r_tag_map,
             data_offset: 0,
             ref_funcs: &mut ref_funcs,
         };
@@ -723,6 +823,7 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         let mut remapper = BodyRemapper {
             func_map: &p_func_map,
             global_map: &p_global_map,
+            tag_map: &p_tag_map,
             data_offset: r_data_count,
             ref_funcs: &mut ref_funcs,
         };
@@ -777,9 +878,11 @@ pub(super) fn merge_to_wasi(r_bytes: &[u8], p_bytes: &[u8]) -> Result<Vec<u8>, E
         .section(&types)
         .section(&imports)
         .section(&functions)
-        .section(&memories)
-        .section(&globals)
-        .section(&exports);
+        .section(&memories);
+    if tag_section.len() > 0 {
+        module.section(&tag_section);
+    }
+    module.section(&globals).section(&exports);
     if !ref_funcs.is_empty() {
         let mut elems = ElementSection::new();
         let funcs: Vec<u32> = ref_funcs.into_iter().collect();

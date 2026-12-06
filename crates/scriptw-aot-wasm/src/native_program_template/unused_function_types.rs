@@ -5,7 +5,7 @@ use wasm_encoder::{
     reencode::{self, Reencode},
     Encode, Module, RawSection,
 };
-use wasmparser::{CompositeInnerType, Parser, Payload};
+use wasmparser::{CompositeInnerType, Payload};
 
 #[derive(Default)]
 struct Uses(BTreeSet<u32>);
@@ -36,12 +36,12 @@ pub(super) fn encode(bytes: Vec<u8>) -> Result<Vec<u8>, NativeProgramTemplateErr
     // This deliberately retains references from otherwise unused definitions.
     // An unsupported/canonicalized reference fails rather than guessing a slot.
     let mut uses = Uses::default();
-    uses.parse_core_module(&mut Module::new(), Parser::new(0), &bytes)
+    uses.parse_core_module(&mut Module::new(), super::parser(), &bytes)
         .map_err(invalid)?;
 
     let mut module = Module::new();
     let mut changed = false;
-    for payload in Parser::new(0).parse_all(&bytes) {
+    for payload in super::parser().parse_all(&bytes) {
         let payload = payload.map_err(invalid)?;
         if let Payload::TypeSection(reader) = payload {
             let mut data = Vec::new();

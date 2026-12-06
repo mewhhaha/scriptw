@@ -11,7 +11,12 @@ fn helper_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     let runtime = artifact.runtime().unwrap();
     let names = function_names_in_bytes(runtime.bytes());
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(section) = payload.unwrap() {
             for export in section {
                 let export = export.unwrap();
@@ -25,7 +30,12 @@ fn helper_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     }
     let mut helpers = BTreeMap::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.unwrap() {
             for import in section.into_imports() {
                 let import = import.unwrap();
@@ -79,7 +89,12 @@ fn inspect(artifact: &WasmArtifact, requested: &str) -> BTreeMap<String, Reads> 
     assert!(!names.is_empty(), "named source body must be emitted");
     let mut index = imported_function_count(artifact);
     let mut result = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if let Some(name) = names.get(&index) {
                 let mut reads = Reads::default();

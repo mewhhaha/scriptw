@@ -139,6 +139,8 @@ static_signature_domain! {
 
     // Pure source callbacks retain their own scalar result and decline bit.
     BinaryNumericCallback => ([F64, F64], [I32, F64]),
+    // Shared JS exception payload tag signature: 3-lane (tag, scalar, eqref) -> ().
+    JsExceptionTag => ([I32, I64, EqRef], []),
 
     // Only signatures with concrete runtime references share its recursion group.
     // Independent host signatures above must canonicalize as singleton types.

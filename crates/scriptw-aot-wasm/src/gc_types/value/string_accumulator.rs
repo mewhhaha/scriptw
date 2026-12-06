@@ -353,6 +353,8 @@ impl StringAccumulatorCursor {
     }
 
     /// Repeat a published String `count` times (JSON indentation).
+    /// Single-unit strings fill directly with `array.fill`; multi-unit strings
+    /// reserve once, seed one copy, and double with `array.copy`.
     pub(crate) fn append_repeated_string(
         &self,
         owner: &GcLocal<StringAccumulator>,
@@ -362,24 +364,135 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
-        let index = schema.reserve_i64_local(function);
-        function.instruction(&Instruction::I64Const(0));
-        index.store(function);
+        count.load(function);
+        function.instruction(&Instruction::I64Eqz);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let source = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(StringValueSchema::CODE_UNITS)
+                .read(string, schema, function)
+                .reference(),
+            function,
+        );
+        let unit_count = schema.reserve_i32_local(function);
+        let array = schema.array_type::<CodeUnitArray>();
+        array.length(&source, schema, function);
+        unit_count.store(function);
+        unit_count.load(function);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        // Both paths require `count <= MAX_STRING_LENGTH`, preventing u64
+        // overflow in `count * unit_count` and keeping `extra` within `i32`.
+        count.load(function);
+        function.instruction(&Instruction::I64Const(MAX_STRING_LENGTH));
+        function.instruction(&Instruction::I64GtU);
+        function.branch_if_to_label(overflow);
+        let extra = schema.reserve_i32_local(function);
+        unit_count.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        count.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+        extra.store(function);
+        self.reserve(owner, extra, overflow, schema, function);
+        self.units.access(function);
+        self.length.load(function);
+        source.access(function);
+        function.instruction(&Instruction::I32Const(0));
+        array.emit_get(function);
+        extra.load(function);
+        function.instruction(&Instruction::ArrayFill(array.type_index().raw()));
+        self.length.load(function);
+        extra.load(function);
+        function.instruction(&Instruction::I32Add);
+        self.length.store(function);
+        function.instruction(&Instruction::Else);
+        let total = schema.reserve_i64_local(function);
+        count.load(function);
+        unit_count.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        function.instruction(&Instruction::I64Mul);
+        total.store(function);
+        total.load(function);
+        function.instruction(&Instruction::I64Const(MAX_STRING_LENGTH));
+        function.instruction(&Instruction::I64GtU);
+        function.branch_if_to_label(overflow);
+        total.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+        extra.store(function);
+        schema.release_i64_local(total, function);
+        self.reserve(owner, extra, overflow, schema, function);
+        let start = schema.reserve_i32_local(function);
+        let copied = schema.reserve_i32_local(function);
+        let chunk = schema.reserve_i32_local(function);
+        let position = schema.reserve_i32_local(function);
+        self.length.load(function);
+        start.store(function);
+        emit_code_unit_copy(
+            &self.units,
+            Some(start),
+            &source,
+            None,
+            unit_count,
+            INLINE_CONCATENATION_COPY_LIMIT,
+            schema,
+            function,
+        );
+        unit_count.load(function);
+        copied.store(function);
         function.instruction(&Instruction::Block(BlockType::Empty));
         function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        count.load(function);
-        function.instruction(&Instruction::I64GeU);
+        copied.load(function);
+        extra.load(function);
+        function.instruction(&Instruction::I32GeU);
         function.instruction(&Instruction::BrIf(1));
-        self.append_string(owner, string, overflow, schema, function);
-        index.load(function);
-        function.instruction(&Instruction::I64Const(1));
-        function.instruction(&Instruction::I64Add);
-        index.store(function);
+        extra.load(function);
+        copied.load(function);
+        function.instruction(&Instruction::I32Sub);
+        chunk.store(function);
+        chunk.load(function);
+        copied.load(function);
+        chunk.load(function);
+        copied.load(function);
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::Select);
+        chunk.store(function);
+        start.load(function);
+        copied.load(function);
+        function.instruction(&Instruction::I32Add);
+        position.store(function);
+        emit_code_unit_copy(
+            &self.units,
+            Some(position),
+            &self.units,
+            Some(start),
+            chunk,
+            INLINE_CONCATENATION_COPY_LIMIT,
+            schema,
+            function,
+        );
+        copied.load(function);
+        chunk.load(function);
+        function.instruction(&Instruction::I32Add);
+        copied.store(function);
         function.instruction(&Instruction::Br(0));
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
-        schema.release_i64_local(index, function);
+        start.load(function);
+        extra.load(function);
+        function.instruction(&Instruction::I32Add);
+        self.length.store(function);
+        schema.release_i32_local(position, function);
+        schema.release_i32_local(chunk, function);
+        schema.release_i32_local(copied, function);
+        schema.release_i32_local(start, function);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(extra, function);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(unit_count, function);
+        source.clear(function);
+        function.instruction(&Instruction::End);
     }
 
     /// Write the used length back; the cursor's locals are released.

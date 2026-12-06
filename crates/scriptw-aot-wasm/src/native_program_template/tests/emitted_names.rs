@@ -22,7 +22,9 @@ fn emitted_function_names_share_native_code_without_changing_public_symbols_or_p
         .unwrap();
         let raw = crate::emit_runtime_function_with_validated_runtime(&program, &proof).unwrap();
         let mut found_source_name = false;
-        for payload in wasmparser::Parser::new(0).parse_all(raw.bytes()) {
+        for payload in
+            crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(raw.bytes())
+        {
             if let wasmparser::Payload::CustomSection(section) = payload.unwrap() {
                 if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
                     for subsection in reader {

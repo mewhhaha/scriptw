@@ -181,8 +181,8 @@ fn ordinary_global_properties_retain_closed_defining_realm_recipes_and_never_res
     assert!(!publication.contains("IntrinsicDataPublishArguments::new("));
     let resolver = bounded(
         RECIPES,
-        ".is_subtype::<DeferredBinaryDataConstructor>",
-        ".is_subtype::<DeferredIntlNamespace>",
+        ".if_subtype::<DeferredBinaryDataConstructor>",
+        ".try_if_subtype::<DeferredIntlNamespace>",
     );
     assert!(resolver.contains("DeferredBinaryDataConstructorSchema::REALM"));
     assert!(resolver.contains("for identity in crate::heap::BinaryDataConstructor::ALL"));

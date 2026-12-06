@@ -8,7 +8,12 @@ use crate::gc_types::{
 
 fn declarations(artifact: &WasmArtifact) -> Vec<u32> {
     let mut result = Vec::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.expect("P decodes") {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
@@ -95,7 +100,12 @@ fn inspect_dynamic_call(tail: bool, wide: bool) {
     );
     let mut index = imported_function_count(&artifact);
     let mut inspected = false;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -344,7 +354,12 @@ fn counted_reads_use_the_entry_count_and_build_arguments_after_a_missed_index() 
     };
     let arguments_allocation = |op: &Operator<'_>| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == arguments_type);
     let mut index = imported_function_count(&artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -416,7 +431,12 @@ fn inspect_vector_adapter(wide: bool) {
     let overflow = wide.then(|| canonical_index(&artifact, "overflow"));
     let mut adapters = 0;
     let mut index = imported_function_count(&artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -564,7 +584,12 @@ fn inspect_known_source_call(tail: bool, wide: bool) {
     };
     let mut index = imported_function_count(&artifact);
     let mut inspected = false;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -602,7 +627,12 @@ fn inspect_known_source_call(tail: bool, wide: bool) {
                     "actual source identity guards the direct arm"
                 );
                 let mut types = Vec::new();
-                for payload in Parser::new(0).parse_all(&artifact.bytes) {
+                for payload in (|mut p: wasmparser::Parser| {
+                    p.set_features(crate::runtime_identity::required_wasm_features());
+                    p
+                })(Parser::new(0))
+                .parse_all(&artifact.bytes)
+                {
                     if let Payload::TypeSection(groups) = payload.expect("P types decode") {
                         for group in groups {
                             types.extend(group.unwrap().types().cloned());
@@ -704,7 +734,12 @@ fn module_held_reference_numeric_leaf_calls_inline_guarded_arithmetic_into_the_c
     };
     let mut index = imported_function_count(&artifact);
     let mut inspected = false;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -761,14 +796,17 @@ fn extended_call_and_construct_use_the_published_body_and_keep_the_vector_fallba
     canonical_index_for(&artifact, "record", extended);
     for (name, count) in [("call", 7), ("construct", 11)] {
         let index = canonical_index(&artifact, name);
-        let body = Parser::new(0)
-            .parse_all(&artifact.bytes)
-            .filter_map(|payload| match payload.unwrap() {
-                Payload::CodeSectionEntry(body) => Some(body),
-                _ => None,
-            })
-            .nth((index - imported_function_count(&artifact)) as usize)
-            .unwrap();
+        let body = (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        .filter_map(|payload| match payload.unwrap() {
+            Payload::CodeSectionEntry(body) => Some(body),
+            _ => None,
+        })
+        .nth((index - imported_function_count(&artifact)) as usize)
+        .unwrap();
         let operators = crate::tests::emitted_operators(&body);
         let entry = operators
             .iter()

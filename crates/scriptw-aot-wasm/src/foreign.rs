@@ -64,7 +64,7 @@ fn parse_program_module_metadata(
     ),
     EmitError,
 > {
-    use wasmparser::{CompositeInnerType, Encoding, Parser, Payload, TypeRef};
+    use wasmparser::{CompositeInnerType, Encoding, Payload, TypeRef};
     let mut metadata = None;
     let mut type_sections = Vec::new();
     let mut functions = Vec::new();
@@ -72,7 +72,7 @@ fn parse_program_module_metadata(
     let mut reached_foreign_functions = false;
     let mut profile_admission =
         require_profile.then(crate::source_compilation::SourceCompilationProfileAdmission::default);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes) {
         match payload.map_err(foreign_error)? {
             Payload::Version {
                 encoding: Encoding::Module,
@@ -107,11 +107,21 @@ fn parse_program_module_metadata(
                                 ));
                             }
                         }
-                        TypeRef::Tag(tag) => tags.push((
-                            import.module.to_owned(),
-                            import.name.to_owned(),
-                            tag.func_type_idx,
-                        )),
+                        TypeRef::Tag(tag) => {
+                            if import.module == crate::RUNTIME_IMPORT_NAMESPACE {
+                                if reached_foreign_functions {
+                                    return Err(foreign_error(
+                                        "common H/R tag imports must precede P foreign imports",
+                                    ));
+                                }
+                            } else {
+                                tags.push((
+                                    import.module.to_owned(),
+                                    import.name.to_owned(),
+                                    tag.func_type_idx,
+                                ));
+                            }
+                        }
                         TypeRef::Memory(_) | TypeRef::Table(_) | TypeRef::Global(_) => {
                             if import.module != crate::HOST_IMPORT_MODULE
                                 && import.module != crate::RUNTIME_IMPORT_NAMESPACE

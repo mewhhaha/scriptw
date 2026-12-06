@@ -80,7 +80,7 @@ fn equal_typed_owned_bodies_remap_references_but_preserve_numeric_source_ids() {
     let mut refs = Vec::new();
     let mut names = Vec::new();
     let mut source_ids = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(&output) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&output) {
         match payload.unwrap() {
             wasmparser::Payload::FunctionSection(reader) => count = reader.count(),
             wasmparser::Payload::ExportSection(reader) => {

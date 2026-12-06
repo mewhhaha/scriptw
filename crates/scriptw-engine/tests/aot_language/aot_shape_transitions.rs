@@ -5,7 +5,13 @@ use scriptw_engine::{
     ObservedCompletion, RealmBuilder, RunOptions,
 };
 use std::collections::BTreeMap;
-use wasmparser::{Name, Operator, Parser, Payload, TypeRef};
+use wasmparser::{Name, Operator, Parser, Payload, TypeRef, WasmFeatures};
+
+fn wasm_parser() -> Parser {
+    let mut parser = Parser::new(0);
+    parser.set_features(WasmFeatures::default() | WasmFeatures::COMPACT_IMPORTS);
+    parser
+}
 
 fn options() -> CompileOptions {
     CompileOptions {
@@ -47,7 +53,7 @@ fn run(source: &str) {
 /// Defined-function names of a module by absolute function index.
 fn function_names(bytes: &[u8]) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         if let Payload::CustomSection(section) = payload.unwrap() {
             if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
                 for name in reader {
@@ -69,7 +75,7 @@ fn direct_calls(bytes: &[u8]) -> BTreeMap<u32, Vec<u32>> {
     let mut imported = 0;
     let mut next = None;
     let mut calls = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in wasm_parser().parse_all(bytes) {
         match payload.unwrap() {
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
@@ -102,7 +108,7 @@ fn direct_calls(bytes: &[u8]) -> BTreeMap<u32, Vec<u32>> {
 fn program_imports_of(program: &[u8], target: u32) -> Vec<u32> {
     let mut ordinal = 0;
     let mut found = Vec::new();
-    for payload in Parser::new(0).parse_all(program) {
+    for payload in wasm_parser().parse_all(program) {
         if let Payload::ImportSection(section) = payload.unwrap() {
             for import in section.into_imports() {
                 let import = import.unwrap();

@@ -73,10 +73,18 @@ fn for_in_reads_flags_without_cloning_descriptors_and_keeps_exotic_lookup() {
     );
     let arm = arms[0];
     let tests_layout = |layout: u32| {
-        arm.iter().any(|op| {
-            matches!(op,
-        Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-            if *index == layout)
+        arm.iter().any(|op| match op {
+            Operator::RefTestNonNull {
+                hty: HeapType::Concrete(UnpackedIndex::Module(index)),
+            } => *index == layout,
+            Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
+                !to_ref_type.is_nullable()
+                    && matches!(
+                        to_ref_type.heap_type(),
+                        HeapType::Concrete(index) if index.as_module_index() == Some(layout)
+                    )
+            }
+            _ => false,
         })
     };
     for sealed in [

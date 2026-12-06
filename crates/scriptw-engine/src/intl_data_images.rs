@@ -36,7 +36,7 @@ use scriptw_intl::{
 use scriptw_intl::{EmbeddedIntlProvider, IntlKernel};
 use std::sync::Arc;
 #[cfg(feature = "compiler")]
-use wasmparser::{Parser, Payload};
+use wasmparser::Payload;
 mod deferred;
 #[cfg(feature = "compiler")]
 pub(super) use deferred::for_standalone as deferred_kernel_for_artifact;
@@ -77,7 +77,7 @@ pub(super) fn kernel_for_artifact(
     let mut imports_intl = false;
     let mut sections = ComponentSections::default();
     let mut services = None;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.map_err(|_| invalid_image())? {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -693,7 +693,7 @@ mod tests {
             "profile=minimal\n",
         );
         let mut mislabeled = b"\0asm\x01\0\0\0".to_vec();
-        for payload in Parser::new(0).parse_all(&bytes) {
+        for payload in crate::wasm_parser().parse_all(&bytes) {
             let payload = payload.unwrap();
             if matches!(&payload, Payload::CustomSection(custom) if custom.name() == INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
             {

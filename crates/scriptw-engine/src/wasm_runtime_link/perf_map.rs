@@ -120,7 +120,7 @@ fn write_module(
     layout: Option<&wasmtime::NativeStartupLayout>,
 ) -> std::io::Result<()> {
     let mut names = BTreeMap::new();
-    for payload in wasmparser::Parser::new(0).parse_all(wasm) {
+    for payload in crate::wasm_parser().parse_all(wasm) {
         if let Ok(wasmparser::Payload::ExportSection(exports)) = payload {
             for export in exports {
                 let export = export.map_err(std::io::Error::other)?;

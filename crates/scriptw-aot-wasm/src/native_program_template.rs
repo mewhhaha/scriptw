@@ -23,6 +23,10 @@ pub use payload::{NativeProgramPayload, NativeProgramPayloadDirectory};
 mod tests;
 pub const NATIVE_PROGRAM_DATA_MODULE: &str = "scriptw.native_program.data";
 
+pub(super) fn parser() -> wasmparser::Parser {
+    crate::runtime_identity::wasm_parser_with_compact_imports()
+}
+
 /// Packed Wasm storage, not a JavaScript value or a guessed GC shape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NativeProgramArrayWidth {

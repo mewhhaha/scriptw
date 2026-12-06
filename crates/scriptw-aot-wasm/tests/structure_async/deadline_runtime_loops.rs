@@ -209,7 +209,14 @@ fn module_loops(bytes: &[u8], poll_address: Option<i32>) -> BTreeMap<(u32, &str)
     let mut names = BTreeMap::new();
     let mut bodies = BTreeMap::new();
     let mut next = 0;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("module decodes") {
             Payload::ImportSection(imports) => {
                 next += imports

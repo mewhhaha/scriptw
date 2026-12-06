@@ -74,7 +74,7 @@ fn deferred_dispatch_has_many_typed_entries_but_one_function_construction_tail()
         let mut names = BTreeMap::new();
         let mut bodies = BTreeMap::new();
         let mut next = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes) {
             match payload.unwrap() {
                 Payload::ImportSection(imports) => for import in imports.into_imports() {
                     if matches!(import.unwrap().ty, TypeRef::Func(_) | TypeRef::FuncExact(_)) { next += 1; }

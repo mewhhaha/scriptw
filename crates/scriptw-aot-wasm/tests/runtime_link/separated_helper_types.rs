@@ -5,7 +5,7 @@ use scriptw_aot_wasm::{GcHostLayout, WasmArtifact, RUNTIME_IMPORT_NAMESPACE};
 use scriptw_front::{parse, ParseOptions};
 use wasmparser::{
     CompositeInnerType, ExternalKind, GlobalType, HeapType, Operator, Parser, Payload, StorageType,
-    SubType, TypeRef, ValType, Validator, WasmFeatures,
+    SubType, TagType, TypeRef, ValType, Validator, WasmFeatures,
 };
 
 #[derive(Default)]
@@ -14,6 +14,7 @@ struct ModuleShape<'a> {
     groups: Vec<Vec<SubType>>,
     functions: Vec<u32>,
     globals: Vec<GlobalType>,
+    tags: Vec<TagType>,
     runtime_imports: BTreeMap<String, TypeRef>,
     exports: BTreeMap<String, (ExternalKind, u32)>,
     reference_calls: BTreeSet<u32>,
@@ -26,7 +27,14 @@ fn shape(bytes: &[u8]) -> ModuleShape<'_> {
         .validate_all(bytes)
         .expect("the actual R/P module validates");
     let mut shape = ModuleShape::default();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("module decodes") {
             Payload::TypeSection(reader) => {
                 let end = reader.range().end;
@@ -49,6 +57,7 @@ fn shape(bytes: &[u8]) -> ModuleShape<'_> {
                             shape.functions.push(index)
                         }
                         TypeRef::Global(global) => shape.globals.push(global),
+                        TypeRef::Tag(tag) => shape.tags.push(tag),
                         _ => {}
                     }
                     if import.module == RUNTIME_IMPORT_NAMESPACE {
@@ -65,6 +74,9 @@ fn shape(bytes: &[u8]) -> ModuleShape<'_> {
             Payload::GlobalSection(reader) => shape
                 .globals
                 .extend(reader.into_iter().map(|global| global.unwrap().ty)),
+            Payload::TagSection(reader) => {
+                shape.tags.extend(reader.into_iter().map(Result::unwrap))
+            }
             Payload::ExportSection(reader) => {
                 for export in reader {
                     let export = export.unwrap();
@@ -463,6 +475,16 @@ fn direct_array_program_helpers_preserve_runtime_bytes_types_imports_and_hook_ca
                         TypeRef::Global(global) => {
                             assert_eq!(kind, ExternalKind::Global);
                             assert_eq!(*global, core.globals[index as usize], "{name} global ABI");
+                        }
+                        TypeRef::Tag(tag) => {
+                            assert_eq!(kind, ExternalKind::Tag);
+                            assert_eq!(*tag, core.tags[index as usize], "{name} tag ABI");
+                            assert!((tag.func_type_idx as usize) < core_type_count);
+                            assert_eq!(
+                                program_types[tag.func_type_idx as usize],
+                                core_types[tag.func_type_idx as usize],
+                                "{name} tag import and export use the same signature"
+                            );
                         }
                         _ => panic!("unexpected runtime import {name}"),
                     }

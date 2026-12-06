@@ -2,9 +2,9 @@
 
 use super::host::{GcHostLayout, GcHostStorage};
 
-/// Execution ABI 107 places 55 static signatures and 7 GC-field signatures
+/// Execution ABI 124 places 56 static signatures and 7 GC-field signatures
 /// before the layouts. The encoder asserts this against its declaration counts.
-pub(super) const FIRST_GC_LAYOUT_TYPE_INDEX: u32 = 62;
+pub(super) const FIRST_GC_LAYOUT_TYPE_INDEX: u32 = 63;
 
 pub(crate) const fn canonical_foreign_array_type_index(
     value: scriptw_ir::foreign::ForeignValueType,

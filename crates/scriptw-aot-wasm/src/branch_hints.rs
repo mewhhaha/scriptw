@@ -19,7 +19,7 @@
 //! that follows the proposal alone never looks at their offsets. A hint
 //! changes where native code is placed, never what it computes.
 use crate::EmitError;
-use wasmparser::{Parser, Payload, TypeRef};
+use wasmparser::{Payload, TypeRef};
 
 pub(crate) const SECTION_NAME: &str = "metadata.code.branch_hint";
 const CODE_SECTION_ID: u8 = 10;
@@ -133,7 +133,7 @@ pub(crate) fn insert(bytes: Vec<u8>, bodies: &[BodySites]) -> Result<Vec<u8>, Em
     let mut pending = bodies.iter().peekable();
     let mut functions = Vec::new();
     let mut count = 0u32;
-    for payload in Parser::new(0).parse_all(&bytes) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&bytes) {
         match payload.map_err(fail)? {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -263,9 +263,20 @@ mod tests {
         let mut hints = Vec::new();
         let mut before_code = None;
         let mut imported = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             match payload.unwrap() {
-                Payload::ImportSection(reader) => imported = reader.count(),
+                Payload::ImportSection(reader) => {
+                    imported = reader
+                        .into_imports()
+                        .filter(|import| {
+                            matches!(
+                                import.as_ref().unwrap().ty,
+                                TypeRef::Func(_) | TypeRef::FuncExact(_)
+                            )
+                        })
+                        .count() as u32;
+                }
                 Payload::CodeSectionStart { .. } => before_code = Some(!hints.is_empty()),
                 Payload::CodeSectionEntry(entry) => bodies.push(entry),
                 Payload::CustomSection(section) => {
@@ -354,7 +365,7 @@ mod tests {
             ]
         );
         // Nothing but the section was added, in front of the code section.
-        let code = Parser::new(0)
+        let code = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&bytes)
             .find_map(|payload| match payload.unwrap() {
                 // This small section's size is one byte.

@@ -6,7 +6,7 @@
 use super::*;
 use crate::host_memory_imports::{PrivateMemory, HOST_MODULE_MEMORY_EXPORT};
 use crate::pooled_stores::{configure_with_pagemap, PooledStoreReset, PooledStores};
-use wasmparser::{DataKind, ExternalKind, Operator, Parser, Payload, TypeRef};
+use wasmparser::{DataKind, ExternalKind, Operator, Payload, TypeRef};
 
 /// Case mapping reads R's Unicode case tables, which are part of R's active
 /// static data.
@@ -24,7 +24,7 @@ fn case_output() -> String {
 /// memory `memory`, which must have constant offsets.
 fn active_segments(module: &[u8], memory: u32) -> Vec<(usize, Vec<u8>)> {
     let mut segments = Vec::new();
-    for payload in Parser::new(0).parse_all(module) {
+    for payload in crate::wasm_parser().parse_all(module) {
         let Payload::DataSection(section) = payload.unwrap() else {
             continue;
         };
@@ -54,7 +54,7 @@ fn active_segments(module: &[u8], memory: u32) -> Vec<(usize, Vec<u8>)> {
 /// The index P gives the private memory it imports from the host namespace.
 fn imported_private_memory_index(program: &[u8]) -> Option<u32> {
     let mut memories = 0;
-    for payload in Parser::new(0).parse_all(program) {
+    for payload in crate::wasm_parser().parse_all(program) {
         let Payload::ImportSection(section) = payload.unwrap() else {
             continue;
         };
@@ -75,7 +75,7 @@ fn imported_private_memory_index(program: &[u8]) -> Option<u32> {
 
 /// The index of the memory R defines and exports as its private memory.
 fn exported_private_memory_index(runtime: &[u8]) -> u32 {
-    for payload in Parser::new(0).parse_all(runtime) {
+    for payload in crate::wasm_parser().parse_all(runtime) {
         let Payload::ExportSection(section) = payload.unwrap() else {
             continue;
         };

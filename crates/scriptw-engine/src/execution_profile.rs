@@ -175,7 +175,7 @@ impl ProfileSites {
     /// Whether `program` was built to collect a profile.
     pub(crate) fn in_program(program: &[u8]) -> Result<bool, EngineError> {
         let mut scan = ProfileSitesScan::default();
-        for payload in WasmParser::new(0).parse_all(program) {
+        for payload in crate::wasm_parser().parse_all(program) {
             if let WasmPayload::CustomSection(section) =
                 payload.map_err(|error| EngineError::new(error.to_string()))?
             {

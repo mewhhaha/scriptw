@@ -21,7 +21,12 @@ fn caller_traffic(arity: usize) -> Traffic {
         .find_map(|(index, name)| (name == "helper::proxy_call").then_some(index))
         .unwrap();
     let mut export_name = None;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -34,7 +39,12 @@ fn caller_traffic(arity: usize) -> Traffic {
     let export_name = export_name.expect("R exports its actual dispatch function");
     let mut imported = 0;
     let mut dispatch_import = None;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();
@@ -73,7 +83,12 @@ fn caller_traffic(arity: usize) -> Traffic {
         panic!("argument List must name a concrete registered GC type");
     };
     let mut index = imported;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if index == caller {
                 let mut traffic = Traffic::default();
@@ -131,7 +146,12 @@ fn runtime_source_entry_dispatch_remains_a_typed_reference_boundary() {
         .unwrap();
     let mut index = imported_function_count_in_bytes(runtime.bytes());
     let mut found = false;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if index == target {
                 found = body

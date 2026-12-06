@@ -7,7 +7,12 @@ fn source_body<'a>(artifact: &'a WasmArtifact, name: &str) -> Vec<Operator<'a>> 
         .find_map(|(index, actual)| actual.starts_with(&format!("js::{name}#")).then_some(index))
         .expect("actual named source body");
     let mut index = imported_function_count(artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if index == target {
                 return crate::tests::emitted_operators(&body);
@@ -24,23 +29,31 @@ fn relational_helper(artifact: &WasmArtifact) -> u32 {
         .into_iter()
         .find_map(|(index, name)| (name == "helper::relational_comparison").then_some(index))
         .unwrap();
-    let export = Parser::new(0)
-        .parse_all(runtime.bytes())
-        .find_map(|payload| {
-            if let Payload::ExportSection(exports) = payload.unwrap() {
-                return exports
-                    .into_iter()
-                    .map(Result::unwrap)
-                    .find(|export| {
-                        export.kind == wasmparser::ExternalKind::Func && export.index == definition
-                    })
-                    .map(|export| export.name);
-            }
-            None
-        })
-        .unwrap();
+    let export = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    .find_map(|payload| {
+        if let Payload::ExportSection(exports) = payload.unwrap() {
+            return exports
+                .into_iter()
+                .map(Result::unwrap)
+                .find(|export| {
+                    export.kind == wasmparser::ExternalKind::Func && export.index == definition
+                })
+                .map(|export| export.name);
+        }
+        None
+    })
+    .unwrap();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();

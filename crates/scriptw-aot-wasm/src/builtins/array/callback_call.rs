@@ -371,7 +371,9 @@ mod tests {
         let mut map_index = None;
         let mut imports = 0;
         let mut bodies = Vec::new();
-        for payload in Parser::new(0).parse_all(r.bytes()) {
+        for payload in
+            crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(r.bytes())
+        {
             match payload.unwrap() {
                 Payload::ImportSection(section) => {
                     imports += section

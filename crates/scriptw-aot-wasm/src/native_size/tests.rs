@@ -102,7 +102,12 @@ fn compact_literal_access_relocates_only_the_program_ordinal_at_the_call() {
     let mut bodies = Vec::new();
     let mut names = BTreeMap::new();
     let mut sites = None;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.unwrap() {
             Payload::ImportSection(section) => {
                 for entry in section.into_imports() {

@@ -465,6 +465,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(done, f);
+        let finished = self.open_frame(ControlFrameKind::Block, f);
         // Short runs between escapes are common in JSON embedded in strings.
         // Store their units as they are read, avoiding a second pass over them.
         let special = self.open_frame(ControlFrameKind::Block, f);
@@ -482,6 +483,29 @@ impl FunctionBuilder<'_> {
             length.load(f);
             f.instruction(&Instruction::I32GeU);
             self.emit_branch_if_to_target(done, f);
+        }
+        if let Some(base) = self.runtime_helper_base {
+            // Once a plain run clears the 6-unit inline prefix with at least
+            // 16 units remaining, delegate to the SIMD-accelerated JsonPlainRun
+            // helper, which scans ASCII, Latin-1 and non-surrogate BMP in
+            // 8-unit chunks and bulk-copies the plain span into the accumulator.
+            length.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(16));
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            output.append_json_plain_run(units, index, length, base, s, f);
+            index.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            s.array_type::<CodeUnitArray>()
+                .read(units, index, s, f)
+                .store(unit, f);
+            self.emit_branch_to_target(finished, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
         }
         let start = s.reserve_i32_local(f);
         let count = s.reserve_i32_local(f);
@@ -540,6 +564,8 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
     }
 
     pub(super) fn emit_json_quote_stop_latin1(

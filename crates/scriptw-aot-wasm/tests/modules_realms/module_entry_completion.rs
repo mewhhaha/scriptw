@@ -26,7 +26,8 @@ fn status_exports(source: &'static str, module: bool, policy: PromiseRejectionPo
                     | WasmFeatures::THREADS
                     | WasmFeatures::FUNCTION_REFERENCES
                     | WasmFeatures::GC
-                    | WasmFeatures::EXCEPTIONS,
+                    | WasmFeatures::EXCEPTIONS
+                    | WasmFeatures::COMPACT_IMPORTS,
             )
             .validate_all(&artifact.bytes)
             .unwrap();

@@ -31,7 +31,14 @@ fn artifact(source: &'static str) -> (Vec<u8>, String) {
 
 fn imported_functions(bytes: &[u8]) -> Vec<String> {
     let mut names = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::ImportSection(section) = payload.expect("section decodes") {
             for import in section.into_imports() {
                 let import = import.expect("import decodes");
@@ -98,7 +105,14 @@ fn runtime_free_ir_does_not_introduce_intl_or_clock_imports() {
             "{source}\n{}",
             debug_dump
         );
-        assert!(Parser::new(0).parse_all(&bytes).all(|payload| {
+        assert!((|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(&bytes)
+        .all(|payload| {
             !matches!(payload.expect("section decodes"), Payload::CustomSection(section)
                 if section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
         }));

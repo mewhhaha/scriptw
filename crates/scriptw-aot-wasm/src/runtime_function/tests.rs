@@ -28,7 +28,12 @@ fn emitted_native_function_is_only_p_with_typed_bootstrap_and_actual_factory_ali
     let mut imported = 0u32;
     let mut defined = 0u32;
     let mut calls = BTreeMap::<u32, Vec<u32>>::new();
-    for payload in Parser::new(0).parse_all(artifact.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(artifact.bytes())
+    {
         match payload.unwrap() {
             Payload::TypeSection(reader) => {
                 for group in reader {

@@ -498,7 +498,7 @@ mod tests {
         let array =
             index(schema.reference_type::<ArrayCompactDataStorage>(GcNullability::NonNullable));
         let tags = index(schema.reference_type::<CompactTagArray>(GcNullability::NonNullable));
-        let function_types: Vec<_> = Parser::new(0)
+        let function_types: Vec<_> = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .find_map(|payload| match payload.unwrap() {
                 Payload::ImportSection(imports) => Some(imports),
@@ -519,7 +519,7 @@ mod tests {
         };
         let allocate = import(crate::runtime_helpers::RuntimeHelperId::CompactLiteralAllocate);
         let store = import(crate::runtime_helpers::RuntimeHelperId::CompactDataStore);
-        let bodies = Parser::new(0)
+        let bodies = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .filter_map(|payload| match payload.unwrap() {
                 Payload::CodeSectionEntry(body) => Some(body),

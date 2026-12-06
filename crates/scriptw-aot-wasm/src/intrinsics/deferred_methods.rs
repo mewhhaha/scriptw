@@ -252,78 +252,81 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        value.is_subtype::<StoredValue>(s, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(value.load(s, f).cast_subtype::<StoredValue>(s, f), f);
-        s.struct_type::<StoredValue>().read_into(&stored, out, s, f);
-        stored.clear(f);
-        f.instruction(&Instruction::Else);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.helper_reference_on_stack(
-                s.call_helper(
-                    crate::runtime_helpers::PropertyValueResolveArguments::new(value),
-                    self.runtime_helper_base()
-                        .expect("property reads require the registered runtime helpers"),
-                    f,
-                ),
-            ),
+        value.if_subtype_else::<StoredValue, _>(
+            s,
+            &mut (),
             f,
+            |stored_ref, _, f| {
+                let stored = s.reserve_gc_local(f).initialize(stored_ref, f);
+                s.struct_type::<StoredValue>().read_into(&stored, out, s, f);
+                stored.clear(f);
+            },
+            |_, f| {
+                let stored = s.reserve_gc_local(f).initialize(
+                    s.helper_reference_on_stack(
+                        s.call_helper(
+                            crate::runtime_helpers::PropertyValueResolveArguments::new(value),
+                            self.runtime_helper_base()
+                                .expect("property reads require the registered runtime helpers"),
+                            f,
+                        ),
+                    ),
+                    f,
+                );
+                s.struct_type::<StoredValue>().read_into(&stored, out, s, f);
+                // The resolver invokes no JavaScript or provider callbacks. The owner
+                // cannot be replaced during resolution, so publish the exact completed
+                // record without a lookup or mutation guard. Other aliases may still
+                // retain the old recipe; its cache/canonical Realm slot owns this same
+                // immutable value. Frozen DATA attributes do not prevent normalization.
+                match owner {
+                    PropertyValueOwner::None => {}
+                    PropertyValueOwner::DescriptorValue(descriptor) => {
+                        // Keep a DeferredLegacyArguments token in `descriptor.VALUE` so
+                        // `LegacyReflectionPropertyState.EXPECTED_VALUE` retains exact
+                        // identity until exit; `MATERIALIZED` caches the resolved
+                        // `StoredValue` on the token itself.
+                        value.is_subtype::<DeferredLegacyArguments>(s, f);
+                        f.instruction(&Instruction::I32Eqz);
+                        f.instruction(&Instruction::If(BlockType::Empty));
+                        s.field(PropertyDescriptorSchema::VALUE).write(
+                            descriptor,
+                            GcOperand::subtype_reference(&stored, s),
+                            s,
+                            f,
+                        );
+                        // The descriptor's object is not known here, so this ends
+                        // the builtin fact epoch for any: once per recipe.
+                        s.emit_advance_builtin_fact_epoch(f);
+                        f.instruction(&Instruction::End);
+                    }
+                    PropertyValueOwner::IntrinsicDataGroup { storage, row } => {
+                        // IntrinsicPropertyValue has already established this cache.
+                        // Keep these extra reads and roots out of the StoredValue arm.
+                        let cache = s.reserve_gc_local(f).initialize(
+                            s.field(IntrinsicPropertyStorageSchema::CACHE)
+                                .read(storage, s, f)
+                                .reference()
+                                .require_non_null(f),
+                            f,
+                        );
+                        let resolved = s
+                            .reserve_gc_local(f)
+                            .initialize(stored.load(s, f).upcast::<PropertyValue>(), f);
+                        s.array_type::<IntrinsicPropertyValueCache>().write(
+                            &cache,
+                            row.group(),
+                            GcOperand::nullable_reference(&resolved, s),
+                            s,
+                            f,
+                        );
+                        resolved.clear(f);
+                        cache.clear(f);
+                    }
+                }
+                stored.clear(f);
+            },
         );
-        s.struct_type::<StoredValue>().read_into(&stored, out, s, f);
-        // The resolver invokes no JavaScript or provider callbacks. The owner
-        // cannot be replaced during resolution, so publish the exact completed
-        // record without a lookup or mutation guard. Other aliases may still
-        // retain the old recipe; its cache/canonical Realm slot owns this same
-        // immutable value. Frozen DATA attributes do not prevent normalization.
-        match owner {
-            PropertyValueOwner::None => {}
-            PropertyValueOwner::DescriptorValue(descriptor) => {
-                // Keep a DeferredLegacyArguments token in `descriptor.VALUE` so
-                // `LegacyReflectionPropertyState.EXPECTED_VALUE` retains exact
-                // identity until exit; `MATERIALIZED` caches the resolved
-                // `StoredValue` on the token itself.
-                value.is_subtype::<DeferredLegacyArguments>(s, f);
-                f.instruction(&Instruction::I32Eqz);
-                f.instruction(&Instruction::If(BlockType::Empty));
-                s.field(PropertyDescriptorSchema::VALUE).write(
-                    descriptor,
-                    GcOperand::subtype_reference(&stored, s),
-                    s,
-                    f,
-                );
-                // The descriptor's object is not known here, so this ends
-                // the builtin fact epoch for any: once per recipe.
-                s.emit_advance_builtin_fact_epoch(f);
-                f.instruction(&Instruction::End);
-            }
-            PropertyValueOwner::IntrinsicDataGroup { storage, row } => {
-                // IntrinsicPropertyValue has already established this cache.
-                // Keep these extra reads and roots out of the StoredValue arm.
-                let cache = s.reserve_gc_local(f).initialize(
-                    s.field(IntrinsicPropertyStorageSchema::CACHE)
-                        .read(storage, s, f)
-                        .reference()
-                        .require_non_null(f),
-                    f,
-                );
-                let resolved = s
-                    .reserve_gc_local(f)
-                    .initialize(stored.load(s, f).upcast::<PropertyValue>(), f);
-                s.array_type::<IntrinsicPropertyValueCache>().write(
-                    &cache,
-                    row.group(),
-                    GcOperand::nullable_reference(&resolved, s),
-                    s,
-                    f,
-                );
-                resolved.clear(f);
-                cache.clear(f);
-            }
-        }
-        stored.clear(f);
-        f.instruction(&Instruction::End);
     }
 
     /// Vector calls already own their argument list. A narrow local call
@@ -430,338 +433,272 @@ impl FunctionBuilder<'_> {
             .helper_parameters::<crate::runtime_helpers::PropertyValueResolveParameters>(&mut f);
         let s = self.runtime_schema();
         // Snapshot readers may call this entry with an already stored value.
-        parameters.value.is_subtype::<StoredValue>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
         parameters
             .value
-            .load(s, &mut f)
-            .cast_subtype::<StoredValue>(s, &mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        parameters
-            .value
-            .is_subtype::<DeferredLegacyArguments>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredLegacyArguments>(s, &mut f),
-            &mut f,
-        );
-        let cached = s
-            .reserve_gc_local::<StoredValue, Nullable>(&mut f)
-            .initialize(
-                s.field(DeferredLegacyArgumentsSchema::MATERIALIZED)
-                    .read(&recipe, s, &mut f)
-                    .reference(),
-                &mut f,
-            );
-        cached.load(s, &mut f).is_null(&mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        self.emit_restore_deferred_legacy_argv(&recipe, &mut f);
-        let arguments = s.reserve_gc_local(&mut f).initialize(
-            self.emit_materialize_deferred_legacy_arguments(&recipe, &mut f)?,
-            &mut f,
-        );
-        let value = s.reserve_value_local(&mut f);
-        value.set_reference(&arguments, s, &mut f);
-        let stored = s.reserve_gc_local(&mut f).initialize(
-            s.struct_type::<StoredValue>().from_value(&value, &mut f),
-            &mut f,
-        );
-        s.field(DeferredLegacyArgumentsSchema::MATERIALIZED).write(
-            &recipe,
-            GcOperand::nullable_reference(&stored, s),
+            .if_subtype::<StoredValue>(s, &mut f, |stored, f| {
+                let _ = stored;
+                f.instruction(&Instruction::Return);
+            });
+        parameters.value.try_if_subtype::<DeferredLegacyArguments>(
             s,
             &mut f,
-        );
-        // Clear pending recipe inputs immediately once materialized so a
-        // frozen `fn.arguments` descriptor cannot retain deleted argument
-        // elements or activation environments past observation.
-        s.field(DeferredLegacyArgumentsSchema::CALLABLE).write(
-            &recipe,
-            GcOperand::null(s),
-            s,
-            &mut f,
-        );
-        s.field(DeferredLegacyArgumentsSchema::ARGUMENTS).write(
-            &recipe,
-            GcOperand::null(s),
-            s,
-            &mut f,
-        );
-        s.field(DeferredLegacyArgumentsSchema::ENVIRONMENT).write(
-            &recipe,
-            GcOperand::null(s),
-            s,
-            &mut f,
-        );
-        for field in [
-            DeferredLegacyArgumentsSchema::ARG0_REF,
-            DeferredLegacyArgumentsSchema::ARG1_REF,
-        ] {
-            s.field(field)
-                .write(&recipe, GcOperand::null_eq(), s, &mut f);
-        }
-        cached.replace(stored.load(s, &mut f).nullable(), &mut f);
-        stored.clear(&mut f);
-        value.clear(&mut f);
-        arguments.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        cached.load(s, &mut f).require_non_null(&mut f);
-        cached.clear(&mut f);
-        recipe.clear(&mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let cached = s.reserve_gc_local::<StoredValue, Nullable>(f).initialize(
+                    s.field(DeferredLegacyArgumentsSchema::MATERIALIZED)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                cached.load(s, f).is_null(f);
+                self.open_frame(ControlFrameKind::If, f);
+                self.emit_restore_deferred_legacy_argv(&recipe, f);
+                let arguments = s.reserve_gc_local(f).initialize(
+                    self.emit_materialize_deferred_legacy_arguments(&recipe, f)?,
+                    f,
+                );
+                let value = s.reserve_value_local(f);
+                value.set_reference(&arguments, s, f);
+                let stored = s
+                    .reserve_gc_local(f)
+                    .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
+                s.field(DeferredLegacyArgumentsSchema::MATERIALIZED).write(
+                    &recipe,
+                    GcOperand::nullable_reference(&stored, s),
+                    s,
+                    f,
+                );
+                // Clear pending recipe inputs immediately once materialized so a
+                // frozen `fn.arguments` descriptor cannot retain deleted argument
+                // elements or activation environments past observation.
+                s.field(DeferredLegacyArgumentsSchema::CALLABLE).write(
+                    &recipe,
+                    GcOperand::null(s),
+                    s,
+                    f,
+                );
+                s.field(DeferredLegacyArgumentsSchema::ARGUMENTS).write(
+                    &recipe,
+                    GcOperand::null(s),
+                    s,
+                    f,
+                );
+                s.field(DeferredLegacyArgumentsSchema::ENVIRONMENT).write(
+                    &recipe,
+                    GcOperand::null(s),
+                    s,
+                    f,
+                );
+                for field in [
+                    DeferredLegacyArgumentsSchema::ARG0_REF,
+                    DeferredLegacyArgumentsSchema::ARG1_REF,
+                ] {
+                    s.field(field).write(&recipe, GcOperand::null_eq(), s, f);
+                }
+                cached.replace(stored.load(s, f).nullable(), f);
+                stored.clear(f);
+                value.clear(f);
+                arguments.clear(f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                cached.load(s, f).require_non_null(f);
+                cached.clear(f);
+                recipe.clear(f);
+                f.instruction(&Instruction::Return);
+                Ok(())
+            },
+        )?;
         parameters
             .value
-            .is_subtype::<DeferredDateConstructor>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredDateConstructor>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredDateConstructorSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let stored = self.emit_load_non_array_realm_intrinsic_stored(
-            &realm,
-            NonArrayRealmIntrinsicSlot::DateConstructor,
-            &mut f,
-        );
-        stored.load(s, &mut f);
-        stored.clear(&mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .if_subtype::<DeferredDateConstructor>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredDateConstructorSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let stored = self.emit_load_non_array_realm_intrinsic_stored(
+                    &realm,
+                    NonArrayRealmIntrinsicSlot::DateConstructor,
+                    f,
+                );
+                stored.load(s, f);
+                stored.clear(f);
+                realm.clear(f);
+                recipe.clear(f);
+                f.instruction(&Instruction::Return);
+            });
         parameters
             .value
-            .is_subtype::<DeferredRegExpConstructor>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredRegExpConstructor>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredRegExpConstructorSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let stored = self.emit_load_non_array_realm_intrinsic_stored(
-            &realm,
-            NonArrayRealmIntrinsicSlot::RegExpConstructor,
-            &mut f,
-        );
-        stored.load(s, &mut f);
-        stored.clear(&mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .if_subtype::<DeferredRegExpConstructor>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredRegExpConstructorSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let stored = self.emit_load_non_array_realm_intrinsic_stored(
+                    &realm,
+                    NonArrayRealmIntrinsicSlot::RegExpConstructor,
+                    f,
+                );
+                stored.load(s, f);
+                stored.clear(f);
+                realm.clear(f);
+                recipe.clear(f);
+                f.instruction(&Instruction::Return);
+            });
         parameters
             .value
-            .is_subtype::<DeferredErrorConstructor>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredErrorConstructor>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredErrorConstructorSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let constructor = s.reserve_i32_local(&mut f);
-        s.field(DeferredErrorConstructorSchema::CONSTRUCTOR)
-            .read(&recipe, s, &mut f)
-            .store(constructor, &mut f);
-        for identity in crate::heap::ErrorIntrinsicConstructor::ALL {
-            constructor.load(&mut f);
-            f.instruction(&Instruction::I32Const(identity.word() as i32));
-            f.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, &mut f);
-            let stored =
-                self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), &mut f);
-            stored.load(s, &mut f);
-            stored.clear(&mut f);
-            f.instruction(&Instruction::Return);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
-        // The recipe discriminator is a closed compiler-owned domain.
-        f.instruction(&Instruction::Unreachable);
-        s.release_i32_local(constructor, &mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .if_subtype::<DeferredErrorConstructor>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredErrorConstructorSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let constructor = s.reserve_i32_local(f);
+                s.field(DeferredErrorConstructorSchema::CONSTRUCTOR)
+                    .read(&recipe, s, f)
+                    .store(constructor, f);
+                for identity in crate::heap::ErrorIntrinsicConstructor::ALL {
+                    constructor.load(f);
+                    f.instruction(&Instruction::I32Const(identity.word() as i32));
+                    f.instruction(&Instruction::I32Eq);
+                    self.open_frame(ControlFrameKind::If, f);
+                    let stored =
+                        self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), f);
+                    stored.load(s, f);
+                    stored.clear(f);
+                    f.instruction(&Instruction::Return);
+                    self.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                }
+                // The recipe discriminator is a closed compiler-owned domain.
+                f.instruction(&Instruction::Unreachable);
+                s.release_i32_local(constructor, f);
+                realm.clear(f);
+                recipe.clear(f);
+            });
         parameters
             .value
-            .is_subtype::<DeferredDemandConstructor>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredDemandConstructor>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredDemandConstructorSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let constructor = s.reserve_i32_local(&mut f);
-        s.field(DeferredDemandConstructorSchema::CONSTRUCTOR)
-            .read(&recipe, s, &mut f)
-            .store(constructor, &mut f);
-        for identity in crate::heap::DemandGlobalRecipe::all() {
-            constructor.load(&mut f);
-            f.instruction(&Instruction::I32Const(identity.word()));
-            f.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, &mut f);
-            let stored =
-                self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), &mut f);
-            stored.load(s, &mut f);
-            stored.clear(&mut f);
-            f.instruction(&Instruction::Return);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
-        // The recipe discriminator is a closed compiler-owned domain.
-        f.instruction(&Instruction::Unreachable);
-        s.release_i32_local(constructor, &mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .if_subtype::<DeferredDemandConstructor>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredDemandConstructorSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let constructor = s.reserve_i32_local(f);
+                s.field(DeferredDemandConstructorSchema::CONSTRUCTOR)
+                    .read(&recipe, s, f)
+                    .store(constructor, f);
+                for identity in crate::heap::DemandGlobalRecipe::all() {
+                    constructor.load(f);
+                    f.instruction(&Instruction::I32Const(identity.word()));
+                    f.instruction(&Instruction::I32Eq);
+                    self.open_frame(ControlFrameKind::If, f);
+                    let stored =
+                        self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), f);
+                    stored.load(s, f);
+                    stored.clear(f);
+                    f.instruction(&Instruction::Return);
+                    self.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                }
+                // The recipe discriminator is a closed compiler-owned domain.
+                f.instruction(&Instruction::Unreachable);
+                s.release_i32_local(constructor, f);
+                realm.clear(f);
+                recipe.clear(f);
+            });
         parameters
             .value
-            .is_subtype::<DeferredBinaryDataConstructor>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredBinaryDataConstructor>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredBinaryDataConstructorSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let constructor = s.reserve_i32_local(&mut f);
-        s.field(DeferredBinaryDataConstructorSchema::CONSTRUCTOR)
-            .read(&recipe, s, &mut f)
-            .store(constructor, &mut f);
-        for identity in crate::heap::BinaryDataConstructor::ALL {
-            constructor.load(&mut f);
-            f.instruction(&Instruction::I32Const(identity.word() as i32));
-            f.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, &mut f);
-            let stored =
-                self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), &mut f);
-            stored.load(s, &mut f);
-            stored.clear(&mut f);
-            f.instruction(&Instruction::Return);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
-        // The recipe discriminator is a closed compiler-owned domain.
-        f.instruction(&Instruction::Unreachable);
-        s.release_i32_local(constructor, &mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .if_subtype::<DeferredBinaryDataConstructor>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredBinaryDataConstructorSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let constructor = s.reserve_i32_local(f);
+                s.field(DeferredBinaryDataConstructorSchema::CONSTRUCTOR)
+                    .read(&recipe, s, f)
+                    .store(constructor, f);
+                for identity in crate::heap::BinaryDataConstructor::ALL {
+                    constructor.load(f);
+                    f.instruction(&Instruction::I32Const(identity.word() as i32));
+                    f.instruction(&Instruction::I32Eq);
+                    self.open_frame(ControlFrameKind::If, f);
+                    let stored =
+                        self.emit_load_non_array_realm_intrinsic_stored(&realm, identity.slot(), f);
+                    stored.load(s, f);
+                    stored.clear(f);
+                    f.instruction(&Instruction::Return);
+                    self.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                }
+                // The recipe discriminator is a closed compiler-owned domain.
+                f.instruction(&Instruction::Unreachable);
+                s.release_i32_local(constructor, f);
+                realm.clear(f);
+                recipe.clear(f);
+            });
         parameters
             .value
-            .is_subtype::<DeferredIntlNamespace>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredIntlNamespace>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredIntlNamespaceSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let stored = s.reserve_gc_local(&mut f).initialize(
-            s.helper_reference_on_stack(s.call_helper(
-                RealmEnsureIntlArguments::new(&realm),
-                self.runtime_helper_base()?,
-                &mut f,
-            )),
-            &mut f,
-        );
-        stored.load(s, &mut f);
-        stored.clear(&mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .try_if_subtype::<DeferredIntlNamespace>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredIntlNamespaceSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let stored = s.reserve_gc_local(f).initialize(
+                    s.helper_reference_on_stack(s.call_helper(
+                        RealmEnsureIntlArguments::new(&realm),
+                        self.runtime_helper_base()?,
+                        f,
+                    )),
+                    f,
+                );
+                stored.load(s, f);
+                stored.clear(f);
+                realm.clear(f);
+                recipe.clear(f);
+                f.instruction(&Instruction::Return);
+                Ok(())
+            })?;
         parameters
             .value
-            .is_subtype::<DeferredTemporalNamespace>(s, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let recipe = s.reserve_gc_local(&mut f).initialize(
-            parameters
-                .value
-                .load(s, &mut f)
-                .cast_subtype::<DeferredTemporalNamespace>(s, &mut f),
-            &mut f,
-        );
-        let realm = s.reserve_gc_local(&mut f).initialize(
-            s.field(DeferredTemporalNamespaceSchema::REALM)
-                .read(&recipe, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let stored = s.reserve_gc_local(&mut f).initialize(
-            s.helper_reference_on_stack(s.call_helper(
-                RealmEnsureTemporalArguments::new(&realm),
-                self.runtime_helper_base()?,
-                &mut f,
-            )),
-            &mut f,
-        );
-        stored.load(s, &mut f);
-        stored.clear(&mut f);
-        realm.clear(&mut f);
-        recipe.clear(&mut f);
-        f.instruction(&Instruction::Return);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .try_if_subtype::<DeferredTemporalNamespace>(s, &mut f, |recipe_ref, f| {
+                let recipe = s.reserve_gc_local(f).initialize(recipe_ref, f);
+                let realm = s.reserve_gc_local(f).initialize(
+                    s.field(DeferredTemporalNamespaceSchema::REALM)
+                        .read(&recipe, s, f)
+                        .reference(),
+                    f,
+                );
+                let stored = s.reserve_gc_local(f).initialize(
+                    s.helper_reference_on_stack(s.call_helper(
+                        RealmEnsureTemporalArguments::new(&realm),
+                        self.runtime_helper_base()?,
+                        f,
+                    )),
+                    f,
+                );
+                stored.load(s, f);
+                stored.clear(f);
+                realm.clear(f);
+                recipe.clear(f);
+                f.instruction(&Instruction::Return);
+                Ok(())
+            })?;
         let recipe = s.reserve_gc_local(&mut f).initialize(
             parameters
                 .value
@@ -989,7 +926,8 @@ mod legacy_arguments_tests {
 
     fn materialized_field_index(bytes: &[u8], recipe_type: u32, stored_type: u32) -> u32 {
         let mut types = Vec::new();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             if let Payload::TypeSection(groups) = payload.unwrap() {
                 for group in groups {
                     types.extend(group.unwrap().types().cloned());
@@ -1032,7 +970,8 @@ mod legacy_arguments_tests {
     fn resolver_body(bytes: &[u8]) -> Vec<Operator<'_>> {
         let mut imports = 0;
         let mut resolver = None;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             match payload.unwrap() {
                 Payload::ImportSection(reader) => {
                     imports += reader
@@ -1062,7 +1001,7 @@ mod legacy_arguments_tests {
                 _ => {}
             }
         }
-        let body = Parser::new(0)
+        let body = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .filter_map(|payload| match payload.unwrap() {
                 Payload::CodeSectionEntry(body) => Some(body),

@@ -130,7 +130,7 @@ fn prelude_bytes_are_framed_in_script_cache_identity_and_phase_is_only_in_p() {
 }
 
 fn export_names(bytes: &[u8]) -> ((), Vec<String>) {
-    let exports = wasmparser::Parser::new(0)
+    let exports = crate::wasm_parser()
         .parse_all(bytes)
         .filter_map(|payload| match payload.unwrap() {
             wasmparser::Payload::ExportSection(exports) => Some(

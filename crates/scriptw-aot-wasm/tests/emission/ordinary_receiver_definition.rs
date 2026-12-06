@@ -16,15 +16,48 @@ pub(super) fn concrete_if_arms<'a, 'b>(
 ) -> Vec<&'a [Operator<'b>]> {
     let mut arms = Vec::new();
     for start in 0..body.len().saturating_sub(1) {
-        if !matches!(&body[start], Operator::RefTestNonNull {
+        let arm_start = if matches!(&body[start], Operator::RefTestNonNull {
             hty: HeapType::Concrete(UnpackedIndex::Module(index))
         } if *index == ty)
-            || !matches!(body[start + 1], Operator::If { .. })
+            && matches!(body[start + 1], Operator::If { .. })
         {
+            start + 2
+        } else if matches!(
+            &body[start],
+            Operator::BrOnCastFail {
+                relative_depth: 0,
+                to_ref_type,
+                ..
+            } if !to_ref_type.is_nullable()
+                && matches!(
+                    to_ref_type.heap_type(),
+                    HeapType::Concrete(index) if index.as_module_index() == Some(ty)
+                )
+        ) {
+            start + 1
+        } else if matches!(
+            body.get(start..start + 4),
+            Some([
+                Operator::BrOnCast {
+                    relative_depth: 0,
+                    to_ref_type,
+                    ..
+                },
+                Operator::Drop,
+                Operator::Br { relative_depth: 1 },
+                Operator::End,
+            ]) if !to_ref_type.is_nullable()
+                && matches!(
+                    to_ref_type.heap_type(),
+                    HeapType::Concrete(index) if index.as_module_index() == Some(ty)
+                )
+        ) {
+            start + 4
+        } else {
             continue;
-        }
+        };
         let mut depth = 0;
-        let end = (start + 2..body.len())
+        let end = (arm_start..body.len())
             .find(|&index| {
                 match &body[index] {
                     Operator::Block { .. }
@@ -38,7 +71,7 @@ pub(super) fn concrete_if_arms<'a, 'b>(
                 false
             })
             .expect("concrete reference admission arm closes");
-        arms.push(&body[start + 2..end]);
+        arms.push(&body[arm_start..end]);
     }
     arms
 }

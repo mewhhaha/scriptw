@@ -408,6 +408,7 @@ fn decode_layout(
     let mut imported_functions = 0u32;
     let mut function_types = Vec::new();
     let mut globals = Vec::new();
+    let mut tags = Vec::new();
     let mut exports = BTreeMap::new();
     let mut sections = identity.sections.clone();
     let mut data_count = 0;
@@ -470,6 +471,11 @@ fn decode_layout(
                     return None;
                 }
                 defines_private_memory = true;
+            }
+            Payload::TagSection(reader) => {
+                for tag in reader {
+                    tags.push(wasm_encoder::TagType::try_from(tag.ok()?).ok()?);
+                }
             }
             Payload::GlobalSection(reader) => {
                 for global in reader {
@@ -551,6 +557,7 @@ fn decode_layout(
         || !sections.is_empty()
         || function_types.is_empty()
         || globals.is_empty()
+        || tags.is_empty()
     {
         return None;
     }
@@ -565,6 +572,12 @@ fn decode_layout(
     for index in 0..u32::try_from(globals.len()).ok()? {
         if exports.get(super::global_export_name(index).as_str())
             != Some(&(ExternalKind::Global, index))
+        {
+            return None;
+        }
+    }
+    for index in 0..u32::try_from(tags.len()).ok()? {
+        if exports.get(super::tag_export_name(index).as_str()) != Some(&(ExternalKind::Tag, index))
         {
             return None;
         }
@@ -589,6 +602,7 @@ fn decode_layout(
         imported_functions,
         function_types,
         globals,
+        tags,
         pool,
     ))
 }

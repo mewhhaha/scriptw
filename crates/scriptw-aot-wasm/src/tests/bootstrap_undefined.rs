@@ -22,7 +22,12 @@ fn named_body<'a>(bytes: &'a [u8], name: &str) -> Vec<Operator<'a>> {
         .find_map(|(index, actual)| (actual == name).then_some(index))
         .expect("actual runtime helper must have its name");
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -87,7 +92,12 @@ fn native_bootstrap_uses_immutable_undefined_for_home_and_initial_prototype() {
     let callable = type_index::<FunctionObject>(schema);
     let mut next_global = 0;
     let mut undefined = Vec::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
                 next_global += imports

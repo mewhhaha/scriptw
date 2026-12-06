@@ -1,6 +1,6 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
-use wasmparser::{CompositeInnerType, DataKind, Operator, Parser, Payload, StorageType, TypeRef};
+use wasmparser::{CompositeInnerType, DataKind, Operator, Payload, StorageType, TypeRef};
 mod indices;
 mod literal_operands;
 mod sites;
@@ -53,7 +53,7 @@ impl Plan {
         let mut declared_operands = None;
         let mut declared_contexts = None;
         let mut context_facts = super::contexts::Facts::default();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in super::parser().parse_all(bytes) {
             match payload.map_err(invalid)? {
                 Payload::TypeSection(reader) => {
                     has_types = true;
@@ -110,6 +110,7 @@ impl Plan {
                     referenced.tables(reader)?;
                 }
                 Payload::MemorySection(reader) => result.reusable &= reader.count() == 0,
+                Payload::TagSection(reader) => result.reusable &= reader.count() == 0,
                 Payload::GlobalSection(reader) => {
                     result.reusable &= reader.count() == 0;
                     referenced.globals(reader)?;
@@ -173,17 +174,11 @@ impl Plan {
         // the final transformed module in Wasmtime before instantiation.
         #[cfg(debug_assertions)]
         {
-            let features = wasmparser::WasmFeatures::default()
-                | wasmparser::WasmFeatures::THREADS
-                | wasmparser::WasmFeatures::MULTI_MEMORY
-                | wasmparser::WasmFeatures::REFERENCE_TYPES
-                | wasmparser::WasmFeatures::FUNCTION_REFERENCES
-                | wasmparser::WasmFeatures::GC
-                | wasmparser::WasmFeatures::EXCEPTIONS
-                | wasmparser::WasmFeatures::TAIL_CALL;
-            wasmparser::Validator::new_with_features(features)
-                .validate_all(bytes)
-                .map_err(invalid)?;
+            wasmparser::Validator::new_with_features(
+                crate::runtime_artifact::program_validation_features(),
+            )
+            .validate_all(bytes)
+            .map_err(invalid)?;
         }
         let declared_operands = declared_operands.unwrap_or_default();
         if declared_operands

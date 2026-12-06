@@ -38,7 +38,14 @@ fn artifact() -> WasmArtifact {
 fn signature(bytes: &[u8], function: u32) -> FuncType {
     let mut types = Vec::new();
     let mut functions = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("module decodes") {
             Payload::TypeSection(groups) => {
                 for group in groups {
@@ -70,7 +77,14 @@ fn signature(bytes: &[u8], function: u32) -> FuncType {
 
 fn operators(bytes: &[u8], wanted: u32) -> Vec<Operator<'_>> {
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("module decodes") {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {
@@ -113,6 +127,7 @@ fn both_has_instance_entries_share_one_typed_whole_completion_kernel() {
         WasmFeatures::GC,
         WasmFeatures::EXCEPTIONS,
         WasmFeatures::TAIL_CALL,
+        WasmFeatures::COMPACT_IMPORTS,
     ] {
         features.set(feature, true);
     }

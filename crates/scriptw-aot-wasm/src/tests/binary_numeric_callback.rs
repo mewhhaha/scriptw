@@ -7,7 +7,12 @@ use wasmparser::{CompositeInnerType, StorageType, SubType, TypeRef, UnpackedInde
 fn types_and_declarations(bytes: &[u8]) -> (Vec<SubType>, Vec<u32>) {
     let mut types = Vec::new();
     let mut declarations = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("module decodes") {
             Payload::TypeSection(groups) => {
                 for group in groups {
@@ -80,7 +85,12 @@ fn ordinary_and_arrow_number_callbacks_publish_real_scalar_thunks() {
     );
     let mut referenced = BTreeSet::new();
     let mut index = imported_function_count(&artifact);
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("P decodes") else {
             continue;
         };
@@ -159,7 +169,12 @@ fn optional_callback_field_is_typed_immutable_and_native_code_publishes_null() {
     let publication_width = trailing_fields.len() + 2;
     let all_null_publications = |bytes: &[u8]| {
         let mut publications = 0usize;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             let Payload::CodeSectionEntry(body) = payload.expect("module decodes") else {
                 continue;
             };
@@ -250,7 +265,12 @@ fn real_runtime_comparators_call_the_optional_typed_entry() {
     let runtime = artifact.runtime().expect("sort uses R");
     let mut typed_calls = 0;
     let signature = StaticSignature::BinaryNumericCallback.type_index();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::CodeSectionEntry(body) = payload.expect("R decodes") {
             typed_calls += body.get_operators_reader().unwrap().into_iter().filter(|operator| {
                 matches!(operator.as_ref().unwrap(), Operator::CallRef { type_index } if *type_index == signature)

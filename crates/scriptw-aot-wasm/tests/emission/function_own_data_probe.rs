@@ -56,6 +56,72 @@ fn assert_cast_function_header(body: &[Operator<'_>], function: u32) {
 fn assert_direct_function_header(body: &[Operator<'_>], function: u32, object: u32) {
     let mut arms = Vec::new();
     for start in 0..body.len().saturating_sub(1) {
+        if let Operator::BrOnCast {
+            relative_depth,
+            to_ref_type,
+            ..
+        } = &body[start]
+        {
+            if !to_ref_type.is_nullable()
+                && matches!(
+                    to_ref_type.heap_type(),
+                    HeapType::Concrete(index) if index.as_module_index() == Some(function)
+                )
+            {
+                let mut depth: i32 = 0;
+                let mut target_end = None;
+                for (index, op) in body.iter().enumerate().skip(start + 1) {
+                    match op {
+                        Operator::Block { .. }
+                        | Operator::Loop { .. }
+                        | Operator::If { .. }
+                        | Operator::TryTable { .. } => depth += 1,
+                        Operator::End => {
+                            if depth == -(*relative_depth as i32) {
+                                target_end = Some(index);
+                                break;
+                            }
+                            depth -= 1;
+                        }
+                        _ => {}
+                    }
+                }
+                if let Some(end_idx) = target_end {
+                    let arm_start = end_idx + 1;
+                    let mut arm_depth = 0;
+                    let arm_end = (arm_start..body.len())
+                        .find(|&index| {
+                            match &body[index] {
+                                Operator::Block { .. }
+                                | Operator::Loop { .. }
+                                | Operator::If { .. }
+                                | Operator::TryTable { .. } => arm_depth += 1,
+                                Operator::Br { .. } | Operator::End if arm_depth == 0 => {
+                                    return true;
+                                }
+                                Operator::End => arm_depth -= 1,
+                                _ => {}
+                            }
+                            false
+                        })
+                        .expect("cast callable arm closes");
+                    let arm = &body[arm_start..arm_end];
+                    if arm.iter().any(|op| {
+                        matches!(
+                            op,
+                            Operator::StructGet {
+                                struct_type_index,
+                                field_index,
+                            } if *struct_type_index == function
+                                && *field_index == GcSnapshotField::FunctionObject.index()
+                        )
+                    }) {
+                        arms.push(arm);
+                    }
+                }
+            }
+            continue;
+        }
         if !is_test(&body[start], function) || !matches!(body[start + 1], Operator::If { .. }) {
             continue;
         }

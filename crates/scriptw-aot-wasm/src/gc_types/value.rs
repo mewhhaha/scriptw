@@ -404,6 +404,95 @@ impl<T: GcHeapType> GcLocal<T, Nullable> {
     }
 }
 impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
+    /// The reference as `Sub`, after branching to `other` for null and for
+    /// every other layout. A sealed `Sub` takes one inline `br_on_cast`; an
+    /// open `Sub` with at most [`MAX_SEALED_TEST_ALTERNATIVES`] sealed
+    /// descendants tests each descendant inline instead of a host subtype
+    /// query.
+    pub(crate) fn subtype_or_branch<Sub: GcSubtype<T>>(
+        &self,
+        schema: &RuntimeSchema,
+        other: crate::LabelDepth,
+        function: &mut Function,
+    ) -> GcStackReference<Sub> {
+        cast_or_branch::<Sub>(
+            Instruction::LocalGet(self.index),
+            schema.reference_type::<T>(GcNullability::Nullable),
+            schema,
+            other,
+            function,
+        )
+    }
+
+    /// Runs `then` with the proved `Sub` reference when this local holds one.
+    pub(crate) fn if_subtype<Sub: GcSubtype<T>>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<Sub>, &mut Function),
+    ) {
+        match try_if_cast::<Sub, core::convert::Infallible>(
+            Instruction::LocalGet(self.index),
+            schema.reference_type::<T>(GcNullability::Nullable),
+            schema,
+            function,
+            |matched, function| {
+                then(matched, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+
+    /// Runs fallible `then` with the proved `Sub` reference when this local
+    /// holds one.
+    pub(crate) fn try_if_subtype<Sub: GcSubtype<T>>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<Sub>, &mut Function) -> Result<(), crate::EmitError>,
+    ) -> Result<(), crate::EmitError> {
+        try_if_cast::<Sub, crate::EmitError>(
+            Instruction::LocalGet(self.index),
+            schema.reference_type::<T>(GcNullability::Nullable),
+            schema,
+            function,
+            then,
+        )
+    }
+
+    /// Runs `then` with the proved `Sub` reference when this local holds one,
+    /// or `otherwise` for null and every other layout.
+    pub(crate) fn if_subtype_else<Sub: GcSubtype<T>, C>(
+        &self,
+        schema: &RuntimeSchema,
+        context: &mut C,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<Sub>, &mut C, &mut Function),
+        otherwise: impl FnOnce(&mut C, &mut Function),
+    ) {
+        match try_if_cast_else::<Sub, C, core::convert::Infallible>(
+            Instruction::LocalGet(self.index),
+            schema.reference_type::<T>(GcNullability::Nullable),
+            schema,
+            context,
+            function,
+            |matched, context, function| {
+                then(matched, context, function);
+                Ok(())
+            },
+            |context, function| {
+                otherwise(context, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+
     /// The reference as the sealed layout `Sub`, after branching to `other`
     /// for null and for every other layout: one inline header test, where a
     /// test followed by a cast would compare the header twice.
@@ -440,6 +529,60 @@ impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
     }
 }
 
+impl GcLocal<JavaScriptObject, Nullable> {
+    /// Projects the ordinary header when this edge matches one of the sealed
+    /// `layouts`, or null otherwise, via one stack-threaded `br_on_cast` chain.
+    pub(crate) fn project_ordinary_header_or_null(
+        &self,
+        layouts: &[GcLayout],
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<OrdinaryObject, Nullable> {
+        project_ordinary_header_from_layouts(
+            Instruction::LocalGet(self.index),
+            schema.reference_type::<JavaScriptObject>(GcNullability::Nullable),
+            layouts,
+            schema,
+            function,
+        )
+    }
+}
+
+/// Casts the reference that `load` pushes, of type `from`, to `T`, or branches
+/// to `other` without it. For an open layout with at most
+/// [`MAX_SEALED_TEST_ALTERNATIVES`] sealed descendants, tests each sealed
+/// descendant inline via `br_on_cast` to avoid a host subtype query.
+fn cast_or_branch<T: GcHeapType>(
+    load: Instruction<'static>,
+    from: RefType,
+    schema: &RuntimeSchema,
+    other: crate::LabelDepth,
+    function: &mut Function,
+) -> GcStackReference<T> {
+    let target = schema.reference_type::<T>(GcNullability::NonNullable);
+    function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(target))));
+    function.instruction(&load);
+    if let Some(alternatives) = schema.sealed_test_alternatives::<T>() {
+        for to_ref_type in alternatives {
+            function.instruction(&Instruction::BrOnCast {
+                relative_depth: 0,
+                from_ref_type: from,
+                to_ref_type,
+            });
+        }
+    } else {
+        function.instruction(&Instruction::BrOnCast {
+            relative_depth: 0,
+            from_ref_type: from,
+            to_ref_type: target,
+        });
+    }
+    function.instruction(&Instruction::Drop);
+    function.branch_to_label(other);
+    function.instruction(&Instruction::End);
+    GcStackReference::new()
+}
+
 /// Casts the reference that `load` pushes, of type `from`, to the sealed
 /// layout `T`, or branches to `other` without it.
 fn sealed_cast_or_branch<T: GcHeapType>(
@@ -453,16 +596,130 @@ fn sealed_cast_or_branch<T: GcHeapType>(
         T::LAYOUT.sealed_descendants().is_empty(),
         "one inline test identifies only a sealed layout"
     );
+    cast_or_branch::<T>(load, from, schema, other, function)
+}
+
+fn try_if_cast<T: GcHeapType, E>(
+    load: Instruction<'static>,
+    from: RefType,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+    then: impl FnOnce(GcStackReference<T>, &mut Function) -> Result<(), E>,
+) -> Result<(), E> {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
+    let matched = cast_or_branch::<T>(load, from, schema, done, function);
+    then(matched, function)?;
+    function.instruction(&Instruction::End);
+    Ok(())
+}
+
+fn try_if_cast_else<T: GcHeapType, C, E>(
+    load: Instruction<'static>,
+    from: RefType,
+    schema: &RuntimeSchema,
+    context: &mut C,
+    function: &mut Function,
+    then: impl FnOnce(GcStackReference<T>, &mut C, &mut Function) -> Result<(), E>,
+    otherwise: impl FnOnce(&mut C, &mut Function) -> Result<(), E>,
+) -> Result<(), E> {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
     let target = schema.reference_type::<T>(GcNullability::NonNullable);
-    function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(target))));
+    if schema.sealed_test_alternatives::<T>().is_none() && from.nullable {
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(from))));
+        function.instruction(&load);
+        function.instruction(&Instruction::BrOnCastFail {
+            relative_depth: 0,
+            from_ref_type: from,
+            to_ref_type: target,
+        });
+        then(GcStackReference::new(), context, function)?;
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Drop);
+    } else {
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let miss = function.label_depth();
+        let matched = cast_or_branch::<T>(load, from, schema, miss, function);
+        then(matched, context, function)?;
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+    }
+    otherwise(context, function)?;
+    function.instruction(&Instruction::End);
+    Ok(())
+}
+
+/// Projects an `OrdinaryObject` header when `load` (of type `from`) matches
+/// one of the sealed `layouts`, or null otherwise, via one stack-threaded
+/// `br_on_cast` chain with one load and no `ref.test` or `ref.cast`.
+fn project_ordinary_header_from_layouts(
+    load: Instruction<'static>,
+    from: RefType,
+    layouts: &[GcLayout],
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) -> GcStackReference<OrdinaryObject, Nullable> {
+    let output = schema.reference_type::<OrdinaryObject>(GcNullability::Nullable);
+    let mut cases = Vec::with_capacity(layouts.len());
+    for &layout in layouts {
+        assert!(
+            layout.sealed_descendants().is_empty(),
+            "header projection expects sealed layouts"
+        );
+        let projection = layout
+            .object_projection()
+            .expect("header projection layout must own or carry an OrdinaryObject header");
+        cases.push((layout, projection));
+    }
+    function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
+    let done = function.label_depth();
+    let mut labels = Vec::with_capacity(cases.len());
+    for &(layout, ref projection) in cases.iter().rev() {
+        let target = schema
+            .types
+            .layouts
+            .reference(layout, GcNullability::NonNullable);
+        let label = match projection {
+            ObjectHeaderProjection::Own => done,
+            ObjectHeaderProjection::Field(_) => {
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(target))));
+                function.label_depth()
+            }
+        };
+        labels.push((target, label));
+    }
+    labels.reverse();
     function.instruction(&load);
-    function.instruction(&Instruction::BrOnCast {
-        relative_depth: 0,
-        from_ref_type: from,
-        to_ref_type: target,
-    });
+    for &(target, label) in &labels {
+        function.branch_on_cast_to_label(label, from, target);
+    }
     function.instruction(&Instruction::Drop);
-    function.branch_to_label(other);
+    function.instruction(&Instruction::RefNull(output.heap_type));
+    let mut remaining = cases
+        .iter()
+        .filter(|(_, projection)| matches!(projection, ObjectHeaderProjection::Field(_)))
+        .count();
+    if remaining > 0 {
+        function.branch_to_label(done);
+    }
+    for (layout, projection) in cases {
+        match projection {
+            ObjectHeaderProjection::Own => {}
+            ObjectHeaderProjection::Field(field) => {
+                function.instruction(&Instruction::End);
+                function.instruction(&Instruction::StructGet {
+                    struct_type_index: schema.types.layouts.layout_index(layout),
+                    field_index: field.raw(),
+                });
+                remaining -= 1;
+                if remaining > 0 {
+                    function.branch_to_label(done);
+                }
+            }
+        }
+    }
     function.instruction(&Instruction::End);
     GcStackReference::new()
 }
@@ -1867,6 +2124,131 @@ impl ValueLocals {
         ));
         GcStackReference::new()
     }
+    /// Runs `then` with the proved sealed `T` reference when this value holds
+    /// one. Reads the reference itself, never the value tag.
+    pub(crate) fn if_sealed_reference<T: JavaScriptReference>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut Function),
+    ) {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        match try_if_cast::<T, core::convert::Infallible>(
+            Instruction::LocalGet(self.reference.index),
+            RefType::EQREF,
+            schema,
+            function,
+            |matched, function| {
+                then(matched, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+
+    /// Runs fallible `then` with the proved sealed `T` reference when this
+    /// value holds one.
+    pub(crate) fn try_if_sealed_reference<T: JavaScriptReference>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut Function) -> Result<(), crate::EmitError>,
+    ) -> Result<(), crate::EmitError> {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        try_if_cast::<T, crate::EmitError>(
+            Instruction::LocalGet(self.reference.index),
+            RefType::EQREF,
+            schema,
+            function,
+            then,
+        )
+    }
+
+    /// Runs `then` with the proved sealed `T` reference when this value holds
+    /// one, or `otherwise` for every other value, null included.
+    pub(crate) fn if_sealed_reference_else<T: JavaScriptReference, C>(
+        &self,
+        schema: &RuntimeSchema,
+        context: &mut C,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut C, &mut Function),
+        otherwise: impl FnOnce(&mut C, &mut Function),
+    ) {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        match try_if_cast_else::<T, C, core::convert::Infallible>(
+            Instruction::LocalGet(self.reference.index),
+            RefType::EQREF,
+            schema,
+            context,
+            function,
+            |matched, context, function| {
+                then(matched, context, function);
+                Ok(())
+            },
+            |context, function| {
+                otherwise(context, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+
+    /// Runs fallible `then` with the proved sealed `T` reference when this
+    /// value holds one, or `otherwise` for every other value, null included.
+    pub(crate) fn try_if_sealed_reference_else<T: JavaScriptReference, C>(
+        &self,
+        schema: &RuntimeSchema,
+        context: &mut C,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut C, &mut Function) -> Result<(), crate::EmitError>,
+        otherwise: impl FnOnce(&mut C, &mut Function) -> Result<(), crate::EmitError>,
+    ) -> Result<(), crate::EmitError> {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        try_if_cast_else::<T, C, crate::EmitError>(
+            Instruction::LocalGet(self.reference.index),
+            RefType::EQREF,
+            schema,
+            context,
+            function,
+            then,
+            otherwise,
+        )
+    }
+
+    /// Projects the ordinary header when this value's reference matches one of
+    /// the sealed `layouts`, or null otherwise, via one stack-threaded
+    /// `br_on_cast` chain.
+    pub(crate) fn project_ordinary_header_or_null(
+        &self,
+        layouts: &[GcLayout],
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<OrdinaryObject, Nullable> {
+        project_ordinary_header_from_layouts(
+            Instruction::LocalGet(self.reference.index),
+            RefType::EQREF,
+            layouts,
+            schema,
+            function,
+        )
+    }
+
     /// The reference as the sealed layout `T`, after branching to `other`
     /// for every other reference, null included. Like `cast_reference`, the
     /// test reads the reference itself, never the value tag.
@@ -4071,6 +4453,23 @@ where
             array_type_index_src: self.type_index().raw(),
         });
     }
+
+    /// Fills `length` elements of `destination[destination_index..]` with `value`.
+    pub(crate) fn fill_range<R: GcFieldNullability>(
+        &self,
+        destination: &GcLocal<T, R>,
+        destination_index: impl Into<GcIndex>,
+        value: GcOperand<'_, V, N>,
+        length: impl Into<GcIndex>,
+        _schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        destination.access(function);
+        destination_index.into().emit(function);
+        value.emit(function);
+        length.into().emit(function);
+        function.instruction(&Instruction::ArrayFill(self.type_index().raw()));
+    }
 }
 
 /// The longest String the implementation creates, derived from the heap a
@@ -4376,8 +4775,28 @@ impl StringConstruction {
         );
     }
 
+    /// Fill `length` code units starting at `destination_index` with a single
+    /// UTF-16 `unit` in this unpublished backing array.
+    pub(crate) fn fill_units(
+        &self,
+        destination_index: impl Into<GcIndex>,
+        unit: I32Local,
+        length: impl Into<GcIndex>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        self.units.load(schema, function);
+        destination_index.into().emit(function);
+        unit.load(function);
+        length.into().emit(function);
+        function.instruction(&Instruction::ArrayFill(
+            schema.array_type::<CodeUnitArray>().type_index().raw(),
+        ));
+    }
+
     /// Fill a span with the exact UTF-16 prefix of a repeated immutable pattern.
-    /// Seed one pattern, then copy the initialized prefix in doubling chunks.
+    /// Single-unit patterns lower directly to `array.fill`; multi-unit patterns
+    /// seed one pattern, then copy the initialized prefix in doubling chunks.
     /// No published string is mutable and no intermediate strings are exposed.
     pub(crate) fn copy_repeated_units_from(
         &self,
@@ -4403,6 +4822,20 @@ impl StringConstruction {
         // Repeat has zero extent for an empty source; pad returns before here.
         function.instruction(&Instruction::Unreachable);
         function.instruction(&Instruction::End);
+        length.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.units.load(schema, function);
+        destination_index.load(function);
+        source.load(schema, function);
+        function.instruction(&Instruction::I32Const(0));
+        schema.array_type::<CodeUnitArray>().emit_get(function);
+        extent.load(function);
+        function.instruction(&Instruction::ArrayFill(
+            schema.array_type::<CodeUnitArray>().type_index().raw(),
+        ));
+        function.instruction(&Instruction::Else);
         extent.load(function);
         length.load(function);
         extent.load(function);
@@ -4449,6 +4882,7 @@ impl StringConstruction {
         function.instruction(&Instruction::I32Add);
         copied.store(function);
         function.instruction(&Instruction::Br(0));
+        function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);

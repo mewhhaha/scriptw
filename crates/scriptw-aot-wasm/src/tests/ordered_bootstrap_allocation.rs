@@ -19,7 +19,12 @@ fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
 
 fn body(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -37,16 +42,19 @@ fn fresh_realms_allocate_global_backing_without_property_entries_or_dictionary_a
     let runtime = artifact.runtime().unwrap().bytes();
     let program = artifact.bytes.as_slice();
     let names = function_names_in_bytes(runtime);
-    let main = Parser::new(0)
-        .parse_all(program)
-        .find_map(|section| match section.unwrap() {
-            Payload::ExportSection(exports) => exports
-                .into_iter()
-                .map(Result::unwrap)
-                .find_map(|export| (export.name == "main").then_some(export.index)),
-            _ => None,
-        })
-        .expect("P exports the entry Realm producer");
+    let main = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(program)
+    .find_map(|section| match section.unwrap() {
+        Payload::ExportSection(exports) => exports
+            .into_iter()
+            .map(Result::unwrap)
+            .find_map(|export| (export.name == "main").then_some(export.index)),
+        _ => None,
+    })
+    .expect("P exports the entry Realm producer");
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
         crate::RuntimeSourceCompilationProfile::Portable,
     ))
@@ -261,7 +269,12 @@ fn eager_layout_births_keep_demand_recipe_and_constructor_allocation_owners() {
     let mut types = Vec::new();
     let mut declarations = Vec::new();
     let mut exports = std::collections::BTreeSet::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(groups) => {
                 for group in groups {
@@ -536,7 +549,12 @@ fn actual_realm_bootstrap_installs_checked_rows_through_one_counted_loop() {
     let mut segments = Vec::new();
     let mut bootstrap_bytes = 0;
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::CodeSectionEntry(encoded) => {
                 if next == bootstrap_index {

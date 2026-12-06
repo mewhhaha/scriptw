@@ -309,6 +309,55 @@ impl FunctionBuilder<'_> {
         first_uppercase.store(f);
         index.set_constant(0, f);
         let done = self.open_frame(ControlFrameKind::Block, f);
+        let simd_scan_done = self.open_frame(ControlFrameKind::Block, f);
+        length.load(f);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_THRESHOLD));
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(simd_scan_done, f);
+        let vector = f.reserve_typed_local(ValType::V128);
+        let lane_index = s.reserve_i32_local(f);
+        let simd_scan = self.open_frame(ControlFrameKind::Loop, f);
+        length.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(simd_scan_done, f);
+        emit_load_code_unit_x8(&units, index, lane_index, vector, s, f);
+        f.instruction(&Instruction::LocalGet(vector));
+        f.instruction(&Instruction::V128Const(splat_u16(0xFF00)));
+        f.instruction(&Instruction::V128And);
+        f.instruction(&Instruction::V128AnyTrue);
+        self.emit_branch_if_to_target(fallback, f);
+        first_uppercase.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        emit_latin1_uppercase_mask_v128(vector, f);
+        f.instruction(&Instruction::I16x8Bitmask);
+        unit.store(f);
+        unit.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        index.load(f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Ctz);
+        f.instruction(&Instruction::I32Add);
+        first_uppercase.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        index.load(f);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Add);
+        index.store(f);
+        self.emit_branch_to_target(simd_scan, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(lane_index, f);
+        f.release_typed_local(vector);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let scanned = self.open_frame(ControlFrameKind::Block, f);
         let scan = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
@@ -352,6 +401,41 @@ impl FunctionBuilder<'_> {
         construction.copy_units_from(index, &units, first_uppercase, s, f);
         first_uppercase.load(f);
         index.store(f);
+        let simd_fill_done = self.open_frame(ControlFrameKind::Block, f);
+        length.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_THRESHOLD));
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(simd_fill_done, f);
+        let vector = f.reserve_typed_local(ValType::V128);
+        let lane_index = s.reserve_i32_local(f);
+        let simd_fill = self.open_frame(ControlFrameKind::Loop, f);
+        length.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32LtU);
+        self.emit_branch_if_to_target(simd_fill_done, f);
+        emit_load_code_unit_x8(&units, index, lane_index, vector, s, f);
+        emit_latin1_uppercase_mask_v128(vector, f);
+        f.instruction(&Instruction::V128Const(splat_u16(0x0020)));
+        f.instruction(&Instruction::V128And);
+        f.instruction(&Instruction::LocalGet(vector));
+        f.instruction(&Instruction::V128Or);
+        f.instruction(&Instruction::LocalSet(vector));
+        emit_store_code_unit_x8(&construction, index, lane_index, unit, vector, s, f);
+        index.load(f);
+        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Add);
+        index.store(f);
+        self.emit_branch_to_target(simd_fill, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(lane_index, f);
+        f.release_typed_local(vector);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         let complete = self.open_frame(ControlFrameKind::Block, f);
         let fill = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
@@ -953,6 +1037,93 @@ impl FunctionBuilder<'_> {
             Ok(())
         })
     }
+}
+
+const SIMD_CODE_UNIT_LANES: i32 = 8;
+const SIMD_CODE_UNIT_THRESHOLD: i32 = 2 * SIMD_CODE_UNIT_LANES;
+
+const fn splat_u16(unit: u16) -> i128 {
+    let lane = unit as u128;
+    (lane
+        | (lane << 16)
+        | (lane << 32)
+        | (lane << 48)
+        | (lane << 64)
+        | (lane << 80)
+        | (lane << 96)
+        | (lane << 112)) as i128
+}
+
+fn emit_load_code_unit_x8(
+    units: &GcLocal<CodeUnitArray>,
+    base: I32Local,
+    lane_index: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let code_units = schema.array_type::<CodeUnitArray>();
+    function.instruction(&Instruction::V128Const(0));
+    for lane in 0..SIMD_CODE_UNIT_LANES as u8 {
+        let index = if lane == 0 {
+            base
+        } else {
+            base.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+            lane_index.store(function);
+            lane_index
+        };
+        let _ = code_units.read(units, index, schema, function);
+        function.instruction(&Instruction::I16x8ReplaceLane(lane));
+    }
+    function.instruction(&Instruction::LocalSet(vector));
+}
+
+fn emit_store_code_unit_x8(
+    construction: &StringConstruction,
+    base: I32Local,
+    lane_index: I32Local,
+    unit: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    for lane in 0..SIMD_CODE_UNIT_LANES as u8 {
+        let write_index = if lane == 0 {
+            base
+        } else {
+            base.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+            lane_index.store(function);
+            lane_index
+        };
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::I16x8ExtractLaneU(lane));
+        unit.store(function);
+        construction.write(write_index, unit, schema, function);
+    }
+}
+
+/// Pushes an `i16x8` mask with `0xFFFF` in each Latin-1 uppercase lane
+/// (`'A'..='Z'`, `U+00C0..=U+00D6`, `U+00D8..=U+00DE`) and `0x0000` elsewhere.
+fn emit_latin1_uppercase_mask_v128(vector: u32, f: &mut Function) {
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u16(0x0041)));
+    f.instruction(&Instruction::I16x8Sub);
+    f.instruction(&Instruction::V128Const(splat_u16(26)));
+    f.instruction(&Instruction::I16x8LtU);
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u16(0x00C0)));
+    f.instruction(&Instruction::I16x8Sub);
+    f.instruction(&Instruction::V128Const(splat_u16(31)));
+    f.instruction(&Instruction::I16x8LtU);
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u16(0x00D7)));
+    f.instruction(&Instruction::I16x8Ne);
+    f.instruction(&Instruction::V128And);
+    f.instruction(&Instruction::V128Or);
 }
 
 fn emit_latin1_uppercase_test(unit: I32Local, f: &mut Function) {

@@ -98,7 +98,7 @@ fn packed_constant_images_use_a_fresh_constructor_at_every_original_site() {
     let encoded = reencode::encode(&first, &a).unwrap();
     let mut calls = Vec::new();
     let mut allocations = 0;
-    for payload in wasmparser::Parser::new(0).parse_all(&encoded) {
+    for payload in super::parser().parse_all(&encoded) {
         if let wasmparser::Payload::CodeSectionEntry(body) = payload.unwrap() {
             let mut reader = body.get_operators_reader().unwrap();
             while !reader.eof() {
@@ -123,7 +123,7 @@ fn transformed_indices_and_gc_signatures_validate_with_source_data_removed() {
             .validate_all(&transformed)
             .unwrap();
         let mut imports = Vec::new();
-        for payload in wasmparser::Parser::new(0).parse_all(&transformed) {
+        for payload in super::parser().parse_all(&transformed) {
             match payload.unwrap() {
                 wasmparser::Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {
@@ -173,7 +173,7 @@ fn function_and_indirect_names_follow_the_same_pruned_index_map() {
     let encoded = reencode::encode(&bytes, &plan).unwrap();
     let mut function_names = Vec::new();
     let mut local_owners = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(&encoded) {
+    for payload in super::parser().parse_all(&encoded) {
         if let wasmparser::Payload::CustomSection(section) = payload.unwrap() {
             if let wasmparser::KnownCustom::Name(reader) = section.as_known() {
                 for name in reader {

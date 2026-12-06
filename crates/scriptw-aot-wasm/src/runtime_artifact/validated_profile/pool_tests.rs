@@ -11,6 +11,7 @@ fn cold_and_warm_runtime_identity_ignore_the_owned_pool_memo_state() {
             layout.imported_functions,
             layout.function_types.clone(),
             layout.globals.clone(),
+            layout.tags.clone(),
             layout.pool,
         ),
         actual.layout_admission.unwrap(),

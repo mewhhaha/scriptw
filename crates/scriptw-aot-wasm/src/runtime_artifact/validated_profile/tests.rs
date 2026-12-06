@@ -42,6 +42,7 @@ fn corrupt_runtime(bytes: Vec<u8>, admitted: bool) -> Arc<RuntimeArtifact> {
             layout.imported_functions,
             layout.function_types.clone(),
             layout.globals.clone(),
+            layout.tags.clone(),
             layout.pool,
         ),
         layout_admission: if admitted {
@@ -57,7 +58,9 @@ fn profile_image(profile: IntlCompilationProfile, duplicate: bool) -> Vec<u8> {
     let selected = selection.selected().unwrap();
     let runtime = runtime();
     let mut module = Module::new();
-    for payload in wasmparser::Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in
+        crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(runtime.bytes())
+    {
         let payload = payload.unwrap();
         if matches!(&payload, wasmparser::Payload::CustomSection(section) if section.name().starts_with("scriptw.intl"))
         {

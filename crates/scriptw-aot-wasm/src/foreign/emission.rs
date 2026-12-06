@@ -36,8 +36,9 @@ impl ForeignImportTypes {
     }
 }
 
-/// P currently has no other Wasm tags: ordinary JS abrupt completion uses its
-/// existing Completion ABI. This index is minted together with its one import.
+/// P's optional foreign error tag follows any imported runtime exception tags
+/// (e.g. `$js_exn` imported from R as `scriptw_runtime.t0` at tag index 0).
+/// This index is minted together with its import base.
 #[derive(Clone, Copy)]
 pub(crate) struct ForeignErrorTagIndex(u32);
 
@@ -69,6 +70,7 @@ impl ForeignImportPlan {
         registry: &ForeignModuleRegistry,
         types: ForeignImportTypes,
         layout: &FunctionIndexLayout,
+        imported_runtime_tags: u32,
     ) -> Result<Self, EmitError> {
         let mut functions = BTreeMap::new();
         for (id, declaration) in registry.functions() {
@@ -92,7 +94,9 @@ impl ForeignImportPlan {
         {
             return Err(foreign_error("declaration and type inventories differ"));
         }
-        let error_tag = registry.error_tag().map(|_| ForeignErrorTagIndex(0));
+        let error_tag = registry
+            .error_tag()
+            .map(|_| ForeignErrorTagIndex(imported_runtime_tags));
         Ok(Self {
             registry: registry.clone(),
             functions,

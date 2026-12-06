@@ -17,7 +17,12 @@ fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
 
 fn body(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -227,7 +232,12 @@ fn layout_accessors_are_deferred_and_demand_accessors_keep_the_shared_typed_tail
     let mut signatures = Vec::new();
     let mut declarations = Vec::new();
     let mut exported = false;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(groups) => {
                 for group in groups {

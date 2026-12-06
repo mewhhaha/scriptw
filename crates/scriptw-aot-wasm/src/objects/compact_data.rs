@@ -52,26 +52,25 @@ impl FunctionBuilder<'_> {
         let result = schema
             .reserve_gc_local::<OrdinaryPropertyStorage, Nullable>(f)
             .initialize_null(schema, f);
-        storage.is_subtype::<OrdinaryPropertyStorage>(schema, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        result.replace(
-            storage
-                .load(schema, f)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, f)
-                .nullable(),
+        storage.if_subtype_else::<OrdinaryPropertyStorage, _>(
+            schema,
+            &mut (),
             f,
+            |ordinary, _, f| {
+                result.replace(ordinary.nullable(), f);
+            },
+            |_, f| {
+                let converted = schema.helper_reference_on_stack(
+                    schema.call_helper(
+                        crate::runtime_helpers::OrdinaryPropertyStorageEnsureArguments::new(object),
+                        self.runtime_helper_base()
+                            .expect("ordinary storage requires registered runtime kernels"),
+                        f,
+                    ),
+                );
+                result.replace(converted.nullable(), f);
+            },
         );
-        f.instruction(&Instruction::Else);
-        let converted = schema.helper_reference_on_stack(
-            schema.call_helper(
-                crate::runtime_helpers::OrdinaryPropertyStorageEnsureArguments::new(object),
-                self.runtime_helper_base()
-                    .expect("ordinary storage requires registered runtime kernels"),
-                f,
-            ),
-        );
-        result.replace(converted.nullable(), f);
-        f.instruction(&Instruction::End);
         let concrete = schema
             .reserve_gc_local(f)
             .initialize(result.load(schema, f).require_non_null(f), f);
@@ -99,51 +98,40 @@ impl FunctionBuilder<'_> {
         let result = schema
             .reserve_gc_local::<OrdinaryPropertyStorage, Nullable>(&mut f)
             .initialize_null(schema, &mut f);
-        base.is_subtype::<OrdinaryPropertyStorage>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        result.replace(
-            base.load(schema, &mut f)
-                .cast_subtype::<OrdinaryPropertyStorage>(schema, &mut f)
-                .nullable(),
+        let done = self.open_frame(ControlFrameKind::Block, &mut f);
+        base.if_subtype::<OrdinaryPropertyStorage>(schema, &mut f, |ordinary, f| {
+            result.replace(ordinary.nullable(), f);
+            self.emit_branch_to_target(done, f);
+        });
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, &mut f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            let converted = self.emit_promote_intrinsic_properties(&p.object, &intrinsic, f)?;
+            result.replace(converted.load(schema, f).nullable(), f);
+            converted.clear(f);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.if_subtype::<crate::gc_types::GlobalBuiltinBacking>(
+            schema,
             &mut f,
+            |backing_ref, f| {
+                let backing = schema.reserve_gc_local(f).initialize(backing_ref, f);
+                let append = self.emit_ensure_global_builtin_append(&backing, f);
+                result.replace(append.load(schema, f).nullable(), f);
+                append.clear(f);
+                backing.clear(f);
+                self.emit_branch_to_target(done, f);
+            },
         );
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let intrinsic = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, &mut f),
-            &mut f,
-        );
-        let converted = self.emit_promote_intrinsic_properties(&p.object, &intrinsic, &mut f)?;
-        result.replace(converted.load(schema, &mut f).nullable(), &mut f);
-        converted.clear(&mut f);
-        intrinsic.clear(&mut f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<crate::gc_types::GlobalBuiltinBacking>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let backing = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<crate::gc_types::GlobalBuiltinBacking>(schema, &mut f),
-            &mut f,
-        );
-        let append = self.emit_ensure_global_builtin_append(&backing, &mut f);
-        result.replace(append.load(schema, &mut f).nullable(), &mut f);
-        append.clear(&mut f);
-        backing.clear(&mut f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<InlineSymbolPropertyStorage>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let symbols = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<InlineSymbolPropertyStorage>(schema, &mut f),
-            &mut f,
-        );
-        let converted = self.emit_promote_inline_symbols(&p.object, &symbols, &mut f);
-        result.replace(converted.load(schema, &mut f).nullable(), &mut f);
-        converted.clear(&mut f);
-        symbols.clear(&mut f);
-        f.instruction(&Instruction::Else);
+        base.if_subtype::<InlineSymbolPropertyStorage>(schema, &mut f, |symbols_ref, f| {
+            let symbols = schema.reserve_gc_local(f).initialize(symbols_ref, f);
+            let converted = self.emit_promote_inline_symbols(&p.object, &symbols, f);
+            result.replace(converted.load(schema, f).nullable(), f);
+            converted.clear(f);
+            symbols.clear(f);
+            self.emit_branch_to_target(done, f);
+        });
         let compact = schema.reserve_gc_local(&mut f).initialize(
             base.load(schema, &mut f)
                 .cast_subtype::<CompactDataStorage>(schema, &mut f),
@@ -248,13 +236,7 @@ impl FunctionBuilder<'_> {
         compact.clear(&mut f);
         schema.release_i32_local(index, &mut f);
         schema.release_i32_local(count, &mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         result.load(schema, &mut f).require_non_null(&mut f);
         result.clear(&mut f);
@@ -721,24 +703,7 @@ impl RuntimeSchema {
         miss: crate::LabelDepth,
         f: &mut Function,
     ) -> GcStackReference<CompactDataStorage> {
-        let result = self.reference_type::<CompactDataStorage>(GcNullability::NonNullable);
-        f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(result))));
-        let compact = ReferenceResultBlock::<CompactDataStorage>::opened(f.label_depth());
-        let source = self.reference_type::<ObjectPropertyStorage>(GcNullability::NonNullable);
-        let _ = base.load(self, f);
-        for layout in [
-            self.reference_type::<InlineCompactDataStorage>(GcNullability::NonNullable),
-            self.reference_type::<ArrayCompactDataStorage>(GcNullability::NonNullable),
-        ] {
-            f.instruction(&Instruction::BrOnCast {
-                relative_depth: 0,
-                from_ref_type: source,
-                to_ref_type: layout,
-            });
-        }
-        f.instruction(&Instruction::Drop);
-        f.branch_to_label(miss);
-        compact.close(f)
+        base.subtype_or_branch::<CompactDataStorage>(self, miss, f)
     }
 
     /// Reads a slot already proved by a key probe or cache for this shape.
@@ -760,29 +725,29 @@ impl RuntimeSchema {
         slot_proved: bool,
         f: &mut Function,
     ) {
-        storage.is_subtype::<InlineCompactDataStorage>(self, f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        let inline = self.reserve_gc_local(f).initialize(
-            storage
-                .load(self, f)
-                .cast_subtype::<InlineCompactDataStorage>(self, f),
+        storage.if_subtype_else::<InlineCompactDataStorage, _>(
+            self,
+            &mut (),
             f,
+            |inline_ref, _, f| {
+                let inline = self.reserve_gc_local(f).initialize(inline_ref, f);
+                if !slot_proved {
+                    self.emit_check_inline_compact_slot(&inline, slot, f);
+                }
+                self.emit_inline_compact_recorded_value_at(&inline, slot, value, f);
+                inline.clear(f);
+            },
+            |_, f| {
+                let array = self.reserve_gc_local(f).initialize(
+                    storage
+                        .load(self, f)
+                        .cast_subtype::<ArrayCompactDataStorage>(self, f),
+                    f,
+                );
+                self.emit_array_compact_value_at(&array, slot, value, f);
+                array.clear(f);
+            },
         );
-        if !slot_proved {
-            self.emit_check_inline_compact_slot(&inline, slot, f);
-        }
-        self.emit_inline_compact_recorded_value_at(&inline, slot, value, f);
-        inline.clear(f);
-        f.instruction(&Instruction::Else);
-        let array = self.reserve_gc_local(f).initialize(
-            storage
-                .load(self, f)
-                .cast_subtype::<ArrayCompactDataStorage>(self, f),
-            f,
-        );
-        self.emit_array_compact_value_at(&array, slot, value, f);
-        array.clear(f);
-        f.instruction(&Instruction::End);
     }
 
     /// Inline storage cannot silently alias slot one for an invalid index.
@@ -1015,27 +980,26 @@ impl FunctionBuilder<'_> {
         let p =
             self.helper_parameters::<crate::runtime_helpers::CompactDataStoreParameters>(&mut f);
         let schema = self.runtime_schema();
-        p.storage
-            .is_subtype::<InlineCompactDataStorage>(schema, &mut f);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        let inline = schema.reserve_gc_local(&mut f).initialize(
-            p.storage
-                .load(schema, &mut f)
-                .cast_subtype::<InlineCompactDataStorage>(schema, &mut f),
+        p.storage.if_subtype_else::<InlineCompactDataStorage, _>(
+            schema,
+            self,
             &mut f,
+            |inline_ref, builder, f| {
+                let inline = schema.reserve_gc_local(f).initialize(inline_ref, f);
+                builder.emit_inline_compact_store_at(&inline, p.slot, &p.value, f);
+                inline.clear(f);
+            },
+            |builder, f| {
+                let array = schema.reserve_gc_local(f).initialize(
+                    p.storage
+                        .load(schema, f)
+                        .cast_subtype::<ArrayCompactDataStorage>(schema, f),
+                    f,
+                );
+                builder.emit_array_compact_store_at(&array, p.slot, &p.value, f);
+                array.clear(f);
+            },
         );
-        self.emit_inline_compact_store_at(&inline, p.slot, &p.value, &mut f);
-        inline.clear(&mut f);
-        f.instruction(&Instruction::Else);
-        let array = schema.reserve_gc_local(&mut f).initialize(
-            p.storage
-                .load(schema, &mut f)
-                .cast_subtype::<ArrayCompactDataStorage>(schema, &mut f),
-            &mut f,
-        );
-        self.emit_array_compact_store_at(&array, p.slot, &p.value, &mut f);
-        array.clear(&mut f);
-        f.instruction(&Instruction::End);
         p.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))
@@ -1572,26 +1536,20 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let intrinsic = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, f),
-            f,
-        );
-        self.emit_intrinsic_own_data_value(&intrinsic, key, output, found, f)?;
-        intrinsic.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<GlobalBuiltinBacking>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let backing = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<GlobalBuiltinBacking>(schema, f),
-            f,
-        );
-        self.emit_global_builtin_own_data_value(&backing, key, output, found, f)?;
-        backing.clear(f);
-        f.instruction(&Instruction::Else);
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            self.emit_intrinsic_own_data_value(&intrinsic, key, output, found, f)?;
+            intrinsic.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<GlobalBuiltinBacking>(schema, f, |backing_ref, f| {
+            let backing = schema.reserve_gc_local(f).initialize(backing_ref, f);
+            self.emit_global_builtin_own_data_value(&backing, key, output, found, f)?;
+            backing.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
         let entry = self.emit_ordinary_property_entry(object, key, f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
         descriptor.load(schema, f).is_null(f);
@@ -1617,10 +1575,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         descriptor.clear(f);
         entry.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         base.clear(f);
@@ -1667,87 +1621,79 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        base.is_subtype::<CompactDataStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let compact = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        let slot = schema.reserve_i32_local(f);
-        self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let attributes = self.emit_compact_data_attributes(&compact, f);
-        attributes.load(f);
-        f.instruction(&Instruction::I32Const(mask.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        attribute.store(f);
-        attributes.clear(schema, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(slot, f);
-        compact.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let intrinsic = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, f),
-            f,
-        );
-        let index = schema.reserve_i32_local(f);
-        schema
-            .call_helper(
-                crate::runtime_helpers::IntrinsicPropertyFindArguments::new(&intrinsic, key),
-                self.runtime_helper_base()?,
-                f,
-            )
-            .store(index, f);
-        index.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        found.store(f);
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let row = self.emit_intrinsic_property_row(&intrinsic, index, f);
-        row.flags().load(f);
-        f.instruction(&Instruction::I32Const(mask.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        attribute.store(f);
-        row.clear(schema, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(index, f);
-        intrinsic.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<GlobalBuiltinBacking>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let backing = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<GlobalBuiltinBacking>(schema, f),
-            f,
-        );
-        let flags = self.emit_global_builtin_own_flags(&backing, key, f)?;
-        flags.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        found.store(f);
-        flags.load(f);
-        f.instruction(&Instruction::I32Const(mask.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        found.load(f);
-        f.instruction(&Instruction::I32And);
-        attribute.store(f);
-        schema.release_i32_local(flags, f);
-        backing.clear(f);
-        f.instruction(&Instruction::Else);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            let slot = schema.reserve_i32_local(f);
+            self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let attributes = self.emit_compact_data_attributes(&compact, f);
+            attributes.load(f);
+            f.instruction(&Instruction::I32Const(mask.as_i32()));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            attribute.store(f);
+            attributes.clear(schema, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(slot, f);
+            compact.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            let index = schema.reserve_i32_local(f);
+            schema
+                .call_helper(
+                    crate::runtime_helpers::IntrinsicPropertyFindArguments::new(&intrinsic, key),
+                    self.runtime_helper_base()?,
+                    f,
+                )
+                .store(index, f);
+            index.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            found.store(f);
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let row = self.emit_intrinsic_property_row(&intrinsic, index, f);
+            row.flags().load(f);
+            f.instruction(&Instruction::I32Const(mask.as_i32()));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            attribute.store(f);
+            row.clear(schema, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(index, f);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<GlobalBuiltinBacking>(schema, f, |backing_ref, f| {
+            let backing = schema.reserve_gc_local(f).initialize(backing_ref, f);
+            let flags = self.emit_global_builtin_own_flags(&backing, key, f)?;
+            flags.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            found.store(f);
+            flags.load(f);
+            f.instruction(&Instruction::I32Const(mask.as_i32()));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            found.load(f);
+            f.instruction(&Instruction::I32And);
+            attribute.store(f);
+            schema.release_i32_local(flags, f);
+            backing.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
         let entry = self.emit_ordinary_property_entry(object, key, f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
         descriptor.load(schema, f).is_null(f);
@@ -1771,11 +1717,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         descriptor.clear(f);
         entry.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         base.clear(f);
         Ok(())
@@ -1816,55 +1758,42 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         f.instruction(&Instruction::I32Const(0));
         found.store(f);
-        receiver.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, f);
-        let object = schema
-            .reserve_gc_local(f)
-            .initialize(receiver.cast_reference::<OrdinaryObject>(schema, f), f);
-        let base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
-            f,
-        );
-        base.is_subtype::<CompactDataStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let compact = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        let slot = schema.reserve_i32_local(f);
-        self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
-        let attributes = self.emit_compact_data_attributes(&compact, f);
-        found.load(f);
-        attributes.load(f);
-        f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
-        found.store(f);
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_compact_store_at(&compact, slot, value, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(slot, f);
-        attributes.clear(schema, f);
-        compact.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        base.clear(f);
-        object.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        receiver.try_if_sealed_reference::<OrdinaryObject>(schema, f, |object_ref, f| {
+            let object = schema.reserve_gc_local(f).initialize(object_ref, f);
+            let base = schema.reserve_gc_local(f).initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, f)
+                    .reference(),
+                f,
+            );
+            base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+                let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+                let slot = schema.reserve_i32_local(f);
+                self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
+                let attributes = self.emit_compact_data_attributes(&compact, f);
+                found.load(f);
+                attributes.load(f);
+                f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
+                f.instruction(&Instruction::I32And);
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::I32And);
+                found.store(f);
+                found.load(f);
+                self.open_frame(ControlFrameKind::If, f);
+                self.emit_compact_store_at(&compact, slot, value, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                schema.release_i32_local(slot, f);
+                attributes.clear(schema, f);
+                compact.clear(f);
+                Ok(())
+            })?;
+            base.clear(f);
+            object.clear(f);
+            Ok(())
+        })?;
         Ok(())
     }
 
@@ -1887,80 +1816,74 @@ impl FunctionBuilder<'_> {
         target.reference().load(f);
         receiver.reference().load(f);
         f.instruction(&Instruction::RefEq);
-        receiver.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
+        self.open_frame(ControlFrameKind::If, f);
+        receiver.try_if_sealed_reference::<OrdinaryObject>(schema, f, |object_ref, f| {
+            let object = schema.reserve_gc_local(f).initialize(object_ref, f);
+            let base = schema.reserve_gc_local(f).initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, f)
+                    .reference(),
+                f,
+            );
+            base.is_subtype::<OrdinaryPropertyStorage>(schema, f);
+            self.open_frame(ControlFrameKind::If, f);
+            let entry = self.emit_ordinary_property_entry(&object, key, f)?;
+            let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
+            descriptor.load(schema, f).is_null(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            let present = schema
+                .reserve_gc_local(f)
+                .initialize(descriptor.load(schema, f).require_non_null(f), f);
+            let flags = schema.reserve_i32_local(f);
             schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, f);
-        let object = schema
-            .reserve_gc_local(f)
-            .initialize(receiver.cast_reference::<OrdinaryObject>(schema, f), f);
-        let base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
-            f,
-        );
-        base.is_subtype::<OrdinaryPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let entry = self.emit_ordinary_property_entry(&object, key, f)?;
-        let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
-        descriptor.load(schema, f).is_null(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        let present = schema
-            .reserve_gc_local(f)
-            .initialize(descriptor.load(schema, f).require_non_null(f), f);
-        let flags = schema.reserve_i32_local(f);
-        schema
-            .field(PropertyDescriptorSchema::FLAGS)
-            .read(&present, schema, f)
-            .store(flags, f);
-        flags.load(f);
-        f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        flags.load(f);
-        f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, f);
-        let stored = schema
-            .reserve_gc_local(f)
-            .initialize(schema.struct_type::<StoredValue>().from_value(value, f), f);
-        schema.field(PropertyDescriptorSchema::VALUE).write(
-            &present,
-            GcOperand::subtype_reference(&stored, schema),
-            schema,
-            f,
-        );
-        self.emit_watched_entry_edit(&entry, f);
-        schema.field(PropertyEntrySchema::WATCHED).write(
-            &entry,
-            GcOperand::boolean(false),
-            schema,
-            f,
-        );
-        stored.clear(f);
-        handled.set_constant(1, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(flags, f);
-        present.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        descriptor.clear(f);
-        entry.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        base.clear(f);
-        object.clear(f);
+                .field(PropertyDescriptorSchema::FLAGS)
+                .read(&present, schema, f)
+                .store(flags, f);
+            flags.load(f);
+            f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I32Eqz);
+            flags.load(f);
+            f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
+            f.instruction(&Instruction::I32And);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::I32And);
+            self.open_frame(ControlFrameKind::If, f);
+            let stored = schema
+                .reserve_gc_local(f)
+                .initialize(schema.struct_type::<StoredValue>().from_value(value, f), f);
+            schema.field(PropertyDescriptorSchema::VALUE).write(
+                &present,
+                GcOperand::subtype_reference(&stored, schema),
+                schema,
+                f,
+            );
+            self.emit_watched_entry_edit(&entry, f);
+            schema.field(PropertyEntrySchema::WATCHED).write(
+                &entry,
+                GcOperand::boolean(false),
+                schema,
+                f,
+            );
+            stored.clear(f);
+            handled.set_constant(1, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(flags, f);
+            present.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            descriptor.clear(f);
+            entry.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            base.clear(f);
+            object.clear(f);
+            Ok(())
+        })?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         Ok(handled)
@@ -1981,70 +1904,55 @@ impl FunctionBuilder<'_> {
                 .reference(),
             &mut f,
         );
-        base.is_subtype::<CompactDataStorage>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let compact = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<CompactDataStorage>(schema, &mut f),
-            &mut f,
-        );
-        let found = schema.reserve_i32_local(&mut f);
-        let slot = schema.reserve_i32_local(&mut f);
-        self.emit_compact_slot_probe(&compact, &p.key, slot, found, &mut f)?;
-        found.load(&mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let value = schema.reserve_value_local(&mut f);
-        self.emit_compact_value_at(&compact, slot, &value, &mut f);
-        let attributes = self.emit_compact_data_attributes(&compact, &mut f);
-        let snapshot = self.emit_alloc_data_property_descriptor_with_word(
-            attributes.operand(),
-            &value,
-            &mut f,
-        );
-        output.replace(snapshot.load(schema, &mut f).nullable(), &mut f);
-        snapshot.clear(&mut f);
-        attributes.clear(schema, &mut f);
-        value.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(slot, &mut f);
-        schema.release_i32_local(found, &mut f);
-        compact.clear(&mut f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let intrinsic = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, &mut f),
-            &mut f,
-        );
-        let descriptor = self.emit_intrinsic_own_descriptor(&intrinsic, &p.key, &mut f)?;
-        output.replace(descriptor.load(schema, &mut f), &mut f);
-        descriptor.clear(&mut f);
-        intrinsic.clear(&mut f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<GlobalBuiltinBacking>(schema, &mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        let backing = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<GlobalBuiltinBacking>(schema, &mut f),
-            &mut f,
-        );
-        let descriptor = self.emit_global_builtin_own_descriptor(&backing, &p.key, &mut f)?;
-        output.replace(descriptor.load(schema, &mut f), &mut f);
-        descriptor.clear(&mut f);
-        backing.clear(&mut f);
-        f.instruction(&Instruction::Else);
+        let done = self.open_frame(ControlFrameKind::Block, &mut f);
+        base.try_if_subtype::<CompactDataStorage>(schema, &mut f, |compact_ref, f| {
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            let found = schema.reserve_i32_local(f);
+            let slot = schema.reserve_i32_local(f);
+            self.emit_compact_slot_probe(&compact, &p.key, slot, found, f)?;
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let value = schema.reserve_value_local(f);
+            self.emit_compact_value_at(&compact, slot, &value, f);
+            let attributes = self.emit_compact_data_attributes(&compact, f);
+            let snapshot =
+                self.emit_alloc_data_property_descriptor_with_word(attributes.operand(), &value, f);
+            output.replace(snapshot.load(schema, f).nullable(), f);
+            snapshot.clear(f);
+            attributes.clear(schema, f);
+            value.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(slot, f);
+            schema.release_i32_local(found, f);
+            compact.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, &mut f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            let descriptor = self.emit_intrinsic_own_descriptor(&intrinsic, &p.key, f)?;
+            output.replace(descriptor.load(schema, f), f);
+            descriptor.clear(f);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<GlobalBuiltinBacking>(schema, &mut f, |backing_ref, f| {
+            let backing = schema.reserve_gc_local(f).initialize(backing_ref, f);
+            let descriptor = self.emit_global_builtin_own_descriptor(&backing, &p.key, f)?;
+            output.replace(descriptor.load(schema, f), f);
+            descriptor.clear(f);
+            backing.clear(f);
+            self.emit_branch_to_target(done, f);
+            Ok(())
+        })?;
         let entry = self.emit_ordinary_property_entry(&p.object, &p.key, &mut f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, &mut f);
         output.replace(descriptor.load(schema, &mut f), &mut f);
         descriptor.clear(&mut f);
         entry.clear(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         output.load(schema, &mut f);
         output.clear(&mut f);

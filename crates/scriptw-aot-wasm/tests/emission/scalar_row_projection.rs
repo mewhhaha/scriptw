@@ -98,9 +98,17 @@ export function escapedAlias(array,seed,extra) {
                     .then_some(index as u32)).collect::<Vec<_>>();
             assert_eq!(concrete.len(), 2, "canonical inline and array compact storage");
             for ty in concrete {
-                assert!(preflight[0].iter().any(|op| matches!(op,
-                    Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                        if *index == ty)), "preflight uses both existing compact value decoders");
+                assert!(preflight[0].iter().any(|op| match op {
+                    Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) } => *index == ty,
+                    Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
+                        !to_ref_type.is_nullable()
+                            && matches!(
+                                to_ref_type.heap_type(),
+                                HeapType::Concrete(index) if index.as_module_index() == Some(ty)
+                            )
+                    }
+                    _ => false,
+                }), "preflight uses both existing compact value decoders");
             }
             assert!(!preflight[0].iter().any(|op| matches!(op, Operator::F64Add | Operator::F64Sub | Operator::F64Mul | Operator::F64Div)),
                 "no source arithmetic executes while the projection remains incomplete");

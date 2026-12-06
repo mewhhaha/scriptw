@@ -40,7 +40,8 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
             | WasmFeatures::THREADS
             | WasmFeatures::FUNCTION_REFERENCES
             | WasmFeatures::GC
-            | WasmFeatures::EXCEPTIONS,
+            | WasmFeatures::EXCEPTIONS
+            | WasmFeatures::COMPACT_IMPORTS,
     )
     .validate_all(&artifact.bytes)
     .expect("typed calls and vector adapter validate");
@@ -64,7 +65,7 @@ fn counted_sloppy_calls_keep_an_unboxed_hit_and_an_untruncated_adapter() {
     else {
         unreachable!("ValueArray has a concrete type");
     };
-    let bodies = Parser::new(0)
+    let bodies = crate::runtime_identity::wasm_parser_with_compact_imports()
         .parse_all(&artifact.bytes)
         .filter_map(|payload| {
             if let Payload::CodeSectionEntry(body) = payload.expect("P decodes") {

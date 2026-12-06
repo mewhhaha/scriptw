@@ -23,7 +23,7 @@ fn checked(module: Module) -> Vec<u8> {
 }
 
 fn declarations(bytes: &[u8]) -> Vec<wasmparser::SubType> {
-    Parser::new(0)
+    crate::runtime_identity::wasm_parser_with_compact_imports()
         .parse_all(bytes)
         .filter_map(|payload| {
             if let Payload::TypeSection(reader) = payload.unwrap() {
@@ -100,7 +100,7 @@ fn dead_slots_become_structs_without_changing_live_types_or_recursive_groups() {
     ));
     assert_eq!(before[1..], after[1..]);
     let groups = |bytes: &[u8]| {
-        Parser::new(0)
+        crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .filter_map(|payload| {
                 if let Payload::TypeSection(reader) = payload.unwrap() {
@@ -128,7 +128,7 @@ fn dead_slots_become_structs_without_changing_live_types_or_recursive_groups() {
     };
     assert_eq!(groups(&bytes), groups(&result));
     let other_sections = |bytes: &[u8]| {
-        Parser::new(0)
+        crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .filter_map(|p| p.unwrap().as_section())
             .filter(|(id, _)| *id != 1)

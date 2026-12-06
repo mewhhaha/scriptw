@@ -130,7 +130,12 @@ fn origin(ops: &[Operator<'_>], before: usize, root: u32) -> Origin {
 
 fn runtime_static_segments(bytes: &[u8]) -> Vec<(u32, &[u8])> {
     let mut segments = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::DataSection(entries) = payload.unwrap() {
             for entry in entries {
                 let entry = entry.unwrap();
@@ -454,7 +459,12 @@ fn canonical_runtime_moves_all_date_rows_and_roots_inside_the_void_demand_owner(
         }
     }
     let mut owner = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(encoded) = payload.unwrap() {
             let ops: Vec<_> = crate::tests::emitted_operators(&encoded);
             for (_, rows) in installation_rows(bytes, &ops, run) {
@@ -481,7 +491,12 @@ fn canonical_runtime_moves_all_date_rows_and_roots_inside_the_void_demand_owner(
         "Date demand preserves the complete native root inventory"
     );
     let mut declared = BTreeSet::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::ElementSection(entries) = payload.unwrap() {
             for entry in entries {
                 if let wasmparser::ElementItems::Functions(functions) = entry.unwrap().items {
@@ -621,11 +636,23 @@ fn date_global_and_resolver_use_the_defining_realm_recipe_and_utc_alias_keeps_on
         Origin::Parameter(0)
     );
     let heap = wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(recipe_type));
-    let branch = resolve
-        .windows(2)
-        .position(|ops| {
-            matches!(ops,
-        [Operator::RefTestNonNull { hty }, Operator::If { .. }] if *hty == heap)
+    let (branch, body_start) = resolve
+        .windows(4)
+        .enumerate()
+        .find_map(|(pos, ops)| match ops {
+            [Operator::RefTestNonNull { hty }, Operator::If { .. }, ..] if *hty == heap => {
+                Some((pos, pos + 2))
+            }
+            [Operator::BrOnCast {
+                relative_depth: 0,
+                to_ref_type,
+                ..
+            }, Operator::Drop, Operator::Br { relative_depth: 1 }, Operator::End]
+                if !to_ref_type.is_nullable() && to_ref_type.heap_type() == heap =>
+            {
+                Some((pos, pos + 4))
+            }
+            _ => None,
         })
         .expect("the real generic resolver tests the Date recipe");
     let fallback_heap =
@@ -644,10 +671,13 @@ fn date_global_and_resolver_use_the_defining_realm_recipe_and_utc_alias_keeps_on
         "Date is resolved before the generic method cast"
     );
     let mut depth = 1;
-    let end = (branch + 2..resolve.len())
+    let end = (body_start..resolve.len())
         .find(|&position| {
             match resolve[position] {
-                Operator::If { .. } | Operator::Block { .. } | Operator::Loop { .. } => depth += 1,
+                Operator::If { .. }
+                | Operator::Block { .. }
+                | Operator::Loop { .. }
+                | Operator::TryTable { .. } => depth += 1,
                 Operator::End => depth -= 1,
                 _ => {}
             }
@@ -762,25 +792,31 @@ fn both_physical_date_slot_readers_ensure_the_same_realm_before_table_access() {
     let schema = registered.globals().schema();
     let table = type_index::<IntrinsicTable>(schema);
     let realm = type_index::<RealmRecord>(schema);
-    let export = Parser::new(0)
-        .parse_all(runtime)
-        .find_map(|payload| {
-            if let Payload::ExportSection(entries) = payload.unwrap() {
-                entries
-                    .into_iter()
-                    .map(Result::unwrap)
-                    .find(|entry| {
-                        entry.kind == wasmparser::ExternalKind::Func && entry.index == ensure
-                    })
-                    .map(|entry| entry.name)
-            } else {
-                None
-            }
-        })
-        .unwrap();
+    let export = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime)
+    .find_map(|payload| {
+        if let Payload::ExportSection(entries) = payload.unwrap() {
+            entries
+                .into_iter()
+                .map(Result::unwrap)
+                .find(|entry| entry.kind == wasmparser::ExternalKind::Func && entry.index == ensure)
+                .map(|entry| entry.name)
+        } else {
+            None
+        }
+    })
+    .unwrap();
     let mut program_ensure = None;
     let mut import = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(entries) = payload.unwrap() {
             for entry in entries.into_imports() {
                 let entry = entry.unwrap();
@@ -802,7 +838,12 @@ fn both_physical_date_slot_readers_ensure_the_same_realm_before_table_access() {
         (artifact.bytes.as_slice(), program_ensure, None),
     ] {
         let mut function = imported_function_count_in_bytes(bytes);
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             let Payload::CodeSectionEntry(encoded) = payload.unwrap() else {
                 continue;
             };

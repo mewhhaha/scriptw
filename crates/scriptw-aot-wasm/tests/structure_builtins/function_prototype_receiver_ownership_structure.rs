@@ -423,8 +423,8 @@ fn operations_and_bound_dispatch_retain_complete_values_and_completions() {
             );
         }
         for operation in [
-            "reference_type::<BoundFunction>(GcNullability::NonNullable)",
-            "current.cast_reference::<BoundFunction>(schema,function)",
+            "current.if_sealed_reference::<BoundFunction>(schema,function,|bound_ref,function|{",
+            "letbound=schema.reserve_gc_local(function).initialize(bound_ref,function);",
             "self.emit_load_bound_function_record(&bound,function)",
             "self.emit_concat_argument_vectors(record.arguments(),&list,function)",
             "current.copy_from(record.target(),function);",

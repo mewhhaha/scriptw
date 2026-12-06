@@ -627,7 +627,7 @@ fn shared_memory_reaches_but_cannot_exceed_the_one_gibibyte_cap() {
 }
 
 use std::sync::{atomic::AtomicU64, Arc, Mutex};
-use wasmparser::{Imports, Parser, Payload};
+use wasmparser::{Imports, Payload};
 
 #[derive(Debug)]
 struct CapturingHostHooks {
@@ -820,7 +820,7 @@ fn largest_wasm_code_body_is_attributed_by_index() {
 
     let mut imported_function_count = 0u32;
     let mut bodies: Vec<WasmCodeBodyFacts> = Vec::new();
-    for payload in WasmParser::new(0).parse_all(&artifact.bytes) {
+    for payload in crate::wasm_parser().parse_all(&artifact.bytes) {
         match payload.expect("emitted module should parse") {
             WasmPayload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -1310,7 +1310,7 @@ fn raw_wasm_test_linker_supports_date_now_wall_clock_import() {
 fn wasm_import_export_names(bytes: &[u8]) -> (Vec<String>, Vec<String>) {
     let mut imports = Vec::new();
     let mut exports = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         match payload.expect("wasm parse should succeed") {
             Payload::ImportSection(reader) => {
                 for import in reader {

@@ -96,42 +96,54 @@ fn heap_programs_link_against_one_runtime_module() {
         | WasmFeatures::THREADS
         | WasmFeatures::FUNCTION_REFERENCES
         | WasmFeatures::GC
-        | WasmFeatures::EXCEPTIONS;
+        | WasmFeatures::EXCEPTIONS
+        | WasmFeatures::COMPACT_IMPORTS;
     for bytes in [&first.bytes[..], &second.bytes[..], &runtime.bytes()[..]] {
         Validator::new_with_features(features)
             .validate_all(bytes)
             .expect("runtime and program modules validate");
     }
     let imports = imported_function_count(&first);
-    let runtime_functions = Parser::new(0)
-        .parse_all(runtime.bytes())
-        .filter_map(|payload| match payload.expect("runtime parses") {
-            Payload::FunctionSection(reader) => Some(reader.count()),
-            _ => None,
-        })
-        .sum::<u32>();
-    let host_imports = Parser::new(0)
-        .parse_all(runtime.bytes())
-        .filter_map(|payload| match payload.expect("runtime parses") {
-            Payload::ImportSection(reader) => Some(
-                reader
-                    .into_imports()
-                    .filter(|import| {
-                        matches!(
-                            import.as_ref().expect("import parses").ty,
-                            wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
-                        )
-                    })
-                    .count() as u32,
-            ),
-            _ => None,
-        })
-        .sum::<u32>();
+    let runtime_functions = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    .filter_map(|payload| match payload.expect("runtime parses") {
+        Payload::FunctionSection(reader) => Some(reader.count()),
+        _ => None,
+    })
+    .sum::<u32>();
+    let host_imports = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    .filter_map(|payload| match payload.expect("runtime parses") {
+        Payload::ImportSection(reader) => Some(
+            reader
+                .into_imports()
+                .filter(|import| {
+                    matches!(
+                        import.as_ref().expect("import parses").ty,
+                        wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                    )
+                })
+                .count() as u32,
+        ),
+        _ => None,
+    })
+    .sum::<u32>();
     let catalog = linked_function_imports(runtime);
     assert_eq!(catalog.len() as u32, host_imports + runtime_functions);
     let verify_imports = |artifact: &WasmArtifact| -> (u32, u32) {
         let mut actual = Vec::new();
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             if let Payload::ImportSection(section) = payload.expect("P parses") {
                 for import in section.into_imports() {
                     let import = import.expect("P import parses");
@@ -235,7 +247,12 @@ fn function_names(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
 
 pub(crate) fn function_names_in_bytes(bytes: &[u8]) -> BTreeMap<u32, String> {
     let mut names = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let Payload::CustomSection(section) = payload.expect("module should parse") else {
             continue;
         };
@@ -285,7 +302,12 @@ fn imported_function_count(artifact: &WasmArtifact) -> u32 {
 
 pub(crate) fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
     let mut count = 0u32;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let Payload::ImportSection(reader) = payload.expect("module should parse") else {
             continue;
         };
@@ -353,15 +375,18 @@ fn emitted_modules_name_every_function() {
     for bytes in [runtime.bytes(), artifact.bytes.as_slice()] {
         let names = function_names_in_bytes(bytes);
         let first_body = imported_function_count_in_bytes(bytes);
-        let code_entries = Parser::new(0)
-            .parse_all(bytes)
-            .filter(|payload| {
-                matches!(
-                    payload.as_ref().expect("module should parse"),
-                    Payload::CodeSectionEntry(_)
-                )
-            })
-            .count();
+        let code_entries = (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        .filter(|payload| {
+            matches!(
+                payload.as_ref().expect("module should parse"),
+                Payload::CodeSectionEntry(_)
+            )
+        })
+        .count();
         assert_eq!(names.len(), code_entries);
         assert_eq!(
             names.keys().copied().collect::<Vec<_>>(),
@@ -435,7 +460,12 @@ fn typed_report_row_count_matches_the_code_section() {
     // Independent witness: the number of typed rows must equal the number
     // of code-section entries actually in the encoded module.
     let mut code_entries = 0usize;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(_) = payload.expect("module should parse") {
             code_entries += 1;
         }
@@ -2090,7 +2120,12 @@ fn operations_emits_construct_spec_operation() {
 }
 
 fn data_segment_at(bytes: &[u8], index: usize) -> Vec<u8> {
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::DataSection(reader) = payload.expect("module should parse") {
             return reader
                 .into_iter()
@@ -2111,7 +2146,12 @@ fn runtime_virtual_static_image(bytes: &[u8]) -> Vec<u8> {
     use crate::data::{RUNTIME_DATA_SEGMENT_COUNT, RUNTIME_STATIC_SEGMENT_ORDER};
     use wasmparser::DataKind;
     let mut rows = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::DataSection(section) = payload.expect("R parses") {
             assert!(rows.is_empty(), "one R data section");
             rows.extend(section.into_iter().map(|row| row.expect("R data row")));
@@ -2153,7 +2193,12 @@ fn runtime_virtual_static_image(bytes: &[u8]) -> Vec<u8> {
 
 fn data_segment_bytes(bytes: &[u8]) -> Vec<u8> {
     let mut collected = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("wasm parse should succeed") {
             Payload::DataSection(reader) => {
                 for segment in reader {
@@ -2173,7 +2218,12 @@ fn data_segment_bytes(bytes: &[u8]) -> Vec<u8> {
 
 fn global_init_i64s(bytes: &[u8]) -> Vec<i64> {
     let mut values = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::GlobalSection(reader) = payload.expect("wasm parse should succeed") {
             for global in reader {
                 let global = global.expect("global should decode");
@@ -2192,7 +2242,12 @@ fn global_init_i64s(bytes: &[u8]) -> Vec<i64> {
 
 fn memory_initial_pages(bytes: &[u8]) -> Vec<u64> {
     let mut pages = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::MemorySection(reader) = payload.expect("wasm parse should succeed") {
             for memory in reader {
                 pages.push(memory.expect("memory should decode").initial);
@@ -2223,7 +2278,12 @@ pub(crate) fn emitted_operators<'a>(body: &wasmparser::FunctionBody<'a>) -> Vec<
 
 fn code_body_context(bytes: &[u8], offset: usize) -> String {
     let mut defined_index = 0usize;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let payload = payload.expect("wasm parse should succeed");
         if let Payload::CodeSectionEntry(body) = payload {
             let range = body.range();
@@ -2287,7 +2347,8 @@ fn expect_valid_module(artifact: &WasmArtifact, _script_function_count: usize) {
         | WasmFeatures::THREADS
         | WasmFeatures::FUNCTION_REFERENCES
         | WasmFeatures::GC
-        | WasmFeatures::EXCEPTIONS;
+        | WasmFeatures::EXCEPTIONS
+        | WasmFeatures::COMPACT_IMPORTS;
     Validator::new_with_features(features)
         .validate_all(&artifact.bytes[..])
         .unwrap_or_else(|err| {
@@ -2301,7 +2362,12 @@ fn expect_valid_module(artifact: &WasmArtifact, _script_function_count: usize) {
 
 fn declared_function_local_counts(bytes: &[u8]) -> Vec<u32> {
     let mut counts = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("wasm parse should succeed") else {
             continue;
         };
@@ -2473,36 +2539,44 @@ fn math_transcendentals_alone_import_their_typed_host_capabilities() {
 #[test]
 fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     fn components(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
-        Parser::new(0)
-            .parse_all(bytes)
-            .filter_map(|payload| {
-                let Payload::CustomSection(section) = payload.expect("module should parse") else {
-                    return None;
-                };
-                matches!(
-                    section.name(),
-                    scriptw_intl::INTL_LOCALE_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_LIST_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_COLLATOR_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_NUMBER_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_SEGMENTER_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_DISPLAY_NAMES_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_DURATION_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_NAMED_TIME_ZONE_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_DATETIME_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION
-                        | scriptw_intl::INTL_NATIVE_LOCALE_INFORMATION_CUSTOM_SECTION
-                )
-                .then(|| (section.name().to_owned(), section.data().to_vec()))
-            })
-            .collect()
+        (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        .filter_map(|payload| {
+            let Payload::CustomSection(section) = payload.expect("module should parse") else {
+                return None;
+            };
+            matches!(
+                section.name(),
+                scriptw_intl::INTL_LOCALE_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_LIST_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_COLLATOR_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_NUMBER_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_SEGMENTER_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_DISPLAY_NAMES_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_DURATION_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_NAMED_TIME_ZONE_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_DATETIME_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION
+                    | scriptw_intl::INTL_NATIVE_LOCALE_INFORMATION_CUSTOM_SECTION
+            )
+            .then(|| (section.name().to_owned(), section.data().to_vec()))
+        })
+        .collect()
     }
     let artifact = emit_script("Intl.getCanonicalLocales(['iw-IL']);")
         .expect("canonical locale list should emit");
     expect_valid_module(&artifact, 0);
     let runtime_bytes = artifact.runtime().expect("Intl program links R").bytes();
-    assert!(Parser::new(0).parse_all(runtime_bytes).any(|payload| {
+    assert!((|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime_bytes)
+    .any(|payload| {
         let Payload::ImportSection(reader) = payload.expect("runtime should parse") else {
             return false;
         };
@@ -2523,16 +2597,19 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     let expected_identity = scriptw_intl::embedded_intl_data_identity()
         .expect("embedded Intl identity should be valid")
         .artifact_identity();
-    let identity_sections = Parser::new(0)
-        .parse_all(runtime_bytes)
-        .filter_map(|payload| {
-            let Payload::CustomSection(section) = payload.expect("module should parse") else {
-                return None;
-            };
-            (section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
-                .then(|| section.data().to_vec())
-        })
-        .collect::<Vec<_>>();
+    let identity_sections = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime_bytes)
+    .filter_map(|payload| {
+        let Payload::CustomSection(section) = payload.expect("module should parse") else {
+            return None;
+        };
+        (section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
+            .then(|| section.data().to_vec())
+    })
+    .collect::<Vec<_>>();
     assert_eq!(identity_sections, [expected_identity.as_bytes().to_vec()]);
     let actual = components(runtime_bytes);
     let expected = [
@@ -2662,16 +2739,19 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     }
     let custom_identity = selected.identity().artifact_identity();
     assert_ne!(custom_identity.as_bytes(), expected_identity.as_bytes());
-    let actual_identity = Parser::new(0)
-        .parse_all(custom_runtime)
-        .filter_map(|payload| {
-            let Payload::CustomSection(section) = payload.expect("module should parse") else {
-                return None;
-            };
-            (section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
-                .then(|| section.data().to_vec())
-        })
-        .collect::<Vec<_>>();
+    let actual_identity = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(custom_runtime)
+    .filter_map(|payload| {
+        let Payload::CustomSection(section) = payload.expect("module should parse") else {
+            return None;
+        };
+        (section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
+            .then(|| section.data().to_vec())
+    })
+    .collect::<Vec<_>>();
     assert_eq!(actual_identity, [custom_identity.as_bytes().to_vec()]);
     let parsed = parse("262;", ParseOptions::script()).expect("constant script should parse");
     let without_intl = emit_with_intl_profile(
@@ -2681,12 +2761,15 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     )
     .expect("unused selected profile should remain inert");
     assert!(components(&without_intl.bytes).is_empty());
-    assert!(Parser::new(0)
-        .parse_all(&without_intl.bytes)
-        .all(|payload| {
-            !matches!(payload.expect("module should parse"), Payload::CustomSection(section)
+    assert!((|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&without_intl.bytes)
+    .all(|payload| {
+        !matches!(payload.expect("module should parse"), Payload::CustomSection(section)
             if section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
-        }));
+    }));
     let artifact = emit_script("262;").expect("constant script should emit");
     assert!(
         !artifact
@@ -2696,7 +2779,12 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
         artifact.debug_dump
     );
     assert!(components(&artifact.bytes).is_empty());
-    assert!(Parser::new(0).parse_all(&artifact.bytes).all(|payload| {
+    assert!((|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    .all(|payload| {
         !matches!(payload.expect("module should parse"), Payload::CustomSection(section)
             if section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
     }));
@@ -2712,10 +2800,16 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     assert!(components(&artifact.bytes).is_empty());
     assert_eq!(components(runtime_bytes).len(), 12);
     let identities = |bytes: &[u8]| {
-        Parser::new(0).parse_all(bytes).filter(|payload| {
+        (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        .filter(|payload| {
             matches!(payload.as_ref().expect("module should parse"), Payload::CustomSection(section)
                 if section.name() == scriptw_intl::INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION)
-        }).count()
+        })
+        .count()
     };
     assert_eq!(identities(runtime_bytes), 1);
     assert_eq!(identities(&artifact.bytes), 0);
@@ -3053,7 +3147,12 @@ fn string_script_emits_memory_and_data() {
     let artifact = emit_script("const s = \"hi\"; s;").expect("emit should work");
     expect_valid_module(&artifact, 0);
     assert!(artifact.runtime().is_some(), "GC string literal links R");
-    assert!(Parser::new(0).parse_all(&artifact.bytes).any(|payload| {
+    assert!((|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    .any(|payload| {
         let Payload::ExportSection(reader) = payload.expect("program should parse") else {
             return false;
         };
@@ -3069,25 +3168,28 @@ fn string_script_emits_memory_and_data() {
         units.windows(4).any(|units| units == b"h\0i\0"),
         "literal UTF-16 remains in P"
     );
-    let segments = Parser::new(0)
-        .parse_all(&artifact.bytes)
-        .filter_map(|payload| {
-            let Payload::DataSection(reader) = payload.expect("program should parse") else {
-                return None;
-            };
-            Some(
-                reader
-                    .into_iter()
-                    .map(|segment| {
-                        assert!(matches!(
-                            segment.expect("segment should parse").kind,
-                            wasmparser::DataKind::Passive
-                        ));
-                    })
-                    .count(),
-            )
-        })
-        .sum::<usize>();
+    let segments = (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    .filter_map(|payload| {
+        let Payload::DataSection(reader) = payload.expect("program should parse") else {
+            return None;
+        };
+        Some(
+            reader
+                .into_iter()
+                .map(|segment| {
+                    assert!(matches!(
+                        segment.expect("segment should parse").kind,
+                        wasmparser::DataKind::Passive
+                    ));
+                })
+                .count(),
+        )
+    })
+    .sum::<usize>();
     assert_eq!(
         segments, 4,
         "P owns UTF-16, static bytes, String descriptors and pure Array recipes"
@@ -3102,7 +3204,12 @@ fn wire_data_segment_counts(bytes: &[u8]) -> (usize, usize) {
     let mut passive_segments = 0;
     let mut active_segments = 0;
     let mut previous_end = None;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let Payload::DataSection(reader) = payload.expect("module should parse") else {
             continue;
         };
@@ -3199,7 +3306,12 @@ fn preseeded_wire_data_stays_in_private_memory() {
 pub(crate) fn linked_function_imports(runtime: &RuntimeArtifact) -> Vec<(String, String, u32)> {
     let mut imports = Vec::new();
     let mut defined_types = Vec::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         match payload.expect("actual R parses") {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -3235,7 +3347,12 @@ fn imported_runtime_function_index(artifact: &WasmArtifact, runtime_index: u32) 
     let runtime = artifact.runtime().expect("P links R");
     let export_name = format!("f{runtime_index}");
     let mut exports = 0;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(section) = payload.expect("R decodes") {
             for export in section {
                 let export = export.expect("R export decodes");
@@ -3250,7 +3367,12 @@ fn imported_runtime_function_index(artifact: &WasmArtifact, runtime_index: u32) 
     assert_eq!(exports, 1, "R exports its exact function once");
     let mut next = 0;
     let mut found = None;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.expect("P decodes") {
             for import in section.into_imports() {
                 let import = import.expect("P import decodes");
@@ -3349,7 +3471,12 @@ fn regexp_program_wire_data_is_aligned_and_deduplicated() {
     // the shared R cursor past it.
     let mut cursor_import = None;
     let mut next_global = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.expect("P imports decode") {
             for import in section.into_imports() {
                 let import = import.expect("P import decodes");
@@ -3365,7 +3492,12 @@ fn regexp_program_wire_data_is_aligned_and_deduplicated() {
         }
     }
     let mut bodies = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.expect("program should parse") else {
             continue;
         };
@@ -3584,15 +3716,18 @@ object[key];
     expect_valid_module(&repeated_reads, 1);
 
     let main_body_bytes = |artifact: &WasmArtifact| {
-        Parser::new(0)
-            .parse_all(&artifact.bytes)
-            .find_map(
-                |payload| match payload.expect("wasm parse should succeed") {
-                    Payload::CodeSectionEntry(body) => Some(body.range().len()),
-                    _ => None,
-                },
-            )
-            .expect("emitted module should contain a main function")
+        (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        .find_map(
+            |payload| match payload.expect("wasm parse should succeed") {
+                Payload::CodeSectionEntry(body) => Some(body.range().len()),
+                _ => None,
+            },
+        )
+        .expect("emitted module should contain a main function")
     };
     let single_read_body_bytes = main_body_bytes(&single_read);
     let repeated_read_body_bytes = main_body_bytes(&repeated_reads);
@@ -3660,7 +3795,12 @@ fn with_has_binding_has_bounded_incremental_function_body_growth() {
         let program_names = function_names(artifact);
         let mut index = imported_function_count_in_bytes(&artifact.bytes);
         let mut found = false;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             if let Payload::CodeSectionEntry(body) = payload.expect("P decodes") {
                 if program_names
                     .get(&index)
@@ -3724,7 +3864,12 @@ fn nested_with_writes_share_dynamic_property_set_dispatch() {
         let calls_by_index = |bytes: &[u8]| {
             let mut next = imported_function_count_in_bytes(bytes);
             let mut calls = BTreeMap::new();
-            for payload in Parser::new(0).parse_all(bytes) {
+            for payload in (|mut p: wasmparser::Parser| {
+                p.set_features(crate::runtime_identity::required_wasm_features());
+                p
+            })(Parser::new(0))
+            .parse_all(bytes)
+            {
                 if let Payload::CodeSectionEntry(body) = payload.expect("module decodes") {
                     let direct = body
                         .get_operators_reader()
@@ -3774,7 +3919,12 @@ fn nested_with_writes_share_dynamic_property_set_dispatch() {
         );
         let mut imported = 0u32;
         let mut matched_import = false;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             if let Payload::ImportSection(section) = payload.expect("P decodes") {
                 for import in section.into_imports() {
                     let import = import.expect("import decodes");
@@ -4196,7 +4346,7 @@ fn atomics_modules_link_the_capped_shared_memory_and_one_private_memory() {
         ] {
             let mut atomic_memory_indexes = Vec::new();
             let mut memory_imports = Vec::new();
-            for payload in Parser::new(0).parse_all(bytes) {
+            for payload in (|mut p: wasmparser::Parser| { p.set_features(crate::runtime_identity::required_wasm_features()); p })(Parser::new(0)).parse_all(bytes) {
                 match payload.expect("wasm parse should succeed") {
                     Payload::ImportSection(reader) => {
                         for imports in reader {

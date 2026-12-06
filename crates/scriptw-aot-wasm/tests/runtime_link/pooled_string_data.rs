@@ -13,7 +13,14 @@ fn named_function_body(bytes: &[u8], name: &str) -> Vec<u8> {
     let mut imported_functions = 0u32;
     let mut function_index = None;
     let mut bodies = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.expect("runtime module decodes") {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
@@ -74,7 +81,14 @@ fn array_data_initializers(body: &[u8]) -> [usize; 4] {
 
 fn passive_program_images(bytes: &[u8]) -> Vec<Vec<u8>> {
     let mut images = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::DataSection(reader) = payload.expect("program decodes") {
             assert!(images.is_empty(), "one program data section");
             for row in reader {
@@ -284,7 +298,7 @@ fn calendar_rows_have_a_separate_lazy_passive_initializer() {
             let mut readiness = BTreeMap::<u32, BTreeSet<u32>>::new();
             let mut calendar_spans = BTreeSet::new();
             let mut calendar_sites = 0;
-            for payload in Parser::new(0).parse_all(bytes) {
+            for payload in (|mut p: wasmparser::Parser| { p.set_features(wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS); p })(Parser::new(0)).parse_all(bytes) {
                 match payload.unwrap() {
                     Payload::ImportSection(reader) => {
                         for import in reader.into_imports() {

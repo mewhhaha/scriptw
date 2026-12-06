@@ -9,6 +9,22 @@
 //! its caller reserved, and the engine's array bounds checks guard every access.
 use super::*;
 
+const I16X8_LANES: i32 = 8;
+const I16X8_SIMD_THRESHOLD: i32 = 2 * I16X8_LANES;
+const I8X16_LANES: i32 = 16;
+
+const fn splat_u16(unit: u16) -> i128 {
+    let lane = unit as u128;
+    (lane
+        | (lane << 16)
+        | (lane << 32)
+        | (lane << 48)
+        | (lane << 64)
+        | (lane << 80)
+        | (lane << 96)
+        | (lane << 112)) as i128
+}
+
 /// The scratch unit of one kernel loop.
 struct KernelUnit(I32Local);
 
@@ -22,10 +38,62 @@ impl KernelUnit {
 }
 
 fn increment(local: I32Local, function: &mut Function) {
+    add_const(local, 1, function);
+}
+
+fn add_const(local: I32Local, delta: i32, function: &mut Function) {
     local.load(function);
-    function.instruction(&Instruction::I32Const(1));
+    function.instruction(&Instruction::I32Const(delta));
     function.instruction(&Instruction::I32Add);
     local.store(function);
+}
+
+/// Loads 8 consecutive UTF-16 code units from `array[base..base + 8]` into `vector`.
+fn emit_load_code_unit_x8(
+    array: &GcLocal<CodeUnitArray>,
+    base: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let code_units = schema.array_type::<CodeUnitArray>();
+    // Wasm GC's scalar reads define the bounds and reference behavior.
+    // Native lowering may combine the consecutive packed-element reads.
+    function.instruction(&Instruction::V128Const(0));
+    for lane in 0..I16X8_LANES as u8 {
+        array.access(function);
+        base.load(function);
+        if lane != 0 {
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+        }
+        code_units.emit_get(function);
+        function.instruction(&Instruction::I16x8ReplaceLane(lane));
+    }
+    function.instruction(&Instruction::LocalSet(vector));
+}
+
+/// Loads 16 consecutive bytes from `array[base..base + 16]` into `vector`.
+fn emit_load_byte_x16(
+    array: &GcLocal<ByteArray>,
+    base: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let bytes = schema.array_type::<ByteArray>();
+    function.instruction(&Instruction::V128Const(0));
+    for lane in 0..I8X16_LANES as u8 {
+        array.access(function);
+        base.load(function);
+        if lane != 0 {
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+        }
+        bytes.emit_get(function);
+        function.instruction(&Instruction::I8x16ReplaceLane(lane));
+    }
+    function.instruction(&Instruction::LocalSet(vector));
 }
 
 /// Opens `block { loop {` for a nonempty `start..end`; an empty range skips
@@ -40,21 +108,89 @@ fn open_scan(start: I32Local, end: I32Local, function: &mut Function) {
 }
 
 /// Continues the loop while `start` is below `end`, with the one
-/// conditional branch an iteration pays for the loop itself, closes both
-/// frames and leaves `start` on the stack.
-fn close_scan(start: I32Local, end: I32Local, function: &mut Function) {
+/// conditional branch an iteration pays for the loop itself, and closes both
+/// frames without pushing `start`.
+fn close_scan_advance(start: I32Local, end: I32Local, function: &mut Function) {
     start.load(function);
     end.load(function);
     function.instruction(&Instruction::I32LtU);
     function.instruction(&Instruction::BrIf(0));
     function.instruction(&Instruction::End);
     function.instruction(&Instruction::End);
+}
+
+/// Continues the loop while `start` is below `end`, with the one
+/// conditional branch an iteration pays for the loop itself, closes both
+/// frames and leaves `start` on the stack.
+fn close_scan(start: I32Local, end: I32Local, function: &mut Function) {
+    close_scan_advance(start, end, function);
     start.load(function);
 }
 
 /// Copies `units[start..end]` into `bytes[at..]` while each unit is ASCII,
 /// one byte a unit, and leaves the index of the first unit not copied.
 pub(crate) fn emit_ascii_narrow_kernel(
+    units: &GcLocal<CodeUnitArray>,
+    start: I32Local,
+    end: I32Local,
+    bytes: &GcLocal<ByteArray>,
+    at: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let simd_done = function.label_depth();
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(simd_done);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let byte_array = schema.array_type::<ByteArray>();
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    emit_load_code_unit_x8(units, start, vector, schema, function);
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(splat_u16(0xFF80)));
+    function.instruction(&Instruction::V128And);
+    function.instruction(&Instruction::V128AnyTrue);
+    function.branch_if_to_label(simd_done);
+
+    for lane in 0..I16X8_LANES as u8 {
+        bytes.access(function);
+        at.load(function);
+        if lane != 0 {
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+        }
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::I16x8ExtractLaneU(lane));
+        byte_array.emit_set(function);
+    }
+    add_const(start, I16X8_LANES, function);
+    add_const(at, I16X8_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    function.release_typed_local(vector);
+    function.instruction(&Instruction::End);
+
+    emit_ascii_narrow_scalar(units, start, end, bytes, at, schema, function);
+}
+
+fn emit_ascii_narrow_scalar(
     units: &GcLocal<CodeUnitArray>,
     start: I32Local,
     end: I32Local,
@@ -98,6 +234,66 @@ fn emit_ascii_widen_kernel(
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let simd_done = function.label_depth();
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(simd_done);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let code_units = schema.array_type::<CodeUnitArray>();
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    emit_load_byte_x16(bytes, start, vector, schema, function);
+    // `i8x16.bitmask` extracts bit 7 of all 16 lanes: zero iff all 16 bytes < 0x80.
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::I8x16Bitmask);
+    function.branch_if_to_label(simd_done);
+
+    for lane in 0..I8X16_LANES as u8 {
+        units.access(function);
+        at.load(function);
+        if lane != 0 {
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+        }
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::I8x16ExtractLaneU(lane));
+        code_units.emit_set(function);
+    }
+    add_const(start, I8X16_LANES, function);
+    add_const(at, I8X16_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    function.release_typed_local(vector);
+    function.instruction(&Instruction::End);
+
+    emit_ascii_widen_scalar(bytes, start, end, units, at, schema, function);
+}
+
+fn emit_ascii_widen_scalar(
+    bytes: &GcLocal<ByteArray>,
+    start: I32Local,
+    end: I32Local,
+    units: &GcLocal<CodeUnitArray>,
+    at: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
     let unit = KernelUnit::reserve(schema, function);
     open_scan(start, end, function);
     schema
@@ -128,6 +324,89 @@ pub(crate) fn emit_code_unit_find_kernel(
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let scalar_tail = function.label_depth();
+
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(scalar_tail);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    // Short runs between separators often match within the first chunk.
+    // Prove a longer miss before setting up SIMD vectors.
+    let prefix_end = schema.reserve_i32_local(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32Add);
+    prefix_end.store(function);
+    emit_code_unit_find_scalar_advance(units, start, prefix_end, unit, schema, function);
+    start.load(function);
+    prefix_end.load(function);
+    function.instruction(&Instruction::I32Ne);
+    function.branch_if_to_label(done);
+    schema.release_i32_local(prefix_end, function);
+
+    let needle = function.reserve_typed_local(ValType::V128);
+    let vector = function.reserve_typed_local(ValType::V128);
+    let matches = schema.reserve_i32_local(function);
+    unit.load(function);
+    function.instruction(&Instruction::I16x8Splat);
+    function.instruction(&Instruction::LocalSet(needle));
+
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    emit_load_code_unit_x8(units, start, vector, schema, function);
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::LocalGet(needle));
+    function.instruction(&Instruction::I16x8Eq);
+    function.instruction(&Instruction::I16x8Bitmask);
+    matches.store(function);
+    matches.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    matches.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    start.store(function);
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+    add_const(start, I16X8_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+
+    schema.release_i32_local(matches, function);
+    function.release_typed_local(vector);
+    function.release_typed_local(needle);
+    function.instruction(&Instruction::End);
+
+    emit_code_unit_find_scalar_advance(units, start, end, unit, schema, function);
+    function.instruction(&Instruction::End);
+    start.load(function);
+}
+
+fn emit_code_unit_find_scalar_advance(
+    units: &GcLocal<CodeUnitArray>,
+    start: I32Local,
+    end: I32Local,
+    unit: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
     open_scan(start, end, function);
     let _ = schema
         .array_type::<CodeUnitArray>()
@@ -136,7 +415,7 @@ pub(crate) fn emit_code_unit_find_kernel(
     function.instruction(&Instruction::I32Eq);
     function.instruction(&Instruction::BrIf(1));
     increment(start, function);
-    close_scan(start, end, function);
+    close_scan_advance(start, end, function);
 }
 
 /// Copies `source[start..end]` into `target[at..]` while QuoteJSONString
@@ -152,31 +431,182 @@ fn emit_json_plain_run_kernel(
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
-    let unit = KernelUnit::reserve(schema, function);
-    open_scan(start, end, function);
-    schema
-        .array_type::<CodeUnitArray>()
-        .read(source, start, schema, function)
-        .store(unit.0, function);
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let use_scalar = function.label_depth();
+
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(use_scalar);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(use_scalar);
+
+    // Scan-only 8-lane SIMD pass followed by one bulk `array.copy` of the plain span.
+    let span_start = schema.reserve_i32_local(function);
+    start.load(function);
+    span_start.store(function);
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let copy = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let tail = function.label_depth();
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let stops = schema.reserve_i32_local(function);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(tail);
+
+    emit_load_code_unit_x8(source, start, vector, schema, function);
+    // Stop on control (< 0x20), '"' (0x22), '\\' (0x5C), or surrogate (0xD800..=0xDFFF).
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(splat_u16(0x0020)));
+    function.instruction(&Instruction::I16x8LtU);
+    for escaped in [0x0022u16, 0x005Cu16] {
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::V128Const(splat_u16(escaped)));
+        function.instruction(&Instruction::I16x8Eq);
+        function.instruction(&Instruction::V128Or);
+    }
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(splat_u16(0xF800)));
+    function.instruction(&Instruction::V128And);
+    function.instruction(&Instruction::V128Const(splat_u16(0xD800)));
+    function.instruction(&Instruction::I16x8Eq);
+    function.instruction(&Instruction::V128Or);
+    function.instruction(&Instruction::I16x8Bitmask);
+    stops.store(function);
+    stops.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    stops.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    start.store(function);
+    function.branch_to_label(copy);
+    function.instruction(&Instruction::End);
+    add_const(start, I16X8_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(stops, function);
+    function.release_typed_local(vector);
+    function.instruction(&Instruction::End);
+
+    emit_json_plain_run_scalar_scan(source, start, end, schema, function);
+    function.instruction(&Instruction::End);
+
+    let count = schema.reserve_i32_local(function);
+    start.load(function);
+    span_start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    count.store(function);
+    count.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    emit_code_unit_copy(
+        target,
+        Some(at),
+        source,
+        Some(span_start),
+        count,
+        INLINE_CODE_UNIT_COPY_LIMIT,
+        schema,
+        function,
+    );
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(count, function);
+    schema.release_i32_local(span_start, function);
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+
+    emit_json_plain_run_scalar_copy(source, start, end, target, at, schema, function);
+    function.instruction(&Instruction::End);
+    start.load(function);
+}
+
+fn emit_json_plain_run_scalar_stop(
+    unit: I32Local,
+    stop: crate::LabelDepth,
+    function: &mut Function,
+) {
     // U+0020 through U+D7FF holds every common unit; the units outside it
     // are controls, surrogates and the plain units from U+E000.
-    unit.0.load(function);
+    unit.load(function);
     function.instruction(&Instruction::I32Const(0x20));
     function.instruction(&Instruction::I32Sub);
     function.instruction(&Instruction::I32Const(0xd800 - 0x20));
     function.instruction(&Instruction::I32GeU);
     function.instruction(&Instruction::If(BlockType::Empty));
-    unit.0.load(function);
+    unit.load(function);
     function.instruction(&Instruction::I32Const(0xe000));
     function.instruction(&Instruction::I32LtU);
-    function.instruction(&Instruction::BrIf(2));
+    function.branch_if_to_label(stop);
     function.instruction(&Instruction::End);
     for escaped in [0x22, 0x5c] {
-        unit.0.load(function);
+        unit.load(function);
         function.instruction(&Instruction::I32Const(escaped));
         function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::BrIf(1));
+        function.branch_if_to_label(stop);
     }
+}
+
+fn emit_json_plain_run_scalar_scan(
+    source: &GcLocal<CodeUnitArray>,
+    start: I32Local,
+    end: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let unit = KernelUnit::reserve(schema, function);
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let stop = function.label_depth();
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(stop);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    schema
+        .array_type::<CodeUnitArray>()
+        .read(source, start, schema, function)
+        .store(unit.0, function);
+    emit_json_plain_run_scalar_stop(unit.0, stop, function);
+    increment(start, function);
+    close_scan_advance(start, end, function);
+    unit.release(schema, function);
+}
+
+fn emit_json_plain_run_scalar_copy(
+    source: &GcLocal<CodeUnitArray>,
+    start: I32Local,
+    end: I32Local,
+    target: &GcLocal<CodeUnitArray>,
+    at: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let unit = KernelUnit::reserve(schema, function);
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let stop = function.label_depth();
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(stop);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    schema
+        .array_type::<CodeUnitArray>()
+        .read(source, start, schema, function)
+        .store(unit.0, function);
+    emit_json_plain_run_scalar_stop(unit.0, stop, function);
     // `array.set` checks the reference itself.
     target.access(function);
     at.load(function);
@@ -184,7 +614,7 @@ fn emit_json_plain_run_kernel(
     schema.array_type::<CodeUnitArray>().emit_set(function);
     increment(start, function);
     increment(at, function);
-    close_scan(start, end, function);
+    close_scan_advance(start, end, function);
     unit.release(schema, function);
 }
 
@@ -197,8 +627,6 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
-    const LANES: i32 = 8;
-    const SPLAT: i128 = 0x0001_0001_0001_0001_0001_0001_0001_0001;
     function.instruction(&Instruction::Block(BlockType::Empty));
     start.load(function);
     end.load(function);
@@ -207,7 +635,7 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     end.load(function);
     start.load(function);
     function.instruction(&Instruction::I32Sub);
-    function.instruction(&Instruction::I32Const(2 * LANES));
+    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
     function.instruction(&Instruction::I32LtU);
     function.instruction(&Instruction::BrIf(0));
 
@@ -215,7 +643,7 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     // Prove there is a longer run before assembling a vector.
     let prefix_end = schema.reserve_i32_local(function);
     start.load(function);
-    function.instruction(&Instruction::I32Const(LANES));
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
     function.instruction(&Instruction::I32Add);
     prefix_end.store(function);
     emit_json_parse_scalar_run(source, start, prefix_end, schema, function);
@@ -228,41 +656,22 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     schema.release_i32_local(prefix_end, function);
 
     let vector = function.reserve_typed_local(ValType::V128);
-    let lane_index = schema.reserve_i32_local(function);
     let stops = schema.reserve_i32_local(function);
     function.instruction(&Instruction::Loop(BlockType::Empty));
     end.load(function);
     start.load(function);
     function.instruction(&Instruction::I32Sub);
-    function.instruction(&Instruction::I32Const(LANES));
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
     function.instruction(&Instruction::I32LtU);
     function.instruction(&Instruction::BrIf(1));
 
-    // Wasm GC's scalar reads define the bounds and reference behavior.
-    // Native lowering may combine the consecutive packed-element reads.
-    function.instruction(&Instruction::V128Const(0));
-    for lane in 0..LANES as u8 {
-        let index = if lane == 0 {
-            start
-        } else {
-            start.load(function);
-            function.instruction(&Instruction::I32Const(i32::from(lane)));
-            function.instruction(&Instruction::I32Add);
-            lane_index.store(function);
-            lane_index
-        };
-        let _ = schema
-            .array_type::<CodeUnitArray>()
-            .read(source, index, schema, function);
-        function.instruction(&Instruction::I16x8ReplaceLane(lane));
-    }
-    function.instruction(&Instruction::LocalSet(vector));
+    emit_load_code_unit_x8(source, start, vector, schema, function);
     function.instruction(&Instruction::LocalGet(vector));
-    function.instruction(&Instruction::V128Const(0x20 * SPLAT));
+    function.instruction(&Instruction::V128Const(splat_u16(0x0020)));
     function.instruction(&Instruction::I16x8LtU);
-    for escaped in [0x22, 0x5c] {
+    for escaped in [0x0022u16, 0x005Cu16] {
         function.instruction(&Instruction::LocalGet(vector));
-        function.instruction(&Instruction::V128Const(i128::from(escaped) * SPLAT));
+        function.instruction(&Instruction::V128Const(splat_u16(escaped)));
         function.instruction(&Instruction::I16x8Eq);
         function.instruction(&Instruction::V128Or);
     }
@@ -276,15 +685,11 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     function.instruction(&Instruction::I32Add);
     function.instruction(&Instruction::Return);
     function.instruction(&Instruction::End);
-    start.load(function);
-    function.instruction(&Instruction::I32Const(LANES));
-    function.instruction(&Instruction::I32Add);
-    start.store(function);
+    add_const(start, I16X8_LANES, function);
     function.instruction(&Instruction::Br(0));
     function.instruction(&Instruction::End);
     function.instruction(&Instruction::End);
     schema.release_i32_local(stops, function);
-    schema.release_i32_local(lane_index, function);
     function.release_typed_local(vector);
 
     emit_json_parse_scalar_run(source, start, end, schema, function);
@@ -329,6 +734,45 @@ pub(crate) fn emit_code_unit_equal_kernel(
     let index = schema.reserve_i32_local(function);
     function.instruction(&Instruction::I32Const(0));
     index.store(function);
+
+    function.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
+    let done = function.label_depth();
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let scalar_tail = function.label_depth();
+    length.load(function);
+    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    let lhs_vec = function.reserve_typed_local(ValType::V128);
+    let rhs_vec = function.reserve_typed_local(ValType::V128);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    length.load(function);
+    index.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    emit_load_code_unit_x8(left, index, lhs_vec, schema, function);
+    emit_load_code_unit_x8(right, index, rhs_vec, schema, function);
+    function.instruction(&Instruction::LocalGet(lhs_vec));
+    function.instruction(&Instruction::LocalGet(rhs_vec));
+    function.instruction(&Instruction::V128Xor);
+    function.instruction(&Instruction::V128AnyTrue);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::I32Const(0));
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+    add_const(index, I16X8_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    function.release_typed_local(rhs_vec);
+    function.release_typed_local(lhs_vec);
+    function.instruction(&Instruction::End);
+
     open_scan(index, length, function);
     let _ = schema
         .array_type::<CodeUnitArray>()
@@ -342,6 +786,8 @@ pub(crate) fn emit_code_unit_equal_kernel(
     close_scan(index, length, function);
     length.load(function);
     function.instruction(&Instruction::I32Eq);
+    function.instruction(&Instruction::End);
+
     schema.release_i32_local(index, function);
 }
 

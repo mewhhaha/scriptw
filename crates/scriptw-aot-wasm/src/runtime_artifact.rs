@@ -15,7 +15,7 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
-use wasm_encoder::{EntityType, ExportKind, ExportSection, GlobalType, ImportSection};
+use wasm_encoder::{EntityType, ExportKind, ExportSection, GlobalType, ImportSection, TagType};
 
 use crate::data::{CompilerOwnedPool, PoolBoundary, StringPool};
 use crate::runtime_identity::LAYOUT_VERSION;
@@ -69,11 +69,16 @@ fn global_export_name(index: u32) -> String {
     format!("g{index}")
 }
 
+fn tag_export_name(index: u32) -> String {
+    format!("t{index}")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RuntimeLayout {
     imported_functions: u32,
     function_types: Vec<u32>,
     globals: Vec<GlobalType>,
+    tags: Vec<TagType>,
     pool: PoolBoundary,
 }
 
@@ -82,14 +87,20 @@ impl RuntimeLayout {
         imported_functions: u32,
         function_types: Vec<u32>,
         globals: Vec<GlobalType>,
+        tags: Vec<TagType>,
         pool: PoolBoundary,
     ) -> Self {
         Self {
             imported_functions,
             function_types,
             globals,
+            tags,
             pool,
         }
+    }
+
+    pub(crate) fn tag_count(&self) -> u32 {
+        u32::try_from(self.tags.len()).expect("runtime tag count fits the Wasm index space")
     }
 
     /// A program's pool must continue exactly where the runtime's ended.
@@ -103,9 +114,9 @@ impl RuntimeLayout {
         }
     }
 
-    /// Declares every runtime function, then every runtime global, as imports
-    /// in index order for canonical body emission. The final P pass compacts
-    /// unused runtime imports after every structural reference exists.
+    /// Declares every runtime function, every runtime global, and every runtime
+    /// tag as imports in index order for canonical body emission. The final P
+    /// pass compacts unused runtime imports after every structural reference exists.
     /// `host_imports` is the host function prefix shared with R.
     pub(crate) fn emit_runtime_imports(
         &self,
@@ -117,12 +128,15 @@ impl RuntimeLayout {
                 "compiler invariant violated: the program imports a different host function set than the runtime",
             ));
         }
-        // Admit both complete index spaces before appending any import.
+        // Admit all complete index spaces before appending any import.
         if let Some(last) = self.function_types.len().checked_sub(1) {
             runtime_function_index(host_imports, last)?;
         }
         if let Some(last) = self.globals.len().checked_sub(1) {
             runtime_global_index(last)?;
+        }
+        if let Some(last) = self.tags.len().checked_sub(1) {
+            runtime_tag_index(last)?;
         }
         for (position, type_index) in self.function_types.iter().enumerate() {
             let index = runtime_function_index(host_imports, position)?;
@@ -137,6 +151,13 @@ impl RuntimeLayout {
                 RUNTIME_IMPORT_NAMESPACE,
                 &global_export_name(runtime_global_index(index)?),
                 EntityType::Global(*global_type),
+            );
+        }
+        for (index, tag_type) in self.tags.iter().enumerate() {
+            imports.import(
+                RUNTIME_IMPORT_NAMESPACE,
+                &tag_export_name(runtime_tag_index(index)?),
+                EntityType::Tag(*tag_type),
             );
         }
         Ok(())
@@ -156,6 +177,11 @@ fn runtime_global_index(position: usize) -> Result<u32, EmitError> {
         EmitError::unsupported("runtime global import index exceeds the Wasm index space")
     })
 }
+fn runtime_tag_index(position: usize) -> Result<u32, EmitError> {
+    u32::try_from(position).map_err(|_| {
+        EmitError::unsupported("runtime tag import index exceeds the Wasm index space")
+    })
+}
 
 #[cfg(test)]
 mod import_index_tests {
@@ -164,26 +190,32 @@ mod import_index_tests {
     fn function_prefix_and_global_index_have_independent_checked_spaces() {
         assert_eq!(runtime_function_index(3, 2).unwrap(), 5);
         assert_eq!(runtime_global_index(2).unwrap(), 2);
+        assert_eq!(runtime_tag_index(0).unwrap(), 0);
         assert_eq!(runtime_function_index(u32::MAX, 0).unwrap(), u32::MAX);
         assert!(runtime_function_index(u32::MAX, 1).is_err());
         if let Ok(large) = usize::try_from(u64::from(u32::MAX) + 1) {
             assert!(runtime_function_index(0, large).is_err());
             assert!(runtime_global_index(large).is_err());
+            assert!(runtime_tag_index(large).is_err());
         }
     }
 }
 
-/// Exports the runtime's functions and globals under their index names.
+/// Exports the runtime's functions, globals, and exception tags under their index names.
 pub(crate) fn export_runtime_symbols(
     exports: &mut ExportSection,
     functions: Range<u32>,
     globals: u32,
+    tags: u32,
 ) {
     for index in functions {
         exports.export(&function_export_name(index), ExportKind::Func, index);
     }
     for index in 0..globals {
         exports.export(&global_export_name(index), ExportKind::Global, index);
+    }
+    for index in 0..tags {
+        exports.export(&tag_export_name(index), ExportKind::Tag, index);
     }
 }
 

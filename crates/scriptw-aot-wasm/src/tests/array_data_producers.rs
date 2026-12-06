@@ -25,7 +25,12 @@ fn named_body<'a>(bytes: &'a [u8], requested: &str) -> (u32, Vec<Operator<'a>>) 
     );
     let named_index = names[0].0;
     let mut index = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.expect("producer module decodes") {
             if index == named_index {
                 return (
@@ -45,7 +50,12 @@ fn named_body<'a>(bytes: &'a [u8], requested: &str) -> (u32, Vec<Operator<'a>>) 
 
 fn imported_runtime_definition(program: &[u8], runtime: &[u8], definition: u32) -> u32 {
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime)
+    {
         if let Payload::ExportSection(section) = payload.expect("runtime decodes") {
             for export in section {
                 let export = export.expect("runtime export decodes");
@@ -57,7 +67,12 @@ fn imported_runtime_definition(program: &[u8], runtime: &[u8], definition: u32) 
     }
     let mut matches = Vec::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(program) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(program)
+    {
         if let Payload::ImportSection(section) = payload.expect("program decodes") {
             for import in section.into_imports() {
                 let import = import.expect("program import decodes");

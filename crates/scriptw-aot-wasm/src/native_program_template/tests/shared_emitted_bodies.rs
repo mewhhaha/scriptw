@@ -25,7 +25,7 @@ fn thousand_method_program_shares_only_the_native_bodies() {
     let raw = crate::emit_runtime_global_script_with_validated_runtime(&program, &proof).unwrap();
     let template = NativeProgramTemplate::for_global_script(&raw).unwrap();
     fn definitions(bytes: &[u8]) -> u32 {
-        wasmparser::Parser::new(0)
+        crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .find_map(|payload| match payload.unwrap() {
                 wasmparser::Payload::FunctionSection(reader) => Some(reader.count()),
@@ -42,7 +42,7 @@ fn thousand_method_program_shares_only_the_native_bodies() {
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(template.bytes())
         .unwrap();
-    let largest_body = wasmparser::Parser::new(0)
+    let largest_body = crate::runtime_identity::wasm_parser_with_compact_imports()
         .parse_all(template.bytes())
         .filter_map(|payload| match payload.unwrap() {
             wasmparser::Payload::CodeSectionEntry(body) => Some(body.as_bytes().len()),

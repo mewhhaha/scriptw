@@ -51,7 +51,7 @@ new RegExp('').test('') && new RegExp('a').test('a') && fallback.exec('xyzz')[0]
 /// R already exports every helper at its declared index. Discover that index
 /// from the physical runtime's name section without rewriting its cache identity.
 fn runtime_export(bytes: &[u8], helper: &str) -> String {
-    for payload in WasmParser::new(0).parse_all(bytes) {
+    for payload in crate::wasm_parser().parse_all(bytes) {
         let WasmPayload::CustomSection(section) = payload.unwrap() else {
             continue;
         };

@@ -18,7 +18,12 @@ fn named(bytes: &[u8], requested: &str) -> u32 {
 fn bodies(bytes: &[u8]) -> Vec<(u32, Vec<Operator<'_>>)> {
     let mut index = imported_function_count_in_bytes(bytes);
     let mut result = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             result.push((index, crate::tests::emitted_operators(&body)));
             index += 1;
@@ -29,7 +34,12 @@ fn bodies(bytes: &[u8]) -> Vec<(u32, Vec<Operator<'_>>)> {
 
 fn body(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     let mut current = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if current == index {
                 return crate::tests::emitted_operators(&body);
@@ -41,7 +51,12 @@ fn body(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
 }
 
 fn exported(bytes: &[u8], name: &str, kind: wasmparser::ExternalKind) -> u32 {
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -58,7 +73,12 @@ fn exported(bytes: &[u8], name: &str, kind: wasmparser::ExternalKind) -> u32 {
 fn signature(bytes: &[u8], function: u32) -> wasmparser::FuncType {
     let mut types = Vec::new();
     let mut declarations = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(groups) => {
                 for group in groups {
@@ -186,7 +206,12 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
         "the tail returns one object, not the caller's Completion words"
     );
     let mut export_name = None;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -199,7 +224,12 @@ fn throwing_tail_uses_actual_r_export_and_compacted_p_import_with_caller_complet
     let export_name = export_name.expect("R exports the actual shared helper");
     let mut imported = 0;
     let mut program_helper = None;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();
@@ -273,7 +303,12 @@ fn runtime_names(bytes: &[u8], ordinals: &[u32]) -> Vec<String> {
         })
         .unwrap();
     let mut data = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::DataSection(section) = payload.unwrap() {
             data.extend(section.into_iter().map(Result::unwrap));
         }

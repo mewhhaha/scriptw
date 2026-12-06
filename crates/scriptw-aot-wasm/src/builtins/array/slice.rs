@@ -1,6 +1,6 @@
 use super::*;
 use crate::gc_types::{
-    ArrayIndexedStorageMode, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
+    ArrayIndexedStorageMode, GcIndex, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
 };
 
 impl FunctionBuilder<'_> {
@@ -219,28 +219,26 @@ impl FunctionBuilder<'_> {
         );
         s.release_i32_local(words, f);
 
-        // Every complete prefix word of the dense source is all ones.
+        // Every complete prefix word of the dense result is all ones.
         // Partial words and backing padding must still mark only the
         // destination's own indices as present.
-        let presence = s.reserve_gc_local(f).initialize(
-            s.field(ArrayObjectSchema::NUMBER_PRESENT)
-                .read(source, s, f)
-                .reference(),
-            f,
-        );
         let whole_words = s.reserve_i32_local(f);
         extent.load(f);
         f.instruction(&Instruction::I32Const(6));
         f.instruction(&Instruction::I32ShrU);
         whole_words.store(f);
-        s.array_type::<NumberPresenceU64Array>().copy_prefix_from(
+        whole_words.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        s.array_type::<NumberPresenceU64Array>().fill_range(
             &bits,
-            &presence,
+            GcIndex::Constant(0),
+            GcOperand::i64(-1),
             whole_words,
             s,
             f,
         );
-        presence.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
 
         extent.load(f);
         f.instruction(&Instruction::I32Const(63));

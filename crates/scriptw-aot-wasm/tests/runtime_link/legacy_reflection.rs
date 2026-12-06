@@ -155,16 +155,21 @@ fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
     let [stack] = default_arrays.as_slice() else {
         panic!("one null-initialized depth array: {default_arrays:?}");
     };
-    let stack_type = Parser::new(0)
-        .parse_all(runtime)
-        .find_map(|payload| match payload.expect("R decodes") {
-            Payload::TypeSection(types) => types
-                .into_iter()
-                .flat_map(|group| group.expect("recursive group decodes").into_types())
-                .nth(*stack as usize),
-            _ => None,
-        })
-        .expect("depth stack type belongs to R");
+    let stack_type = (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(runtime)
+    .find_map(|payload| match payload.expect("R decodes") {
+        Payload::TypeSection(types) => types
+            .into_iter()
+            .flat_map(|group| group.expect("recursive group decodes").into_types())
+            .nth(*stack as usize),
+        _ => None,
+    })
+    .expect("depth stack type belongs to R");
     let CompositeInnerType::Array(array) = stack_type.composite_type.inner else {
         panic!("depth stack has an array layout");
     };
@@ -281,7 +286,14 @@ fn counted_narrow_calls_keep_one_source_body_and_a_full_vector_adapter() {
     let bodies = linked_bodies(&artifact);
     let mut types = Vec::<SubType>::new();
     let mut functions = Vec::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.expect("P decodes") {
             Payload::TypeSection(reader) => types.extend(
                 reader

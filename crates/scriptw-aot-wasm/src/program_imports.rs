@@ -29,9 +29,79 @@ fn invalid(message: impl std::fmt::Display) -> EmitError {
     ))
 }
 fn parser() -> wasmparser::Parser {
-    let mut parser = wasmparser::Parser::new(0);
-    parser.set_features(crate::runtime_artifact::program_validation_features());
-    parser
+    crate::runtime_identity::wasm_parser_with_compact_imports()
+}
+
+fn leb_u32_len(mut value: usize) -> usize {
+    let mut len = 1;
+    while value >= 0x80 {
+        value >>= 7;
+        len += 1;
+    }
+    len
+}
+
+/// Order-preserving `compact-imports` encoder for R and P modules.
+/// Groups contiguous runs from the same module into `Compact2` (when every item
+/// in the run shares the exact same `EntityType`) or `Compact1` whenever doing
+/// so strictly shrinks the encoded bytes, and falls back to `Single` otherwise.
+/// Never reorders imports across any index space.
+pub(crate) fn encode_compact_imports<'a>(
+    section: &mut wasm_encoder::ImportSection,
+    items: &[(&'a str, &'a str, wasm_encoder::EntityType)],
+) {
+    use std::borrow::Cow;
+    use wasm_encoder::{ImportCompact, Imports};
+
+    let mut i = 0;
+    while i < items.len() {
+        let module = items[i].0;
+        let mut j = i + 1;
+        while j < items.len() && items[j].0 == module {
+            j += 1;
+        }
+        let run = &items[i..j];
+        if run.len() == 1 {
+            section.import(run[0].0, run[0].1, run[0].2);
+        } else {
+            let first_ty = run[0].2;
+            let all_same_ty = run[1..].iter().all(|(_, _, ty)| *ty == first_ty);
+            let mod_encoded_len = leb_u32_len(module.len()) + module.len();
+            let compact_overhead = 2 + leb_u32_len(run.len());
+            let repeated_module_bytes = (run.len() - 1) * mod_encoded_len;
+            if all_same_ty {
+                let mut ty_buf = Vec::new();
+                wasm_encoder::Encode::encode(&first_ty, &mut ty_buf);
+                let saved = repeated_module_bytes + (run.len() - 1) * ty_buf.len();
+                if saved > compact_overhead {
+                    let names: Vec<&str> = run.iter().map(|(_, name, _)| *name).collect();
+                    section.imports(Imports::Compact2 {
+                        module,
+                        ty: first_ty,
+                        names: Cow::Owned(names),
+                    });
+                } else {
+                    for &(m, name, ty) in run {
+                        section.import(m, name, ty);
+                    }
+                }
+            } else if repeated_module_bytes > compact_overhead {
+                let compact_items: Vec<ImportCompact<'_>> = run
+                    .iter()
+                    .map(|(_, name, ty)| ImportCompact { name, ty: *ty })
+                    .collect();
+                section.imports(Imports::Compact1 {
+                    module,
+                    items: Cow::Owned(compact_items),
+                });
+            } else {
+                for &(m, name, ty) in run {
+                    section.import(m, name, ty);
+                }
+            }
+        }
+        i = j;
+    }
 }
 /// Only the listed producer metadata has audited index semantics. Profile
 /// sites use IR function ids, not physical Wasm indices. Native context and
@@ -116,6 +186,7 @@ struct Maps {
     live_bodies: Vec<bool>,
     body_ordinals: Vec<Option<u32>>,
     live_globals: Vec<bool>,
+    can_compact_imports: bool,
 }
 fn is_mutable_null_global(global: &wasmparser::Global<'_>) -> Result<bool, EmitError> {
     if !global.ty.mutable {
@@ -132,25 +203,51 @@ impl Maps {
         let (mut funcs, mut globals) = (Vec::new(), Vec::new());
         let mut defined_functions = 0u32;
         let mut defined_mutable_null_globals = Vec::new();
+        let mut can_compact_imports = false;
         for payload in parser().parse_all(bytes) {
             match payload.map_err(invalid)? {
                 Payload::ImportSection(reader) => {
+                    let mut run_module: Option<&str> = None;
+                    let mut run_len = 0usize;
+                    let mut has_single = false;
+                    for entry in reader.clone() {
+                        if matches!(entry.map_err(invalid)?, wasmparser::Imports::Single(..)) {
+                            has_single = true;
+                        }
+                    }
                     for import in reader.into_imports() {
                         let import = import.map_err(invalid)?;
                         let runtime = import.module == crate::RUNTIME_IMPORT_NAMESPACE;
-                        match import.ty {
+                        let kept = match import.ty {
                             TypeRef::Func(_) | TypeRef::FuncExact(_) => {
                                 let index = u32::try_from(funcs.len()).map_err(invalid)?;
-                                funcs.push(
-                                    !removable_function_import(&import)
-                                        || refs.functions.contains(&index),
-                                );
+                                let keep = !removable_function_import(&import)
+                                    || refs.functions.contains(&index);
+                                funcs.push(keep);
+                                keep
                             }
                             TypeRef::Global(_) => {
                                 let index = u32::try_from(globals.len()).map_err(invalid)?;
-                                globals.push(!runtime || refs.globals.contains(&index));
+                                let keep = !runtime || refs.globals.contains(&index);
+                                globals.push(keep);
+                                keep
                             }
-                            TypeRef::Memory(_) | TypeRef::Table(_) | TypeRef::Tag(_) => {}
+                            TypeRef::Memory(_) | TypeRef::Table(_) | TypeRef::Tag(_) => true,
+                        };
+                        if kept && has_single {
+                            if run_module == Some(import.module) {
+                                run_len += 1;
+                                if run_len >= 2 {
+                                    let mod_len =
+                                        leb_u32_len(import.module.len()) + import.module.len();
+                                    if (run_len - 1) * mod_len > 2 + leb_u32_len(run_len) {
+                                        can_compact_imports = true;
+                                    }
+                                }
+                            } else {
+                                run_module = Some(import.module);
+                                run_len = 1;
+                            }
                         }
                     }
                 }
@@ -200,6 +297,7 @@ impl Maps {
             live_bodies: keep_bodies,
             body_ordinals,
             live_globals: keep_globals,
+            can_compact_imports,
         })
     }
 }
@@ -337,6 +435,7 @@ impl Reencode for Rewrite<'_> {
         reader: wasmparser::ImportSectionReader<'_>,
     ) -> Result<(), reencode::Error<String>> {
         let (mut functions, mut globals) = (0, 0);
+        let mut kept = Vec::new();
         for import in reader.into_imports() {
             let import = import?;
             let keep = match import.ty {
@@ -363,9 +462,10 @@ impl Reencode for Rewrite<'_> {
                 TypeRef::Memory(_) | TypeRef::Table(_) | TypeRef::Tag(_) => true,
             };
             if keep {
-                imports.import(import.module, import.name, self.entity_type(import.ty)?);
+                kept.push((import.module, import.name, self.entity_type(import.ty)?));
             }
         }
+        encode_compact_imports(imports, &kept);
         Ok(())
     }
     fn parse_element(
@@ -432,7 +532,11 @@ pub(crate) fn compact(
     references.include_reachable_bodies(table)?;
     let maps = Maps::collect(&bytes, &references)?;
     let has_dead_bodies = maps.live_bodies.contains(&false);
-    if !has_dead_bodies && maps.functions.removed() == 0 && maps.globals.removed() == 0 {
+    if !has_dead_bodies
+        && maps.functions.removed() == 0
+        && maps.globals.removed() == 0
+        && !maps.can_compact_imports
+    {
         return table.with_branch_hints(compact_types_and_validate(bytes)?);
     }
     // Before erasing a body, bind hints to their original offsets. Retired

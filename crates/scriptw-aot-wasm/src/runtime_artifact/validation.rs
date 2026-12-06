@@ -16,15 +16,7 @@ pub(super) enum FunctionBodyValidation {
 /// The same lower-bound feature authority is used for raw admission and its
 /// compiler-owned failure diagnostic; diagnosis never relaxes admission.
 pub(super) fn required_features() -> wasmparser::WasmFeatures {
-    use wasmparser::WasmFeatures as F;
-    F::default()
-        | F::THREADS
-        | F::MULTI_MEMORY
-        | F::REFERENCE_TYPES
-        | F::FUNCTION_REFERENCES
-        | F::GC
-        | F::EXCEPTIONS
-        | F::TAIL_CALL
+    crate::runtime_identity::required_wasm_features()
 }
 
 /// On a failed compiler-owned round-trip only, recover the precise parser/body

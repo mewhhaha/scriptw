@@ -1,7 +1,7 @@
 //! Source-compilation authority is explicit in the emitted module and identity.
 use crate::gc_types::GcHostImport;
 use crate::EmitError;
-use wasmparser::{Import, Parser, Payload, TypeRef};
+use wasmparser::{Import, Payload, TypeRef};
 
 pub const RUNTIME_SOURCE_COMPILATION_PROFILE_CUSTOM_SECTION: &str =
     "scriptw.runtime.source-compilation.v1";
@@ -36,7 +36,8 @@ impl RuntimeSourceCompilationProfile {
     /// This checks authority metadata; ordinary Wasm/type validation is separate.
     pub fn from_module(bytes: &[u8]) -> Result<Self, EmitError> {
         let mut admission = SourceCompilationProfileAdmission::default();
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(bytes)
+        {
             match payload.map_err(|_| Self::malformed())? {
                 Payload::ImportSection(section) => {
                     for import in section.into_imports() {

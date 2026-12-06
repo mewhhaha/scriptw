@@ -1177,6 +1177,8 @@ impl Function {
             | Instruction::StructGetU { .. }
             | Instruction::ArrayLen
             | Instruction::RefCastNonNull(_) => true,
+            Instruction::BrOnCast { from_ref_type, .. }
+            | Instruction::BrOnCastFail { from_ref_type, .. } => from_ref_type.nullable,
             Instruction::LocalSet(local) => matches!(
                 self.local_type(local),
                 Some(ValType::Ref(reference)) if reference.nullable
@@ -1559,6 +1561,9 @@ impl Function {
             is_two_way_branch(instruction),
             "only a two-way branch takes a hint"
         );
+        if self.pending_non_null && self.refinement_is_redundant(instruction) {
+            self.pending_non_null = false;
+        }
         // The hint records the ordinal the branch is emitted at.
         self.flush_pending();
         self.branch_hints.insert(self.operator_count, likely);
@@ -1764,6 +1769,22 @@ impl Function {
     pub(crate) fn branch_if_to_label(&mut self, label: LabelDepth) {
         let depth = self.branch_depth_to(label);
         self.instruction(&Instruction::BrIf(depth.immediate()));
+    }
+
+    /// Branches to `label` with the operand, of type `from`, when it is a
+    /// `to`; otherwise leaves it on the stack.
+    pub(crate) fn branch_on_cast_to_label(
+        &mut self,
+        label: LabelDepth,
+        from: wasm_encoder::RefType,
+        to: wasm_encoder::RefType,
+    ) {
+        let depth = self.branch_depth_to(label);
+        self.instruction(&Instruction::BrOnCast {
+            relative_depth: depth.immediate(),
+            from_ref_type: from,
+            to_ref_type: to,
+        });
     }
 
     /// Branches to `label` with the operand, of type `from`, unless it is a

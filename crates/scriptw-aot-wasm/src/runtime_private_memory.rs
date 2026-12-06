@@ -123,42 +123,50 @@ impl Reencode for Definition {
         }
     }
 
-    fn parse_imports(
+    fn parse_import_section(
         &mut self,
         section: &mut wasm_encoder::ImportSection,
-        imports: wasmparser::Imports<'_>,
+        reader: wasmparser::ImportSectionReader<'_>,
     ) -> Result<(), reencode::Error<String>> {
-        let wasmparser::Imports::Single(_, import) = &imports else {
-            return Err(user("R's imports are not single imports"));
-        };
-        if let TypeRef::Memory(ty) = import.ty {
-            let ordinal = self.memory_imports;
-            self.memory_imports += 1;
-            match (ordinal, import.module, import.name) {
-                (EMITTED_PRIVATE_MEMORY_INDEX, HOST_IMPORT_MODULE, HOST_IMPORT_PRIVATE_MEMORY)
-                    if !ty.shared && !ty.memory64 && ty.page_size_log2.is_none() =>
-                {
-                    self.private = Some(wasm_encoder::MemoryType {
-                        minimum: ty.initial,
-                        maximum: Some(ty.maximum.map_or(STORE_MEMORY_CAP_PAGES, |maximum| {
-                            maximum.min(STORE_MEMORY_CAP_PAGES)
-                        })),
-                        memory64: false,
-                        shared: false,
-                        page_size_log2: None,
-                    });
-                    return Ok(());
-                }
-                (EMITTED_SHARED_MEMORY_INDEX, HOST_IMPORT_MODULE, HOST_IMPORT_SHARED_MEMORY)
-                    if ty.shared => {}
-                _ => {
-                    return Err(user(
-                        "R's memory imports are not its private and then its shared memory",
-                    ))
+        let mut kept = Vec::new();
+        for import in reader.into_imports() {
+            let import = import?;
+            if let TypeRef::Memory(ty) = import.ty {
+                let ordinal = self.memory_imports;
+                self.memory_imports += 1;
+                match (ordinal, import.module, import.name) {
+                    (
+                        EMITTED_PRIVATE_MEMORY_INDEX,
+                        HOST_IMPORT_MODULE,
+                        HOST_IMPORT_PRIVATE_MEMORY,
+                    ) if !ty.shared && !ty.memory64 && ty.page_size_log2.is_none() => {
+                        self.private = Some(wasm_encoder::MemoryType {
+                            minimum: ty.initial,
+                            maximum: Some(ty.maximum.map_or(STORE_MEMORY_CAP_PAGES, |maximum| {
+                                maximum.min(STORE_MEMORY_CAP_PAGES)
+                            })),
+                            memory64: false,
+                            shared: false,
+                            page_size_log2: None,
+                        });
+                        continue;
+                    }
+                    (
+                        EMITTED_SHARED_MEMORY_INDEX,
+                        HOST_IMPORT_MODULE,
+                        HOST_IMPORT_SHARED_MEMORY,
+                    ) if ty.shared => {}
+                    _ => {
+                        return Err(user(
+                            "R's memory imports are not its private and then its shared memory",
+                        ))
+                    }
                 }
             }
+            kept.push((import.module, import.name, self.entity_type(import.ty)?));
         }
-        reencode::utils::parse_imports(self, section, imports)
+        crate::program_imports::encode_compact_imports(section, &kept);
+        Ok(())
     }
 
     fn parse_memory_section(

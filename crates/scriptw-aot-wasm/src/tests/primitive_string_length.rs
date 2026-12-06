@@ -11,7 +11,12 @@ fn source_body<'a>(artifact: &'a WasmArtifact, name: &str) -> Vec<Operator<'a>> 
 
 fn body_operators(bytes: &[u8], index: u32) -> Vec<Operator<'_>> {
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -29,7 +34,12 @@ fn imported_helper(artifact: &WasmArtifact, requested: &str) -> Option<u32> {
         .find_map(|(index, actual)| (actual == requested).then_some(index))
         .unwrap();
     let mut export_name = None;
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -41,7 +51,12 @@ fn imported_helper(artifact: &WasmArtifact, requested: &str) -> Option<u32> {
     }
     let export_name = export_name.expect("registered helper is exported");
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(imports) = payload.unwrap() {
             for import in imports.into_imports() {
                 let import = import.unwrap();
@@ -329,7 +344,12 @@ fn literal_getv_keys_skip_only_property_key_conversion_in_every_source_variant()
         );
         let mut index = imported_function_count(&artifact);
         let mut checked = 0;
-        for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
             if let Payload::CodeSectionEntry(body) = payload.unwrap() {
                 if variants.contains(&index) {
                     let calls = body
@@ -626,7 +646,12 @@ fn object_read_length_key_rejects_symbols_and_other_extents_before_pool_resoluti
     let string_equal = named("helper::string_equality");
     let mut index = imported_function_count_in_bytes(bytes);
     let mut checked = 0;
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         let Payload::CodeSectionEntry(body) = payload.unwrap() else {
             continue;
         };

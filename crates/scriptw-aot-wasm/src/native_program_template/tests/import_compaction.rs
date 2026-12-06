@@ -15,7 +15,7 @@ fn runtime() -> crate::ValidatedRuntimeArtifact {
 fn check_admission(raw: &[u8], runtime: &[u8], template: &NativeProgramTemplate) {
     let mut runtime_functions = 0;
     let mut runtime_globals = 0;
-    for payload in wasmparser::Parser::new(0).parse_all(runtime) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(runtime) {
         if let wasmparser::Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 match export.unwrap().kind {
@@ -31,7 +31,7 @@ fn check_admission(raw: &[u8], runtime: &[u8], template: &NativeProgramTemplate)
     let mut contexts = false;
     let mut literals = false;
     let mut packed_data = false;
-    for payload in wasmparser::Parser::new(0).parse_all(raw) {
+    for payload in crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(raw) {
         match payload.unwrap() {
             wasmparser::Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {

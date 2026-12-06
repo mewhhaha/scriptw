@@ -161,7 +161,12 @@ fn emitted_direct_eval_factory_retains_full_witness_exact_r_and_valid_typed_hook
     let mut types = Vec::new();
     let mut function_types = Vec::new();
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(artifact.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(artifact.bytes())
+    {
         match payload.unwrap() {
             Payload::TypeSection(reader) => {
                 for group in reader {

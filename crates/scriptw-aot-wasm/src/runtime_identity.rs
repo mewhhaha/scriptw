@@ -205,7 +205,31 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 122 makes source activation call depth runtime-configurable via an R global and setter.
 // ABI 123 adds StringGuardedSplit1 and StringConcatTwoStringsNumber, moves RegExp case-folding
 // and Unicode case tables to lazy passive segments, and expands cold function placement hints.
-pub(crate) const LAYOUT_VERSION: u32 = 123;
+// ABI 124 adds the shared JS exception tag ($js_exn / t0) in R's TagSection and P's runtime
+// imports, shifts P's foreign error tag behind imported runtime tags, and encodes R/P import
+// sections using order-preserving compact-imports.
+pub(crate) const LAYOUT_VERSION: u32 = 124;
+
+/// Required Wasm proposal features for R and P parsing and validation.
+pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {
+    use wasmparser::WasmFeatures as F;
+    F::default()
+        | F::THREADS
+        | F::MULTI_MEMORY
+        | F::REFERENCE_TYPES
+        | F::FUNCTION_REFERENCES
+        | F::GC
+        | F::EXCEPTIONS
+        | F::TAIL_CALL
+        | F::COMPACT_IMPORTS
+}
+
+/// Core Wasm parser configured for R/P modules (including `compact-imports`).
+pub(crate) fn wasm_parser_with_compact_imports() -> wasmparser::Parser {
+    let mut parser = wasmparser::Parser::new(0);
+    parser.set_features(required_wasm_features());
+    parser
+}
 
 /// Current execution layout version shared by runtime receipts and linked programs.
 pub const fn runtime_execution_layout_version() -> u32 {

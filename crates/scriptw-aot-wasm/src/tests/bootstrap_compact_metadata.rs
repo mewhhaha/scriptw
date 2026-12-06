@@ -18,7 +18,12 @@ fn type_index<T: GcHeapType>(schema: &crate::gc_types::RuntimeSchema) -> u32 {
 
 fn named_body<'a>(bytes: &'a [u8], index: u32) -> Vec<Operator<'a>> {
     let mut next = imported_function_count_in_bytes(bytes);
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if next == index {
                 return crate::tests::emitted_operators(&body);
@@ -254,7 +259,12 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
     // imports separately, since they use different function ordinals.
     let allocations = [constructor, arrow_header];
     let mut exported_names = [None, None];
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
@@ -271,7 +281,12 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
     let mut imported_functions = 0;
     let mut program_allocations = [None, None];
     let mut source_calls = Vec::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.unwrap() {
             Payload::ImportSection(imports) => {
                 for import in imports.into_imports() {

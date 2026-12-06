@@ -27,7 +27,14 @@ impl<'a> Module<'a> {
     fn read(bytes: &'a [u8]) -> Self {
         let mut output = Self::default();
         let mut next = 0;
-        for payload in Parser::new(0).parse_all(bytes) {
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(
+                wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+            );
+            p
+        })(Parser::new(0))
+        .parse_all(bytes)
+        {
             match payload.unwrap() {
                 Payload::TypeSection(reader) => {
                     for group in reader {
@@ -666,7 +673,7 @@ fn compiled_numbers_use_bitmap_arrays_and_keep_real_descriptor_fallback() {
         let runtime = artifact.runtime().unwrap();
         let features = WasmFeatures::default() | WasmFeatures::THREADS | WasmFeatures::MULTI_MEMORY
             | WasmFeatures::REFERENCE_TYPES | WasmFeatures::FUNCTION_REFERENCES | WasmFeatures::GC
-            | WasmFeatures::EXCEPTIONS | WasmFeatures::TAIL_CALL;
+            | WasmFeatures::EXCEPTIONS | WasmFeatures::TAIL_CALL | WasmFeatures::COMPACT_IMPORTS;
         for bytes in [&artifact.bytes[..], &runtime.bytes()[..], &control_artifact.bytes[..]] {
             Validator::new_with_features(features).validate_all(bytes).unwrap();
         }
@@ -840,7 +847,7 @@ fn bounded_dynamic_literals_guard_one_complete_number_backing_and_retain_the_run
                 | WasmFeatures::FUNCTION_REFERENCES
                 | WasmFeatures::GC
                 | WasmFeatures::EXCEPTIONS
-                | WasmFeatures::TAIL_CALL;
+                | WasmFeatures::TAIL_CALL | WasmFeatures::COMPACT_IMPORTS;
             for bytes in [&artifact.bytes[..], artifact.runtime().unwrap().bytes()] {
                 Validator::new_with_features(features)
                     .validate_all(bytes)

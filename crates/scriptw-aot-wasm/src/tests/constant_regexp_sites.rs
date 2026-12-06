@@ -7,7 +7,12 @@ fn runtime_helper_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     let runtime = artifact.runtime().expect("heap program links R");
     let names = function_names_in_bytes(runtime.bytes());
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(section) = payload.expect("R decodes") {
             for export in section {
                 let export = export.expect("R export decodes");
@@ -21,7 +26,12 @@ fn runtime_helper_imports(artifact: &WasmArtifact) -> BTreeMap<u32, String> {
     }
     let mut helpers = BTreeMap::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.expect("P decodes") {
             for import in section.into_imports() {
                 let import = import.expect("P import decodes");
@@ -51,7 +61,12 @@ fn source_bodies<'a>(artifact: &'a WasmArtifact, requested: &str) -> Vec<Vec<Ope
     assert!(!names.is_empty(), "js::{requested} must be emitted");
     let mut index = imported_function_count(artifact);
     let mut bodies = Vec::new();
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.expect("P decodes") {
             if names.contains_key(&index) {
                 bodies.push(

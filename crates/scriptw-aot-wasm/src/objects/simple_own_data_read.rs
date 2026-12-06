@@ -2,10 +2,7 @@
 //! boxing. Keys have already completed ToPropertyKey; no prototype or accessor
 //! lookup can be bypassed by these concrete representation guards.
 use super::*;
-use crate::gc_types::{
-    CodeUnitArray, FunctionObject, FunctionObjectSchema, GcNullability, PrimitiveBox,
-    PrimitiveBoxSchema, StringValue, StringValueSchema,
-};
+use crate::gc_types::{CodeUnitArray, GcLayout, StringValue, StringValueSchema};
 
 impl FunctionBuilder<'_> {
     /// An actual String is already a PropertyKey. Probe only own data on a
@@ -51,71 +48,18 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> GcLocal<OrdinaryObject, Nullable> {
         let schema = self.runtime_schema();
-        let result = schema
-            .reserve_gc_local::<OrdinaryObject, Nullable>(function)
-            .initialize_null(schema, function);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        result.replace(
-            target
-                .cast_reference::<OrdinaryObject>(schema, function)
-                .nullable(),
+        schema.reserve_gc_local(function).initialize(
+            target.project_ordinary_header_or_null(
+                &[
+                    GcLayout::OrdinaryObject,
+                    GcLayout::PrimitiveBox,
+                    GcLayout::FunctionObject,
+                ],
+                schema,
+                function,
+            ),
             function,
-        );
-        function.instruction(&Instruction::Else);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<PrimitiveBox>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let boxed = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<PrimitiveBox>(schema, function),
-            function,
-        );
-        result.replace(
-            schema
-                .field(PrimitiveBoxSchema::OBJECT)
-                .read(&boxed, schema, function)
-                .reference()
-                .nullable(),
-            function,
-        );
-        boxed.clear(function);
-        function.instruction(&Instruction::Else);
-        target.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, function);
-        let callable = schema.reserve_gc_local(function).initialize(
-            target.cast_reference::<FunctionObject>(schema, function),
-            function,
-        );
-        result.replace(
-            schema
-                .field(FunctionObjectSchema::OBJECT)
-                .read(&callable, schema, function)
-                .reference()
-                .nullable(),
-            function,
-        );
-        callable.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        result
+        )
     }
 
     /// The completed key is String or Symbol. Only an actual six-unit String

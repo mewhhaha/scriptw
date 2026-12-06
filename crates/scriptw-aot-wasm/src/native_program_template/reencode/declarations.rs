@@ -65,6 +65,7 @@ impl Encoder<'_> {
         reader: wasmparser::ImportSectionReader<'_>,
     ) -> Result<(), reencode::Error<String>> {
         let mut function = 0;
+        let mut kept: Vec<(&str, &str, EntityType)> = Vec::new();
         for import in reader.into_imports() {
             let import = import?;
             if matches!(
@@ -77,14 +78,14 @@ impl Encoder<'_> {
                     continue;
                 }
             }
-            imports.import(import.module, import.name, self.entity_type(import.ty)?);
+            kept.push((import.module, import.name, self.entity_type(import.ty)?));
         }
         for (index, factory) in self.plan.factories.iter().enumerate() {
-            imports.import(
+            kept.push((
                 NATIVE_PROGRAM_DATA_MODULE,
                 &factory.name,
                 EntityType::Function(self.plan.factory_types[index]),
-            );
+            ));
         }
         for image in self
             .plan
@@ -92,7 +93,7 @@ impl Encoder<'_> {
             .iter()
             .filter(|_| self.plan.contexts.is_none())
         {
-            imports.import(
+            kept.push((
                 NATIVE_PROGRAM_DATA_MODULE,
                 &image.name,
                 EntityType::Global(GlobalType {
@@ -100,7 +101,7 @@ impl Encoder<'_> {
                     mutable: false,
                     shared: false,
                 }),
-            );
+            ));
         }
         for operand in self
             .plan
@@ -108,7 +109,7 @@ impl Encoder<'_> {
             .iter()
             .filter(|_| self.plan.contexts.is_none())
         {
-            imports.import(
+            kept.push((
                 NATIVE_PROGRAM_DATA_MODULE,
                 &operand.name,
                 EntityType::Global(GlobalType {
@@ -116,8 +117,9 @@ impl Encoder<'_> {
                     mutable: false,
                     shared: false,
                 }),
-            );
+            ));
         }
+        crate::program_imports::encode_compact_imports(imports, &kept);
         Ok(())
     }
 }

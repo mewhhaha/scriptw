@@ -12,7 +12,14 @@ fn function_signatures(bytes: &[u8]) -> BTreeMap<String, (usize, usize)> {
     let mut types = Vec::new();
     let mut functions = Vec::new();
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::TypeSection(reader) => {
                 for group in reader {

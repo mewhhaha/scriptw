@@ -370,44 +370,14 @@ impl FunctionBuilder<'_> {
         let probe = OrdinaryGetProbe::new(schema, f);
         let header = schema
             .reserve_gc_local::<OrdinaryObject, Nullable>(f)
-            .initialize_null(schema, f);
-        target.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, f);
-        header.replace(
-            target
-                .cast_reference::<OrdinaryObject>(schema, f)
-                .nullable(),
-            f,
-        );
-        f.instruction(&Instruction::Else);
-        target.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<FunctionObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, f);
-        let callable = schema
-            .reserve_gc_local(f)
-            .initialize(target.cast_reference::<FunctionObject>(schema, f), f);
-        header.replace(
-            schema
-                .field(FunctionObjectSchema::OBJECT)
-                .read(&callable, schema, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        callable.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+            .initialize(
+                target.project_ordinary_header_or_null(
+                    &[GcLayout::OrdinaryObject, GcLayout::FunctionObject],
+                    schema,
+                    f,
+                ),
+                f,
+            );
         header.load(schema, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -463,32 +433,29 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(selected, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        macro_rules! composite {
-            ($layout:ty, $field:expr) => {{
-                let next = self.open_frame(ControlFrameKind::Block, f);
-                let composite = schema.reserve_gc_local(f).initialize(
-                    target.sealed_reference_or_branch::<$layout>(
-                        schema,
-                        self.local_branch_label(next),
-                        f,
-                    ),
+        {
+            let next = self.open_frame(ControlFrameKind::Block, f);
+            let callable = schema.reserve_gc_local(f).initialize(
+                target.sealed_reference_or_branch::<FunctionObject>(
+                    schema,
+                    self.local_branch_label(next),
                     f,
-                );
-                header.replace(
-                    schema
-                        .field($field)
-                        .read(&composite, schema, f)
-                        .reference()
-                        .nullable(),
-                    f,
-                );
-                composite.clear(f);
-                self.emit_branch_to_target(selected, f);
-                self.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-            }};
+                ),
+                f,
+            );
+            header.replace(
+                schema
+                    .field(FunctionObjectSchema::OBJECT)
+                    .read(&callable, schema, f)
+                    .reference()
+                    .nullable(),
+                f,
+            );
+            callable.clear(f);
+            self.emit_branch_to_target(selected, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
         }
-        composite!(FunctionObject, FunctionObjectSchema::OBJECT);
         // An Array, the commonest remaining kind, owns its indices and
         // "length" outside its header. The header answers every other key,
         // and for those two the probe stays unsupported.
@@ -519,41 +486,55 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
         }
-        composite!(TypedArrayObject, TypedArrayObjectSchema::OBJECT);
-        composite!(SetObject, SetObjectSchema::OBJECT);
-        composite!(MapObject, MapObjectSchema::OBJECT);
-        composite!(PromiseObject, PromiseObjectSchema::OBJECT);
-        composite!(
-            ReadableByteStreamControllerObject,
-            ReadableByteStreamControllerObjectSchema::OBJECT
-        );
-        composite!(TextEncoderObject, TextEncoderObjectSchema::OBJECT);
-        composite!(TextDecoderObject, TextDecoderObjectSchema::OBJECT);
-        composite!(ReadableStreamObject, ReadableStreamObjectSchema::OBJECT);
-        composite!(
-            ReadableStreamDefaultReaderObject,
-            ReadableStreamDefaultReaderObjectSchema::OBJECT
-        );
-        composite!(WeakMapObject, WeakMapObjectSchema::OBJECT);
-        composite!(WeakSetObject, WeakSetObjectSchema::OBJECT);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         // A typed array answers a canonical numeric String itself and never
         // from its header or its prototype.
-        target.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<TypedArrayObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_key_never_canonical_numeric_i32(key, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        header.set_null(schema, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        {
+            let next = self.open_frame(ControlFrameKind::Block, f);
+            let typed = schema.reserve_gc_local(f).initialize(
+                target.sealed_reference_or_branch::<TypedArrayObject>(
+                    schema,
+                    self.local_branch_label(next),
+                    f,
+                ),
+                f,
+            );
+            self.emit_key_never_canonical_numeric_i32(key, f);
+            self.open_frame(ControlFrameKind::If, f);
+            header.replace(
+                schema
+                    .field(TypedArrayObjectSchema::OBJECT)
+                    .read(&typed, schema, f)
+                    .reference()
+                    .nullable(),
+                f,
+            );
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            typed.clear(f);
+            self.emit_branch_to_target(selected, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        }
+        header.replace(
+            target.project_ordinary_header_or_null(
+                &[
+                    GcLayout::SetObject,
+                    GcLayout::MapObject,
+                    GcLayout::PromiseObject,
+                    GcLayout::ReadableByteStreamControllerObject,
+                    GcLayout::TextEncoderObject,
+                    GcLayout::TextDecoderObject,
+                    GcLayout::ReadableStreamObject,
+                    GcLayout::ReadableStreamDefaultReaderObject,
+                    GcLayout::WeakMapObject,
+                    GcLayout::WeakSetObject,
+                ],
+                schema,
+                f,
+            ),
+            f,
+        );
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         header.load(schema, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
@@ -731,114 +712,96 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        base.is_subtype::<CompactDataStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let compact = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        let slot = schema.reserve_i32_local(f);
-        let found = schema.reserve_i32_local(f);
-        self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
-        found.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        self.emit_compact_value_at(&compact, slot, &probe.value, f);
-        probe.set_state(OrdinaryGetState::Data, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(found, f);
-        schema.release_i32_local(slot, f);
-        compact.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<IntrinsicPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let intrinsic = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<IntrinsicPropertyStorage>(schema, f),
-            f,
-        );
-        // The layout's index usually proves absence without the complete
-        // search; the probe state is already Absent.
-        let lacks = self.emit_intrinsic_layout_lacks_key_i32(&intrinsic, key, f);
-        lacks.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, f);
-        let index = schema.reserve_i32_local(f);
-        schema
-            .call_helper(
-                crate::runtime_helpers::IntrinsicPropertyFindArguments::new(&intrinsic, key),
-                self.runtime_helper_base()?,
-                f,
-            )
-            .store(index, f);
-        index.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        self.open_frame(ControlFrameKind::If, f);
-        let row = self.emit_intrinsic_property_row(&intrinsic, index, f);
-        row.flags().load(f);
-        f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
-        f.instruction(&Instruction::I32And);
-        self.open_frame(ControlFrameKind::If, f);
-        let getter = self.emit_intrinsic_property_value(&intrinsic, index, false, f)?;
-        self.emit_property_value_into(&getter, &probe.value, f);
-        getter.clear(f);
-        probe.set_state(OrdinaryGetState::Getter, f);
-        f.instruction(&Instruction::Else);
-        self.emit_intrinsic_data_value_into(&intrinsic, index, &row, &probe.value, f)?;
-        probe.set_state(OrdinaryGetState::Data, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        row.clear(schema, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(index, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        schema.release_i32_local(lacks, f);
-        intrinsic.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<GlobalBuiltinBacking>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let backing = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<GlobalBuiltinBacking>(schema, f),
-            f,
-        );
-        self.emit_global_builtin_get(&backing, key, probe, f)?;
-        backing.clear(f);
-        f.instruction(&Instruction::Else);
-        base.is_subtype::<InlineSymbolPropertyStorage>(schema, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let symbols = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<InlineSymbolPropertyStorage>(schema, f),
-            f,
-        );
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let found = self.open_frame(ControlFrameKind::Block, f);
-        self.emit_inline_symbol_probe(&symbols, key.value(), &probe.value, found, f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        probe.set_state(OrdinaryGetState::Data, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        symbols.clear(f);
-        f.instruction(&Instruction::Else);
+        let storage_done = self.open_frame(ControlFrameKind::Block, f);
+        base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
+            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
+            let slot = schema.reserve_i32_local(f);
+            let found = schema.reserve_i32_local(f);
+            self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_compact_value_at(&compact, slot, &probe.value, f);
+            probe.set_state(OrdinaryGetState::Data, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(found, f);
+            schema.release_i32_local(slot, f);
+            compact.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
+            let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
+            // The layout's index usually proves absence without the complete
+            // search; the probe state is already Absent.
+            let lacks = self.emit_intrinsic_layout_lacks_key_i32(&intrinsic, key, f);
+            lacks.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            let index = schema.reserve_i32_local(f);
+            schema
+                .call_helper(
+                    crate::runtime_helpers::IntrinsicPropertyFindArguments::new(&intrinsic, key),
+                    self.runtime_helper_base()?,
+                    f,
+                )
+                .store(index, f);
+            index.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            self.open_frame(ControlFrameKind::If, f);
+            let row = self.emit_intrinsic_property_row(&intrinsic, index, f);
+            row.flags().load(f);
+            f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+            f.instruction(&Instruction::I32And);
+            self.open_frame(ControlFrameKind::If, f);
+            let getter = self.emit_intrinsic_property_value(&intrinsic, index, false, f)?;
+            self.emit_property_value_into(&getter, &probe.value, f);
+            getter.clear(f);
+            probe.set_state(OrdinaryGetState::Getter, f);
+            f.instruction(&Instruction::Else);
+            self.emit_intrinsic_data_value_into(&intrinsic, index, &row, &probe.value, f)?;
+            probe.set_state(OrdinaryGetState::Data, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            row.clear(schema, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(index, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            schema.release_i32_local(lacks, f);
+            intrinsic.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+            Ok(())
+        })?;
+        base.try_if_subtype::<GlobalBuiltinBacking>(schema, f, |backing_ref, f| {
+            let backing = schema.reserve_gc_local(f).initialize(backing_ref, f);
+            self.emit_global_builtin_get(&backing, key, probe, f)?;
+            backing.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+            Ok(())
+        })?;
+        base.if_subtype::<InlineSymbolPropertyStorage>(schema, f, |symbols_ref, f| {
+            let symbols = schema.reserve_gc_local(f).initialize(symbols_ref, f);
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let found = self.open_frame(ControlFrameKind::Block, f);
+            self.emit_inline_symbol_probe(&symbols, key.value(), &probe.value, found, f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            probe.set_state(OrdinaryGetState::Data, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            symbols.clear(f);
+            self.emit_branch_to_target(storage_done, f);
+        });
         let entry = self.emit_ordinary_property_entry(object, key, f)?;
         let descriptor = self.emit_ordinary_entry_descriptor_reference(&entry, f);
         self.emit_ordinary_get_from_descriptor(&descriptor, probe, f);
         descriptor.clear(f);
         entry.clear(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         base.clear(f);
         Ok(())

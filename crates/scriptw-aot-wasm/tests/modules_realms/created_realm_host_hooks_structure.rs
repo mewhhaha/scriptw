@@ -35,6 +35,7 @@ fn created_realm_global_carries_dollar262_detach() {
                 WasmFeatures::GC,
                 WasmFeatures::EXCEPTIONS,
                 WasmFeatures::TAIL_CALL,
+                WasmFeatures::COMPACT_IMPORTS,
             ] {
                 features.set(feature, true);
             }
@@ -49,7 +50,15 @@ fn created_realm_global_carries_dollar262_detach() {
                     .validate_all(bytes)
                     .expect("created Realm callable entries preserve valid R and P Wasm");
                 let mut index = 0u32;
-                for payload in Parser::new(0).parse_all(bytes) {
+                for payload in (|mut p: wasmparser::Parser| {
+                    p.set_features(
+                        wasmparser::WasmFeatures::default()
+                            | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+                    );
+                    p
+                })(Parser::new(0))
+                .parse_all(bytes)
+                {
                     match payload.expect("module decodes") {
                         Payload::ImportSection(section) => {
                             for import in section.into_imports() {

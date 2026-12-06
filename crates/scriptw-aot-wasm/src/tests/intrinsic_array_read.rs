@@ -27,8 +27,14 @@ fn type_index<T: GcHeapType>(schema: &RuntimeSchema) -> u32 {
 }
 
 fn tests_type(operator: &Operator<'_>, index: u32) -> bool {
-    matches!(operator, Operator::RefTestNonNull { hty }
-        if *hty == wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index)))
+    let target = wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index));
+    match operator {
+        Operator::RefTestNonNull { hty } => *hty == target,
+        Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
+            !to_ref_type.is_nullable() && to_ref_type.heap_type() == target
+        }
+        _ => false,
+    }
 }
 
 fn reads_field(operator: &Operator<'_>, owner: u32, field: GcSnapshotField) -> bool {
@@ -69,16 +75,39 @@ fn guards(operators: &[Operator<'_>], intrinsic: u32) -> Vec<Range<usize>> {
                 stack.pop();
             }
             _ if tests_type(operator, intrinsic) => {
-                // Ordinary own-data probes also test this storage type inside
-                // an If. The observed inherited read instead exits its Block
-                // directly on a failed subtype test.
-                if !matches!(
+                // Ordinary own-data probes test this storage type inside an If
+                // or BrOnCastFail; the observed inherited read exits its
+                // enclosing Block directly on a failed subtype cast/test.
+                let is_block_exit_guard = matches!(
                     operators.get(index + 1..index + 3),
                     Some([Operator::I32Eqz, Operator::BrIf { relative_depth: 0 }])
-                ) {
+                ) || matches!(
+                    operators.get(index..index + 4),
+                    Some([
+                        Operator::BrOnCast {
+                            relative_depth: 0,
+                            ..
+                        },
+                        Operator::Drop,
+                        Operator::Br { relative_depth: 1 },
+                        Operator::End,
+                    ])
+                );
+                if !is_block_exit_guard {
                     continue;
                 }
-                let start = *stack.last().expect("guard has an enclosing block");
+                let depth_back = if matches!(operator, Operator::BrOnCast { .. }) {
+                    // A standalone `if_subtype` opens `Block(Empty)` immediately
+                    // before its `Block(Result)`. An inherited-read guard exits
+                    // an outer `Block` that already checked receiver/prototype.
+                    if stack.len() < 2 || stack[stack.len() - 2] + 1 == stack[stack.len() - 1] {
+                        continue;
+                    }
+                    2
+                } else {
+                    1
+                };
+                let start = stack[stack.len() - depth_back];
                 assert!(matches!(operators[start], Operator::Block { .. }));
                 ranges.push(start..matching_end(operators, start) + 1);
             }
@@ -92,7 +121,12 @@ fn helper_imports(artifact: &WasmArtifact) -> BTreeMap<String, u32> {
     let runtime = artifact.runtime().unwrap();
     let names = function_names_in_bytes(runtime.bytes());
     let mut exports = BTreeMap::new();
-    for payload in Parser::new(0).parse_all(runtime.bytes()) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(runtime.bytes())
+    {
         if let Payload::ExportSection(section) = payload.unwrap() {
             for export in section {
                 let export = export.unwrap();
@@ -106,7 +140,12 @@ fn helper_imports(artifact: &WasmArtifact) -> BTreeMap<String, u32> {
     }
     let mut helpers = BTreeMap::new();
     let mut index = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::ImportSection(section) = payload.unwrap() {
             for import in section.into_imports() {
                 let import = import.unwrap();
@@ -155,7 +194,12 @@ fn with_bodies(
     assert!(!names.is_empty());
     let mut index = imported_function_count(&artifact);
     let mut checked = 0;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         if let Payload::CodeSectionEntry(body) = payload.unwrap() {
             if names.contains_key(&index) {
                 let operators = crate::tests::emitted_operators(&body);
@@ -223,12 +267,25 @@ fn check_guard(operators: &[Operator<'_>], types: &Types) {
             && cache < completed
     );
     assert!(
-        operators[prototype + 1..layout].windows(3).any(|ops| {
-            tests_type(&ops[0], types.array)
+        operators[prototype + 1..layout].windows(4).any(|ops| {
+            (tests_type(&ops[0], types.array)
                 && matches!(
-                    &ops[1..],
+                    &ops[1..3],
                     [Operator::I32Eqz, Operator::BrIf { relative_depth: 0 }]
-                )
+                ))
+                || (tests_type(&ops[0], types.array)
+                    && matches!(
+                        ops,
+                        [
+                            Operator::BrOnCast {
+                                relative_depth: 0,
+                                ..
+                            },
+                            Operator::Drop,
+                            Operator::Br { relative_depth: 1 },
+                            Operator::End,
+                        ]
+                    ))
         }),
         "the live immediate prototype must also be an Array before reading its intrinsic layout"
     );

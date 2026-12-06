@@ -543,3 +543,88 @@ fn exact_function_import_retains_its_kind_or_reports_feature_validation_failure(
         }
     }
 }
+
+#[test]
+fn compact_imports_groups_contiguous_module_runs_and_preserves_runtime_tag() {
+    let mut ts = wasm_encoder::TypeSection::new();
+    ts.ty().function([], []);
+    ts.ty().function(
+        [
+            ValType::I32,
+            ValType::I64,
+            ValType::Ref(wasm_encoder::RefType::EQREF),
+        ],
+        [],
+    );
+    let mut imports = wasm_encoder::ImportSection::new();
+    imports.import(
+        crate::RUNTIME_IMPORT_NAMESPACE,
+        "f0",
+        EntityType::Function(0),
+    );
+    imports.import(
+        crate::RUNTIME_IMPORT_NAMESPACE,
+        "f1",
+        EntityType::Function(0),
+    );
+    imports.import(
+        crate::RUNTIME_IMPORT_NAMESPACE,
+        "g0",
+        EntityType::Global(global_type()),
+    );
+    imports.import(
+        crate::RUNTIME_IMPORT_NAMESPACE,
+        "t0",
+        EntityType::Tag(wasm_encoder::TagType {
+            kind: wasm_encoder::TagKind::Exception,
+            func_type_idx: 1,
+        }),
+    );
+    let (code, mut table) = owned_body(
+        2,
+        &[
+            Instruction::Call(0),
+            Instruction::Call(1),
+            Instruction::GlobalGet(0),
+            Instruction::Drop,
+        ],
+    );
+    let mut m = Module::new();
+    m.section(&ts)
+        .section(&imports)
+        .section(&functions())
+        .section(&code);
+    let input = m.finish();
+    validate(&input);
+    let output = compact(input.clone(), &mut table).unwrap();
+    validate(&output);
+    assert!(
+        output.len() < input.len(),
+        "compact-imports should shrink repeated scriptw_runtime module names ({} vs {})",
+        output.len(),
+        input.len()
+    );
+    assert_eq!(
+        import_names(&output),
+        vec![
+            (crate::RUNTIME_IMPORT_NAMESPACE.into(), "f0".into()),
+            (crate::RUNTIME_IMPORT_NAMESPACE.into(), "f1".into()),
+            (crate::RUNTIME_IMPORT_NAMESPACE.into(), "g0".into()),
+            (crate::RUNTIME_IMPORT_NAMESPACE.into(), "t0".into()),
+        ]
+    );
+    let mut saw_compact = false;
+    for p in parser().parse_all(&output) {
+        if let Payload::ImportSection(reader) = p.unwrap() {
+            for entry in reader {
+                if matches!(entry.unwrap(), wasmparser::Imports::Compact1 { .. }) {
+                    saw_compact = true;
+                }
+            }
+        }
+    }
+    assert!(
+        saw_compact,
+        "expected Compact1 group for scriptw_runtime run"
+    );
+}

@@ -70,7 +70,14 @@ pub(super) fn assert_scalar_array_and_exotic_lookup(runtime: &Module<'_>, body: 
 fn stored_undefined_global(bytes: &[u8], stored: u32) -> u32 {
     let mut next = 0;
     let mut found = Vec::new();
-    for payload in Parser::new(0).parse_all(bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(Parser::new(0))
+    .parse_all(bytes)
+    {
         match payload.unwrap() {
             Payload::ImportSection(reader) => {
                 next += reader

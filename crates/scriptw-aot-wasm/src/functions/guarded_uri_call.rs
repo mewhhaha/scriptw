@@ -190,7 +190,7 @@ mod tests {
     "#;
 
     fn runtime_index(bytes: &[u8], target: &str) -> u32 {
-        Parser::new(0)
+        crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .filter_map(|payload| match payload.expect("valid module payload") {
                 Payload::CustomSection(section) => match section.as_known() {
@@ -213,7 +213,7 @@ mod tests {
     }
 
     fn function_imports(bytes: &[u8]) -> impl Iterator<Item = wasmparser::Import<'_>> {
-        Parser::new(0)
+        crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(bytes)
             .filter_map(|payload| match payload.expect("valid module payload") {
                 Payload::ImportSection(imports) => Some(imports.into_imports()),
@@ -225,12 +225,12 @@ mod tests {
     }
 
     fn function_bodies(bytes: &[u8]) -> impl Iterator<Item = wasmparser::FunctionBody<'_>> {
-        Parser::new(0).parse_all(bytes).filter_map(|payload| {
-            match payload.expect("valid module payload") {
+        crate::runtime_identity::wasm_parser_with_compact_imports()
+            .parse_all(bytes)
+            .filter_map(|payload| match payload.expect("valid module payload") {
                 Payload::CodeSectionEntry(body) => Some(body),
                 _ => None,
-            }
-        })
+            })
     }
 
     fn calls(body: &wasmparser::FunctionBody<'_>, target: u32) -> usize {
@@ -268,7 +268,7 @@ mod tests {
                     .unwrap();
                 }
                 let definition = runtime_index(runtime.bytes(), HELPER);
-                let export = Parser::new(0)
+                let export = crate::runtime_identity::wasm_parser_with_compact_imports()
                     .parse_all(runtime.bytes())
                     .filter_map(|payload| match payload.unwrap() {
                         Payload::ExportSection(exports) => Some(exports),

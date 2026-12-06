@@ -158,6 +158,17 @@ impl<'receipt> BuildMetadata<'receipt> {
             globals.push(wasm_encoder::GlobalType::try_from(global).ok()?);
             r.0 = r.0.get(reader.original_position()..)?;
         }
+        let count = usize::try_from(r.u32()?).ok()?;
+        if count == 0 || count > r.0.len() / 2 {
+            return None;
+        }
+        let mut tags = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut reader = wasmparser::BinaryReader::new(r.0, 0);
+            let tag: wasmparser::TagType = reader.read().ok()?;
+            tags.push(wasm_encoder::TagType::try_from(tag).ok()?);
+            r.0 = r.0.get(reader.original_position()..)?;
+        }
         let compiler_prefix = match (profile, r.field()?) {
             (RuntimeSourceCompilationProfile::Portable, []) => return None,
             (RuntimeSourceCompilationProfile::Portable, prefix) => Some(prefix),
@@ -214,7 +225,7 @@ impl<'receipt> BuildMetadata<'receipt> {
             selection_digest,
             intl_identity,
             profile,
-            layout: RuntimeLayout::new(imported_functions, function_types, globals, pool),
+            layout: RuntimeLayout::new(imported_functions, function_types, globals, tags, pool),
             compiler_prefix,
             largest_body,
             data,

@@ -371,7 +371,14 @@ fn collection(artifact: &WasmArtifact) -> Collection {
     let mut section = None;
     let mut sizes = Vec::new();
     let mut bodies = Vec::new();
-    for payload in wasmparser::Parser::new(0).parse_all(&artifact.bytes) {
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(
+            wasmparser::WasmFeatures::default() | wasmparser::WasmFeatures::COMPACT_IMPORTS,
+        );
+        p
+    })(wasmparser::Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
         match payload.unwrap() {
             Payload::ImportSection(reader) => {
                 for import in reader.into_imports() {
