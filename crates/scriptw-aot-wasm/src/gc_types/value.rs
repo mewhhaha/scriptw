@@ -12,6 +12,7 @@ mod native_direct_eval_compiler;
 mod native_function_compiler;
 mod native_global_script_compiler;
 mod object_header_projection;
+mod packed_eq_value;
 mod packed_value_list;
 mod program_initialize;
 mod program_instance;
@@ -21,6 +22,11 @@ mod tag_set;
 pub(crate) use code_unit_kernels::{
     emit_ascii_narrow_kernel, emit_ascii_widen_helper_body, emit_code_unit_equal_kernel,
     emit_code_unit_find_kernel, emit_json_parse_plain_run_kernel, emit_json_plain_run_helper_body,
+};
+pub(crate) use packed_eq_value::{
+    emit_pack_number_bits_to_stack, emit_packed_eq_is_nullish, pack_number_bits_to_eqref,
+    pack_stored_value_to_eqref, pack_value_to_eqref, unpack_eqref_inline_fast_or_branch,
+    unpack_eqref_into_value, unpack_eqref_to_stored_value,
 };
 pub(crate) use packed_value_list::PackedValueListConstruction;
 pub(crate) use program_instance::{
@@ -218,6 +224,22 @@ impl EqRefLocal {
     pub(crate) fn load(&self, function: &mut Function) {
         function.instruction(&Instruction::LocalGet(self.index));
     }
+    pub(crate) fn store(&self, function: &mut Function) {
+        function.instruction(&Instruction::LocalSet(self.index));
+    }
+    pub(crate) fn copy_from(&self, source: &Self, function: &mut Function) {
+        source.load(function);
+        self.store(function);
+    }
+    pub(crate) fn is_null(&self, function: &mut Function) {
+        self.load(function);
+        function.instruction(&Instruction::RefIsNull);
+    }
+    /// Branches to `target` when this `eqref` local is null.
+    pub(crate) fn non_null_or_branch(&self, target: crate::LabelDepth, function: &mut Function) {
+        self.is_null(function);
+        function.branch_if_to_label(target);
+    }
     /// Stores null, unless the local already holds it on every path.
     pub(crate) fn clear(&self, function: &mut Function) {
         function.store_constant(
@@ -237,6 +259,22 @@ impl EqRefLocal {
         function: &mut Function,
     ) -> GcStackReference<T> {
         sealed_cast_or_branch::<T>(
+            Instruction::LocalGet(self.index),
+            RefType::EQREF,
+            schema,
+            other,
+            function,
+        )
+    }
+    /// The reference as any sealed GC layout `T` (including `BoxedNumber` or
+    /// `PackedPrimitive`), branching to `other` for every other value or null.
+    pub(crate) fn cast_or_branch<T: GcHeapType>(
+        &self,
+        schema: &RuntimeSchema,
+        other: crate::LabelDepth,
+        function: &mut Function,
+    ) -> GcStackReference<T> {
+        cast_or_branch::<T>(
             Instruction::LocalGet(self.index),
             RefType::EQREF,
             schema,
@@ -2751,6 +2789,40 @@ impl RuntimeSchema {
         self.stored_undefined.load(function)
     }
 
+    pub(crate) fn packed_undefined(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<PackedPrimitive> {
+        function.instruction(&Instruction::GlobalGet(
+            self.packed_primitives.undefined_index(),
+        ));
+        GcStackReference::new()
+    }
+
+    pub(crate) fn packed_null(&self, function: &mut Function) -> GcStackReference<PackedPrimitive> {
+        function.instruction(&Instruction::GlobalGet(
+            self.packed_primitives.null_index(),
+        ));
+        GcStackReference::new()
+    }
+
+    pub(crate) fn packed_false(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<PackedPrimitive> {
+        function.instruction(&Instruction::GlobalGet(
+            self.packed_primitives.false_index(),
+        ));
+        GcStackReference::new()
+    }
+
+    pub(crate) fn packed_true(&self, function: &mut Function) -> GcStackReference<PackedPrimitive> {
+        function.instruction(&Instruction::GlobalGet(
+            self.packed_primitives.true_index(),
+        ));
+        GcStackReference::new()
+    }
+
     pub(crate) fn pooled_strings_initialized(&self, function: &mut Function) {
         emit_root_get(function, self.pooled_strings);
         function.instruction(&Instruction::RefIsNull);
@@ -3251,6 +3323,11 @@ impl RuntimeSchema {
     pub(crate) fn reserve_f64_local(&self, function: &mut Function) -> F64Local {
         F64Local {
             index: function.reserve_typed_local(ValType::F64),
+        }
+    }
+    pub(crate) fn reserve_eqref_local(&self, function: &mut Function) -> EqRefLocal {
+        EqRefLocal {
+            index: function.reserve_typed_local(ValType::Ref(RefType::EQREF)),
         }
     }
     pub(crate) fn reserve_value_local(&self, function: &mut Function) -> ValueLocals {
@@ -4021,17 +4098,14 @@ impl<'a, T: GcHeapType> GcOperand<'a, GcRef<T>, Nullable> {
         }
     }
 }
-impl<'a> GcOperand<'a, AnyGcRef, Nullable> {
-    pub(crate) fn null_eq() -> Self {
-        Self {
-            source: OperandSource::Null(RefType::EQREF.heap_type),
-            shape: PhantomData,
-        }
-    }
-
+impl<'a, N: GcFieldNullability> GcOperand<'a, AnyGcRef, N> {
     pub(crate) fn eq_reference(value: &'a EqRefLocal) -> Self {
         Self {
-            source: OperandSource::Local(value.index),
+            source: if N::NULLABLE {
+                OperandSource::Local(value.index)
+            } else {
+                OperandSource::NonNullLocal(value.index)
+            },
             shape: PhantomData,
         }
     }
@@ -4042,6 +4116,14 @@ impl<'a> GcOperand<'a, AnyGcRef, Nullable> {
     ) -> Self {
         Self {
             source: value.non_null_source(),
+            shape: PhantomData,
+        }
+    }
+}
+impl<'a> GcOperand<'a, AnyGcRef, Nullable> {
+    pub(crate) fn null_eq() -> Self {
+        Self {
+            source: OperandSource::Null(RefType::EQREF.heap_type),
             shape: PhantomData,
         }
     }
@@ -4223,6 +4305,7 @@ impl<V: GcI32Field> GcFieldRead<V, NonNullable> {
     pub(crate) fn store(self, destination: I32Local, function: &mut Function) {
         destination.store(function);
     }
+    pub(crate) fn on_stack(self) {}
 }
 impl<V: GcI64Field> GcFieldRead<V, NonNullable> {
     pub(crate) fn store_i64(self, destination: I64Local, function: &mut Function) {
@@ -4239,7 +4322,7 @@ impl<T: GcHeapType, N: GcFieldNullability> GcFieldRead<GcRef<T>, N> {
         GcStackReference::new()
     }
 }
-impl GcFieldRead<AnyGcRef, Nullable> {
+impl<N: GcFieldNullability> GcFieldRead<AnyGcRef, N> {
     pub(crate) fn cast_reference<T: JavaScriptReference>(
         self,
         schema: &RuntimeSchema,
@@ -4826,12 +4909,21 @@ impl StringConstruction {
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
+        // Seed up to 64 code units via one `array.fill`, then let the doubling
+        // `array.copy` loop handle large extents using bulk memcpy.
+        extent.load(function);
+        function.instruction(&Instruction::I32Const(64));
+        extent.load(function);
+        function.instruction(&Instruction::I32Const(64));
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::Select);
+        count.store(function);
         self.units.load(schema, function);
         destination_index.load(function);
         source.load(schema, function);
         function.instruction(&Instruction::I32Const(0));
         schema.array_type::<CodeUnitArray>().emit_get(function);
-        extent.load(function);
+        count.load(function);
         function.instruction(&Instruction::ArrayFill(
             schema.array_type::<CodeUnitArray>().type_index().raw(),
         ));
@@ -4844,6 +4936,7 @@ impl StringConstruction {
         function.instruction(&Instruction::Select);
         count.store(function);
         self.copy_units_from(destination_index, source, count, schema, function);
+        function.instruction(&Instruction::End);
         count.load(function);
         copied.store(function);
         function.instruction(&Instruction::Block(BlockType::Empty));
@@ -4882,7 +4975,6 @@ impl StringConstruction {
         function.instruction(&Instruction::I32Add);
         copied.store(function);
         function.instruction(&Instruction::Br(0));
-        function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);

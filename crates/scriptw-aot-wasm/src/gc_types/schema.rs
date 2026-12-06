@@ -311,7 +311,7 @@ macro_rules! with_gc_layout_schema {
         // Zero is empty; other buckets are ordered entry positions plus one.
         array OrdinaryPropertyIndex => OrdinaryPropertyIndexSchema { ELEMENT: I32Value, Mutable, NonNullable; }
         array IndexedTable => IndexedTableSchema { ELEMENT: GcRef<PropertyDescriptor>, Mutable, Nullable; }
-        array PackedValueTable => PackedValueTableSchema { ELEMENT: GcRef<StoredValue>, Mutable, Nullable; }
+        array PackedValueTable => PackedValueTableSchema { ELEMENT: AnyGcRef, Mutable, Nullable; }
         array NumberBitsI64Array => NumberBitsI64ArraySchema { ELEMENT: I64Value, Mutable, NonNullable; }
         array NumberPresenceU64Array => NumberPresenceU64ArraySchema { ELEMENT: I64Value, Mutable, NonNullable; }
         struct ArrayIndexEntry => ArrayIndexEntrySchema {
@@ -1059,8 +1059,8 @@ macro_rules! with_gc_layout_schema {
             NEXT: GcRef<FinalizationCell>, Mutable, Nullable;
         }
         struct MapEntry => MapEntrySchema {
-            KEY: GcRef<StoredValue>, Immutable, NonNullable;
-            VALUE: GcRef<StoredValue>, Mutable, NonNullable;
+            KEY: AnyGcRef, Immutable, NonNullable;
+            VALUE: AnyGcRef, Mutable, NonNullable;
             HASH_NEXT: I64Value, Mutable, NonNullable;
         }
         array MapEntryTable => MapEntryTableSchema { ELEMENT: GcRef<MapEntry>, Mutable, Nullable; }
@@ -1075,7 +1075,7 @@ macro_rules! with_gc_layout_schema {
             VERSION: I64Value, Mutable, NonNullable;
         }
         struct SetEntry => SetEntrySchema {
-            VALUE: GcRef<StoredValue>, Immutable, NonNullable;
+            VALUE: AnyGcRef, Immutable, NonNullable;
             HASH_NEXT: I64Value, Mutable, NonNullable;
         }
         array SetEntryTable => SetEntryTableSchema { ELEMENT: GcRef<SetEntry>, Mutable, Nullable; }
@@ -1841,6 +1841,16 @@ macro_rules! with_gc_layout_schema {
             REALM: GcRef<RealmRecord>, Immutable, NonNullable;
             NAMES: GcRef<NamedBindingTable>, Immutable, Nullable;
             EPOCH: I64Value, Immutable, NonNullable;
+        }
+        // Single-word packed `eqref` storage payloads (non-Smi IEEE-754 f64
+        // bits and immutable primitive singletons). Appended after all existing
+        // layouts so existing GC type indices remain stable.
+        struct BoxedNumber => BoxedNumberSchema {
+            BITS: I64Value, Immutable, NonNullable;
+        }
+        struct PackedPrimitive => PackedPrimitiveSchema {
+            TAG: I32Value, Immutable, NonNullable;
+            SCALAR: I32Value, Immutable, NonNullable;
         }
         }
     };

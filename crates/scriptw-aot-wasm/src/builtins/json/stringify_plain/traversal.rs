@@ -76,16 +76,13 @@ impl FunctionBuilder<'_> {
         s.array_type::<PackedValueTable>().length(&values, s, f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(hole, f);
-        let element = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, index, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(hole), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&element, entry, s, f);
-        element.clear(f);
+        let packed = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, index, s, f)
+            .store_eq(&packed, f);
+        packed.non_null_or_branch(self.local_branch_label(hole), f);
+        self.emit_unpack_eqref_into_value(&packed, entry, f);
+        packed.release(f);
         values.clear(f);
     }
 

@@ -11,9 +11,9 @@
       "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
     },
     {
-      "bytes": 102846,
+      "bytes": 103034,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "1978cf89e919faa7033f865effe5b46575c94a3419744f7133affdc540c14722"
+      "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
     },
     {
       "bytes": 34381,
@@ -623,7 +623,7 @@
       "version": "0.10.9"
     }
   ],
-  "provider_data_sha256": "5a59d9cc045bc73269a2cc81008c31dc1b863117f80c54d423ba799492678517",
+  "provider_data_sha256": "ebe892017196f4ef8f008d606c5c5dc244259a58cd85832ac8f36ae3e8fd2e17",
   "schema_version": 1,
   "scope": "actual immutable image admission, retained selected data owners, checked native algorithm, primitive codecs, host consumer and captured CLDR inputs; tests and self identities excluded; runtime acceptance pending",
   "service": "DisplayNames",

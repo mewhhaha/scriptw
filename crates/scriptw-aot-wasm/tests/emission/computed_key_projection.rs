@@ -35,7 +35,17 @@ fn actual_computed_property_sources_prevalidate_both_tables_before_numeric_loops
             let preflight=regions.iter().filter(|region|region.iter().any(|op|matches!(op,Operator::ArraySet{array_type_index} if *array_type_index==numbers))).collect::<Vec<_>>();
             assert_eq!(preflight.len(),1);
             assert_eq!(preflight[0].iter().filter(|op|matches!(op,Operator::ArrayGet{array_type_index} if *array_type_index==values)).count(),2,"one original row and one aligned current String key");
-            assert!(preflight[0].iter().any(|op|matches!(op,Operator::RefTestNonNull{hty:HeapType::Concrete(UnpackedIndex::Module(ty))} if *ty==string)),"a real String proof precedes the own-data probe");
+            assert!(preflight[0].iter().any(|op| match op {
+                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => *ty == string,
+                Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
+                    !to_ref_type.is_nullable()
+                        && matches!(
+                            to_ref_type.heap_type(),
+                            HeapType::Concrete(index) if index.as_module_index() == Some(string)
+                        )
+                }
+                _ => false,
+            }),"a real String proof precedes the own-data probe");
             assert!(!preflight[0].iter().any(|op|matches!(op,Operator::F64Add|Operator::F64Sub|Operator::F64Mul|Operator::F64Div)),"preflight has no source arithmetic");
             assert!(regions.iter().any(|region|region.iter().any(|op|matches!(op,Operator::Call{..}|Operator::CallRef{..}))
                 && region.iter().any(|op|matches!(op,Operator::F64Add))),"the whole original loop remains on miss");

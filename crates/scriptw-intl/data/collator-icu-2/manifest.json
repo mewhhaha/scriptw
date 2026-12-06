@@ -172,7 +172,7 @@
     },
     {
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "1978cf89e919faa7033f865effe5b46575c94a3419744f7133affdc540c14722"
+      "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
     },
     {
       "path": "crates/scriptw-intl/src/collator_image/projection/rows.rs",
@@ -257,5 +257,5 @@
   "utf16_policy": "direct pinned compare_utf16; isolated units have ICU replacement weights, valid pairs are scalar; raw units preserved; no lexical tie-breaker",
   "available_locales_count": null,
   "available_sort_collations_count": null,
-  "data_sha256": "1bdef8c9e080cec3a4ec5662c2d44faea8f23e6c676bbe2847b9f6f2b0a3a653"
+  "data_sha256": "cca1108f8506c8dda773c74d56d5ebe67c6c1c6fa7749b7dd595ea1abb231061"
 }

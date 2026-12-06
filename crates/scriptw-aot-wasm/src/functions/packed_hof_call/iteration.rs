@@ -5,8 +5,9 @@ use super::{HofCallbackPlan, PackedHof};
 use crate::data::RNamedDataProperty;
 use crate::functions::*;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, FunctionObject, GcLocal, I32Local, I64Local, Nullable,
-    PackedValueTable, ScalarValue, StoredValue, ValueLocals,
+    pack_value_to_eqref, unpack_eqref_into_value, ArrayObject, ArrayObjectSchema, EqRefLocal,
+    FunctionObject, GcLocal, I32Local, I64Local, Nullable, PackedValueTable, ScalarValue,
+    ValueLocals,
 };
 mod guards;
 mod result;
@@ -127,10 +128,7 @@ impl FunctionBuilder<'_> {
         let result = kind
             .allocates_result_array()
             .then(|| PackedResult::new(kind, iterator_length, s, f));
-        let edge = (kind == PackedHof::Filter).then(|| {
-            s.reserve_gc_local::<StoredValue, Nullable>(f)
-                .initialize_null(s, f)
-        });
+        let edge = (kind == PackedHof::Filter).then(|| s.reserve_eqref_local(f));
         let index = s.reserve_i32_local(f);
         let element = s.reserve_value_local(f);
         let answer = (kind != PackedHof::Reduce).then(|| s.reserve_value_local(f));
@@ -150,15 +148,12 @@ impl FunctionBuilder<'_> {
                         // COUNT == LENGTH > 0 and backing.len >= LENGTH prove
                         // backing[0] is present before any callback runs.
                         index.set_constant(0, f);
-                        let first = s.reserve_gc_local(f).initialize(
-                            s.array_type::<PackedValueTable>()
-                                .read(&backing, index, s, f)
-                                .reference()
-                                .require_non_null(f),
-                            f,
-                        );
-                        s.struct_type::<StoredValue>().read_into(&first, &acc, s, f);
-                        first.clear(f);
+                        let first = s.reserve_eqref_local(f);
+                        s.array_type::<PackedValueTable>()
+                            .read(&backing, index, s, f)
+                            .store_eq(&first, f);
+                        self.emit_unpack_eqref_into_value(&first, &acc, f);
+                        first.release(f);
                         index.set_constant(1, f);
                     }
                 }
@@ -235,7 +230,7 @@ impl FunctionBuilder<'_> {
                         self.pop_control(ControlFrameKind::If);
                         f.instruction(&Instruction::End);
                     }
-                    (Some(result), PackedHof::Map) => result.write_map(index, answer, s, f),
+                    (Some(result), PackedHof::Map) => result.write_map(self, index, answer, s, f),
                     (None, PackedHof::ForEach) => {}
                     (None, PackedHof::Some) => {
                         self.compile_truthy_tagged_i32(answer, f)?;
@@ -317,7 +312,7 @@ impl FunctionBuilder<'_> {
         element.clear(f);
         s.release_i32_local(index, f);
         if let Some(edge) = edge {
-            edge.clear(f);
+            edge.release(f);
         }
         s.release_i32_local(iterator_length, f);
         if let Some(prototype) = prototype {
@@ -338,7 +333,7 @@ impl FunctionBuilder<'_> {
         array: &GcLocal<ArrayObject>,
         backing: &GcLocal<PackedValueTable>,
         index: I32Local,
-        edge: Option<&GcLocal<StoredValue, Nullable>>,
+        edge: Option<&EqRefLocal>,
         element: &ValueLocals,
         skip: ControlTarget,
         f: &mut Function,
@@ -354,19 +349,16 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(generic, f);
         // Shrink and delete clear the corresponding slots even when the
         // backing stays the same. A present slot shadows any prototype index.
-        let stored = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(backing, index, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(generic), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&stored, element, s, f);
+        let packed = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(backing, index, s, f)
+            .store_eq(&packed, f);
+        packed.non_null_or_branch(self.local_branch_label(generic), f);
+        self.emit_unpack_eqref_into_value(&packed, element, f);
         if let Some(edge) = edge {
-            edge.replace(stored.load(s, f).nullable(), f);
+            edge.copy_from(&packed, f);
         }
-        stored.clear(f);
+        packed.release(f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -382,12 +374,7 @@ impl FunctionBuilder<'_> {
         self.emit_propagate_pending_throw(&pending, &[], f);
         element.copy_from(pending.value(), f);
         if let Some(edge) = edge {
-            edge.replace(
-                s.struct_type::<StoredValue>()
-                    .from_value(element, f)
-                    .nullable(),
-                f,
-            );
+            self.emit_pack_value_to_eqref(element, edge, f);
         }
         pending.clear(f);
         s.release_i64_local(wide, f);

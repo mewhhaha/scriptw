@@ -24,7 +24,7 @@
   ],
   "decimal_numbering_systems": 78,
   "domain": "scriptw-locale-numbering-systems-native-v1",
-  "kernel_sha256": "daabb86708607895bcf4ab7dc99bd1a3b9e2e62021ad8ad81735ce41eac26cf4",
+  "kernel_sha256": "43af461740e16b57b39cda350edab13c0de333f7f1b60b9bcbf925cf822c75c1",
   "number_locales": 1082,
   "production_sources": [
     {
@@ -43,9 +43,9 @@
       "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
     },
     {
-      "bytes": 102846,
+      "bytes": 103034,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "1978cf89e919faa7033f865effe5b46575c94a3419744f7133affdc540c14722"
+      "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
     },
     {
       "bytes": 34381,

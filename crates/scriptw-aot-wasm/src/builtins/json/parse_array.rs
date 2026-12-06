@@ -62,7 +62,7 @@ impl<'a> FreshJsonArrayElement<'a> {
     fn append(
         self,
         element: &ValueLocals,
-        stored_container: &GcLocal<StoredValue, Nullable>,
+        _stored_container: &GcLocal<StoredValue, Nullable>,
         builder: &mut FunctionBuilder<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -101,27 +101,16 @@ impl<'a> FreshJsonArrayElement<'a> {
         self.ordinal.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let stored = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize(stored_container.load(s, f), f);
-        stored.load(s, f).is_null(f);
-        builder.open_frame(ControlFrameKind::If, f);
-        stored.replace(
-            s.struct_type::<StoredValue>()
-                .from_value(element, f)
-                .nullable(),
-            f,
-        );
-        builder.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        let packed = s.reserve_eqref_local(f);
+        builder.emit_pack_value_to_eqref(element, &packed, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         s.release_i32_local(slot, f);
         s.field(ArrayObjectSchema::COUNT)
             .write(&self.array, GcOperand::i64_local(next), s, f);

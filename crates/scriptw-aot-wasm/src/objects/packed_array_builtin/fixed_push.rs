@@ -2,8 +2,8 @@
 //! authority as ordinary Array.push, with rooted values in place of an argv.
 use super::*;
 use crate::gc_types::{
-    GcI32Constant, I32Local, Nullable, NumberBitsI64Array, NumberPresenceU64Array,
-    PackedValueTable, StoredValue,
+    pack_value_to_eqref, GcI32Constant, I32Local, NumberBitsI64Array, NumberPresenceU64Array,
+    PackedValueTable,
 };
 use crate::runtime_helpers::{
     ArrayPackedPush1Parameters, ArrayPackedPush2Parameters, ArrayPackedPush3Parameters,
@@ -135,9 +135,7 @@ impl FunctionBuilder<'_> {
         captured_length.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let stored = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize_null(s, f);
+        let packed = s.reserve_eqref_local(f);
         for (offset, value) in arguments.iter().enumerate() {
             if offset > 0 {
                 slot.load(f);
@@ -145,31 +143,16 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I32Add);
                 slot.store(f);
             }
-            value.tag().load(f);
-            f.instruction(&Instruction::I32Const(
-                WasmRuntimeValueTag::Undefined as i32,
-            ));
-            f.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, f);
-            stored.replace(s.stored_undefined(f).nullable(), f);
-            f.instruction(&Instruction::Else);
-            stored.replace(
-                s.struct_type::<StoredValue>()
-                    .from_value(value, f)
-                    .nullable(),
-                f,
-            );
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+            self.emit_pack_value_to_eqref(value, &packed, f);
             s.array_type::<PackedValueTable>().write(
                 &values,
                 slot,
-                GcOperand::reference(&stored, s),
+                GcOperand::eq_reference(&packed),
                 s,
                 f,
             );
         }
-        stored.clear(f);
+        packed.release(f);
         s.release_i32_local(slot, f);
         self.emit_branch_to_target(commit, f);
         self.pop_control(ControlFrameKind::If);

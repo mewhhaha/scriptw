@@ -2,7 +2,7 @@
 
 use super::host::{GcHostLayout, GcHostStorage};
 
-/// Execution ABI 124 places 56 static signatures and 7 GC-field signatures
+/// Execution ABI 125 places 56 static signatures and 7 GC-field signatures
 /// before the layouts. The encoder asserts this against its declaration counts.
 pub(super) const FIRST_GC_LAYOUT_TYPE_INDEX: u32 = 63;
 

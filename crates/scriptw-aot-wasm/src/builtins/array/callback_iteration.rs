@@ -2,7 +2,8 @@
 //! once; each subsequent HasProperty and Get uses the live receiver.
 use super::*;
 use crate::gc_types::{
-    ArrayIndexedStorageMode, Nullable, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
+    unpack_eqref_into_value, ArrayIndexedStorageMode, EqRefLocal, Nullable, NumberBitsI64Array,
+    NumberPresenceU64Array, PackedValueTable,
 };
 #[derive(Clone, Copy)]
 pub(super) enum ArrayCallbackIterationKind {
@@ -82,10 +83,8 @@ impl FunctionBuilder<'_> {
             s.release_i32_local(default_species, f);
         }
         let prepared = self.emit_prepare_array_callback(&callback, f);
-        let packed_edge = matches!(kind, ArrayCallbackIterationKind::Filter).then(|| {
-            s.reserve_gc_local::<StoredValue, Nullable>(f)
-                .initialize_null(s, f)
-        });
+        let packed_edge =
+            matches!(kind, ArrayCallbackIterationKind::Filter).then(|| s.reserve_eqref_local(f));
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -194,7 +193,7 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(length, f);
         source.clear(f);
         if let Some(edge) = packed_edge {
-            edge.clear(f);
+            edge.release(f);
         }
         prepared.clear(s, f);
         pending.clear(f);
@@ -290,7 +289,7 @@ impl FunctionBuilder<'_> {
         index: I64Local,
         output: &ValueLocals,
         present: Option<I32Local>,
-        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
+        packed_edge: Option<&EqRefLocal>,
         pending: &CompletionLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -305,7 +304,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         if let Some(edge) = packed_edge {
-            edge.set_null(self.runtime_schema(), f);
+            edge.clear(f);
         }
         if let Some(present) = present {
             self.emit_array_native_has_and_get_index(receiver, index, output, present, pending, f)?;
@@ -324,7 +323,7 @@ impl FunctionBuilder<'_> {
         array: &GcLocal<ArrayObject, Nullable>,
         index: I64Local,
         output: &ValueLocals,
-        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
+        packed_edge: Option<&EqRefLocal>,
         generic: crate::ControlTarget,
         f: &mut Function,
     ) {
@@ -356,19 +355,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::I64GeU);
         self.emit_branch_if_to_target(generic, f);
-        let value = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(generic), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&value, output, s, f);
+        let packed = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&packed, f);
+        packed.non_null_or_branch(self.local_branch_label(generic), f);
+        self.emit_unpack_eqref_into_value(&packed, output, f);
         if let Some(edge) = packed_edge {
-            edge.replace(value.load(s, f).nullable(), f);
+            edge.copy_from(&packed, f);
         }
-        value.clear(f);
+        packed.release(f);
         values.clear(f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
@@ -377,7 +373,7 @@ impl FunctionBuilder<'_> {
         // Descriptor storage has empty number and presence tables. Checking
         // the live numeric capacity also routes descriptors to generic Get.
         if let Some(edge) = packed_edge {
-            edge.set_null(s, f);
+            edge.clear(f);
         }
         let numbers = s.reserve_gc_local(f).initialize(
             s.field(ArrayObjectSchema::NUMBERS)
@@ -431,7 +427,7 @@ impl FunctionBuilder<'_> {
         index: I64Local,
         value: &ValueLocals,
         append: bool,
-        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
+        packed_edge: Option<&EqRefLocal>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -484,7 +480,7 @@ impl FunctionBuilder<'_> {
         target: &GcLocal<ArrayObject>,
         index: I64Local,
         value: &ValueLocals,
-        packed_edge: Option<&GcLocal<StoredValue, Nullable>>,
+        packed_edge: Option<&EqRefLocal>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let done = self.open_frame(ControlFrameKind::Block, f);
@@ -496,7 +492,7 @@ impl FunctionBuilder<'_> {
         self.emit_fresh_callback_number_append(target, index, value, grow_or_fill, f);
         f.instruction(&Instruction::Else);
         if let Some(edge) = packed_edge {
-            edge.load(s, f).is_null(f);
+            edge.is_null(f);
             f.instruction(&Instruction::I32Eqz);
             self.open_frame(ControlFrameKind::If, f);
             self.emit_reuse_packed_filter_value(target, index, edge, grow_or_fill, f);
@@ -523,7 +519,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         target: &GcLocal<ArrayObject>,
         index: I64Local,
-        stored: &GcLocal<StoredValue, Nullable>,
+        packed: &EqRefLocal,
         grow: crate::ControlTarget,
         f: &mut Function,
     ) {
@@ -547,7 +543,7 @@ impl FunctionBuilder<'_> {
         table.length(&values, s, f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(grow, f);
-        table.write(&values, slot, GcOperand::reference(stored, s), s, f);
+        table.write(&values, slot, GcOperand::eq_reference(packed), s, f);
         values.clear(f);
         s.release_i32_local(slot, f);
         let count = s.reserve_i64_local(f);

@@ -11,9 +11,9 @@
       "sha256": "ee88a7f93160b64b5d98f44cd78fc5ce898fd93d57bb6d657f4c6652226b85fa"
     },
     {
-      "bytes": 102846,
+      "bytes": 103034,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "1978cf89e919faa7033f865effe5b46575c94a3419744f7133affdc540c14722"
+      "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
     },
     {
       "bytes": 34381,
@@ -769,7 +769,7 @@
       "version": "0.10.9"
     }
   ],
-  "provider_data_sha256": "66a47bfe54997871b38007ef95c0b891abf77b2435a6a7787f9479323c17243e",
+  "provider_data_sha256": "ff65bf85511ce0d954deb8f646d7c3b9c68c75c8bb7a44851675241ff21f2617",
   "schema_version": 1,
   "scope": "actual immutable image admission, retained selected data owners, checked native algorithm, primitive codecs, host consumer and captured CLDR inputs; tests and self identities excluded; runtime acceptance pending",
   "service": "RelativeTimeFormat",

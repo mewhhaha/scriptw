@@ -56,16 +56,13 @@ impl FunctionBuilder<'_> {
         output.push_literal(owner, "[", retry_label, s, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         self.emit_json_array_separator(slot, owner, output, retry_label, f);
-        let element = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference()
-                .non_null_or_branch(self.local_branch_label(retry), f),
-            f,
-        );
-        s.struct_type::<StoredValue>()
-            .read_into(&element, &value, s, f);
-        element.clear(f);
+        let packed = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&packed, f);
+        packed.non_null_or_branch(self.local_branch_label(retry), f);
+        self.emit_unpack_eqref_into_value(&packed, &value, f);
+        packed.release(f);
         self.emit_json_serializable_primitive_i32(&value, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(retry, f);

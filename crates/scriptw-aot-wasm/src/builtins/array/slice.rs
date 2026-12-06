@@ -146,10 +146,10 @@ impl FunctionBuilder<'_> {
         );
         let copy = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), capacity, f),
+                .filled(GcOperand::null_eq(), capacity, f),
             f,
         );
-        // StoredValue edges are immutable. Reuse the values while keeping
+        // PackedEqValue slots are immutable values. Reuse them while keeping
         // every mutable slot separate from its source.
         s.array_type::<PackedValueTable>()
             .copy_range_from(&copy, zero, &values, first, extent, s, f);

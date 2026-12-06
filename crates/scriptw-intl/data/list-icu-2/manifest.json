@@ -2,9 +2,9 @@
   "conditional_projection": "valid UTF16 pairs decode normally; isolated surrogates become U+FFFD only for ICU template selection; output uses indexed original strings",
   "files": [
     {
-      "bytes": 102846,
+      "bytes": 103034,
       "path": "crates/scriptw-aot-wasm/src/emit/module_assembly.rs",
-      "sha256": "1978cf89e919faa7033f865effe5b46575c94a3419744f7133affdc540c14722"
+      "sha256": "c0e64a9acfe8a2f3e2fb9c178ee30a481d2a829876190515dda4bda6483025ac"
     },
     {
       "bytes": 106910,
@@ -343,7 +343,7 @@
       }
     ]
   },
-  "provider_data_sha256": "48c8dcc747dd1fd9eede11526677bb10018a6931d1ae12f40b96c8b9a3d1068d",
+  "provider_data_sha256": "66f3f7a7545ef7c008c6a561164cc12894e4e65625d6bfb47577ffab200de69d",
   "purpose": "pinned ICU list templates, conditional DFA and exact UTF16/indexed parts kernel",
   "schema_version": 1,
   "source_archive_sha256": "f64d583886e9a8201535b5296be9fb2f299d6e21f84d39488ce51affdd6c8f5e"

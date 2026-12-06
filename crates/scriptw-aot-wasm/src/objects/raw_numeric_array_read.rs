@@ -204,7 +204,7 @@ impl FunctionBuilder<'_> {
         let value = s.reserve_value_local(f);
         // The packed probe never allocates, invokes user code or materializes
         // descriptors. A present undefined is distinct from an absent slot.
-        self.emit_packed_array_value(&storage, index, &value, found, f);
+        self.emit_packed_array_value_inline_fast(&storage, index, &value, found, f);
         found.load(f);
         self.open_frame(ControlFrameKind::If, f);
         result.set_normal(&value, f);

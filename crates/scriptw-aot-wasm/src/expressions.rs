@@ -1,12 +1,13 @@
 use super::*;
 use crate::gc_types::{
-    ArrayCompactDataStorage, ArrayCompactDataStorageSchema, ArrayIndexedStorageMode, ArrayObject,
-    ArrayObjectSchema, CompactDataShapeSchema, CompactDataStorageSchema, CompactReferenceArray,
-    CompactScalarArray, CompactShapeKeys, CompactTagArray, GcLocal, GcOperand, I32Local,
-    InlineCompactDataStorage, InlineCompactDataStorageSchema, NonNullable, Nullable,
-    NumberBitsI64Array, NumberPresenceU64Array, OrdinaryObject, OrdinaryObjectSchema,
-    PackedValueTable, PooledStringTable, ScalarValue, SplitJoinPlanTable, StoredValue, StringValue,
-    StringValueSchema, ValueLocals,
+    pack_value_to_eqref, ArrayCompactDataStorage, ArrayCompactDataStorageSchema,
+    ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, CompactDataShapeSchema,
+    CompactDataStorageSchema, CompactReferenceArray, CompactScalarArray, CompactShapeKeys,
+    CompactTagArray, GcLocal, GcOperand, I32Local, InlineCompactDataStorage,
+    InlineCompactDataStorageSchema, NonNullable, Nullable, NumberBitsI64Array,
+    NumberPresenceU64Array, OrdinaryObject, OrdinaryObjectSchema, PackedValueTable,
+    PooledStringTable, ScalarValue, SplitJoinPlanTable, StringValue, StringValueSchema,
+    ValueLocals,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -769,33 +770,21 @@ impl<'a> FunctionBuilder<'a> {
         s.array_type::<PackedValueTable>().length(&values, s, f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(miss, f);
+        let packed = s.reserve_eqref_local(f);
         s.array_type::<PackedValueTable>()
             .read(&values, slot, s, f)
-            .reference()
-            .is_null(f);
+            .store_eq(&packed, f);
+        packed.is_null(f);
         self.emit_branch_if_to_target(miss, f);
-        rhs.tag().load(f);
-        f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        let stored = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize(s.stored_undefined(f).nullable(), f);
-        f.instruction(&Instruction::Else);
-        stored.replace(
-            s.struct_type::<StoredValue>().from_value(rhs, f).nullable(),
-            f,
-        );
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        self.emit_pack_value_to_eqref(rhs, &packed, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         values.clear(f);
         self.emit_branch_to_target(done, f);
         f.instruction(&Instruction::Else);
@@ -906,28 +895,16 @@ impl<'a> FunctionBuilder<'a> {
         s.array_type::<PackedValueTable>().length(&values, s, f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(miss, f);
-        rhs.tag().load(f);
-        f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        let stored = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize(s.stored_undefined(f).nullable(), f);
-        f.instruction(&Instruction::Else);
-        stored.replace(
-            s.struct_type::<StoredValue>().from_value(rhs, f).nullable(),
-            f,
-        );
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(rhs, &packed, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         values.clear(f);
         f.instruction(&Instruction::Else);
         s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedNumbers, f);

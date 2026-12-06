@@ -70,7 +70,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Else);
         let values = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), capacity, f),
+                .filled(GcOperand::null_eq(), capacity, f),
             f,
         );
         s.field(ArrayObjectSchema::VALUES).write(

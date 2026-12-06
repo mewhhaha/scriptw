@@ -1,6 +1,6 @@
-//! Ordinary data slots share immutable StoredValues; null alone represents a hole.
+//! Ordinary data slots store single-word `PackedEqValue` (`eqref`); null alone represents a hole.
 use super::*;
-use crate::gc_types::{PackedValueTable, StoredValue, StoredValueSchema};
+use crate::gc_types::{EqRefLocal, PackedValueTable, StoredValue, StoredValueSchema};
 
 /// The capacity that the first growth of an empty packed backing reaches.
 const FIRST_PACKED_CAPACITY: i32 = 4;
@@ -16,6 +16,7 @@ enum PackedArrayProbeResult<'a> {
     Value {
         output: Option<&'a ValueLocals>,
         found: I32Local,
+        inline_fast_only: bool,
     },
     Stored(&'a GcLocal<StoredValue, Nullable>),
 }
@@ -53,7 +54,31 @@ impl FunctionBuilder<'_> {
         self.emit_packed_array_probe_result(
             storage,
             index,
-            PackedArrayProbeResult::Value { output, found },
+            PackedArrayProbeResult::Value {
+                output,
+                found,
+                inline_fast_only: false,
+            },
+            f,
+        );
+    }
+
+    pub(super) fn emit_packed_array_probe_inline_fast(
+        &mut self,
+        storage: &GcLocal<ArrayObject>,
+        index: I64Local,
+        output: &ValueLocals,
+        found: I32Local,
+        f: &mut Function,
+    ) {
+        self.emit_packed_array_probe_result(
+            storage,
+            index,
+            PackedArrayProbeResult::Value {
+                output: Some(output),
+                found,
+                inline_fast_only: true,
+            },
             f,
         );
     }
@@ -133,41 +158,57 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let value = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference(),
-            f,
-        );
-        value.load(s, f).is_null(f);
+        let value = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&value, f);
+        value.is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
         match result {
-            PackedArrayProbeResult::Value { output, found } => {
+            PackedArrayProbeResult::Value {
+                output,
+                found,
+                inline_fast_only,
+            } => {
                 if let Some(output) = output {
-                    let present = s
-                        .reserve_gc_local(f)
-                        .initialize(value.load(s, f).require_non_null(f), f);
-                    s.struct_type::<StoredValue>()
-                        .read_into(&present, output, s, f);
-                    present.clear(f);
+                    if inline_fast_only {
+                        let slow = self.open_frame(ControlFrameKind::Block, f);
+                        crate::gc_types::unpack_eqref_inline_fast_or_branch(
+                            &value,
+                            output,
+                            self.local_branch_label(slow),
+                            s,
+                            f,
+                        );
+                        found.set_constant(1, f);
+                        self.pop_control(ControlFrameKind::Block);
+                        f.instruction(&Instruction::End);
+                    } else {
+                        self.emit_unpack_eqref_into_value(&value, output, f);
+                        found.set_constant(1, f);
+                    }
+                } else {
+                    found.set_constant(1, f);
                 }
-                found.set_constant(1, f);
             }
             PackedArrayProbeResult::Stored(output) => {
-                output.replace(value.load(s, f), f);
+                output.replace(
+                    self.emit_unpack_eqref_to_stored_value(&value, f).nullable(),
+                    f,
+                );
             }
         }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        value.clear(f);
+        value.release(f);
         s.release_i32_local(slot, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         values.clear(f);
         f.instruction(&Instruction::Else);
         match result {
-            PackedArrayProbeResult::Value { output, found } => {
+            PackedArrayProbeResult::Value { output, found, .. } => {
                 self.emit_packed_number_probe(storage, index, output, found, f);
             }
             PackedArrayProbeResult::Stored(output) => {
@@ -372,7 +413,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let born = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), capacity, f),
+                .filled(GcOperand::null_eq(), capacity, f),
             f,
         );
         self.clear_packed_backings(storage, f);
@@ -401,11 +442,12 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let stored = self.emit_packed_value_for_store(value, f);
+        let packed = self.emit_packed_value_for_store(value, f);
+        let old = s.reserve_eqref_local(f);
         s.array_type::<PackedValueTable>()
             .read(&values, slot, s, f)
-            .reference()
-            .is_null(f);
+            .store_eq(&old, f);
+        old.is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         count.load(f);
         f.instruction(&Instruction::I64Const(1));
@@ -415,15 +457,16 @@ impl FunctionBuilder<'_> {
             .write(storage, GcOperand::i64_local(count), s, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        old.release(f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
         handled.set_constant(1, f);
-        stored.clear(f);
+        packed.release(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         values.clear(f);
@@ -445,7 +488,7 @@ impl FunctionBuilder<'_> {
         capacity.store(f);
         let values = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), capacity, f),
+                .filled(GcOperand::null_eq(), capacity, f),
             f,
         );
         let slot = s.reserve_i32_local(f);
@@ -466,17 +509,16 @@ impl FunctionBuilder<'_> {
         self.emit_packed_number_probe(storage, index, Some(&value), found, f);
         found.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_number_bits_to_eqref(value.scalar(), &packed, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         slot.load(f);
@@ -649,7 +691,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         let next = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), grown, f),
+                .filled(GcOperand::null_eq(), grown, f),
             f,
         );
         s.array_type::<PackedValueTable>()
@@ -669,20 +711,19 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let mut fresh = None;
-        let edge = match value {
-            PackedArrayWriteValue::Raw(value) => {
-                fresh.insert(self.emit_packed_value_for_store(value, f))
+        let packed = match value {
+            PackedArrayWriteValue::Raw(value) => self.emit_packed_value_for_store(value, f),
+            PackedArrayWriteValue::Stored(value) => {
+                let dst = s.reserve_eqref_local(f);
+                self.emit_pack_stored_value_to_eqref(value, &dst, f);
+                dst
             }
-            PackedArrayWriteValue::Stored(value) => value,
         };
-        let old = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference(),
-            f,
-        );
-        old.load(s, f).is_null(f);
+        let old = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&old, f);
+        old.is_null(f);
         self.open_frame(ControlFrameKind::If, f);
         count.load(f);
         f.instruction(&Instruction::I64Const(1));
@@ -695,15 +736,13 @@ impl FunctionBuilder<'_> {
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::nullable_reference(edge, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
         handled.set_constant(1, f);
-        old.clear(f);
-        if let Some(fresh) = fresh {
-            fresh.clear(f);
-        }
+        old.release(f);
+        packed.release(f);
         s.release_i32_local(slot, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -712,28 +751,18 @@ impl FunctionBuilder<'_> {
         values.clear(f);
     }
 
-    /// Packed slots use null for holes and share immutable edges for present
-    /// values. Explicit undefined may use the canonical immutable edge.
+    /// Packed slots use `ref.null eq` for holes and single-word `PackedEqValue`
+    /// (`i31ref`, `PackedPrimitive`, `BoxedNumber`, or direct GC references)
+    /// for present values.
     pub(super) fn emit_packed_value_for_store(
         &mut self,
         value: &ValueLocals,
         f: &mut Function,
-    ) -> GcLocal<StoredValue> {
+    ) -> EqRefLocal {
         let s = self.runtime_schema();
-        let boxed = self.open_reference_block(s, f);
-        value.tag().load(f);
-        f.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Undefined as i32,
-        ));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        boxed.branch_with(s.stored_undefined(f), f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        boxed.branch_with(s.struct_type::<StoredValue>().from_value(value, f), f);
-        let stored = s.reserve_gc_local(f).initialize(boxed.close(f), f);
-        self.pop_control(ControlFrameKind::Block);
-        stored
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &packed, f);
+        packed
     }
 
     pub(in crate::objects) fn emit_materialize_packed_array(
@@ -762,20 +791,16 @@ impl FunctionBuilder<'_> {
         capacity.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(exit, f);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference(),
-            f,
-        );
-        stored.load(s, f).is_null(f);
+        let packed = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&packed, f);
+        packed.is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
         let present = s
             .reserve_gc_local(f)
-            .initialize(stored.load(s, f).require_non_null(f), f);
-        // Descriptor flags are mutable, but their value/accessor edges are
-        // immutable snapshots and can share this exact already-rooted wrapper.
+            .initialize(self.emit_unpack_eqref_to_stored_value(&packed, f), f);
         let descriptor = s.reserve_gc_local(f).initialize(
             s.struct_type::<PropertyDescriptor>().construct(
                 (
@@ -806,7 +831,7 @@ impl FunctionBuilder<'_> {
         descriptor.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        stored.clear(f);
+        packed.release(f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
@@ -853,17 +878,15 @@ impl FunctionBuilder<'_> {
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
-        let old = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference(),
-            f,
-        );
-        old.load(s, f).is_null(f);
+        let old = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&old, f);
+        old.is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
         s.array_type::<PackedValueTable>()
-            .write(&values, slot, GcOperand::null(s), s, f);
+            .write(&values, slot, GcOperand::null_eq(), s, f);
         let count = s.reserve_i64_local(f);
         s.field(ArrayObjectSchema::COUNT)
             .read(storage, s, f)
@@ -885,7 +908,7 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(count, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        old.clear(f);
+        old.release(f);
         s.release_i32_local(slot, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -923,13 +946,11 @@ impl FunctionBuilder<'_> {
         capacity.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(exit, f);
-        let value = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&values, slot, s, f)
-                .reference(),
-            f,
-        );
-        value.load(s, f).is_null(f);
+        let value = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(&values, slot, s, f)
+            .store_eq(&value, f);
+        value.is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
         slot.load(f);
@@ -942,7 +963,7 @@ impl FunctionBuilder<'_> {
         output.store(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        value.clear(f);
+        value.release(f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);

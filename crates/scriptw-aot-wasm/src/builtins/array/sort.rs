@@ -3,7 +3,7 @@
 //! including comparator NaN. All source reads precede this private operation;
 //! receiver writeback still belongs to the ordinary Array algorithm.
 use super::*;
-use crate::gc_types::{PackedValueTable, StoredValue, StoredValueSchema, StringValue, ValueArray};
+use crate::gc_types::{PackedValueTable, StoredValue, StringValue, ValueArray};
 
 impl FunctionBuilder<'_> {
     pub(super) fn emit_try_small_packed_array_sort(
@@ -21,6 +21,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(2));
         f.instruction(&Instruction::I64GtU);
         self.emit_branch_if_to_target(done, f);
+        let left = s.reserve_eqref_local(f);
+        let right = s.reserve_eqref_local(f);
         self.emit_with_packed_array_snapshot(
             receiver,
             length,
@@ -56,32 +58,21 @@ impl FunctionBuilder<'_> {
                 first.set_constant(0, f);
                 let second = s.reserve_i32_local(f);
                 second.set_constant(1, f);
-                let left = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, first, s, f)
-                        .reference()
-                        .require_non_null(f),
+                s.array_type::<PackedValueTable>()
+                    .read(&values, first, s, f)
+                    .store_eq(&left, f);
+                s.array_type::<PackedValueTable>()
+                    .read(&values, second, s, f)
+                    .store_eq(&right, f);
+                let decline_label = builder.local_branch_label(decline);
+                let lhs = s.reserve_gc_local(f).initialize(
+                    left.sealed_reference_or_branch::<StringValue>(s, decline_label, f),
                     f,
                 );
-                let right = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, second, s, f)
-                        .reference()
-                        .require_non_null(f),
+                let rhs = s.reserve_gc_local(f).initialize(
+                    right.sealed_reference_or_branch::<StringValue>(s, decline_label, f),
                     f,
                 );
-                let text = s.reserve_value_local(f);
-                let [lhs, rhs] = [&left, &right].map(|entry| {
-                    s.field(StoredValueSchema::TAG).read(entry, s, f);
-                    f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-                    f.instruction(&Instruction::I32Ne);
-                    builder.emit_branch_if_to_target(decline, f);
-                    s.field(StoredValueSchema::REFERENCE)
-                        .read(entry, s, f)
-                        .store_eq(text.reference(), f);
-                    s.reserve_gc_local(f)
-                        .initialize(text.cast_reference::<StringValue>(s, f), f)
-                });
                 builder.emit_string_payload_utf16_compare_i32(&lhs, &rhs, f);
                 f.instruction(&Instruction::I32Const(0));
                 f.instruction(&Instruction::I32GtS);
@@ -89,14 +80,14 @@ impl FunctionBuilder<'_> {
                 s.array_type::<PackedValueTable>().write(
                     &values,
                     first,
-                    GcOperand::nullable_reference(&right, s),
+                    GcOperand::eq_reference(&right),
                     s,
                     f,
                 );
                 s.array_type::<PackedValueTable>().write(
                     &values,
                     second,
-                    GcOperand::nullable_reference(&left, s),
+                    GcOperand::eq_reference(&left),
                     s,
                     f,
                 );
@@ -104,9 +95,6 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 rhs.clear(f);
                 lhs.clear(f);
-                text.clear(f);
-                right.clear(f);
-                left.clear(f);
                 s.release_i32_local(second, f);
                 s.release_i32_local(first, f);
                 values.clear(f);
@@ -116,6 +104,8 @@ impl FunctionBuilder<'_> {
                 Ok(())
             },
         )?;
+        right.release(f);
+        left.release(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         Ok(handled)

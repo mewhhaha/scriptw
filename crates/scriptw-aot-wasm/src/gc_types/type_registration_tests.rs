@@ -608,15 +608,7 @@ fn packed_array_storage_uses_distinct_mutable_raw_bits_and_presence_arrays() {
     assert!(value_slots.0.mutable);
     assert_eq!(
         value_slots.0.element_type,
-        wasmparser::StorageType::Val(wasmparser::ValType::Ref(
-            wasmparser::RefType::new(
-                true,
-                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index(
-                    GcLayout::StoredValue
-                )))
-            )
-            .unwrap()
-        ))
+        wasmparser::StorageType::Val(wasmparser::ValType::Ref(wasmparser::RefType::EQREF))
     );
     let mode = ArrayObjectSchema::MODE.ordinal().raw() as usize;
     assert!(storage.fields[mode].mutable);

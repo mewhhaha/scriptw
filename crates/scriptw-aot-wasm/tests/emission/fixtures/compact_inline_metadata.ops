@@ -34,6 +34,10 @@
 # one. The split/join plan types move the final scratch type up two more.
 # Layout 118 adds the legacy activation frame and stack after
 # DeferredLegacyArguments. The following GC types advance by two.
+# Layout 125 (Wave 2A): PackedValueTable stores single-word eqref/i31ref
+# directly, removing the StoredValue TAG and REFERENCE loads from the hot
+# inline row load; total drops from 155 to 147 operators (exit operator149
+# becomes operator141).
 I32Const { value: 8 }
 I32Const { value: 0 }
 I32Store8 { memarg: MemArg { align: 0, max_align: 0, offset: 0, memory: 0 } }
@@ -85,20 +89,12 @@ Block { blockty: Empty }
 LocalGet local16
 LocalGet local8
 ArrayGet { array_type_index: 103 }
-LocalSet local10
-LocalGet local10
-StructGet { struct_type_index: 63, field_index: 1 }
-I32Const { value: 6 }
-I32Ne
-BrIf operator149
-LocalGet local10
-StructGet { struct_type_index: 63, field_index: 2 }
 LocalSet local17
 Block { blockty: Type(Ref((ref (module 75)))) }
 LocalGet local17
 BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 75)) }
 Drop
-Br operator149
+Br operator141
 End
 StructGet { struct_type_index: 75, field_index: 1 }
 LocalSet local12
@@ -106,7 +102,7 @@ Block { blockty: Type(Ref((ref (module 89)))) }
 LocalGet local12
 BrOnCast { relative_depth: 0, from_ref_type: (ref null (module 82)), to_ref_type: (ref (module 89)) }
 Drop
-Br operator149
+Br operator141
 End
 LocalSet local13
 LocalGet local13
@@ -114,7 +110,7 @@ StructGet { struct_type_index: 89, field_index: 0 }
 LocalGet local18
 RefEq
 I32Eqz
-BrIf operator149
+BrIf operator141
 LocalGet local13
 StructGet { struct_type_index: 89, field_index: 1 }
 LocalGet local19
@@ -138,7 +134,7 @@ End
 LocalGet local20
 I32Const { value: 3 }
 I32Ne
-BrIf operator149
+BrIf operator141
 LocalGet local21
 F64ReinterpretI64
 LocalSet local1
@@ -165,11 +161,11 @@ End
 LocalGet local20
 I32Const { value: 4 }
 I32Ne
-BrIf operator149
+BrIf operator141
 LocalGet local17
 RefTestNonNull { hty: Concrete(Module(154)) }
 I32Eqz
-BrIf operator149
+BrIf operator141
 LocalGet local17
 RefCastNonNull { hty: Concrete(Module(154)) }
 LocalSet local23

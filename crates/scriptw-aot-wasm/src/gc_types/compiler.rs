@@ -18,6 +18,8 @@ mod empty_arrays;
 use empty_arrays::{EmptyArrayGlobal, EmptyArrays};
 mod stored_undefined;
 use stored_undefined::StoredUndefinedGlobal;
+mod packed_primitives;
+use packed_primitives::PackedPrimitiveGlobals;
 mod compact_shapes;
 mod native_metadata_shapes;
 use compact_shapes::CompactShapeGlobals;
@@ -569,6 +571,7 @@ impl RuntimeGcTypes {
         let atomics_async_waiters_tail = GcRootGlobal::declare(&self.layouts, &mut globals);
         let empty_arrays = EmptyArrays::declare(&self.layouts, &mut globals);
         let stored_undefined = StoredUndefinedGlobal::declare(&self.layouts, &mut globals);
+        let packed_primitives = PackedPrimitiveGlobals::declare(&self.layouts, &mut globals);
         let configurable_native_metadata = GcRootGlobal::declare(&self.layouts, &mut globals);
         let fixed_native_metadata = GcRootGlobal::declare(&self.layouts, &mut globals);
         let iterator_result_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
@@ -616,6 +619,7 @@ impl RuntimeGcTypes {
             atomics_async_waiters_tail,
             empty_arrays,
             stored_undefined,
+            packed_primitives,
             configurable_native_metadata,
             fixed_native_metadata,
             iterator_result_shape,
@@ -959,6 +963,7 @@ pub(crate) struct RuntimeSchema {
     atomics_async_waiters_tail: GcRootGlobal<AtomicsAsyncWaiter>,
     empty_arrays: EmptyArrays,
     stored_undefined: StoredUndefinedGlobal,
+    packed_primitives: PackedPrimitiveGlobals,
     configurable_native_metadata: GcRootGlobal<CompactDataShape>,
     fixed_native_metadata: GcRootGlobal<CompactDataShape>,
     iterator_result_shape: GcRootGlobal<CompactDataShape>,

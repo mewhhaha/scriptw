@@ -150,14 +150,13 @@ impl FunctionBuilder<'_> {
     /// raw-hash mismatch can therefore reject even a genuine zero hash.
     fn emit_map_key_matches(
         &self,
-        stored: &GcLocal<StoredValue>,
+        stored: &EqRefLocal,
         prepared: &PreparedCollectionKey,
         found: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let needle = &prepared.value;
-        let candidate = s.reserve_value_local(f);
         needle.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         f.instruction(&Instruction::I32Eq);
@@ -165,23 +164,15 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Block(BlockType::Empty));
         let done = f.label_depth();
         found.set_constant(0, f);
-        let _ = s.field(StoredValueSchema::TAG).read(stored, s, f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-        f.instruction(&Instruction::I32Ne);
-        f.branch_if_to_label(done);
-        s.field(StoredValueSchema::REFERENCE)
-            .read(stored, s, f)
-            .store_eq(candidate.reference(), f);
-        candidate.reference().load(f);
+        stored.load(f);
         needle.reference().load(f);
         f.instruction(&Instruction::RefEq);
         found.store(f);
         found.load(f);
         f.branch_if_to_label(done);
 
-        let left = s
-            .reserve_gc_local(f)
-            .initialize(candidate.cast_reference::<StringValue>(s, f), f);
+        let left_ref = stored.sealed_reference_or_branch::<StringValue>(s, done, f);
+        let left = s.reserve_gc_local(f).initialize(left_ref, f);
         let _ = s.field(StringValueSchema::RAW_KEY_HASH).read(&left, s, f);
         prepared.hash.load(f);
         f.instruction(&Instruction::I64Ne);
@@ -215,11 +206,12 @@ impl FunctionBuilder<'_> {
         left.clear(f);
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::Else);
-        self.emit_stored_value_to_locals(stored, &candidate, f);
+        let candidate = s.reserve_value_local(f);
+        self.emit_unpack_eqref_into_value(stored, &candidate, f);
         self.emit_tagged_payload_same_value_zero_i32(&candidate, needle, f)?;
         found.store(f);
-        f.instruction(&Instruction::End);
         candidate.clear(f);
+        f.instruction(&Instruction::End);
         Ok(())
     }
 
@@ -260,10 +252,11 @@ impl FunctionBuilder<'_> {
             },
             f,
         );
+        let helper_base = self.runtime_helper_base;
         self.emit_probe_prepared_map(
             record,
             &prepared,
-            |entry, _, f| Self::emit_map_entry_value(entry, value, s, f),
+            |entry, _, f| Self::emit_map_entry_value(entry, value, s, helper_base, f),
             |f| value.set_undefined(f),
             f,
         )?;
@@ -277,19 +270,26 @@ impl FunctionBuilder<'_> {
         entry: &GcLocal<MapEntry>,
         value: &ValueLocals,
         schema: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
-        let stored = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(MapEntrySchema::VALUE)
-                .read(entry, schema, f)
-                .reference(),
-            f,
-        );
+        let packed = schema.reserve_eqref_local(f);
         schema
-            .struct_type::<StoredValue>()
-            .read_into(&stored, value, schema, f);
-        stored.clear(f);
+            .field(MapEntrySchema::VALUE)
+            .read(entry, schema, f)
+            .store_eq(&packed, f);
+        if let Some(base) = helper_base {
+            schema
+                .call_helper(
+                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
+                    base,
+                    f,
+                )
+                .store(value, f);
+        } else {
+            unpack_eqref_into_value(&packed, value, schema, f);
+        }
+        packed.release(f);
     }
 
     /// Two physical slots bound the work even when deletes left holes. A
@@ -333,13 +333,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(hashed, f);
 
+        let helper_base = self.runtime_helper_base;
         self.emit_small_string_map_scan_entries(
             record,
             &needle_units,
             length,
             history,
             done,
-            |entry, s, f| Self::emit_map_entry_value(entry, value, s, f),
+            |entry, s, f| Self::emit_map_entry_value(entry, value, s, helper_base, f),
             f,
         );
         s.release_i32_local(length, f);
@@ -389,13 +390,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::I32LeU);
         self.open_frame(ControlFrameKind::If, f);
+        let helper_base = self.runtime_helper_base;
         self.emit_small_string_map_scan_entries(
             record,
             &needle_units,
             length,
             history,
             done,
-            |entry, s, f| Self::emit_update_map_entry(entry, value, s, f),
+            |entry, s, f| Self::emit_update_map_entry(entry, value, s, helper_base, f),
             f,
         );
         self.pop_control(ControlFrameKind::If);
@@ -437,25 +439,19 @@ impl FunctionBuilder<'_> {
                 .non_null_or_branch(self.local_branch_label(next), f),
             f,
         );
-        let stored_key = s.reserve_gc_local(f).initialize(
-            s.field(MapEntrySchema::KEY).read(&entry, s, f).reference(),
-            f,
-        );
-        s.field(StoredValueSchema::TAG).read(&stored_key, s, f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(next, f);
-        let candidate = s
-            .field(StoredValueSchema::REFERENCE)
-            .read(&stored_key, s, f)
-            .cast_reference::<StringValue>(s, f);
-        stored_key.clear(f);
+        let key_eq = s.reserve_eqref_local(f);
+        s.field(MapEntrySchema::KEY)
+            .read(&entry, s, f)
+            .store_eq(&key_eq, f);
+        let candidate =
+            key_eq.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(next), f);
         let candidate_units = s.reserve_gc_local(f).initialize(
             s.field(StringValueSchema::CODE_UNITS)
                 .read_top(candidate, f)
                 .reference(),
             f,
         );
+        key_eq.release(f);
         units.length(&candidate_units, s, f);
         length.load(f);
         f.instruction(&Instruction::I32Ne);
@@ -576,15 +572,13 @@ impl FunctionBuilder<'_> {
                 .require_non_null(f),
             f,
         );
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::KEY)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_map_key_matches(&stored, prepared, found, f)?;
-        stored.clear(f);
+        let stored_key = s.reserve_eqref_local(f);
+        s.struct_type::<MapEntry>()
+            .field(MapEntrySchema::KEY)
+            .read(&entry, s, f)
+            .store_eq(&stored_key, f);
+        self.emit_map_key_matches(&stored_key, prepared, found, f)?;
+        stored_key.release(f);
         found.load(f);
         self.open_frame(ControlFrameKind::If, f);
         on_hit(&entry, cursor, f);
@@ -976,35 +970,29 @@ impl FunctionBuilder<'_> {
         entry: &GcLocal<MapEntry>,
         value: &ValueLocals,
         s: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
-        // Reuse the immutable value box only when every lane matches. In
-        // particular a Map value retains the sign of zero, unlike a Map key.
-        let previous = s.reserve_gc_local(f).initialize(
-            s.field(MapEntrySchema::VALUE).read(entry, s, f).reference(),
+        // Pack directly into the MapEntry slot; Map values retain the sign of
+        // zero, which `pack_value_to_eqref` preserves in `BoxedNumber`.
+        let packed = s.reserve_eqref_local(f);
+        if let Some(base) = helper_base {
+            s.call_helper(
+                crate::runtime_helpers::PackedEqPackArguments::new(value),
+                base,
+                f,
+            )
+            .store(&packed, f);
+        } else {
+            pack_value_to_eqref(value, &packed, s, f);
+        }
+        s.field(MapEntrySchema::VALUE).write(
+            entry,
+            GcOperand::<'_, AnyGcRef, NonNullable>::eq_reference(&packed),
+            s,
             f,
         );
-        let _ = s.field(StoredValueSchema::TAG).read(&previous, s, f);
-        value.tag().load(f);
-        f.instruction(&Instruction::I32Eq);
-        let _ = s.field(StoredValueSchema::SCALAR).read(&previous, s, f);
-        value.scalar().load(f);
-        f.instruction(&Instruction::I64Eq);
-        f.instruction(&Instruction::I32And);
-        let _ = s.field(StoredValueSchema::REFERENCE).read(&previous, s, f);
-        value.reference().load(f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::I32And);
-        previous.clear(f);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
-        s.field(MapEntrySchema::VALUE)
-            .write(entry, GcOperand::reference(&stored, s), s, f);
-        stored.clear(f);
-        f.instruction(&Instruction::End);
+        packed.release(f);
     }
 
     pub(super) fn emit_collection_put_prepared_map(
@@ -1020,11 +1008,12 @@ impl FunctionBuilder<'_> {
         let found = s.reserve_i32_local(f);
         let cursor = s.reserve_i32_local(f);
         let live = s.reserve_i64_local(f);
+        let helper_base = self.runtime_helper_base;
         self.emit_probe_prepared_map(
             record,
             prepared,
             |entry, _, f| {
-                Self::emit_update_map_entry(entry, value, s, f);
+                Self::emit_update_map_entry(entry, value, s, helper_base, f);
                 found.set_constant(1, f);
             },
             |f| {
@@ -1061,24 +1050,23 @@ impl FunctionBuilder<'_> {
         s.array_type::<CollectionHashTable>()
             .read(&buckets, bucket, s, f)
             .store_i64(head, f);
-        let stored_value = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
-        let stored_key = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(key, f), f);
+        let key_eq = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(key, &key_eq, f);
+        let val_eq = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &val_eq, f);
         let entry = s.reserve_gc_local(f).initialize(
             s.struct_type::<MapEntry>().construct(
                 (
-                    GcOperand::reference(&stored_key, s),
-                    GcOperand::reference(&stored_value, s),
+                    GcOperand::<'_, AnyGcRef, NonNullable>::eq_reference(&key_eq),
+                    GcOperand::<'_, AnyGcRef, NonNullable>::eq_reference(&val_eq),
                     GcOperand::i64_local(head),
                 ),
                 f,
             ),
             f,
         );
-        stored_key.clear(f);
+        val_eq.release(f);
+        key_eq.release(f);
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         cursor.store(f);
@@ -1134,7 +1122,6 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(bucket, f);
         s.release_i64_local(head, f);
         entry.clear(f);
-        stored_value.clear(f);
         table.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -1171,24 +1158,18 @@ impl FunctionBuilder<'_> {
                 .require_non_null(f),
             f,
         );
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::KEY)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, key, f);
-        stored.clear(f);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::VALUE)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, value, f);
-        stored.clear(f);
+        let packed = s.reserve_eqref_local(f);
+        s.struct_type::<MapEntry>()
+            .field(MapEntrySchema::KEY)
+            .read(&entry, s, f)
+            .store_eq(&packed, f);
+        self.emit_unpack_eqref_into_value(&packed, key, f);
+        s.struct_type::<MapEntry>()
+            .field(MapEntrySchema::VALUE)
+            .read(&entry, s, f)
+            .store_eq(&packed, f);
+        self.emit_unpack_eqref_into_value(&packed, value, f);
+        packed.release(f);
         entry.clear(f);
         table.clear(f);
         s.release_i32_local(cursor, f);
@@ -1413,12 +1394,10 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let key = &prepared.value;
         let hash = prepared.hash;
         let cursor = s.reserve_i32_local(f);
         let bucket = s.reserve_i32_local(f);
         let chain = s.reserve_i64_local(f);
-        let retained = s.reserve_value_local(f);
         let table = s.reserve_gc_local(f).initialize(
             s.struct_type::<SetObject>()
                 .field(SetObjectSchema::ENTRIES)
@@ -1458,21 +1437,17 @@ impl FunctionBuilder<'_> {
                 .require_non_null(f),
             f,
         );
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<SetEntry>()
-                .field(SetEntrySchema::VALUE)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, &retained, f);
-        self.emit_tagged_payload_same_value_zero_i32(&retained, key, f)?;
-        found.store(f);
+        let stored_value = s.reserve_eqref_local(f);
+        s.struct_type::<SetEntry>()
+            .field(SetEntrySchema::VALUE)
+            .read(&entry, s, f)
+            .store_eq(&stored_value, f);
+        self.emit_map_key_matches(&stored_value, prepared, found, f)?;
+        stored_value.release(f);
         s.struct_type::<SetEntry>()
             .field(SetEntrySchema::HASH_NEXT)
             .read(&entry, s, f)
             .store_i64(chain, f);
-        stored.clear(f);
         entry.clear(f);
         found.load(f);
         self.emit_branch_if_to_target(exit, f);
@@ -1490,7 +1465,6 @@ impl FunctionBuilder<'_> {
             .store_i64(index, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        retained.clear(f);
         buckets.clear(f);
         table.clear(f);
         s.release_i64_local(chain, f);
@@ -1869,19 +1843,19 @@ impl FunctionBuilder<'_> {
         s.array_type::<CollectionHashTable>()
             .read(&buckets, bucket, s, f)
             .store_i64(head, f);
-        let stored_value = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
+        let val_eq = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &val_eq, f);
         let entry = s.reserve_gc_local(f).initialize(
             s.struct_type::<SetEntry>().construct(
                 (
-                    GcOperand::reference(&stored_value, s),
+                    GcOperand::<'_, AnyGcRef, NonNullable>::eq_reference(&val_eq),
                     GcOperand::i64_local(head),
                 ),
                 f,
             ),
             f,
         );
+        val_eq.release(f);
         index.load(f);
         f.instruction(&Instruction::I32WrapI64);
         cursor.store(f);
@@ -1937,7 +1911,6 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(bucket, f);
         s.release_i64_local(head, f);
         entry.clear(f);
-        stored_value.clear(f);
         table.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -1973,15 +1946,13 @@ impl FunctionBuilder<'_> {
                 .require_non_null(f),
             f,
         );
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<SetEntry>()
-                .field(SetEntrySchema::VALUE)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, value, f);
-        stored.clear(f);
+        let packed = s.reserve_eqref_local(f);
+        s.struct_type::<SetEntry>()
+            .field(SetEntrySchema::VALUE)
+            .read(&entry, s, f)
+            .store_eq(&packed, f);
+        self.emit_unpack_eqref_into_value(&packed, value, f);
+        packed.release(f);
         entry.clear(f);
         table.clear(f);
         s.release_i32_local(cursor, f);
@@ -2195,14 +2166,13 @@ impl FunctionBuilder<'_> {
         let entry = s
             .reserve_gc_local(f)
             .initialize(maybe.load(s, f).require_non_null(f), f);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<MapEntry>()
-                .field(MapEntrySchema::KEY)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, &key, f);
+        let packed = s.reserve_eqref_local(f);
+        s.struct_type::<MapEntry>()
+            .field(MapEntrySchema::KEY)
+            .read(&entry, s, f)
+            .store_eq(&packed, f);
+        self.emit_unpack_eqref_into_value(&packed, &key, f);
+        packed.release(f);
         self.emit_collection_key_hash(&key, hash, f);
         self.emit_collection_hash_bucket(&buckets, hash, bucket, f);
         s.array_type::<CollectionHashTable>()
@@ -2222,7 +2192,6 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
-        stored.clear(f);
         entry.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -2421,14 +2390,13 @@ impl FunctionBuilder<'_> {
         let entry = s
             .reserve_gc_local(f)
             .initialize(maybe.load(s, f).require_non_null(f), f);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.struct_type::<SetEntry>()
-                .field(SetEntrySchema::VALUE)
-                .read(&entry, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_stored_value_to_locals(&stored, &key, f);
+        let packed = s.reserve_eqref_local(f);
+        s.struct_type::<SetEntry>()
+            .field(SetEntrySchema::VALUE)
+            .read(&entry, s, f)
+            .store_eq(&packed, f);
+        self.emit_unpack_eqref_into_value(&packed, &key, f);
+        packed.release(f);
         self.emit_collection_key_hash(&key, hash, f);
         self.emit_collection_hash_bucket(&buckets, hash, bucket, f);
         s.array_type::<CollectionHashTable>()
@@ -2448,7 +2416,6 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
-        stored.clear(f);
         entry.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

@@ -160,28 +160,18 @@ impl CyclicKeyBorrow {
         f.instruction(&Instruction::I32Const(self.mask as i32));
         f.instruction(&Instruction::I32And);
         index.store(f);
-        let stored = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&self.values, index, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
+        s.array_type::<PackedValueTable>()
+            .read(&self.values, index, s, f)
+            .store_eq(key.reference(), f);
         s.release_i32_local(index, f);
         // Canonical dense mode/count/length prove the selected current own entry.
-        s.struct_type::<StoredValue>().read_into(&stored, key, s, f);
-        stored.clear(f);
-        key.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-        f.instruction(&Instruction::I32Ne);
-        builder.emit_branch_if_to_target(declined, f);
-        key.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<StringValue>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        f.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(declined, f);
+        let miss = builder.local_branch_label(declined);
+        let text = key
+            .reference()
+            .sealed_reference_or_branch::<StringValue>(s, miss, f);
+        let text = s.reserve_gc_local(f).initialize(text, f);
+        key.set_reference(&text, s, f);
+        text.clear(f);
     }
 
     pub(super) fn clear_roots(&self, builder: &FunctionBuilder<'_>, f: &mut Function) {

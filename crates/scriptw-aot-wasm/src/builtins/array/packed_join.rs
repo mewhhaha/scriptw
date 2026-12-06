@@ -2,8 +2,8 @@
 //! null and undefined. Unsupported values return to the ordered generic loop.
 use super::*;
 use crate::gc_types::{
-    CodeUnitArray, Nullable, PackedValueTable, StoredValue, StoredValueSchema, StringConstruction,
-    StringValue, StringValueSchema,
+    emit_packed_eq_is_nullish, CodeUnitArray, EqRefLocal, Nullable, PackedValueTable,
+    StringConstruction, StringValue, StringValueSchema,
 };
 use crate::runtime_helpers::{
     ArrayPackedJoinArguments, ArrayPackedJoinParameters, HelperParameters,
@@ -101,7 +101,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let handled = s.reserve_i32_local(f);
         handled.set_constant(0, f);
-        let element = s.reserve_value_local(f);
+        let packed_slot = s.reserve_eqref_local(f);
         let index = s.reserve_i64_local(f);
         let total = s.reserve_i64_local(f);
         let part_length = s.reserve_i32_local(f);
@@ -142,7 +142,6 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64GtU);
                 builder.emit_branch_if_to_target(decline, f);
                 let slot = s.reserve_i32_local(f);
-                let tag = s.reserve_i32_local(f);
                 // Precompute total separator length once: length <= u32::MAX
                 // and separator_length <= u32::MAX, so their product never
                 // overflows u64.
@@ -170,7 +169,6 @@ impl FunctionBuilder<'_> {
                     count32,
                     slot,
                     &first_units,
-                    &element,
                     part_length,
                     f,
                 );
@@ -191,26 +189,20 @@ impl FunctionBuilder<'_> {
                 count32.load(f);
                 f.instruction(&Instruction::I32GeU);
                 builder.emit_branch_if_to_target(validated, f);
-                let stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .non_null_or_branch(builder.local_branch_label(decline), f),
+                s.array_type::<PackedValueTable>()
+                    .read(&values, slot, s, f)
+                    .store_eq(&packed_slot, f);
+                packed_slot.non_null_or_branch(builder.local_branch_label(decline), f);
+                let element_checked = builder.open_frame(ControlFrameKind::Block, f);
+                let not_string = builder.open_frame(ControlFrameKind::Block, f);
+                let text = s.reserve_gc_local(f).initialize(
+                    packed_slot.sealed_reference_or_branch::<StringValue>(
+                        s,
+                        builder.local_branch_label(not_string),
+                        f,
+                    ),
                     f,
                 );
-                s.field(StoredValueSchema::TAG)
-                    .read(&stored, s, f)
-                    .store(tag, f);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                builder.open_frame(ControlFrameKind::If, f);
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&stored, s, f)
-                    .store_eq(element.reference(), f);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
                 let units = s.reserve_gc_local(f).initialize(
                     s.field(StringValueSchema::CODE_UNITS)
                         .read(&text, s, f)
@@ -224,20 +216,15 @@ impl FunctionBuilder<'_> {
                 total.store(f);
                 units.clear(f);
                 text.clear(f);
-                f.instruction(&Instruction::Else);
+                builder.emit_branch_to_target(element_checked, f);
+                builder.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
                 all_strings.set_constant(0, f);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::Null.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                f.instruction(&Instruction::I32Or);
+                emit_packed_eq_is_nullish(&packed_slot, s, f);
                 f.instruction(&Instruction::I32Eqz);
                 builder.emit_branch_if_to_target(decline, f);
-                builder.pop_control(ControlFrameKind::If);
+                builder.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
-                stored.clear(f);
                 slot.load(f);
                 f.instruction(&Instruction::I32Const(1));
                 f.instruction(&Instruction::I32Add);
@@ -269,22 +256,14 @@ impl FunctionBuilder<'_> {
                 builder.open_frame(ControlFrameKind::If, f);
                 // Nonempty singleton can only be the validated immutable String.
                 slot.set_constant(0, f);
-                let single = s.reserve_gc_local(f).initialize(
+                let text = s.reserve_gc_local(f).initialize(
                     s.array_type::<PackedValueTable>()
                         .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                        .cast_reference::<StringValue>(s, f),
                     f,
                 );
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&single, s, f)
-                    .store_eq(element.reference(), f);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
                 result.set_reference(&text, s, f);
                 text.clear(f);
-                single.clear(f);
                 f.instruction(&Instruction::Else);
                 uniform.load(f);
                 builder.open_frame(ControlFrameKind::If, f);
@@ -329,7 +308,6 @@ impl FunctionBuilder<'_> {
                     slot,
                     offset,
                     part_length,
-                    &element,
                     None,
                     f,
                 );
@@ -365,7 +343,6 @@ impl FunctionBuilder<'_> {
                     slot,
                     offset,
                     part_length,
-                    &element,
                     f,
                 );
                 slot.set_constant(1, f);
@@ -376,7 +353,6 @@ impl FunctionBuilder<'_> {
                     slot,
                     offset,
                     part_length,
-                    &element,
                     Some(sep_unit),
                     f,
                 );
@@ -387,42 +363,15 @@ impl FunctionBuilder<'_> {
                 // by a 1-unit separator: hoist element 0 so every iteration
                 // writes sep_unit unconditionally without index/separator tests.
                 slot.set_constant(0, f);
-                let first_stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                builder.emit_copy_packed_join_maybe_string(
+                    &construction,
+                    &values,
+                    slot,
+                    offset,
+                    part_length,
+                    &packed_slot,
                     f,
                 );
-                s.field(StoredValueSchema::TAG)
-                    .read(&first_stored, s, f)
-                    .store(tag, f);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                builder.open_frame(ControlFrameKind::If, f);
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&first_stored, s, f)
-                    .store_eq(element.reference(), f);
-                let first_text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
-                let first_units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&first_text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&first_units, s, f);
-                part_length.store(f);
-                construction.copy_concatenated_units_from(offset, &first_units, part_length, s, f);
-                part_length.load(f);
-                offset.store(f);
-                first_units.clear(f);
-                first_text.clear(f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                first_stored.clear(f);
                 slot.set_constant(1, f);
                 let mixed_done = builder.open_frame(ControlFrameKind::Block, f);
                 let mixed_loop = builder.open_frame(ControlFrameKind::Loop, f);
@@ -435,44 +384,15 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I32Const(1));
                 f.instruction(&Instruction::I32Add);
                 offset.store(f);
-                let stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                builder.emit_copy_packed_join_maybe_string(
+                    &construction,
+                    &values,
+                    slot,
+                    offset,
+                    part_length,
+                    &packed_slot,
                     f,
                 );
-                s.field(StoredValueSchema::TAG)
-                    .read(&stored, s, f)
-                    .store(tag, f);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                builder.open_frame(ControlFrameKind::If, f);
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&stored, s, f)
-                    .store_eq(element.reference(), f);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
-                let units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&units, s, f);
-                part_length.store(f);
-                construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
-                offset.load(f);
-                part_length.load(f);
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
-                units.clear(f);
-                text.clear(f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                stored.clear(f);
                 slot.load(f);
                 f.instruction(&Instruction::I32Const(1));
                 f.instruction(&Instruction::I32Add);
@@ -516,44 +436,15 @@ impl FunctionBuilder<'_> {
                 index.load(f);
                 f.instruction(&Instruction::I32WrapI64);
                 slot.store(f);
-                let stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                builder.emit_copy_packed_join_maybe_string(
+                    &construction,
+                    &values,
+                    slot,
+                    offset,
+                    part_length,
+                    &packed_slot,
                     f,
                 );
-                s.field(StoredValueSchema::TAG)
-                    .read(&stored, s, f)
-                    .store(tag, f);
-                tag.load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-                f.instruction(&Instruction::I32Eq);
-                builder.open_frame(ControlFrameKind::If, f);
-                s.field(StoredValueSchema::REFERENCE)
-                    .read(&stored, s, f)
-                    .store_eq(element.reference(), f);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(element.cast_reference::<StringValue>(s, f), f);
-                let units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&units, s, f);
-                part_length.store(f);
-                construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
-                offset.load(f);
-                part_length.load(f);
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
-                units.clear(f);
-                text.clear(f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                stored.clear(f);
                 builder.emit_increment_local(index, 1, f);
                 builder.emit_branch_to_target(copy, f);
                 builder.pop_control(ControlFrameKind::Loop);
@@ -582,7 +473,6 @@ impl FunctionBuilder<'_> {
                 s.release_i32_local(count32, f);
                 s.release_i32_local(uniform, f);
                 s.release_i32_local(all_strings, f);
-                s.release_i32_local(tag, f);
                 s.release_i32_local(slot, f);
                 values.clear(f);
                 handled.set_constant(1, f);
@@ -591,7 +481,7 @@ impl FunctionBuilder<'_> {
         )?;
         first_units.clear(f);
         separator_units.clear(f);
-        element.clear(f);
+        packed_slot.release(f);
         s.release_i32_local(offset, f);
         s.release_i32_local(separator_length, f);
         s.release_i32_local(part_length, f);
@@ -609,7 +499,6 @@ impl FunctionBuilder<'_> {
         slot: I32Local,
         offset: I32Local,
         part_length: I32Local,
-        element: &ValueLocals,
         separator: Option<I32Local>,
         f: &mut Function,
     ) {
@@ -627,15 +516,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Add);
             offset.store(f);
         }
-        self.emit_copy_packed_join_string(
-            construction,
-            values,
-            slot,
-            offset,
-            part_length,
-            element,
-            f,
-        );
+        self.emit_copy_packed_join_string(construction, values, slot, offset, part_length, f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Add);
@@ -655,21 +536,15 @@ impl FunctionBuilder<'_> {
         slot: I32Local,
         offset: I32Local,
         part_length: I32Local,
-        element: &ValueLocals,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let stored = s
-            .array_type::<PackedValueTable>()
-            .read(values, slot, s, f)
-            .reference()
-            .require_non_null(f);
-        s.field(StoredValueSchema::REFERENCE)
-            .read_top(stored, f)
-            .store_eq(element.reference(), f);
-        let text = s
-            .reserve_gc_local(f)
-            .initialize(element.cast_reference::<StringValue>(s, f), f);
+        let text = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>()
+                .read(values, slot, s, f)
+                .cast_reference::<StringValue>(s, f),
+            f,
+        );
         let units = s.reserve_gc_local(f).initialize(
             s.field(StringValueSchema::CODE_UNITS)
                 .read(&text, s, f)
@@ -687,6 +562,49 @@ impl FunctionBuilder<'_> {
         text.clear(f);
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_maybe_string(
+        &mut self,
+        construction: &StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        packed_slot: &EqRefLocal,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        s.array_type::<PackedValueTable>()
+            .read(values, slot, s, f)
+            .store_eq(packed_slot, f);
+        let skip = self.open_frame(ControlFrameKind::Block, f);
+        let text = s.reserve_gc_local(f).initialize(
+            packed_slot.sealed_reference_or_branch::<StringValue>(
+                s,
+                self.local_branch_label(skip),
+                f,
+            ),
+            f,
+        );
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(&text, s, f)
+                .reference(),
+            f,
+        );
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        part_length.store(f);
+        construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
+        offset.load(f);
+        part_length.load(f);
+        f.instruction(&Instruction::I32Add);
+        offset.store(f);
+        units.clear(f);
+        text.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
     /// Leave the first unmatched slot for the normal validation loop.
     fn emit_packed_join_uniform_prefix(
         &mut self,
@@ -694,43 +612,33 @@ impl FunctionBuilder<'_> {
         count: I32Local,
         slot: I32Local,
         first_units: &GcLocal<CodeUnitArray, Nullable>,
-        element: &ValueLocals,
         part_length: I32Local,
         f: &mut Function,
     ) -> I32Local {
         let s = self.runtime_schema();
-        let first = s
-            .reserve_gc_local::<StringValue, Nullable>(f)
-            .initialize_null(s, f);
-        let row = s
-            .reserve_gc_local::<StoredValue, Nullable>(f)
-            .initialize_null(s, f);
+        let first = s.reserve_eqref_local(f);
         slot.set_constant(0, f);
         part_length.set_constant(0, f);
         let complete = self.open_frame(ControlFrameKind::Block, f);
-        row.replace(
-            s.array_type::<PackedValueTable>()
-                .read(values, slot, s, f)
-                .reference(),
+        s.array_type::<PackedValueTable>()
+            .read(values, slot, s, f)
+            .store_eq(&first, f);
+        let first_string = s.reserve_gc_local(f).initialize(
+            first.sealed_reference_or_branch::<StringValue>(
+                s,
+                self.local_branch_label(complete),
+                f,
+            ),
             f,
         );
-        row.load(s, f).is_null(f);
-        self.emit_branch_if_to_target(complete, f);
-        s.field(StoredValueSchema::TAG).read(&row, s, f);
-        f.instruction(&Instruction::I32Const(ValueKind::String.tag() as i32));
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(complete, f);
-        s.field(StoredValueSchema::REFERENCE)
-            .read(&row, s, f)
-            .store_eq(element.reference(), f);
-        first.replace(element.cast_reference::<StringValue>(s, f).nullable(), f);
         first_units.replace(
             s.field(StringValueSchema::CODE_UNITS)
-                .read(&first, s, f)
+                .read(&first_string, s, f)
                 .reference()
                 .nullable(),
             f,
         );
+        first_string.clear(f);
         s.array_type::<CodeUnitArray>().length(first_units, s, f);
         part_length.store(f);
         slot.set_constant(1, f);
@@ -739,14 +647,9 @@ impl FunctionBuilder<'_> {
         count.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(complete, f);
-        let stored = s
-            .array_type::<PackedValueTable>()
-            .read(values, slot, s, f)
-            .reference()
-            .non_null_or_branch(self.local_branch_label(complete), f);
-        s.field(StoredValueSchema::REFERENCE).read_top(stored, f);
-        first.load(s, f);
-        // Only the String kind can carry this immutable String reference.
+        let _ = s.array_type::<PackedValueTable>().read(values, slot, s, f);
+        first.load(f);
+        // Only the exact same StringValue reference passes ref.eq against `first`.
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(complete, f);
@@ -759,8 +662,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        row.clear(f);
-        first.clear(f);
+        first.release(f);
         let uniform = s.reserve_i32_local(f);
         slot.load(f);
         count.load(f);

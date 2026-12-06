@@ -2,6 +2,7 @@
 //! receiver/length work. No JavaScript runs inside the validated borrow.
 use super::*;
 use crate::gc_types::{
+    pack_number_bits_to_eqref, pack_stored_value_to_eqref, unpack_eqref_to_stored_value,
     ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, IntrinsicPropertyStorage,
     JavaScriptObject, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
     StoredValueSchema, ValueArray,
@@ -82,17 +83,21 @@ impl FunctionBuilder<'_> {
                         .require_non_null(f),
                     f,
                 );
+                let packed_slot = s.reserve_eqref_local(f);
                 let finished = builder.open_frame(ControlFrameKind::Block, f);
                 let next = builder.open_frame(ControlFrameKind::Loop, f);
                 slot.load(f);
                 extent.load(f);
                 f.instruction(&Instruction::I32GeU);
                 builder.emit_branch_if_to_target(finished, f);
+                s.array_type::<PackedValueTable>()
+                    .read(&values, slot, s, f)
+                    .store_eq(&packed_slot, f);
+                packed_slot.is_null(f);
+                f.instruction(&Instruction::I32Eqz);
+                builder.open_frame(ControlFrameKind::If, f);
                 let stored = s.reserve_gc_local(f).initialize(
-                    s.array_type::<PackedValueTable>()
-                        .read(&values, slot, s, f)
-                        .reference()
-                        .require_non_null(f),
+                    builder.emit_unpack_eqref_to_stored_value(&packed_slot, f),
                     f,
                 );
                 s.array_type::<ValueArray>().write(
@@ -103,6 +108,8 @@ impl FunctionBuilder<'_> {
                     f,
                 );
                 stored.clear(f);
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
                 slot.load(f);
                 f.instruction(&Instruction::I32Const(1));
                 f.instruction(&Instruction::I32Add);
@@ -112,6 +119,7 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 builder.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
+                packed_slot.release(f);
                 values.clear(f);
                 f.instruction(&Instruction::Else);
                 let numbers = s.reserve_gc_local(f).initialize(
@@ -649,29 +657,19 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let promoted = s
             .reserve_gc_local(f)
-            .initialize(value_table.filled(GcOperand::null(s), reserved, f), f);
+            .initialize(value_table.filled(GcOperand::null_eq(), reserved, f), f);
         let bits = s.reserve_i64_local(f);
-        let value = s.reserve_value_local(f);
-        // The entire old prefix is present. Copy only those numbers and reuse
-        // the immutable argv elements for all newly appended values.
-        self.emit_packed_append_loop(first, f, |_, slot, f| {
+        let packed_slot = s.reserve_eqref_local(f);
+        // The entire old prefix is present. Pack each number into a single-word
+        // PackedEqValue (i31ref for Smis, BoxedNumber otherwise).
+        self.emit_packed_append_loop(first, f, |builder, slot, f| {
             s.array_type::<NumberBitsI64Array>()
                 .read(&numbers, slot, s, f)
                 .store_i64(bits, f);
-            value.set_number(bits, f);
-            let edge = s
-                .reserve_gc_local(f)
-                .initialize(s.struct_type::<StoredValue>().from_value(&value, f), f);
-            value_table.write(
-                &promoted,
-                slot,
-                GcOperand::nullable_reference(&edge, s),
-                s,
-                f,
-            );
-            edge.clear(f);
+            builder.emit_pack_number_bits_to_eqref(bits, &packed_slot, f);
+            value_table.write(&promoted, slot, GcOperand::eq_reference(&packed_slot), s, f);
         });
-        value.clear(f);
+        packed_slot.release(f);
         s.release_i64_local(bits, f);
         values.replace(promoted.load(s, f).nullable(), f);
         promoted.clear(f);
@@ -682,7 +680,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         let grown = s
             .reserve_gc_local(f)
-            .initialize(value_table.filled(GcOperand::null(s), reserved, f), f);
+            .initialize(value_table.filled(GcOperand::null_eq(), reserved, f), f);
         let old = s
             .reserve_gc_local(f)
             .initialize(values.load(s, f).require_non_null(f), f);
@@ -695,7 +693,8 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let slot = s.reserve_i32_local(f);
-        self.emit_packed_append_loop(count, f, |_, offset, f| {
+        let packed_slot = s.reserve_eqref_local(f);
+        self.emit_packed_append_loop(count, f, |builder, offset, f| {
             first.load(f);
             offset.load(f);
             f.instruction(&Instruction::I32Add);
@@ -706,9 +705,11 @@ impl FunctionBuilder<'_> {
                     .reference(),
                 f,
             );
-            value_table.write(&values, slot, GcOperand::nullable_reference(&edge, s), s, f);
+            builder.emit_pack_stored_value_to_eqref(&edge, &packed_slot, f);
+            value_table.write(&values, slot, GcOperand::eq_reference(&packed_slot), s, f);
             edge.clear(f);
         });
+        packed_slot.release(f);
         s.field(ArrayObjectSchema::VALUES)
             .write(storage, GcOperand::reference(&values, s), s, f);
         s.array_storage_mode_is(storage, ArrayIndexedStorageMode::PackedNumbers, f);

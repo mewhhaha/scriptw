@@ -255,6 +255,9 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::StringSplitJoin
             | RuntimeHelperId::JsonPlainRun
             | RuntimeHelperId::JsonParsePlainRun
+            | RuntimeHelperId::PackedEqPack
+            | RuntimeHelperId::PackedEqPackNumber
+            | RuntimeHelperId::PackedEqUnpack
             | RuntimeHelperId::CompactArrayLiteral
             | RuntimeHelperId::InitializeInstanceElements
             | RuntimeHelperId::NativeDirectEvalFactory => {}

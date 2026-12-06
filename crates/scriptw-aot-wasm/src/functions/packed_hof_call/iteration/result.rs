@@ -1,5 +1,5 @@
 use super::*;
-use crate::gc_types::{ArrayIndexedStorageMode, GcOperand, RuntimeSchema, StoredValue};
+use crate::gc_types::{ArrayIndexedStorageMode, EqRefLocal, GcOperand, RuntimeSchema};
 
 /// Only the constructor/species proof can create a private Array. Until
 /// publication the result needs just its backing and its actual occupancy.
@@ -35,7 +35,7 @@ impl PackedResult {
             capacity.store(f);
             values.replace(
                 s.array_type::<PackedValueTable>()
-                    .filled(GcOperand::null(s), capacity, f)
+                    .filled(GcOperand::null_eq(), capacity, f)
                     .nullable(),
                 f,
             );
@@ -51,31 +51,26 @@ impl PackedResult {
 
     pub(super) fn write_map(
         &self,
+        builder: &FunctionBuilder<'_>,
         index: I32Local,
         value: &ValueLocals,
         s: &RuntimeSchema,
         f: &mut Function,
     ) {
-        let stored = s
-            .reserve_gc_local(f)
-            .initialize(s.struct_type::<StoredValue>().from_value(value, f), f);
+        let packed = s.reserve_eqref_local(f);
+        builder.emit_pack_value_to_eqref(value, &packed, f);
         s.array_type::<PackedValueTable>().write(
             &self.values,
             index,
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         self.increment_count(f);
     }
 
-    pub(super) fn append_filter(
-        &self,
-        stored: &GcLocal<StoredValue, Nullable>,
-        s: &RuntimeSchema,
-        f: &mut Function,
-    ) {
+    pub(super) fn append_filter(&self, packed: &EqRefLocal, s: &RuntimeSchema, f: &mut Function) {
         let table = s.array_type::<PackedValueTable>();
         self.count.load(f);
         self.capacity.load(f);
@@ -90,7 +85,7 @@ impl PackedResult {
         self.capacity.store(f);
         let next = s
             .reserve_gc_local(f)
-            .initialize(table.filled(GcOperand::null(s), self.capacity, f), f);
+            .initialize(table.filled(GcOperand::null_eq(), self.capacity, f), f);
         self.count.load(f);
         f.instruction(&Instruction::If(BlockType::Empty));
         let previous = s
@@ -105,7 +100,7 @@ impl PackedResult {
         table.write(
             &self.values,
             self.count,
-            GcOperand::reference(stored, s),
+            GcOperand::eq_reference(packed),
             s,
             f,
         );

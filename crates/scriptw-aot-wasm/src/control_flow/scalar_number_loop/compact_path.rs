@@ -372,7 +372,7 @@ impl<'a> CompactPathBorrow<'a> {
         scratch.load_row(&self.values, slot, builder, function);
         match setup {
             RowSetup::First => {
-                scratch.load_row_value(builder, function);
+                scratch.load_row_value(builder, declined, function);
                 scratch.load_function_or_ordinary_storage(builder, declined, function);
                 scratch.base.load(s, function);
                 function.instruction(&Instruction::RefTestNonNull(
@@ -424,7 +424,7 @@ impl<'a> CompactPathBorrow<'a> {
                 builder.emit_branch_if_to_target(declined, function);
             }
             RowSetup::Established(RowStorageKind::Dictionary) => {
-                scratch.load_row_value(builder, function);
+                scratch.load_row_value(builder, declined, function);
                 scratch.load_function_or_ordinary_storage(builder, declined, function);
                 dictionary
                     .as_ref()
@@ -580,19 +580,20 @@ impl<'a> CompactPathBorrow<'a> {
         function.instruction(&Instruction::I32Const(mask as i32));
         function.instruction(&Instruction::I32And);
         last.store(function);
-        let stored = s.reserve_gc_local(function).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&self.values, last, s, function)
-                .reference()
-                .require_non_null(function),
-            function,
-        );
+        let slot = s.reserve_eqref_local(function);
+        s.array_type::<PackedValueTable>()
+            .read(&self.values, last, s, function)
+            .store_eq(&slot, function);
         s.release_i32_local(last, function);
+        slot.is_null(function);
+        builder.open_frame(ControlFrameKind::If, function);
+        function.instruction(&Instruction::Unreachable);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         let binding = builder.local_binding(id);
-        s.struct_type::<StoredValue>()
-            .read_into(&stored, binding.value(), s, function);
+        builder.emit_unpack_eqref_into_value(&slot, binding.value(), function);
         binding.mark_initialized(function);
-        stored.clear(function);
+        slot.release(function);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
     }
@@ -871,23 +872,24 @@ impl RowScratch {
         function: &mut Function,
     ) {
         let s = builder.runtime_schema();
-        self.stored.replace(
-            s.array_type::<PackedValueTable>()
-                .read(values, slot, s, function)
-                .reference(),
-            function,
-        );
+        s.array_type::<PackedValueTable>()
+            .read(values, slot, s, function)
+            .store_eq(self.value.reference(), function);
     }
 
-    fn load_row_value(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
+    fn load_row_value(
+        &self,
+        builder: &FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
         let s = builder.runtime_schema();
-        // Dense canonical PackedValues proves this own slot is nonnull.
-        s.field(StoredValueSchema::TAG)
-            .read(&self.stored, s, function)
-            .store(self.value.tag(), function);
-        s.field(StoredValueSchema::REFERENCE)
-            .read(&self.stored, s, function)
-            .store_eq(self.value.reference(), function);
+        // Dense canonical PackedValues proves this own slot is nonnull; guard
+        // defensively before unpacking into the 3-lane value representation.
+        self.value
+            .reference()
+            .non_null_or_branch(builder.local_branch_label(declined), function);
+        unpack_eqref_into_value(self.value.reference(), &self.value, s, function);
     }
 
     fn load_inline_storage(
@@ -897,17 +899,10 @@ impl RowScratch {
         function: &mut Function,
     ) {
         let s = builder.runtime_schema();
-        s.field(StoredValueSchema::TAG)
-            .read(&self.stored, s, function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Object.tag()));
-        function.instruction(&Instruction::I32Ne);
-        builder.emit_branch_if_to_target(declined, function);
-        s.field(StoredValueSchema::REFERENCE)
-            .read(&self.stored, s, function)
-            .store_eq(self.value.reference(), function);
         let miss = builder.local_branch_label(declined);
         let header = self
             .value
+            .reference()
             .sealed_reference_or_branch::<OrdinaryObject>(s, miss, function);
         self.base.replace(
             s.field(OrdinaryObjectSchema::PROPERTIES)

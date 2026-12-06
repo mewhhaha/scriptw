@@ -1577,6 +1577,9 @@ fn emit_script_module_with_factory(
             AsciiNarrow, compile_ascii_narrow_helper;
             AsciiWiden, compile_ascii_widen_helper;
             CodeUnitEqual, compile_code_unit_equal_helper;
+            PackedEqPack, compile_packed_eq_pack_helper;
+            PackedEqPackNumber, compile_packed_eq_pack_number_helper;
+            PackedEqUnpack, compile_packed_eq_unpack_helper;
             CodeUnitFind, compile_code_unit_find_helper;
             StringSplitJoin, compile_string_split_join_helper
         );

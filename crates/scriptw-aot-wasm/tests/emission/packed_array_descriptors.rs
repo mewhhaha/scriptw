@@ -61,10 +61,14 @@ fn descriptor_observation_preserves_packed_backings_and_reuses_immutable_value_e
         let values = concrete(layout.fields[9].element_type.unpack());
         let CompositeInnerType::Array(dense_layout) = &runtime.types[dense as usize].composite_type.inner else { panic!("descriptor backing") };
         assert_eq!(concrete(dense_layout.0.element_type.unpack()), descriptor);
-        let CompositeInnerType::Array(value_layout) = &runtime.types[values as usize].composite_type.inner else { panic!("packed immutable value edges") };
+        let CompositeInnerType::Array(value_layout) = &runtime.types[values as usize].composite_type.inner else { panic!("packed single-word value edges") };
         let (resolve, _) = runtime.named("helper::property_value_resolve");
         let stored = concrete(runtime.function_type(resolve).results()[0]);
-        assert_eq!(concrete(value_layout.0.element_type.unpack()), stored);
+        assert_eq!(
+            value_layout.0.element_type.unpack(),
+            ValType::Ref(wasmparser::RefType::EQREF),
+            "PackedValueTable stores single-word polymorphic eqref/i31ref values"
+        );
         for name in ["helper::object_get_own_property", "helper::object_has_property", "helper::for_in_advance"] {
             let (_, body) = runtime.named(name);
             assert!(!body.iter().any(|op| matches!(op, Operator::StructSet { struct_type_index, .. } if *struct_type_index == array)),
@@ -85,9 +89,9 @@ fn descriptor_observation_preserves_packed_backings_and_reuses_immutable_value_e
             body[other + 1..*end].iter().any(|op| matches!(op, Operator::ArrayGet { array_type_index } if *array_type_index == numbers))
         }).min_by_key(|(start, _, end)| end - start).expect("one canonical packed Values/Numbers decoder");
         let (start, other, end) = selected;
-        assert!(!body[start + 1..other].iter().any(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == stored)),
-            "PackedValues snapshots reuse the exact immutable StoredValue, without reboxing");
+        assert_eq!(body[start + 1..other].iter().filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == stored)).count(), 1,
+            "PackedValues unpacks its single-word eqref and boxes once only at the cold descriptor boundary");
         assert_eq!(body[other + 1..end].iter().filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == stored)).count(), 1,
-            "only a present packed Number requires a new immutable box at the descriptor boundary");
+            "a present packed Number also boxes once only at the cold descriptor boundary");
     }).unwrap().join().unwrap();
 }

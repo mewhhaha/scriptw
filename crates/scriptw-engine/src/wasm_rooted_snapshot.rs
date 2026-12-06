@@ -192,6 +192,21 @@ impl<'a, S: AsContextMut<Data = WasmHostState>> NativeSnapshot<'a, S> {
             .iter()
             .any(|(candidate, expected)| *candidate == layout && HeapType::eq(&actual, expected)))
     }
+    fn matches_layout(
+        &self,
+        reference: Rooted<EqRef>,
+        layout: L,
+    ) -> Result<bool, SnapshotRejection> {
+        let expected = &self
+            .witnesses
+            .iter()
+            .find(|(candidate, _)| *candidate == layout)
+            .ok_or_else(|| invariant("unregistered snapshot layout"))?
+            .1;
+        reference
+            .matches_ty(&*self.store, expected)
+            .map_err(invariant)
+    }
     fn field(
         &mut self,
         reference: Rooted<EqRef>,
@@ -265,6 +280,98 @@ impl<'a, S: AsContextMut<Data = WasmHostState>> NativeSnapshot<'a, S> {
     ) -> Result<NativeValue, SnapshotRejection> {
         let stored = self.required_reference(reference, field)?;
         self.stored(stored)
+    }
+    fn packed_eq_value(
+        &mut self,
+        reference: Rooted<EqRef>,
+    ) -> Result<NativeValue, SnapshotRejection> {
+        if let Some(i31) = reference.as_i31(&*self.store).map_err(invariant)? {
+            let scalar = f64::from(i31.get_i32()).to_bits() as i64;
+            return Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Number as i32,
+                scalar,
+                reference: None,
+            });
+        }
+        if reference
+            .as_struct(&*self.store)
+            .map_err(invariant)?
+            .is_none()
+        {
+            return Err(invariant("packed value is neither i31 nor struct"));
+        }
+        if self.has_layout(reference, L::BoxedNumber)? {
+            let scalar = self.integer(reference, F::BoxedNumberBits)?;
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Number as i32,
+                scalar,
+                reference: None,
+            })
+        } else if self.has_layout(reference, L::PackedPrimitive)? {
+            let tag = self.integer(reference, F::PackedPrimitiveTag)? as i32;
+            let scalar = self.integer(reference, F::PackedPrimitiveScalar)?;
+            let checked =
+                scriptw_aot_wasm::GcHostValue::check(tag, scalar, false).map_err(invariant)?;
+            if !matches!(
+                checked.tag(),
+                WasmRuntimeValueTag::Undefined
+                    | WasmRuntimeValueTag::Null
+                    | WasmRuntimeValueTag::Boolean
+            ) {
+                return Err(invariant("non-primitive tag in PackedPrimitive"));
+            }
+            Ok(NativeValue {
+                tag,
+                scalar,
+                reference: None,
+            })
+        } else if self.has_layout(reference, L::String)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::String as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.has_layout(reference, L::BigInt)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::BigInt as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.has_layout(reference, L::Symbol)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Symbol as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.has_layout(reference, L::Array)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Array as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.has_layout(reference, L::Function)?
+            || self.has_layout(reference, L::BoundFunction)?
+        {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Function as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.has_layout(reference, L::Arguments)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Arguments as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else if self.matches_layout(reference, L::JavaScriptObject)? {
+            Ok(NativeValue {
+                tag: WasmRuntimeValueTag::Object as i32,
+                scalar: 0,
+                reference: Some(reference),
+            })
+        } else {
+            Err(invariant("unexpected GC layout in PackedValueTable"))
+        }
     }
     fn property_value(
         &mut self,
@@ -763,7 +870,7 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                     if let Some(values) = &values {
                         for index in 0..value_capacity {
                             let raw = values.get(&mut *self.store, index).map_err(invariant)?;
-                            let Some(stored) = eq_reference(self.store, raw)? else {
+                            let Some(packed) = eq_reference(self.store, raw)? else {
                                 continue;
                             };
                             if i64::from(index) >= length || ordered.len() >= count as usize {
@@ -771,8 +878,7 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                                     "invalid occupied packed value Array index/count",
                                 ));
                             }
-                            self.require(stored, L::Stored)?;
-                            let value = self.stored(stored)?;
+                            let value = self.packed_eq_value(packed)?;
                             let key = budget.collect_utf16(
                                 index
                                     .to_string()

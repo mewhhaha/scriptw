@@ -156,8 +156,29 @@ impl CapturedCalls {
         builder.emit_branch_if_to_target(decline, function);
         let value = s.reserve_value_local(function);
         for (index, call) in self.calls.iter().enumerate() {
+            let callable = &roots.calls[index].callable;
             match &call.target {
-                Target::Input(source) => source.load(&value, builder, decline, function),
+                Target::Input(source) => {
+                    source.load(&value, builder, decline, function);
+                    value.tag().load(function);
+                    function
+                        .instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
+                    function.instruction(&Instruction::I32Ne);
+                    builder.emit_branch_if_to_target(decline, function);
+                    value.reference().load(function);
+                    function.instruction(&Instruction::RefTestNonNull(
+                        s.reference_type::<FunctionObject>(GcNullability::NonNullable)
+                            .heap_type,
+                    ));
+                    function.instruction(&Instruction::I32Eqz);
+                    builder.emit_branch_if_to_target(decline, function);
+                    callable.replace(
+                        value
+                            .cast_reference::<FunctionObject>(s, function)
+                            .nullable(),
+                        function,
+                    );
+                }
                 Target::CapturedArray {
                     parent,
                     capture,
@@ -212,47 +233,21 @@ impl CapturedCalls {
                     function.instruction(&Instruction::I32Const(*index as i32));
                     function.instruction(&Instruction::I32LeU);
                     builder.emit_branch_if_to_target(decline, function);
-                    let slot = s.reserve_i32_local(function);
-                    slot.set_constant(*index as i32, function);
-                    let stored = s.reserve_gc_local(function).initialize(
-                        s.array_type::<PackedValueTable>()
-                            .read(&values, slot, s, function)
-                            .reference(),
-                        function,
-                    );
-                    s.release_i32_local(slot, function);
-                    stored.load(s, function).is_null(function);
-                    builder.emit_branch_if_to_target(decline, function);
-                    let present = s.reserve_gc_local(function).initialize(
-                        stored.load(s, function).require_non_null(function),
-                        function,
-                    );
-                    s.struct_type::<StoredValue>()
-                        .read_into(&present, &value, s, function);
-                    present.clear(function);
-                    stored.clear(function);
+                    s.array_type::<PackedValueTable>()
+                        .read(&values, GcIndex::Constant(*index), s, function)
+                        .store_eq(value.reference(), function);
                     values.clear(function);
                     array.clear(function);
+                    let miss = builder.local_branch_label(decline);
+                    callable.replace(
+                        value
+                            .reference()
+                            .sealed_reference_or_branch::<FunctionObject>(s, miss, function)
+                            .nullable(),
+                        function,
+                    );
                 }
             }
-            value.tag().load(function);
-            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
-            function.instruction(&Instruction::I32Ne);
-            builder.emit_branch_if_to_target(decline, function);
-            value.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                s.reference_type::<FunctionObject>(GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            function.instruction(&Instruction::I32Eqz);
-            builder.emit_branch_if_to_target(decline, function);
-            let callable = &roots.calls[index].callable;
-            callable.replace(
-                value
-                    .cast_reference::<FunctionObject>(s, function)
-                    .nullable(),
-                function,
-            );
             let code = s.reserve_gc_local(function).initialize(
                 s.field(FunctionObjectSchema::CODE)
                     .read(callable, s, function)

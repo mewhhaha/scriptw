@@ -1109,18 +1109,19 @@ impl<'a> ArrayReadBorrow<'a> {
         output.set_number(bits, function);
         s.release_i64_local(bits, function);
         function.instruction(&Instruction::Else);
-        let stored = s.reserve_gc_local(function).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(values, index, s, function)
-                .reference()
-                .require_non_null(function),
-            function,
-        );
+        let slot = s.reserve_eqref_local(function);
+        s.array_type::<PackedValueTable>()
+            .read(values, index, s, function)
+            .store_eq(&slot, function);
         // COUNT==LENGTH and canonical packed mode prove a present current own
-        // immutable StoredValue. Descriptor overrides retire the packed mode.
-        s.struct_type::<StoredValue>()
-            .read_into(&stored, output, s, function);
-        stored.clear(function);
+        // packed value. Descriptor overrides retire the packed mode.
+        slot.is_null(function);
+        builder.open_frame(ControlFrameKind::If, function);
+        function.instruction(&Instruction::Unreachable);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        unpack_eqref_into_value(&slot, output, s, function);
+        slot.release(function);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
     }

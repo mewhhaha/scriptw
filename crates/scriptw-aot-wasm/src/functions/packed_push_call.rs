@@ -2,9 +2,9 @@
 //! Argument storage and ordinary JS dispatch exist only on the decline arm.
 use super::*;
 use crate::gc_types::{
-    ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, GcOperand, Nullable,
+    pack_value_to_eqref, ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, GcOperand,
     NumberBitsI64Array, NumberPresenceU64Array, OrdinaryObjectSchema, PackedValueTable,
-    ProgramInstanceLocals, StoredValue, ValueLocals,
+    ProgramInstanceLocals, ValueLocals,
 };
 use crate::runtime_helpers::{
     ArrayGuardedPush1Arguments, ArrayGuardedPush1Parameters, ArrayPackedPush1Arguments,
@@ -302,30 +302,16 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64ExtendI32U);
         function.instruction(&Instruction::I64GtU);
         self.emit_branch_if_to_target(repack, function);
-        first.tag().load(function);
-        function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-        function.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let stored = s
-            .reserve_gc_local::<StoredValue, Nullable>(function)
-            .initialize(s.stored_undefined(function).nullable(), function);
-        function.instruction(&Instruction::Else);
-        stored.replace(
-            s.struct_type::<StoredValue>()
-                .from_value(first, function)
-                .nullable(),
-            function,
-        );
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        let packed = s.reserve_eqref_local(function);
+        self.emit_pack_value_to_eqref(first, &packed, function);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             function,
         );
-        stored.clear(function);
+        packed.release(function);
         values.clear(function);
         function.instruction(&Instruction::Else);
         s.array_storage_mode_is(&array, ArrayIndexedStorageMode::PackedNumbers, function);

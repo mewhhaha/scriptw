@@ -21,7 +21,7 @@ impl PackedValueListConstruction {
         length.set_constant(FIRST_PACKED_VALUE_LIST_CAPACITY, function);
         let values = schema.reserve_gc_local(function).initialize(
             schema.array_type::<PackedValueTable>().filled(
-                GcOperand::null(schema),
+                GcOperand::null_eq(),
                 length,
                 function,
             ),
@@ -38,19 +38,15 @@ impl PackedValueListConstruction {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> Self {
-        let stored = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(value, function),
-            function,
-        );
+        let packed = schema.reserve_eqref_local(function);
+        pack_value_to_eqref(value, &packed, schema, function);
         let values = schema.reserve_gc_local(function).initialize(
             schema
                 .array_type::<PackedValueTable>()
-                .fixed([GcOperand::nullable_reference(&stored, schema)], function),
+                .fixed([GcOperand::eq_reference(&packed)], function),
             function,
         );
-        stored.clear(function);
+        packed.release(function);
         let length = schema.reserve_i32_local(function);
         length.set_constant(1, function);
         Self { values, length }
@@ -79,7 +75,7 @@ impl PackedValueListConstruction {
         function.instruction(&Instruction::I32Shl);
         capacity.store(function);
         let grown = schema.reserve_gc_local(function).initialize(
-            table.filled(GcOperand::null(schema), capacity, function),
+            table.filled(GcOperand::null_eq(), capacity, function),
             function,
         );
         table.copy_prefix_from(&grown, &self.values, self.length, schema, function);
@@ -87,20 +83,16 @@ impl PackedValueListConstruction {
         grown.clear(function);
         function.instruction(&Instruction::End);
         schema.release_i32_local(capacity, function);
-        let stored = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(value, function),
-            function,
-        );
+        let packed = schema.reserve_eqref_local(function);
+        pack_value_to_eqref(value, &packed, schema, function);
         table.write(
             &self.values,
             self.length,
-            GcOperand::nullable_reference(&stored, schema),
+            GcOperand::eq_reference(&packed),
             schema,
             function,
         );
-        stored.clear(function);
+        packed.release(function);
         self.length.load(function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);

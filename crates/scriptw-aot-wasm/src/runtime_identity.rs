@@ -208,7 +208,9 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 124 adds the shared JS exception tag ($js_exn / t0) in R's TagSection and P's runtime
 // imports, shifts P's foreign error tag behind imported runtime tags, and encodes R/P import
 // sections using order-preserving compact-imports.
-pub(crate) const LAYOUT_VERSION: u32 = 124;
+// ABI 125 introduces BoxedNumber, PackedPrimitive (+ 4 immutable singleton globals), and
+// packs MapEntry, SetEntry, and PackedValueTable slots as single-word i31ref/eqref values.
+pub(crate) const LAYOUT_VERSION: u32 = 125;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

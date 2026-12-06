@@ -259,6 +259,149 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
+    pub(super) fn compile_packed_eq_pack_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::PackedEqPack);
+        let schema = self.runtime_schema();
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::PackedEqPackParameters>(&mut function);
+        let out = schema.reserve_eqref_local(&mut function);
+        crate::gc_types::pack_value_to_eqref(&parameters.value, &out, schema, &mut function);
+        out.load(&mut function);
+        out.release(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_packed_eq_pack_number_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::PackedEqPackNumber);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::PackedEqPackNumberParameters>(
+                &mut function,
+            );
+        crate::gc_types::emit_pack_number_bits_to_stack(parameters.bits, schema, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_packed_eq_unpack_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::PackedEqUnpack);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::PackedEqUnpackParameters>(&mut function);
+        let out = schema.reserve_value_local(&mut function);
+        crate::gc_types::unpack_eqref_into_value(&parameters.packed, &out, schema, &mut function);
+        out.emit(&mut function);
+        out.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn emit_pack_value_to_eqref(
+        &self,
+        value: &ValueLocals,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        if let Some(base) = self.runtime_helper_base {
+            self.runtime_schema()
+                .call_helper(
+                    crate::runtime_helpers::PackedEqPackArguments::new(value),
+                    base,
+                    function,
+                )
+                .store(destination, function);
+        } else {
+            crate::gc_types::pack_value_to_eqref(
+                value,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        }
+    }
+
+    pub(crate) fn emit_pack_number_bits_to_eqref(
+        &self,
+        bits: I64Local,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        if let Some(base) = self.runtime_helper_base {
+            self.runtime_schema()
+                .call_helper(
+                    crate::runtime_helpers::PackedEqPackNumberArguments::new(bits),
+                    base,
+                    function,
+                )
+                .store(destination, function);
+        } else {
+            crate::gc_types::pack_number_bits_to_eqref(
+                bits,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        }
+    }
+
+    pub(crate) fn emit_pack_stored_value_to_eqref<N: GcFieldNullability>(
+        &self,
+        stored: &GcLocal<StoredValue, N>,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let temp = schema.reserve_value_local(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(stored, &temp, schema, function);
+        self.emit_pack_value_to_eqref(&temp, destination, function);
+        temp.clear(function);
+    }
+
+    pub(crate) fn emit_unpack_eqref_into_value(
+        &self,
+        source: &EqRefLocal,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) {
+        if let Some(base) = self.runtime_helper_base {
+            self.runtime_schema()
+                .call_helper(
+                    crate::runtime_helpers::PackedEqUnpackArguments::new(source),
+                    base,
+                    function,
+                )
+                .store(destination, function);
+        } else {
+            crate::gc_types::unpack_eqref_into_value(
+                source,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        }
+    }
+
+    pub(crate) fn emit_unpack_eqref_to_stored_value(
+        &self,
+        source: &EqRefLocal,
+        function: &mut Function,
+    ) -> GcStackReference<StoredValue> {
+        let schema = self.runtime_schema();
+        let temp = schema.reserve_value_local(function);
+        self.emit_unpack_eqref_into_value(source, &temp, function);
+        let stored = schema
+            .struct_type::<StoredValue>()
+            .from_value(&temp, function);
+        temp.clear(function);
+        stored
+    }
+
     /// Compiles the shared Number-to-String helper.
     pub(super) fn compile_number_to_string_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::NumberToString);

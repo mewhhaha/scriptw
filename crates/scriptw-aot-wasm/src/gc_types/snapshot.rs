@@ -46,7 +46,8 @@ snapshot_layouts!(PropertyValue => PropertyValue, Stored => StoredValue, String 
     Context => FunctionContext, Realm => RealmRecord, Intrinsics => IntrinsicTable,
     Realms => SnapshotRealmInventory, WellKnownSymbols => WellKnownSymbolTable,
     Proxy => ProxyObject, BoundFunction => BoundFunction, Arguments => ArgumentsObject, Boxed => PrimitiveBox,
-    Promise => PromiseObject, Error => NativeErrorObject);
+    Promise => PromiseObject, Error => NativeErrorObject,
+    JavaScriptObject => JavaScriptObject, BoxedNumber => BoxedNumber, PackedPrimitive => PackedPrimitive);
 
 /// The largest key count of any compact shape: literal layouts and the
 /// shapes plain data adds reach by transitions. Array storages may carry
@@ -128,7 +129,10 @@ snapshot_fields!(StoredTag => Stored, StoredValueSchema::TAG,
     ErrorObject => Error, NativeErrorObjectSchema::OBJECT,
     CodeProtocol => Code, ExecutableCodeSchema::PROTOCOL, ContextRealm => Context, FunctionContextSchema::REALM,
     RealmIntrinsics => Realm, RealmRecordSchema::INTRINSICS,
-    InventoryRealm => Realms, SnapshotRealmInventorySchema::REALM, InventoryPrevious => Realms, SnapshotRealmInventorySchema::PREVIOUS);
+    InventoryRealm => Realms, SnapshotRealmInventorySchema::REALM, InventoryPrevious => Realms, SnapshotRealmInventorySchema::PREVIOUS,
+    BoxedNumberBits => BoxedNumber, BoxedNumberSchema::BITS,
+    PackedPrimitiveTag => PackedPrimitive, PackedPrimitiveSchema::TAG,
+    PackedPrimitiveScalar => PackedPrimitive, PackedPrimitiveSchema::SCALAR);
 
 /// Decode the closed indexed-storage mode at the opt-in host projection.
 pub fn snapshot_array_storage_mode(code: i32) -> Option<ArrayIndexedStorageMode> {

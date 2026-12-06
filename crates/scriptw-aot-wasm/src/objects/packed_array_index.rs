@@ -331,16 +331,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Sub);
         f.instruction(&Instruction::I32WrapI64);
         fill_len.store(f);
-        let stored = self.emit_packed_value_for_store(value, f);
+        let packed = self.emit_packed_value_for_store(value, f);
         s.array_type::<PackedValueTable>().fill_range(
             &values,
             start32,
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             fill_len,
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         s.release_i32_local(fill_len, f);
         s.release_i32_local(start32, f);
         values.clear(f);
@@ -385,7 +385,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         f.instruction(&Instruction::Else);
         // Non-Number fill over the entire dense PackedNumbers array replaces
-        // the backing with one shared immutable StoredValue.
+        // the backing with one packed eqref value.
         start.load(f);
         f.instruction(&Instruction::I64Eqz);
         end.load(f);
@@ -467,18 +467,18 @@ impl FunctionBuilder<'_> {
         end.load(f);
         f.instruction(&Instruction::I32WrapI64);
         fill_len.store(f);
-        let stored = self.emit_packed_value_for_store(value, f);
+        let packed = self.emit_packed_value_for_store(value, f);
         s.array_type::<PackedValueTable>().fill_range(
             &values,
             GcIndex::Constant(0),
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             fill_len,
             s,
             f,
         );
         s.field(ArrayObjectSchema::COUNT)
             .write(&array, GcOperand::i64_local(end), s, f);
-        stored.clear(f);
+        packed.release(f);
         s.release_i32_local(fill_len, f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
@@ -589,7 +589,7 @@ impl FunctionBuilder<'_> {
     /// Replaces `array`'s backing with a packed backing covering `[0, end)`
     /// (`1 <= end <= PACKED_FILL_MAX_ELEMENTS`). Numbers within
     /// `PACKED_INDEX_LIMIT` stay unboxed in `PackedNumbers`; other values or
-    /// larger fills share one immutable `StoredValue` in `PackedValues`.
+    /// larger fills store one packed `eqref` in `PackedValues`.
     fn emit_packed_array_replace_prefix(
         &mut self,
         array: &GcLocal<ArrayObject>,
@@ -666,7 +666,7 @@ impl FunctionBuilder<'_> {
     }
 
     /// Replaces `array`'s backing with a `PackedValueTable` whose `[0, end)`
-    /// slots share one immutable `StoredValue` and sets `COUNT = end`.
+    /// slots hold one packed `eqref` value and sets `COUNT = end`.
     /// Lengths within `PACKED_INDEX_LIMIT` keep power-of-two capacity; larger
     /// fills allocate exact capacity.
     fn emit_packed_array_replace_prefix_with_values(
@@ -677,7 +677,7 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let stored = self.emit_packed_value_for_store(value, f);
+        let packed = self.emit_packed_value_for_store(value, f);
         let fill_len = s.reserve_i32_local(f);
         end.load(f);
         f.instruction(&Instruction::I32WrapI64);
@@ -703,7 +703,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         built.branch_with(
             s.array_type::<PackedValueTable>().filled(
-                GcOperand::nullable_reference(&stored, s),
+                GcOperand::eq_reference(&packed),
                 capacity,
                 f,
             ),
@@ -713,13 +713,13 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         let table = s.reserve_gc_local(f).initialize(
             s.array_type::<PackedValueTable>()
-                .filled(GcOperand::null(s), capacity, f),
+                .filled(GcOperand::null_eq(), capacity, f),
             f,
         );
         s.array_type::<PackedValueTable>().fill_range(
             &table,
             GcIndex::Constant(0),
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             fill_len,
             s,
             f,
@@ -732,7 +732,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         built.branch_with(
             s.array_type::<PackedValueTable>().filled(
-                GcOperand::nullable_reference(&stored, s),
+                GcOperand::eq_reference(&packed),
                 fill_len,
                 f,
             ),
@@ -741,7 +741,7 @@ impl FunctionBuilder<'_> {
         let values = s.reserve_gc_local(f).initialize(built.close(f), f);
         self.pop_control(ControlFrameKind::Block);
         s.release_i32_local(fill_len, f);
-        stored.clear(f);
+        packed.release(f);
         self.clear_packed_backings(array, f);
         s.field(ArrayObjectSchema::VALUES).write(
             array,
@@ -1058,15 +1058,15 @@ impl FunctionBuilder<'_> {
         s.array_type::<PackedValueTable>().length(&values, s, f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(publish, f);
-        let stored = self.emit_packed_value_for_store(value, f);
+        let packed = self.emit_packed_value_for_store(value, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
-            GcOperand::nullable_reference(&stored, s),
+            GcOperand::eq_reference(&packed),
             s,
             f,
         );
-        stored.clear(f);
+        packed.release(f);
         values.clear(f);
     }
 
@@ -1188,6 +1188,17 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         self.emit_packed_array_probe(storage, index, Some(output), found, f);
+    }
+
+    pub(super) fn emit_packed_array_value_inline_fast(
+        &mut self,
+        storage: &GcLocal<ArrayObject>,
+        index: I64Local,
+        output: &ValueLocals,
+        found: I32Local,
+        f: &mut Function,
+    ) {
+        self.emit_packed_array_probe_inline_fast(storage, index, output, found, f);
     }
 
     pub(super) fn emit_packed_array_present(

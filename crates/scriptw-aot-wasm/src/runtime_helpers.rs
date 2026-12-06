@@ -542,6 +542,24 @@ impl I64HelperResult {
         destination.store(function);
     }
 }
+pub(crate) struct EqRefHelperResult {
+    private: (),
+}
+impl EqRefHelperResult {
+    pub(crate) fn store(self, destination: &EqRefLocal, function: &mut Function) {
+        destination.store(function);
+    }
+}
+pub(crate) struct ValueHelperResult {
+    private: (),
+}
+impl ValueHelperResult {
+    pub(crate) fn store(self, destination: &ValueLocals, function: &mut Function) {
+        destination.reference().store(function);
+        destination.scalar().store(function);
+        destination.tag().store(function);
+    }
+}
 /// A collection cursor carries both its stable insertion ordinal and a cached
 /// physical position. The complete tuple must cross compaction together.
 #[must_use = "all collection cursor projections must be stored together"]
@@ -940,6 +958,8 @@ macro_rules! helper_field {
     (@result_type Void) => { () };
     (@result_type I32) => { I32HelperResult };
     (@result_type I64) => { I64HelperResult };
+    (@result_type EqRef) => { EqRefHelperResult };
+    (@result_type Value) => { ValueHelperResult };
     (@result_type CollectionCursor) => { CollectionCursorCallResult };
     (@result_type EastAsianYear) => { EastAsianYearCallResult };
     (@result_type UmmAlQuraYear) => { UmmAlQuraYearCallResult };
@@ -964,6 +984,8 @@ macro_rules! helper_field {
     (@result_abi Void) => { Vec::new() };
     (@result_abi I32) => { vec![AbiType::I32] };
     (@result_abi I64) => { vec![AbiType::I64] };
+    (@result_abi EqRef) => { vec![AbiType::EqRef] };
+    (@result_abi Value) => { vec![AbiType::I32, AbiType::I64, AbiType::EqRef] };
     (@result_abi CollectionCursor) => { vec![AbiType::I64, AbiType::I64, AbiType::I64, AbiType::I32] };
     (@result_abi EastAsianYear) => { vec![AbiType::I64; 7] };
     (@result_abi UmmAlQuraYear) => { vec![AbiType::I64; 2] };
@@ -994,6 +1016,8 @@ macro_rules! helper_field {
     (@result Void) => { () };
     (@result I32) => { I32HelperResult { private: () } };
     (@result I64) => { I64HelperResult { private: () } };
+    (@result EqRef) => { EqRefHelperResult { private: () } };
+    (@result Value) => { ValueHelperResult { private: () } };
     (@result CollectionCursor) => { CollectionCursorCallResult { private: () } };
     (@result EastAsianYear) => { EastAsianYearCallResult { private: () } };
     (@result UmmAlQuraYear) => { UmmAlQuraYearCallResult { private: () } };
@@ -1509,6 +1533,9 @@ runtime_helper_domain! {
     JsonPlainRun / JsonPlainRunArguments / JsonPlainRunParameters / "json_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32,target:(Ref CodeUnitArray NonNullable),at:I32 } => I32;
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
+    PackedEqPack / PackedEqPackArguments / PackedEqPackParameters / "packed_eq_pack" { value:Value } => EqRef;
+    PackedEqPackNumber / PackedEqPackNumberArguments / PackedEqPackNumberParameters / "packed_eq_pack_number" { bits:I64 } => EqRef;
+    PackedEqUnpack / PackedEqUnpackArguments / PackedEqUnpackParameters / "packed_eq_unpack" { packed:EqRef } => Value;
     WellKnownSymbolResolve / WellKnownSymbolResolveArguments / WellKnownSymbolResolveParameters / "well_known_symbol_resolve" { ordinal:I32 } => (Ref SymbolValue NonNullable);
     EmbeddingOwnedBytes / EmbeddingOwnedBytesArguments / EmbeddingOwnedBytesParameters / "embedding_owned_bytes" { bytes:(Ref ByteArray NonNullable),length:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     EmbeddingSetMaxSourceCallDepth / EmbeddingSetMaxSourceCallDepthArguments / EmbeddingSetMaxSourceCallDepthParameters / "embedding_set_max_source_call_depth" { limit:I32 } => I32;
@@ -1797,7 +1824,10 @@ impl RuntimeHelperId {
             | Self::CodeUnitFind
             | Self::StringSplitJoin
             | Self::JsonPlainRun
-            | Self::JsonParsePlainRun => HelperOwner::Runtime,
+            | Self::JsonParsePlainRun
+            | Self::PackedEqPack
+            | Self::PackedEqPackNumber
+            | Self::PackedEqUnpack => HelperOwner::Runtime,
             Self::ArrayGuardedPush1
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1
@@ -2039,7 +2069,10 @@ impl RuntimeHelperId {
             | Self::CodeUnitFind
             | Self::StringSplitJoin
             | Self::JsonPlainRun
-            | Self::JsonParsePlainRun => true,
+            | Self::JsonParsePlainRun
+            | Self::PackedEqPack
+            | Self::PackedEqPackNumber
+            | Self::PackedEqUnpack => true,
             Self::ArrayGuardedPush1
             | Self::JsonStringifyGuarded1
             | Self::JsonParseGuarded1

@@ -227,24 +227,22 @@ impl RowProjection {
             row_slot.store(function);
             Some(row_slot)
         };
-        let stored = s.reserve_gc_local(function).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(&rows.values, row_slot.unwrap_or(slot), s, function)
-                .reference()
-                .require_non_null(function),
-            function,
-        );
+        let packed = s.reserve_eqref_local(function);
+        s.array_type::<PackedValueTable>()
+            .read(&rows.values, row_slot.unwrap_or(slot), s, function)
+            .store_eq(&packed, function);
         if let Some(row_slot) = row_slot {
             s.release_i32_local(row_slot, function);
         }
         let row = s.reserve_value_local(function);
-        s.struct_type::<StoredValue>()
-            .read_into(&stored, &row, s, function);
+        row.set_undefined(function);
         let key = s.reserve_value_local(function);
         key.set_undefined(function);
         let result = s.reserve_completion(function);
         result.initialize(function);
         let declined = builder.open_frame(ControlFrameKind::Block, function);
+        packed.non_null_or_branch(builder.local_branch_label(declined), function);
+        builder.emit_unpack_eqref_into_value(&packed, &row, function);
         for (((path, name), number), cyclic) in rows
             .paths
             .iter()
@@ -301,7 +299,7 @@ impl RowProjection {
         result.clear(function);
         key.clear(function);
         row.clear(function);
-        stored.clear(function);
+        packed.release(function);
         Ok(accepted)
     }
 
