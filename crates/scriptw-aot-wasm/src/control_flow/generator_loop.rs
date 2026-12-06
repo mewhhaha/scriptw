@@ -216,6 +216,9 @@ impl FunctionBuilder<'_> {
         plan: ResumableGeneratorLoop<'_>,
         function: &mut Function,
     ) {
+        if !self.observes_statement_completion_value() {
+            return;
+        }
         let value = self.runtime_schema().reserve_value_local(function);
         self.read_generator_statement_list_binding(plan.value_binding(), &value, function);
         self.completion().set_normal(&value, function);
@@ -227,6 +230,9 @@ impl FunctionBuilder<'_> {
         plan: ResumableGeneratorLoop<'_>,
         function: &mut Function,
     ) {
+        if !self.observes_statement_completion_value() {
+            return;
+        }
         let value = self.runtime_schema().reserve_value_local(function);
         value.copy_from(self.completion().value(), function);
         self.write_generator_statement_list_binding(plan.value_binding(), &value, function);
@@ -348,20 +354,25 @@ impl FunctionBuilder<'_> {
         // false head or a resumed finalizer delivering its saved branch.
         let break_frame = self.open_frame(ControlFrameKind::Block, function);
         self.breakable_stack.push(break_frame);
+        let observes_value = self.observes_statement_completion_value();
         let mixed = matches!(plan, ResumableGeneratorLoop::AsyncGenerator(_));
-        if mixed {
-            self.begin_resumable_classic_loop_value(plan, break_frame)?;
+        let pushed_classic_loop_value = if mixed {
+            self.begin_resumable_classic_loop_value(plan, break_frame)?
+        } else {
+            false
+        };
+        if observes_value {
+            self.emit_resumable_state_equals(plan.entry_state(), function)?;
+            self.open_frame(ControlFrameKind::If, function);
+            let initial = self.runtime_schema().reserve_value_local(function);
+            initial.set_undefined(function);
+            // This is compiler-private storage in the checked invocation, not a
+            // source declaration. Nested lexical records cannot change its owner.
+            self.write_generator_statement_list_binding(plan.value_binding(), &initial, function);
+            initial.clear(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
         }
-        self.emit_resumable_state_equals(plan.entry_state(), function)?;
-        self.open_frame(ControlFrameKind::If, function);
-        let initial = self.runtime_schema().reserve_value_local(function);
-        initial.set_undefined(function);
-        // This is compiler-private storage in the checked invocation, not a
-        // source declaration. Nested lexical records cannot change its owner.
-        self.write_generator_statement_list_binding(plan.value_binding(), &initial, function);
-        initial.clear(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
 
         let runtime_environment =
             plan.lexical_environment()
@@ -396,6 +407,7 @@ impl FunctionBuilder<'_> {
                         break_frame,
                         disposal,
                         body_active,
+                        pushed_classic_loop_value,
                         function,
                     )
                 },
@@ -410,6 +422,7 @@ impl FunctionBuilder<'_> {
                 break_frame,
                 break_frame,
                 body_active,
+                pushed_classic_loop_value,
                 function,
             )?;
         }
@@ -422,11 +435,13 @@ impl FunctionBuilder<'_> {
         self.emit_set_resumable_resume_point(plan.exit_state(), function)?;
         self.set_completion_kind(CompletionKind::Normal, function);
         self.emit_save_resumable_environment(function)?;
-        let retired = schema.reserve_value_local(function);
-        retired.set_undefined(function);
-        self.write_generator_statement_list_binding(plan.value_binding(), &retired, function);
-        retired.clear(function);
-        if mixed {
+        if observes_value {
+            let retired = schema.reserve_value_local(function);
+            retired.set_undefined(function);
+            self.write_generator_statement_list_binding(plan.value_binding(), &retired, function);
+            retired.clear(function);
+        }
+        if pushed_classic_loop_value {
             self.end_generator_statement_list_value();
         }
         self.pop_scope();
@@ -443,9 +458,9 @@ impl FunctionBuilder<'_> {
         break_frame: ControlTarget,
         normal_exit: ControlTarget,
         body_active: I32Local,
+        track_statement_list_value: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let mixed = matches!(plan, ResumableGeneratorLoop::AsyncGenerator(_));
         let loop_frame = self.open_frame(ControlFrameKind::Loop, function);
         let continue_frame = self.open_frame(ControlFrameKind::Block, function);
         self.loop_stack.push(LoopTargets { continue_frame });
@@ -482,7 +497,7 @@ impl FunctionBuilder<'_> {
             GeneratorLoopKindIr::DoWhile => {}
         }
 
-        if mixed {
+        if track_statement_list_value {
             self.activate_generator_statement_list_value();
         }
         self.emit_resumable_generator_region_guard(plan.body(), function)?;
@@ -507,7 +522,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
 
-        if mixed {
+        if track_statement_list_value {
             self.deactivate_generator_statement_list_value();
         }
 
@@ -523,13 +538,13 @@ impl FunctionBuilder<'_> {
                 let update = plan.update().expect("checked For owns an update phase");
                 self.emit_resumable_generator_region_guard(update.region(), function)?;
                 self.open_frame(ControlFrameKind::If, function);
-                self.emit_resumable_state_equals(update.region().entry_state(), function)?;
-                self.open_frame(ControlFrameKind::If, function);
                 if let Some(environment) = plan.lexical_environment() {
+                    self.emit_resumable_state_equals(update.region().entry_state(), function)?;
+                    self.open_frame(ControlFrameKind::If, function);
                     self.emit_replace_lexical_environment(environment, function)?;
+                    self.pop_control(ControlFrameKind::If);
+                    function.instruction(&Instruction::End);
                 }
-                self.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
                 self.compile_resumable_operand_region_then(
                     update.region().block(),
                     update.region().entry_state(),

@@ -208,7 +208,31 @@ fn compound_property_assignment_awaits_retain_complete_selected_continuations() 
 
 #[test]
 fn direct_identifier_await_assignment_puts_the_original_write_only_reference_after_resume() {
-    let function = lower_assignment("async function assign(target, rhs) { target = await rhs; }");
+    // Plain mutable initialized declarative locals use the direct resume-mode fast path.
+    let local = lower_assignment("async function assign(target, rhs) { target = await rhs; }");
+    let mut local_statements = Vec::new();
+    flatten(&local.body.statements, &mut local_statements);
+    assert!(local_statements.iter().any(|statement| matches!(
+        statement,
+        StatementIr::AsyncAwait {
+            resume_mode: AsyncResumeModeIr::AssignIdentifier(name),
+            ..
+        } if name == "target"
+    )));
+    assert!(!local_statements.iter().any(|statement| matches!(
+        statement,
+        StatementIr::Expression(TypedExpr {
+            expr: ExprIr::EnvironmentIdentifier(identifier),
+            ..
+        }) if matches!(
+            identifier.operation,
+            EnvironmentIdentifierOperationIr::CaptureAssignmentReference { .. }
+                | EnvironmentIdentifierOperationIr::PutCapturedReference { .. }
+        )
+    )));
+
+    // Unresolvable/global targets still retain their write-only Reference across await.
+    let function = lower_assignment("async function assign(rhs) { target = await rhs; }");
     let mut statements = Vec::new();
     flatten(&function.body.statements, &mut statements);
     let (capture_position, capture) = statements

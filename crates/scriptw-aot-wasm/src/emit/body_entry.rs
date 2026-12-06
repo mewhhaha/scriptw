@@ -257,6 +257,30 @@ impl<'a> FunctionBuilder<'a> {
                 function,
             );
             None
+        } else if let Some((count, immutable_mask, strict_mask)) =
+            self.outlined_activation_environment_plan()
+        {
+            let immutable = schema.reserve_i64_local(function);
+            immutable.set_constant(immutable_mask as i64, function);
+            let strict = schema.reserve_i64_local(function);
+            strict.set_constant(strict_mask as i64, function);
+            let allocation = schema.call_helper(
+                crate::runtime_helpers::ActivationEnvironmentAllocateArguments::new(
+                    self.current_environment(),
+                    crate::gc_types::GcIndex::Constant(count),
+                    immutable,
+                    strict,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            );
+            schema.release_i64_local(strict, function);
+            schema.release_i64_local(immutable, function);
+            self.replace_current_environment(
+                schema.helper_reference_on_stack(allocation).nullable(),
+                function,
+            );
+            None
         } else {
             let parent = schema
                 .reserve_gc_local::<Environment, Nullable>(function)
@@ -374,6 +398,42 @@ impl<'a> FunctionBuilder<'a> {
             })
     }
 
+    fn outlined_activation_environment_plan(&self) -> Option<(u32, u64, u64)> {
+        if self.eval_environment.is_some()
+            || self.runtime_helper_base.is_none()
+            || self.owned_env_bindings.len() > 64
+        {
+            return None;
+        }
+        let count = self.owned_env_bindings.len();
+        let mut seen = 0u64;
+        let mut immutable_mask = 0u64;
+        let mut strict_mask = 0u64;
+        for binding in self.owned_env_bindings {
+            let slot = binding.slot as usize;
+            if slot >= count {
+                return None;
+            }
+            let bit = 1u64 << slot;
+            if seen & bit != 0 {
+                return None;
+            }
+            seen |= bit;
+            match binding.mutability {
+                scriptw_ir::EnvironmentBindingMutabilityIr::Mutable => {
+                    strict_mask |= bit;
+                }
+                scriptw_ir::EnvironmentBindingMutabilityIr::Immutable { strict } => {
+                    immutable_mask |= bit;
+                    if strict {
+                        strict_mask |= bit;
+                    }
+                }
+            }
+        }
+        Some((count as u32, immutable_mask, strict_mask))
+    }
+
     /// The common two-slot activation retains two distinct, initially
     /// uninitialized cells, including when a legacy arguments map escapes.
     pub(crate) fn compile_activation_environment_2_helper(
@@ -400,6 +460,135 @@ impl<'a> FunctionBuilder<'a> {
         first.clear(&mut f);
         second.clear(&mut f);
         undefined.clear(&mut f);
+        let record =
+            self.emit_initialize_named_environment_header(&params.parent, &cells, None, &mut f)?;
+        record.load(schema, &mut f);
+        record.clear(&mut f);
+        cells.clear(&mut f);
+        params.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    /// Allocates an unexposed declarative activation environment with `count`
+    /// (`0..=64`) distinct, initially uninitialized cells whose per-slot
+    /// `MUTABLE` and `IMMUTABLE_STRICT` flags are unpacked from bitmasks.
+    pub(crate) fn compile_activation_environment_allocate_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{ActivationEnvironmentAllocateParameters, HelperParameters};
+        let mut f = self.begin_helper_body(RuntimeHelperId::ActivationEnvironmentAllocate);
+        let params = self.helper_parameters::<ActivationEnvironmentAllocateParameters>(&mut f);
+        let schema = self.runtime_schema();
+        let cells_slot = schema
+            .reserve_gc_local::<BindingCellTable, Nullable>(&mut f)
+            .initialize_null(schema, &mut f);
+        params.count.load(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let undefined = schema.reserve_value_local(&mut f);
+        undefined.set_undefined(&mut f);
+        let index = schema.reserve_i32_local(&mut f);
+        let mutable = schema.reserve_i32_local(&mut f);
+        let immutable_strict = schema.reserve_i32_local(&mut f);
+        index.set_constant(0, &mut f);
+        self.open_frame(ControlFrameKind::Block, &mut f);
+        self.open_frame(ControlFrameKind::Loop, &mut f);
+        index.load(&mut f);
+        params.count.load(&mut f);
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::BrIf(1));
+        params.immutable_mask.load(&mut f);
+        index.load(&mut f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64And);
+        f.instruction(&Instruction::I64Eqz);
+        mutable.store(&mut f);
+        params.strict_mask.load(&mut f);
+        index.load(&mut f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64ShrU);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64And);
+        f.instruction(&Instruction::I32WrapI64);
+        immutable_strict.store(&mut f);
+        let cell = schema
+            .reserve_gc_local::<BindingCell, NonNullable>(&mut f)
+            .initialize(
+                schema.struct_type::<BindingCell>().construct(
+                    (
+                        GcOperand::i64_local(undefined.scalar()),
+                        GcOperand::i32_local(undefined.tag()),
+                        GcOperand::eq_reference(undefined.reference()),
+                        GcOperand::boolean(false),
+                        GcOperand::boolean_local(mutable),
+                        GcOperand::boolean_local(immutable_strict),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::i64(0),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                    ),
+                    &mut f,
+                ),
+                &mut f,
+            );
+        index.load(&mut f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        cells_slot.replace(
+            schema
+                .array_type::<BindingCellTable>()
+                .filled(GcOperand::reference(&cell, schema), params.count, &mut f)
+                .nullable(),
+            &mut f,
+        );
+        f.instruction(&Instruction::Else);
+        schema.array_type::<BindingCellTable>().write(
+            &cells_slot,
+            index,
+            GcOperand::reference(&cell, schema),
+            schema,
+            &mut f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        cell.clear(&mut f);
+        index.load(&mut f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        index.store(&mut f);
+        f.instruction(&Instruction::Br(0));
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        schema.release_i32_local(immutable_strict, &mut f);
+        schema.release_i32_local(mutable, &mut f);
+        schema.release_i32_local(index, &mut f);
+        undefined.clear(&mut f);
+        f.instruction(&Instruction::Else);
+        cells_slot.replace(
+            schema
+                .array_type::<BindingCellTable>()
+                .fixed([], &mut f)
+                .nullable(),
+            &mut f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let cells = schema
+            .reserve_gc_local::<BindingCellTable, NonNullable>(&mut f)
+            .initialize(
+                cells_slot.load(schema, &mut f).require_non_null(&mut f),
+                &mut f,
+            );
+        cells_slot.clear(&mut f);
         let record =
             self.emit_initialize_named_environment_header(&params.parent, &cells, None, &mut f)?;
         record.load(schema, &mut f);

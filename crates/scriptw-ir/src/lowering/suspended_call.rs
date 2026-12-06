@@ -628,8 +628,23 @@ impl<'a> ScriptLowerer<'a> {
         source: &[Expression],
         suspension: InvocationSuspension,
     ) -> Option<Vec<TypedExpr>> {
+        // Pin an argument into the prefix only when a later argument will also
+        // emit prefix work (a suspension or a spread capture); trailing eager
+        // arguments and the final argument evaluate inline in left-to-right
+        // order without a redundant activation-slot copy.
+        let last_prefix_argument = source.iter().rposition(|argument| {
+            matches!(argument, Expression::Spread(_))
+                || match suspension {
+                    InvocationSuspension::Await => self.expression_contains_await(argument),
+                    InvocationSuspension::Yield => self.expression_contains_yield(argument),
+                    InvocationSuspension::AsyncGenerator => {
+                        self.expression_contains_yield(argument)
+                            || self.expression_contains_await(argument)
+                    }
+                }
+        });
         let mut arguments: Vec<TypedExpr> = Vec::with_capacity(source.len());
-        for argument in source {
+        for (index, argument) in source.iter().enumerate() {
             let before_argument_effect_epoch = self.intervening_effect_epoch;
             let argument = match argument {
                 Expression::Spread(spread) => EvaluatedInvocationArgument::Spread(
@@ -639,7 +654,9 @@ impl<'a> ScriptLowerer<'a> {
                     self.lower_invocation_operand(argument, suspension)?,
                 ),
             };
-            let argument = self.capture_evaluated_invocation_argument(argument);
+            let rest_suspends = last_prefix_argument.is_some_and(|last| index < last);
+            let argument =
+                self.capture_evaluated_invocation_argument_with_pin(argument, rest_suspends);
             if self.intervening_effect_epoch != before_argument_effect_epoch {
                 // Saving GetValue protects each earlier argument's identity,
                 // not the contents of an object it denotes. Match ordinary
@@ -658,9 +675,17 @@ impl<'a> ScriptLowerer<'a> {
         &mut self,
         argument: EvaluatedInvocationArgument,
     ) -> TypedExpr {
+        self.capture_evaluated_invocation_argument_with_pin(argument, true)
+    }
+
+    fn capture_evaluated_invocation_argument_with_pin(
+        &mut self,
+        argument: EvaluatedInvocationArgument,
+        rest_suspends: bool,
+    ) -> TypedExpr {
         match argument {
             EvaluatedInvocationArgument::Value(value) => {
-                self.pin_async_operand_before_suspension(value, true, "call.argument")
+                self.pin_async_operand_before_suspension(value, rest_suspends, "call.argument")
             }
             EvaluatedInvocationArgument::Spread(value) => {
                 let spread = TypedExpr::from_info(

@@ -40,7 +40,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         plan: ResumableGeneratorLoop<'_>,
         break_target: ControlTarget,
-    ) -> Result<(), EmitError> {
+    ) -> Result<bool, EmitError> {
         if !self
             .current_function_meta()
             .is_some_and(|meta| meta.protocol().execution_kind() == plan.execution_kind())
@@ -57,6 +57,9 @@ impl FunctionBuilder<'_> {
                 "compiler invariant: classic-loop completion requires its exact owned activation cell",
             ));
         }
+        if !self.observes_statement_completion_value() {
+            return Ok(false);
+        }
         let enclosing = self.statement_list_value_context.take().map(Box::new);
         self.statement_list_value_context = Some(GeneratorStatementListValueContext {
             value: plan.value_binding().clone(),
@@ -65,7 +68,7 @@ impl FunctionBuilder<'_> {
             active: false,
             enclosing,
         });
-        Ok(())
+        Ok(true)
     }
 
     pub(super) fn compile_resumable_operand_region(
@@ -279,9 +282,11 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn has_generator_statement_list_value(&self) -> bool {
-        self.statement_list_value_context
-            .as_ref()
-            .is_some_and(|context| context.active)
+        self.observes_statement_completion_value()
+            && self
+                .statement_list_value_context
+                .as_ref()
+                .is_some_and(|context| context.active)
     }
 
     // Resolve from the stable invocation record, never a cached lexical hop.
@@ -381,6 +386,9 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn emit_checkpoint_generator_statement_list_value(&self, function: &mut Function) {
+        if !self.observes_statement_completion_value() {
+            return;
+        }
         let Some(context) = self
             .statement_list_value_context
             .as_ref()
@@ -401,6 +409,9 @@ impl FunctionBuilder<'_> {
     }
 
     pub(super) fn emit_restore_generator_statement_list_value(&self, function: &mut Function) {
+        if !self.observes_statement_completion_value() {
+            return;
+        }
         let Some(context) = self
             .statement_list_value_context
             .as_ref()
@@ -455,20 +466,45 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    pub(super) fn generator_statement_list_has_retirement(
+        &self,
+        target: Option<ControlTarget>,
+    ) -> bool {
+        let observes_value = self.observes_statement_completion_value();
+        let mut current = self.statement_list_value_context.as_ref();
+        while let Some(context) = current {
+            if target.is_none_or(|target| target.frame <= context.break_target.frame)
+                && (observes_value
+                    || !matches!(context.purpose, GeneratorStatementListPurpose::ClassicLoop))
+            {
+                return true;
+            }
+            current = context.enclosing.as_deref();
+        }
+        false
+    }
+
     pub(super) fn emit_retire_generator_statement_list_values(
         &self,
         target: Option<ControlTarget>,
         function: &mut Function,
     ) {
-        if self.statement_list_value_context.is_none() {
+        if !self.generator_statement_list_has_retirement(target) {
             return;
         }
+        let observes_value = self.observes_statement_completion_value();
         let mut current = self.statement_list_value_context.as_ref();
         let undefined = self.runtime_schema().reserve_value_local(function);
         undefined.set_undefined(function);
         while let Some(context) = current {
             if target.is_none_or(|target| target.frame <= context.break_target.frame) {
-                self.write_generator_statement_list_binding(&context.value, &undefined, function);
+                if observes_value {
+                    self.write_generator_statement_list_binding(
+                        &context.value,
+                        &undefined,
+                        function,
+                    );
+                }
                 match &context.purpose {
                     GeneratorStatementListPurpose::ClassicLoop => {}
                     GeneratorStatementListPurpose::Switch { discriminant } => {
@@ -505,29 +541,27 @@ impl FunctionBuilder<'_> {
     }
 
     pub(super) fn generator_statement_list_branch_retires(&self, target: ControlTarget) -> bool {
-        let mut current = self.statement_list_value_context.as_ref();
-        while let Some(context) = current {
-            if target.frame <= context.break_target.frame {
-                return true;
-            }
-            current = context.enclosing.as_deref();
-        }
-        false
+        self.generator_statement_list_has_retirement(Some(target))
     }
 
     /// Whether Normal statement-list completion values are observable at the
-    /// end of this body (or across resumable suspension checkpoints). Only
-    /// top-level scripts (`Main`), `PreparedScript` (`eval` / Realm scripts),
-    /// resumable bodies (generators / async functions), and runtime-owned
-    /// helpers observe them; ordinary JS function/method/constructor/module
-    /// bodies discard their Normal statement-list completion value at exit.
+    /// end of this body. Only top-level scripts (`Main`), `PreparedScript`
+    /// (`eval` / Realm scripts), and runtime-owned helpers observe them;
+    /// ordinary, generator, async, and async-generator function/method/
+    /// constructor/module bodies discard their Normal statement-list
+    /// completion value at exit.
     pub(crate) fn observes_statement_completion_value(&self) -> bool {
-        if !self.has_source_execution_environment() || self.statement_list_value_context.is_some() {
+        if !self.has_source_execution_environment() {
             return true;
         }
         !matches!(
             self.planned_entry().map(|entry| entry.body()),
-            Some(crate::function_entry::PlannedBodyEntry::Ordinary(_))
+            Some(
+                crate::function_entry::PlannedBodyEntry::Ordinary(_)
+                    | crate::function_entry::PlannedBodyEntry::Generator(_)
+                    | crate::function_entry::PlannedBodyEntry::Async(_)
+                    | crate::function_entry::PlannedBodyEntry::AsyncGenerator(_)
+            )
         )
     }
 

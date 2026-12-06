@@ -151,6 +151,12 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::ValueToPropertyKey
             | RuntimeHelperId::CoerciveAdd
             | RuntimeHelperId::LexicalBindingUninitialized
+            | RuntimeHelperId::LexicalBindingImmutable
+            | RuntimeHelperId::FrameReattachChildEnvironment
+            | RuntimeHelperId::FramePushPendingCompletion
+            | RuntimeHelperId::FrameFinishFinallyCompletion
+            | RuntimeHelperId::FrameRetireIdentifierReferences
+            | RuntimeHelperId::GlobalGetterOrMiss
             | RuntimeHelperId::RelationalComparison
             | RuntimeHelperId::LooseEquality
             | RuntimeHelperId::HasInstance
@@ -175,6 +181,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::AsyncGeneratorDrainQueue
             | RuntimeHelperId::PromiseDrainJobs
             | RuntimeHelperId::AsyncAwaitReactions
+            | RuntimeHelperId::AsyncAwaitFulfilled
             | RuntimeHelperId::AsyncGeneratorAwaitReactions
             | RuntimeHelperId::AsyncGeneratorYieldReactions
             | RuntimeHelperId::AsyncGeneratorYieldReturnReactions
@@ -235,6 +242,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::LegacyReflectionResolve
             | RuntimeHelperId::LegacyParameterEnvironmentAllocate
             | RuntimeHelperId::ActivationEnvironment2
+            | RuntimeHelperId::ActivationEnvironmentAllocate
             | RuntimeHelperId::StringConcat
             | RuntimeHelperId::StringConcatThree
             | RuntimeHelperId::StringConcatStringNumber

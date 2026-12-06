@@ -591,15 +591,7 @@ fn erased_argument_await_keeps_selected_call_without_inventing_resume_states() {
     let (_, receiver, args) = call(call_values[0]);
     assert_eq!(receiver, Some(capture_values[0].receiver().storage_name()));
     assert_eq!(args.len(), 1);
-    let argument = identifier(&args[0]);
-    let init = statements
-        .iter()
-        .find_map(|statement| match statement {
-            StatementIr::Lexical { name, init, .. } if name == argument => Some(init),
-            _ => None,
-        })
-        .expect("erased chain result is still evaluated and retained as an argument");
-    let ExprIr::MaterializeBinding { value, body, .. } = &init.expr else {
+    let ExprIr::MaterializeBinding { value, body, .. } = &args[0].expr else {
         panic!("static nullish target evaluation is preserved")
     };
     assert!(
@@ -607,7 +599,7 @@ fn erased_argument_await_keeps_selected_call_without_inventing_resume_states() {
             || matches!(&value.expr, ExprIr::GlobalPropertyRead { name } if name == "undefined")
     );
     assert!(matches!(body.expr, ExprIr::Undefined));
-    owned(&function, &[argument, receiver.unwrap()]);
+    owned(&function, &[receiver.unwrap()]);
 }
 
 #[test]
@@ -924,20 +916,19 @@ fn erased_link_await_publishes_terminal_call_value_without_branch_resume_states(
         })
         .unwrap();
     assert!(pin < outer_await);
-    let erased_argument = identifier(&inner.2[0]);
-    assert!(selected.iter().any(|statement| matches!(statement,
-        StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::MaterializeBinding { value, body, .. }, .. }, .. }
-            if name == erased_argument
-                && (matches!(value.expr, ExprIr::Undefined)
-                    || matches!(&value.expr, ExprIr::GlobalPropertyRead { name } if name == "undefined"))
-                && matches!(body.expr, ExprIr::Undefined))));
+    assert!(matches!(
+        &inner.2[0].expr,
+        ExprIr::MaterializeBinding { value, body, .. }
+            if (matches!(value.expr, ExprIr::Undefined)
+                || matches!(&value.expr, ExprIr::GlobalPropertyRead { name } if name == "undefined"))
+                && matches!(body.expr, ExprIr::Undefined)
+    ));
     owned(
         &function,
         &[
             joined,
             inner.0,
             inner.1.unwrap(),
-            erased_argument,
             outer.0,
             identifier(&outer.2[0]),
         ],

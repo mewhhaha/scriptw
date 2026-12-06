@@ -23,14 +23,10 @@ impl FunctionBuilder<'_> {
                 )
             })?;
         match activation {
-            ResumableEntryLocals::Async(activation) => {
+            ResumableEntryLocals::Async(_) => {
                 self.emit_statement_result(function);
-                let schema = self.runtime_schema();
-                schema
-                    .struct_type::<AsyncActivation>()
-                    .field(AsyncActivationSchema::RESUME_POINT)
-                    .read(activation, schema, function)
-                    .store(self.completion().target(), function);
+                self.emit_load_resumable_resume_point(function)?;
+                self.completion().target().store(function);
             }
             ResumableEntryLocals::AsyncGenerator(_) => self.emit_statement_result(function),
             ResumableEntryLocals::Generator(_) => {

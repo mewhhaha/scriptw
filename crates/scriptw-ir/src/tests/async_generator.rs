@@ -149,21 +149,20 @@ fn async_generator_yield_star_assigns_its_completion_to_var() {
                 statements.as_slice(),
                 [
                     StatementIr::Var(declarations),
-                    StatementIr::Lexical { .. },
-                    StatementIr::Expression(TypedExpr { expr: ExprIr::EnvironmentIdentifier(capture), .. }),
                     StatementIr::Lexical { name: received, .. },
                     StatementIr::GeneratorYield {
                         form: YieldForm::Delegate(_),
                         resume_mode: GeneratorResumeModeIr::AssignIdentifier(binding),
                         ..
                     },
-                    StatementIr::DeclarationEvaluation(TypedExpr { expr: ExprIr::EnvironmentIdentifier(write), .. })
+                    StatementIr::DeclarationEvaluation(TypedExpr {
+                        expr: ExprIr::AssignIdentifier { name: write_name, value },
+                        ..
+                    })
                 ] if matches!(declarations.as_slice(), [VarDeclaratorIr { name, init: None }] if name == completion)
                     && received == binding
-                    && &capture.name == completion
-                    && &write.name == completion
-                    && matches!(&capture.operation, EnvironmentIdentifierOperationIr::CaptureAssignmentReference { capture } if capture.access() == IdentifierReferenceCaptureAccess::WriteOnly)
-                    && matches!(&write.operation, EnvironmentIdentifierOperationIr::PutCapturedReference { value, .. } if matches!(&value.expr, ExprIr::Identifier(value) if value == binding))
+                    && write_name == completion
+                    && matches!(&value.expr, ExprIr::Identifier(value) if value == binding)
             )
         ),
         "{:#?}",

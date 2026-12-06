@@ -634,7 +634,6 @@ fn records_discarded_generator_expression_suspensions() {
                     StatementIr::Lexical { .. },
                     StatementIr::Lexical { .. },
                     StatementIr::GeneratorYield { .. },
-                    StatementIr::Lexical { .. },
                     StatementIr::Expression(TypedExpr {
                         expr: ExprIr::CoerciveAdd { .. },
                         ..

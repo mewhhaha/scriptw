@@ -132,6 +132,7 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             None
         };
+        let had_reusable_parameters = reusable_parameters.is_some();
         if self.uses_heap {
             if self.is_main() {
                 let index = initializer.expect("heap main owns its completed P bootstrap");
@@ -183,14 +184,10 @@ impl<'a> FunctionBuilder<'a> {
                     .initialize(frame.load(schema, &mut function), &mut function)
             });
         if let Some(frame) = &frame {
-            let initialized = schema.reserve_i32_local(&mut function);
             schema
                 .struct_type::<crate::gc_types::InvocationFrame>()
                 .field(crate::gc_types::InvocationFrameSchema::INITIALIZED)
-                .read(frame, schema, &mut function)
-                .store(initialized, &mut function);
-            initialized.load(&mut function);
-            schema.release_i32_local(initialized, &mut function);
+                .read(frame, schema, &mut function);
             function.instruction(&Instruction::I32Eqz);
             function.instruction(&Instruction::If(BlockType::Empty));
         }
@@ -280,18 +277,40 @@ impl<'a> FunctionBuilder<'a> {
                 .insert(name, storage);
         }
         self.completion.value().set_undefined(&mut function);
-        if let Some(frame) = &frame {
-            self.initialize_direct_lexical_bindings(&self.body.statements, &mut function);
+        if let Some(frame) = frame {
+            let has_parameter_expressions = self
+                .params
+                .iter()
+                .any(|param| param.default_init.is_some())
+                || self
+                    .body
+                    .statements
+                    .iter()
+                    .any(|statement| matches!(statement, StatementIr::ParameterInitialization { .. }));
+            if !had_reusable_parameters
+                && !has_parameter_expressions
+                && self.environment_depth == 0
+            {
+                let mut fresh_own_env_names = std::collections::HashSet::new();
+                self.initialize_fresh_resumable_direct_lexical_bindings(
+                    &self.body.statements,
+                    &mut fresh_own_env_names,
+                    &mut function,
+                );
+            } else {
+                self.initialize_direct_lexical_bindings(&self.body.statements, &mut function);
+            }
             schema
                 .struct_type::<crate::gc_types::InvocationFrame>()
                 .field(crate::gc_types::InvocationFrameSchema::INITIALIZED)
                 .write(
-                    frame,
+                    &frame,
                     crate::gc_types::GcOperand::boolean(true),
                     schema,
                     &mut function,
                 );
             function.instruction(&Instruction::End);
+            frame.clear(&mut function);
         }
         if self
             .current_function_meta()
@@ -378,9 +397,6 @@ impl<'a> FunctionBuilder<'a> {
             self.completion.initialize(&mut function);
             self.emit_return_current_completion(&mut function);
             function.instruction(&Instruction::End);
-        }
-        if let Some(frame) = frame {
-            frame.clear(&mut function);
         }
         if self
             .current_function_meta()
@@ -471,6 +487,221 @@ impl<'a> FunctionBuilder<'a> {
         }
         exit.end(&mut function);
         Ok(self.finish_function(function))
+    }
+
+    /// Registers direct lexical bindings for a freshly allocated resumable
+    /// activation environment, omitting redundant `undefined` + `INITIALIZED = false`
+    /// writes on untouched own environment cells that `init_current_env` just allocated.
+    fn initialize_fresh_resumable_direct_lexical_bindings(
+        &mut self,
+        statements: &[StatementIr],
+        fresh_own_env_names: &mut std::collections::HashSet<String>,
+        function: &mut Function,
+    ) {
+        for statement in statements {
+            match statement {
+                StatementIr::AsyncGeneratorForIn(_)
+                | StatementIr::AsyncGeneratorForOf(_)
+                | StatementIr::AsyncGeneratorResourceScope(_)
+                | StatementIr::OrdinaryGeneratorSwitch(_)
+                | StatementIr::AsyncGeneratorSwitch(_) => {}
+                StatementIr::AsyncGeneratorResourceRegistration(registration) => {
+                    self.bind_fresh_resumable_direct_lexical(
+                        registration.binding_name(),
+                        BindingMode::Const,
+                        registration.initializer().kind,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::OrdinaryGeneratorArrayDestructuring(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().block().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::AsyncFunctionArrayDestructuring(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::AsyncGeneratorArrayDestructuring(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().block().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::OrdinaryGeneratorWith(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().block().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::AsyncFunctionWith(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::AsyncGeneratorWith(plan) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &plan.body().block().statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::EmptyStatementCompletion(item) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        std::slice::from_ref(item.statement()),
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::Lexical { mode, name, init } => {
+                    self.bind_fresh_resumable_direct_lexical(
+                        name,
+                        *mode,
+                        init.kind,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::LexicalBlock(statements) => {
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::SyncDisposableScope {
+                    resources, body, ..
+                } => {
+                    for resource in resources.iter() {
+                        self.bind_fresh_resumable_direct_lexical(
+                            &resource.binding_name,
+                            BindingMode::Const,
+                            resource.initializer.kind,
+                            fresh_own_env_names,
+                            function,
+                        );
+                    }
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &body.statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::AsyncDisposableScope {
+                    resources, body, ..
+                } => {
+                    for resource in resources.iter() {
+                        self.bind_fresh_resumable_direct_lexical(
+                            resource.binding_name(),
+                            BindingMode::Const,
+                            resource.initializer().kind,
+                            fresh_own_env_names,
+                            function,
+                        );
+                    }
+                    self.initialize_fresh_resumable_direct_lexical_bindings(
+                        &body.statements,
+                        fresh_own_env_names,
+                        function,
+                    );
+                }
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr:
+                        ExprIr::ArrayDestructure {
+                            pattern,
+                            evaluation,
+                            ..
+                        },
+                    ..
+                }) => match *evaluation {
+                    scriptw_ir::ArrayDestructuringEvaluationIr::BindingInitialization => {
+                        pattern.visit_bindings(&mut |mode, name| {
+                            if mode == BindingMode::Var {
+                                return;
+                            }
+                            self.bind_fresh_resumable_direct_lexical(
+                                name,
+                                mode,
+                                ValueKind::Dynamic,
+                                fresh_own_env_names,
+                                function,
+                            );
+                        });
+                    }
+                    scriptw_ir::ArrayDestructuringEvaluationIr::AssignmentEvaluation => {}
+                },
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr: ExprIr::ObjectDestructure { pattern, .. },
+                    ..
+                }) => {
+                    pattern.visit_bindings(&mut |mode, name| {
+                        if mode == BindingMode::Var {
+                            return;
+                        }
+                        self.bind_fresh_resumable_direct_lexical(
+                            name,
+                            mode,
+                            ValueKind::Dynamic,
+                            fresh_own_env_names,
+                            function,
+                        );
+                    });
+                }
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr: ExprIr::ObjectDestructuringOperation(operation),
+                    ..
+                }) => {
+                    operation.visit_bindings(&mut |mode, name| {
+                        if mode == BindingMode::Var {
+                            return;
+                        }
+                        self.bind_fresh_resumable_direct_lexical(
+                            name,
+                            mode,
+                            ValueKind::Dynamic,
+                            fresh_own_env_names,
+                            function,
+                        );
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn bind_fresh_resumable_direct_lexical(
+        &mut self,
+        name: &str,
+        mode: BindingMode,
+        kind: ValueKind,
+        fresh_own_env_names: &mut std::collections::HashSet<String>,
+        function: &mut Function,
+    ) {
+        if let Some(existing) = self
+            .lookup_current_scope_binding(name)
+            .or_else(|| self.lookup_binding(name))
+        {
+            if !fresh_own_env_names.contains(name) {
+                self.initialize_binding_uninitialized(existing, function);
+            }
+            return;
+        }
+        let storage = self.allocate_binding(name.to_string(), mode, kind, function);
+        if matches!(storage, BindingStorage::EnvSlot { hops: 0, .. }) {
+            fresh_own_env_names.insert(name.to_string());
+        } else {
+            self.initialize_binding_uninitialized(storage, function);
+        }
     }
 
     /// The main entry waits for due timers and repeats while a waiter made progress.

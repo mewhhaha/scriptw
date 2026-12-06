@@ -97,6 +97,11 @@ impl FunctionBuilder<'_> {
         &self,
         reference: &CapturedIdentifierReferenceIr,
     ) -> Result<IdentifierReferenceCaptureSlot, EmitError> {
+        if !CapturedIdentifierReferenceIr::is_slot_name(reference.storage_name()) {
+            return Err(EmitError::unsupported(
+                "compiler invariant: Identifier Reference slot name must use canonical prefix",
+            ));
+        }
         let slot = self
             .owned_env_slot(reference.storage_name())
             .ok_or_else(|| {
@@ -456,7 +461,10 @@ impl FunctionBuilder<'_> {
     }
 
     fn identifier_reference_retirement_frame(&self) -> Option<&GcLocal<InvocationFrame>> {
-        if self.owned_env_bindings.is_empty()
+        if !self
+            .owned_env_bindings
+            .iter()
+            .any(|binding| CapturedIdentifierReferenceIr::is_slot_name(&binding.name))
             || !self.current_function_meta().is_some_and(|meta| {
                 matches!(
                     meta.protocol().execution_kind(),
@@ -495,6 +503,35 @@ impl FunctionBuilder<'_> {
         let Some(frame) = self.identifier_reference_retirement_frame() else {
             return;
         };
+        if let Ok(base) = self.runtime_helper_base() {
+            let schema = self.runtime_schema();
+            let _ = schema.call_helper(
+                crate::runtime_helpers::FrameRetireIdentifierReferencesArguments::new(frame),
+                base,
+                function,
+            );
+            return;
+        }
+        self.emit_retire_abandoned_identifier_references_inline(frame, function);
+    }
+
+    pub(crate) fn compile_frame_retire_identifier_references_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{FrameRetireIdentifierReferencesParameters, HelperParameters};
+        let mut body = self.begin_helper_body(RuntimeHelperId::FrameRetireIdentifierReferences);
+        let p = self.helper_parameters::<FrameRetireIdentifierReferencesParameters>(&mut body);
+        self.emit_retire_abandoned_identifier_references_inline(&p.frame, &mut body);
+        p.release(&mut body);
+        body.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
+    }
+
+    fn emit_retire_abandoned_identifier_references_inline(
+        &self,
+        frame: &GcLocal<InvocationFrame>,
+        function: &mut Function,
+    ) {
         let schema = self.runtime_schema();
         let environment = schema
             .reserve_gc_local::<Environment, Nullable>(function)

@@ -63,25 +63,46 @@ pub(crate) enum EnvSlotInitialization {
 #[derive(Debug, Default)]
 pub(crate) struct InstantiatedActivationSlots(std::collections::BTreeSet<u32>);
 
-/// The cell table of each root-relative record a genuine ordinary source
-/// body names (`hops - environment_depth`, see `env_slot_initialization`),
-/// one nullable local per distinct root distance.
+/// The cell table of each root-relative record a genuine ordinary, generator,
+/// or async source body names (`hops - environment_depth`, see
+/// `env_slot_initialization`): an eager non-nullable local for the body's own
+/// activation record (`root_hops == 0` when `!owned_env_bindings.is_empty()`),
+/// and one lazy nullable local per distinct captured root distance.
 ///
 /// `Environment.PARENT`, `Environment.DECLARATIVE` and
 /// `DeclarativeEnvironment.CELLS` are immutable fields, and such a body never
 /// replaces its root record, so the table at one root distance is a single
-/// value for the whole invocation. `reserve_root_cell_tables` writes null
-/// into each local at the body's top level, before any source code, so the
-/// write dominates every use. A use fills its table on first reach with the
-/// walk it would otherwise perform, so no record is dereferenced that the
-/// uncached code would not dereference at that same point: a captured name
-/// whose analyzed record is not a declarative record at run time (a module
-/// instance's nonlocal, resolved through its Realm's global environment)
-/// never reaches the cache. The table is cached, never a cell, its value or
-/// its initialization state: those stay mutable and every use still reads
-/// them from the cell.
+/// value for the whole invocation. `reserve_root_cell_tables` initializes each
+/// local at the body's top level, before any source code, so the write
+/// dominates every use. When the body owns activation bindings,
+/// `init_current_env` / `emit_borrow_mapped_parameter_environment` has already
+/// installed its declarative root record (and on generator/async resumes loaded
+/// `InvocationFrame.INVOCATION_ENVIRONMENT`), so `own_table` is populated
+/// eagerly in a `(ref BindingCellTable)` local with no null check at uses.
+/// Captured root distances fill lazily on first reach with the walk the use
+/// would otherwise perform, so no record is dereferenced that uncached code
+/// would not dereference at that same point: a captured name whose analyzed
+/// record is not a declarative record at run time (a module instance's
+/// nonlocal, resolved through its Realm's global environment) never reaches
+/// the cache. The table is cached, never a cell, its value or its
+/// initialization state: those stay mutable and every use still reads them
+/// from the cell.
+///
+/// `lexical_mutable_slots` tracks, for each nested lexical environment pushed
+/// inside the body (`environment_depth`), which slot indices have static
+/// `EnvironmentBindingMutabilityIr::Mutable`.
 #[derive(Debug, Default)]
-pub(crate) struct RootCellTables(Vec<(u32, GcLocal<BindingCellTable, Nullable>)>);
+pub(crate) struct RootCellTables {
+    own_table: Option<GcLocal<BindingCellTable, NonNullable>>,
+    lazy_tables: Vec<(u32, GcLocal<BindingCellTable, Nullable>)>,
+    lexical_mutable_slots: Vec<Vec<u32>>,
+}
+
+impl RootCellTables {
+    fn has_cached_tables(&self) -> bool {
+        self.own_table.is_some() || !self.lazy_tables.is_empty()
+    }
+}
 
 impl<'a> FunctionBuilder<'a> {
     /// Environment References already own an object base and canonical key.
@@ -180,17 +201,32 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let parent = self.resolve_env_handle_local(0, function);
-        let cells = self.emit_allocate_environment_cells(&environment.bindings, function);
-        let record = self.emit_initialize_named_environment_header(
-            &parent,
-            &cells,
-            environment.eval_environment.as_ref(),
-            function,
-        )?;
+        let record = if environment.eval_environment.is_none()
+            && !environment.bindings.is_empty()
+            && environment.bindings.len() <= 64
+            && self.uses_heap
+            && self.has_source_execution_environment()
+            && self.runtime_helper_base.is_some()
+        {
+            self.emit_allocate_unexposed_environment_via_helper(
+                &parent,
+                &environment.bindings,
+                function,
+            )?
+        } else {
+            let cells = self.emit_allocate_environment_cells(&environment.bindings, function);
+            let record = self.emit_initialize_named_environment_header(
+                &parent,
+                &cells,
+                environment.eval_environment.as_ref(),
+                function,
+            )?;
+            cells.clear(function);
+            record
+        };
         self.emit_initialize_function_body_bindings(environment, &record, &parent, function);
         self.replace_current_environment(record.load(schema, function).nullable(), function);
         record.clear(function);
-        cells.clear(function);
         parent.clear(function);
         Ok(())
     }
@@ -228,6 +264,20 @@ impl<'a> FunctionBuilder<'a> {
                 },
             );
         }
+        self.root_cell_tables
+            .lexical_mutable_slots
+            .truncate(self.environment_depth as usize);
+        let mutable_slots = environment
+            .bindings
+            .iter()
+            .filter(|binding| {
+                binding.mutability == scriptw_ir::EnvironmentBindingMutabilityIr::Mutable
+            })
+            .map(|binding| binding.slot)
+            .collect();
+        self.root_cell_tables
+            .lexical_mutable_slots
+            .push(mutable_slots);
         self.environment_depth += 1;
     }
 
@@ -247,6 +297,9 @@ impl<'a> FunctionBuilder<'a> {
             .environment_depth
             .checked_sub(1)
             .expect("block environment depth must not underflow");
+        self.root_cell_tables
+            .lexical_mutable_slots
+            .truncate(self.environment_depth as usize);
         let outer_scope_count = self.binding_scopes.len().saturating_sub(1);
         for scope in &mut self.binding_scopes[..outer_scope_count] {
             for storage in scope.values_mut() {
@@ -279,13 +332,29 @@ impl<'a> FunctionBuilder<'a> {
                     .reference(),
                 function,
             );
-        let cells = self.emit_allocate_environment_cells(&environment.bindings, function);
-        let record = self.emit_initialize_named_environment_header(
-            &parent,
-            &cells,
-            environment.eval_environment.as_ref(),
-            function,
-        )?;
+        let record = if environment.eval_environment.is_none()
+            && !environment.bindings.is_empty()
+            && environment.bindings.len() <= 64
+            && self.uses_heap
+            && self.has_source_execution_environment()
+            && self.runtime_helper_base.is_some()
+        {
+            self.emit_allocate_unexposed_environment_via_helper(
+                &parent,
+                &environment.bindings,
+                function,
+            )?
+        } else {
+            let cells = self.emit_allocate_environment_cells(&environment.bindings, function);
+            let record = self.emit_initialize_named_environment_header(
+                &parent,
+                &cells,
+                environment.eval_environment.as_ref(),
+                function,
+            )?;
+            cells.clear(function);
+            record
+        };
         let value = schema.reserve_value_local(function);
         for slot in &environment.per_iteration_slots {
             let old_cell = self.emit_environment_cell_local(&previous, *slot, function);
@@ -308,10 +377,58 @@ impl<'a> FunctionBuilder<'a> {
         value.clear(function);
         self.replace_current_environment(record.load(schema, function).nullable(), function);
         record.clear(function);
-        cells.clear(function);
         parent.clear(function);
         previous.clear(function);
         Ok(())
+    }
+
+    fn emit_allocate_unexposed_environment_via_helper(
+        &mut self,
+        parent: &GcLocal<Environment, Nullable>,
+        bindings: &[OwnedEnvBindingIr],
+        function: &mut Function,
+    ) -> Result<GcLocal<Environment>, EmitError> {
+        let count = bindings.len();
+        debug_assert!((1..=64).contains(&count));
+        let mut immutable_mask = 0u64;
+        let mut strict_mask = 0u64;
+        for slot in 0..count {
+            let binding = bindings
+                .iter()
+                .find(|binding| binding.slot as usize == slot)
+                .expect("planned environment slots must be contiguous");
+            if let scriptw_ir::EnvironmentBindingMutabilityIr::Immutable { strict } =
+                binding.mutability
+            {
+                immutable_mask |= 1u64 << slot;
+                if strict {
+                    strict_mask |= 1u64 << slot;
+                }
+            }
+        }
+        let schema = self.runtime_schema();
+        let immutable_local = schema.reserve_i64_local(function);
+        function.instruction(&Instruction::I64Const(immutable_mask as i64));
+        immutable_local.store(function);
+        let strict_local = schema.reserve_i64_local(function);
+        function.instruction(&Instruction::I64Const(strict_mask as i64));
+        strict_local.store(function);
+        let allocation = schema.call_helper(
+            crate::runtime_helpers::ActivationEnvironmentAllocateArguments::new(
+                parent,
+                GcIndex::Constant(count as u32),
+                immutable_local,
+                strict_local,
+            ),
+            self.runtime_helper_base()?,
+            function,
+        );
+        let record = schema
+            .reserve_gc_local::<Environment, NonNullable>(function)
+            .initialize(schema.helper_reference_on_stack(allocation), function);
+        schema.release_i64_local(strict_local, function);
+        schema.release_i64_local(immutable_local, function);
+        Ok(record)
     }
 
     pub(crate) fn resolve_env_handle_local(
@@ -399,27 +516,36 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// Creates this body's empty root cell table cache; see
-    /// [`RootCellTables`]. Called once, at the top level of the body before
-    /// any source code, while the current environment is the root record.
-    /// Nothing is dereferenced here.
+    /// Creates this body's root cell table cache; see [`RootCellTables`].
+    /// Called once, at the top level of the body before any source code, while
+    /// the current environment is the root record. When this body owns
+    /// activation slots, `own_table` (`root_hops == 0`) is populated eagerly
+    /// into a non-nullable local; outer captured records remain lazy so nothing
+    /// is dereferenced unless actually reached.
     fn reserve_root_cell_tables(&mut self, function: &mut Function) {
         let eligible = self.environment_depth == 0
-            && self.root_cell_tables.0.is_empty()
+            && !self.root_cell_tables.has_cached_tables()
+            && self.uses_heap
             && self
                 .planned_entry()
                 .is_some_and(|entry| entry.has_source_activation())
             && self.current_function_meta().is_some_and(|meta| {
-                meta.protocol().execution_kind() == scriptw_ir::FunctionExecutionKind::Ordinary
+                matches!(
+                    meta.protocol().execution_kind(),
+                    scriptw_ir::FunctionExecutionKind::Ordinary
+                        | scriptw_ir::FunctionExecutionKind::Generator
+                        | scriptw_ir::FunctionExecutionKind::Async
+                )
             })
             && self.direct_eval_execution_context_local().is_none()
             && !self.has_eval_environment()
-            // Written here, outside every block, each null dominates every
+            // Written here, outside every block, each local dominates every
             // later use.
             && function.at_function_level();
         if !eligible {
             return;
         }
+        let schema = self.runtime_schema();
         let mut root_hops = self
             .captured_bindings
             .iter()
@@ -427,10 +553,31 @@ impl<'a> FunctionBuilder<'a> {
             .map(|binding| self.captured_binding_hops(binding))
             .collect::<std::collections::BTreeSet<_>>();
         if !self.owned_env_bindings.is_empty() {
-            root_hops.insert(0);
+            let declarative = schema
+                .reserve_gc_local::<DeclarativeEnvironment, Nullable>(function)
+                .initialize(
+                    schema
+                        .struct_type::<Environment>()
+                        .field(EnvironmentSchema::DECLARATIVE)
+                        .read(self.current_environment(), schema, function)
+                        .reference(),
+                    function,
+                );
+            let table = schema
+                .reserve_non_null_gc_local::<BindingCellTable>(function)
+                .initialize(
+                    schema
+                        .struct_type::<DeclarativeEnvironment>()
+                        .field(DeclarativeEnvironmentSchema::CELLS)
+                        .read(&declarative, schema, function)
+                        .reference(),
+                    function,
+                );
+            declarative.clear(function);
+            self.root_cell_tables.own_table = Some(table);
+            root_hops.remove(&0);
         }
-        let schema = self.runtime_schema();
-        self.root_cell_tables.0 = root_hops
+        self.root_cell_tables.lazy_tables = root_hops
             .into_iter()
             .map(|hops| {
                 let table = schema
@@ -454,7 +601,7 @@ impl<'a> FunctionBuilder<'a> {
         let root_hops = hops.checked_sub(self.environment_depth)?;
         let (_, table) = self
             .root_cell_tables
-            .0
+            .lazy_tables
             .iter()
             .find(|(cached, _)| *cached == root_hops)?;
         let schema = self.runtime_schema();
@@ -487,9 +634,10 @@ impl<'a> FunctionBuilder<'a> {
         Some(table)
     }
 
-    /// The cell of a statically resolved environment slot: through the
-    /// cached root table where the slot is root-relative, else by walking
-    /// `hops` parent links from the current environment.
+    /// The cell of a statically resolved environment slot: directly from the
+    /// eager non-nullable root table for own activation slots, through the
+    /// lazy cached root table where captured and root-relative, else by
+    /// walking `hops` parent links from the current environment.
     pub(crate) fn emit_binding_cell_local(
         &mut self,
         slot: u32,
@@ -497,6 +645,19 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> GcLocal<BindingCell> {
         let schema = self.runtime_schema();
+        if hops == self.environment_depth {
+            if let Some(table) = &self.root_cell_tables.own_table {
+                return schema
+                    .reserve_gc_local::<BindingCell, NonNullable>(function)
+                    .initialize(
+                        schema
+                            .array_type::<BindingCellTable>()
+                            .read(table, GcIndex::Constant(slot), schema, function)
+                            .reference(),
+                        function,
+                    );
+            }
+        }
         if let Some(table) = self.emit_root_cell_table(hops, function) {
             return schema
                 .reserve_gc_local::<BindingCell, NonNullable>(function)
@@ -1002,6 +1163,132 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
+    /// Whether the statically resolved cell at `(slot, hops)` is guaranteed to
+    /// have `BindingCell.MUTABLE == true` at run time.
+    ///
+    /// `BindingCell.MUTABLE` is an immutable GC field populated solely from
+    /// `OwnedEnvBindingIr.mutability` (`Mutable` iff the binding's analyzed
+    /// `BindingMode` is not `Const`; `const`, `using`, `await using`, module
+    /// imports, class-body self-names and named function expression self-names
+    /// all carry `BindingMode::Const` / `Immutable`). Returns `false`
+    /// conservatively whenever mutability is not statically proved.
+    pub(crate) fn env_slot_is_statically_mutable(&self, slot: u32, hops: u32) -> bool {
+        let Some(root_hops) = hops.checked_sub(self.environment_depth) else {
+            let stack = &self.root_cell_tables.lexical_mutable_slots;
+            return stack.len() == self.environment_depth as usize
+                && stack[(self.environment_depth - 1 - hops) as usize].contains(&slot);
+        };
+        if root_hops == 0 && !self.owned_env_bindings.is_empty() {
+            return self.owned_env_bindings.iter().any(|binding| {
+                binding.slot == slot
+                    && binding.mutability == scriptw_ir::EnvironmentBindingMutabilityIr::Mutable
+            });
+        }
+        let mut matched = false;
+        for binding in self.captured_bindings {
+            if binding.slot == slot
+                && self.captured_binding_hops(binding) == root_hops
+                && binding.name != DIRECT_EVAL_EXECUTION_CONTEXT_NAME
+                && binding.name != LEXICAL_ARGUMENTS_NAME
+            {
+                if binding.mode == BindingMode::Const {
+                    return false;
+                }
+                matched = true;
+            }
+        }
+        matched
+    }
+
+    /// Reads an already-resolved environment `cell` with its TDZ obligation,
+    /// leaving the value in `value` and throwing ReferenceError if
+    /// uninitialized. Follows import `TARGET` when cells may be linked.
+    pub(crate) fn read_resolved_env_cell_to_locals(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        slot: u32,
+        hops: u32,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        match self.env_slot_initialization(slot, hops) {
+            EnvSlotInitialization::BeforeAnyReference => {
+                self.emit_read_environment_cell_value(cell, value, function);
+            }
+            EnvSlotInitialization::Checked => {
+                let schema = self.runtime_schema();
+                let initialized = self.emit_read_environment_cell(cell, value, function);
+                initialized.load(function);
+                schema.release_i32_local(initialized, function);
+                function.instruction(&Instruction::I32Eqz);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_lexical_binding_uninitialized(function)?;
+                self.emit_propagate_current_throw(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes an already-resolved environment `cell` with SetMutableBinding
+    /// TDZ and immutability checks on the own cell (never following import
+    /// `TARGET`). Callers that already read `cell` in the same operation
+    /// (`i++`, `sum += x`) pass `already_initialized = true` to skip the
+    /// redundant second TDZ test.
+    pub(crate) fn write_resolved_env_cell_checked(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        slot: u32,
+        hops: u32,
+        already_initialized: bool,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        if !already_initialized
+            && self.env_slot_initialization(slot, hops) == EnvSlotInitialization::Checked
+        {
+            schema
+                .struct_type::<BindingCell>()
+                .field(BindingCellSchema::INITIALIZED)
+                .read(cell, schema, function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_lexical_binding_uninitialized(function)?;
+            self.emit_propagate_current_throw(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        if self.env_slot_is_statically_mutable(slot, hops) {
+            self.emit_write_environment_cell(cell, value, function);
+            return Ok(());
+        }
+        self.open_frame(ControlFrameKind::Block, function);
+        schema
+            .struct_type::<BindingCell>()
+            .field(BindingCellSchema::MUTABLE)
+            .read(cell, schema, function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        if !self.is_current_function_strict() {
+            schema
+                .struct_type::<BindingCell>()
+                .field(BindingCellSchema::IMMUTABLE_STRICT)
+                .read(cell, schema, function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::BrIf(1));
+        }
+        self.emit_lexical_binding_immutable(function)?;
+        self.emit_propagate_current_throw(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_write_environment_cell(cell, value, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        Ok(())
+    }
+
     /// An assignment checks the own cell before any import TARGET read. The
     /// unchecked write remains solely for declaration/head initialization.
     pub(crate) fn write_binding_from_locals_checked(
@@ -1017,60 +1304,8 @@ impl<'a> FunctionBuilder<'a> {
                 self.write_binding_from_locals(storage, value, function);
             }
             BindingStorage::EnvSlot { slot, hops } => {
-                let schema = self.runtime_schema();
-                let initialization = self.env_slot_initialization(slot, hops);
                 let cell = self.emit_binding_cell_local(slot, hops, function);
-                let error = schema.reserve_value_local(function);
-                match initialization {
-                    EnvSlotInitialization::Checked => {
-                        schema
-                            .struct_type::<BindingCell>()
-                            .field(BindingCellSchema::INITIALIZED)
-                            .read(&cell, schema, function);
-                        function.instruction(&Instruction::I32Eqz);
-                        self.open_frame(ControlFrameKind::If, function);
-                        self.emit_environment_native_error(
-                            NativeErrorKind::ReferenceError,
-                            RuntimeErrorMessage::LEXICAL_BINDING_ACCESSED_BEFORE_INITIALIZATION,
-                            &error,
-                            function,
-                        )?;
-                        self.emit_propagate_current_throw_if_needed(function);
-                        self.pop_control(ControlFrameKind::If);
-                        function.instruction(&Instruction::End);
-                    }
-                    // The SetMutableBinding immutability test below stays:
-                    // the proof covers initialization only.
-                    EnvSlotInitialization::BeforeAnyReference => {}
-                }
-                self.open_frame(ControlFrameKind::Block, function);
-                schema
-                    .struct_type::<BindingCell>()
-                    .field(BindingCellSchema::MUTABLE)
-                    .read(&cell, schema, function);
-                function.instruction(&Instruction::I32Eqz);
-                self.open_frame(ControlFrameKind::If, function);
-                if !self.is_current_function_strict() {
-                    schema
-                        .struct_type::<BindingCell>()
-                        .field(BindingCellSchema::IMMUTABLE_STRICT)
-                        .read(&cell, schema, function);
-                    function.instruction(&Instruction::I32Eqz);
-                    function.instruction(&Instruction::BrIf(1));
-                }
-                self.emit_environment_native_error(
-                    NativeErrorKind::TypeError,
-                    RuntimeErrorMessage::ASSIGNMENT_TO_CONSTANT_BINDING,
-                    &error,
-                    function,
-                )?;
-                self.emit_propagate_current_throw_if_needed(function);
-                self.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-                self.emit_write_environment_cell(&cell, value, function);
-                self.pop_control(ControlFrameKind::Block);
-                function.instruction(&Instruction::End);
-                error.clear(function);
+                self.write_resolved_env_cell_checked(&cell, slot, hops, false, value, function)?;
                 cell.clear(function);
             }
         }
@@ -1537,29 +1772,10 @@ impl<'a> FunctionBuilder<'a> {
                 self.check_local_binding_initialized(id, function)?;
                 value.copy_from(self.local_binding(id).value(), function);
             }
-            BindingStorage::EnvSlot { slot, hops }
-                if self.env_slot_initialization(slot, hops)
-                    == EnvSlotInitialization::BeforeAnyReference =>
-            {
-                let cell = self.emit_binding_cell_local(slot, hops, function);
-                self.emit_read_environment_cell_value(&cell, value, function);
-                cell.clear(function);
-            }
             BindingStorage::EnvSlot { slot, hops } => {
-                let schema = self.runtime_schema();
-                let initialized = self.read_env_slot_to_locals(slot, hops, value, function);
-                initialized.load(function);
-                schema.release_i32_local(initialized, function);
-                function.instruction(&Instruction::I32Eqz);
-                self.open_frame(ControlFrameKind::If, function);
-                self.emit_lexical_binding_uninitialized(value, function)?;
-                if let Some(target) = self.active_throw_target() {
-                    self.emit_branch_to_target(target, function);
-                } else {
-                    self.emit_return_current_completion(function);
-                }
-                self.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
+                let cell = self.emit_binding_cell_local(slot, hops, function);
+                self.read_resolved_env_cell_to_locals(&cell, slot, hops, value, function)?;
+                cell.clear(function);
             }
         }
         Ok(())
@@ -1576,10 +1792,8 @@ impl<'a> FunctionBuilder<'a> {
             initialized.load(function);
             function.instruction(&Instruction::I32Eqz);
             self.open_frame(ControlFrameKind::If, function);
-            let error = self.runtime_schema().reserve_value_local(function);
-            self.emit_lexical_binding_uninitialized(&error, function)?;
-            self.emit_propagate_current_throw_if_needed(function);
-            error.clear(function);
+            self.emit_lexical_binding_uninitialized(function)?;
+            self.emit_propagate_current_throw(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }

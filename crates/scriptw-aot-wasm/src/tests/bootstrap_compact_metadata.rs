@@ -241,24 +241,34 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
         "ThrowTypeError still publishes its non-extensible metadata on demand"
     );
 
-    let constructor = index("helper::main_function_allocate");
+    let allocator = index("helper::main_function_allocate");
     let arrow_header = index("helper::native_function_allocate");
+    let allocator_body = named_body(runtime.bytes(), allocator);
     assert_eq!(
-        named_body(runtime.bytes(), constructor)
+        allocator_body
             .iter()
             .filter(
                 |op| matches!(op, Operator::Call { function_index } if *function_index == metadata)
             )
             .count(),
         1,
-        "the outlined constructor allocation publishes its metadata"
+        "the outlined source function allocator publishes prototype metadata once"
+    );
+    assert_eq!(
+        allocator_body
+            .iter()
+            .filter(|op| {
+                matches!(op, Operator::Call { function_index } if *function_index == arrow_header)
+            })
+            .count(),
+        1,
+        "the outlined source function allocator delegates non-prototype protocols to native_function_allocate"
     );
 
-    // Source constructors publish through their allocator. Arrows allocate a
-    // header that already contains name and length. Resolve R exports and P
-    // imports separately, since they use different function ordinals.
-    let allocations = [constructor, arrow_header];
-    let mut exported_names = [None, None];
+    // Both source constructors and arrows now allocate through the generalized
+    // `main_function_allocate` helper in R. Resolve R's export and P's import
+    // separately, since they use different function ordinals.
+    let mut exported_name = None;
     for payload in (|mut p: wasmparser::Parser| {
         p.set_features(crate::runtime_identity::required_wasm_features());
         p
@@ -268,18 +278,15 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
         if let Payload::ExportSection(exports) = payload.unwrap() {
             for export in exports {
                 let export = export.unwrap();
-                if export.kind == wasmparser::ExternalKind::Func {
-                    if let Some(slot) = allocations.iter().position(|&index| index == export.index)
-                    {
-                        assert!(exported_names[slot].replace(export.name).is_none());
-                    }
+                if export.kind == wasmparser::ExternalKind::Func && export.index == allocator {
+                    assert!(exported_name.replace(export.name).is_none());
                 }
             }
         }
     }
-    let exported_names = exported_names.map(|name| name.expect("R exports the allocation helper"));
+    let exported_name = exported_name.expect("R exports the allocation helper");
     let mut imported_functions = 0;
-    let mut program_allocations = [None, None];
+    let mut program_allocator = None;
     let mut source_calls = Vec::new();
     for payload in (|mut p: wasmparser::Parser| {
         p.set_features(crate::runtime_identity::required_wasm_features());
@@ -295,14 +302,10 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
                         import.ty,
                         wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
                     ) {
-                        if import.module == crate::RUNTIME_IMPORT_NAMESPACE {
-                            if let Some(slot) =
-                                exported_names.iter().position(|&name| name == import.name)
-                            {
-                                assert!(program_allocations[slot]
-                                    .replace(imported_functions)
-                                    .is_none());
-                            }
+                        if import.module == crate::RUNTIME_IMPORT_NAMESPACE
+                            && import.name == exported_name
+                        {
+                            assert!(program_allocator.replace(imported_functions).is_none());
                         }
                         imported_functions += 1;
                     }
@@ -318,13 +321,11 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
             _ => {}
         }
     }
-    for (name, import) in exported_names.into_iter().zip(program_allocations) {
-        let import = import.expect("P imports the allocation helper");
-        assert!(
-            source_calls.contains(&import),
-            "P uses {name} for the corresponding source function"
-        );
-    }
+    let import = program_allocator.expect("P imports the allocation helper");
+    assert!(
+        source_calls.iter().filter(|&&callee| callee == import).count() >= 2,
+        "P uses {exported_name} for both the source constructor and the arrow function"
+    );
     expect_valid_module(&artifact, 0);
 }
 

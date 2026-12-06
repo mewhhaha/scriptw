@@ -38,8 +38,8 @@ use crate::function_entry::{
     RuntimeFunctionEntryDispatch,
 };
 use crate::gc_types::{
-    ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObjectSchema,
-    FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
+    CompletionLocals, ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema,
+    FunctionObjectSchema, FunctionProtocolCode, GcI32Constant, GcOperand, GlobalAbsenceWitness,
     GlobalAbsenceWitnessSchema, GlobalBuiltinBacking, GlobalBuiltinBackingSchema,
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage, JavaScriptObject,
     LocalArgumentsCallable, NamedBinding, NamedBindingTable, ObjectPropertyStorage, OrdinaryObject,
@@ -51,7 +51,8 @@ use crate::gc_types::{
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
 use crate::runtime_helpers::{
-    GlobalReadRecordArguments, GlobalReadRecordParameters, HelperParameters,
+    GlobalGetterOrMissArguments, GlobalGetterOrMissParameters, GlobalReadRecordArguments,
+    GlobalReadRecordParameters, HelperParameters,
 };
 
 /// How many records a site asks for after its first.
@@ -361,6 +362,74 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let result = schema.reserve_completion(function);
+        if let Ok(base) = self.runtime_helper_base() {
+            let hit = schema.reserve_i32_local(function);
+            schema
+                .call_helper(
+                    GlobalGetterOrMissArguments::new(
+                        descriptor,
+                        global,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    base,
+                    function,
+                )
+                .store(&result, hit, function);
+            hit.load(function);
+            schema.release_i32_local(hit, function);
+            function.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(miss, function);
+        } else {
+            self.emit_global_getter_completion_or_miss(
+                descriptor, global, &result, miss, function,
+            )?;
+        }
+        self.emit_propagate_pending_throw(&result, &[], function);
+        value.copy_from(result.value(), function);
+        result.clear(function);
+        Ok(())
+    }
+
+    /// Invokes a live ordinary JavaScript getter on a global property
+    /// descriptor with the Realm's global object as receiver. Returns
+    /// `(completion, 1)` once the getter is entered (including abrupt Throw
+    /// completions), or `(normal undefined, 0)` on any pre-call bailout.
+    pub(crate) fn compile_global_getter_or_miss_helper(&mut self) -> Result<Function, EmitError> {
+        let mut body = self.begin_helper_body(RuntimeHelperId::GlobalGetterOrMiss);
+        let p = self.helper_parameters::<GlobalGetterOrMissParameters>(&mut body);
+        let f = &mut body;
+        let s = self.runtime_schema();
+        let result = s.reserve_completion(f);
+        result.initialize(f);
+        let hit = s.reserve_i32_local(f);
+        hit.set_constant(0, f);
+        let miss = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_global_getter_completion_or_miss(&p.descriptor, &p.global, &result, miss, f)?;
+        hit.set_constant(1, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.clear_entry_program(f);
+        self.current_environment().set_null(s, f);
+        p.release(f);
+        result.emit(f);
+        hit.load(f);
+        s.release_i32_local(hit, f);
+        result.clear(f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
+    }
+
+    fn emit_global_getter_completion_or_miss(
+        &mut self,
+        descriptor: &GcLocal<PropertyDescriptor>,
+        global: &GcLocal<Environment, Nullable>,
+        result: &CompletionLocals,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let getter = schema
             .field(PropertyDescriptorSchema::GETTER)
             .read(descriptor, schema, function)
@@ -428,7 +497,6 @@ impl FunctionBuilder<'_> {
             function,
         );
         let caller_realm = self.load_current_realm(function);
-        let result = schema.reserve_completion(function);
         let called = self.open_frame(ControlFrameKind::Block, function);
         local.load(function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
@@ -479,9 +547,6 @@ impl FunctionBuilder<'_> {
         receiver.clear(function);
         local.clear(function);
         callable.clear(function);
-        self.emit_propagate_pending_throw(&result, &[], function);
-        value.copy_from(result.value(), function);
-        result.clear(function);
         Ok(())
     }
 

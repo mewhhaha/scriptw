@@ -21,10 +21,17 @@ impl ScriptLowerer<'_> {
         if op == AssignOp::Assign {
             let target =
                 RetainedGeneratorIdentifierTarget::capture_write_only(self, &mut capture, name);
+            let may_invoke_hooks = target.may_invoke_property_hooks();
             self.async_expression_prefix.as_mut()?.extend(capture);
+            if may_invoke_hooks {
+                self.observe_all_planned_source_as_unknown_property_hooks();
+                self.invalidate_unknown_user_code_effects();
+            }
             let value = self.lower_expression(rhs);
-            self.observe_all_planned_source_as_unknown_property_hooks();
-            self.invalidate_unknown_user_code_effects();
+            if may_invoke_hooks {
+                self.observe_all_planned_source_as_unknown_property_hooks();
+                self.invalidate_unknown_user_code_effects();
+            }
             return Some(target.put_value(self, value));
         }
         let operation = match op {
@@ -45,10 +52,17 @@ impl ScriptLowerer<'_> {
             }
         };
         let reference = RetainedGeneratorIdentifierReference::capture(self, &mut capture, name);
+        let may_invoke_hooks = reference.may_invoke_property_hooks();
         self.async_expression_prefix.as_mut()?.extend(capture);
+        if may_invoke_hooks {
+            self.observe_all_planned_source_as_unknown_property_hooks();
+            self.invalidate_unknown_user_code_effects();
+        }
         let value = self.lower_expression(rhs);
-        self.observe_all_planned_source_as_unknown_property_hooks();
-        self.invalidate_unknown_user_code_effects();
+        if may_invoke_hooks {
+            self.observe_all_planned_source_as_unknown_property_hooks();
+            self.invalidate_unknown_user_code_effects();
+        }
         let old = reference.old_value();
         let value = match operation {
             EagerCompoundAssignmentOp::Arithmetic(op) => self.combine_arithmetic(op, old, value),

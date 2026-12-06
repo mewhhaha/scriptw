@@ -455,6 +455,200 @@ impl<'a> FunctionBuilder<'a> {
             })
     }
 
+    pub(crate) fn compile_frame_push_pending_completion_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            FramePushPendingCompletionParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::FramePushPendingCompletion);
+        let parameters =
+            self.helper_parameters::<FramePushPendingCompletionParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let previous = schema
+            .reserve_gc_local::<CompletionRecord, Nullable>(&mut function)
+            .initialize(
+                schema
+                    .struct_type::<InvocationFrame>()
+                    .field(InvocationFrameSchema::PENDING_COMPLETION)
+                    .read(&parameters.frame, schema, &mut function)
+                    .reference(),
+                &mut function,
+            );
+        let return_stage =
+            GcI32DomainLocal::new(schema, AsyncGeneratorReturnStage::Unawaited, &mut function);
+        parameters.return_stage.load(&mut function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            AsyncGeneratorReturnStage::Awaited,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        return_stage.set_constant(AsyncGeneratorReturnStage::Awaited, &mut function);
+        function.instruction(&Instruction::End);
+        let record = schema
+            .reserve_gc_local::<CompletionRecord, NonNullable>(&mut function)
+            .initialize(
+                schema.struct_type::<CompletionRecord>().from_completion(
+                    &parameters.pending,
+                    &previous,
+                    &return_stage,
+                    schema,
+                    &mut function,
+                ),
+                &mut function,
+            );
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION)
+            .write(
+                &parameters.frame,
+                GcOperand::nullable_reference(&record, schema),
+                schema,
+                &mut function,
+            );
+        let depth = schema.reserve_i64_local(&mut function);
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION_DEPTH)
+            .read(&parameters.frame, schema, &mut function)
+            .store_i64(depth, &mut function);
+        depth.load(&mut function);
+        function.instruction(&Instruction::I64Const(1));
+        function.instruction(&Instruction::I64Add);
+        depth.store(&mut function);
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION_DEPTH)
+            .write(
+                &parameters.frame,
+                GcOperand::i64_local(depth),
+                schema,
+                &mut function,
+            );
+        schema.release_i64_local(depth, &mut function);
+        record.clear(&mut function);
+        return_stage.clear(schema, &mut function);
+        previous.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn compile_frame_finish_finally_completion_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            FrameFinishFinallyCompletionParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::FrameFinishFinallyCompletion);
+        let parameters =
+            self.helper_parameters::<FrameFinishFinallyCompletionParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion()
+            .copy_from(&parameters.current, &mut function);
+        let record = schema
+            .reserve_gc_local::<CompletionRecord, NonNullable>(&mut function)
+            .initialize(
+                schema
+                    .struct_type::<InvocationFrame>()
+                    .field(InvocationFrameSchema::PENDING_COMPLETION)
+                    .read(&parameters.frame, schema, &mut function)
+                    .reference()
+                    .require_non_null(&mut function),
+                &mut function,
+            );
+        let next = schema
+            .reserve_gc_local::<CompletionRecord, Nullable>(&mut function)
+            .initialize(
+                schema
+                    .struct_type::<CompletionRecord>()
+                    .field(CompletionRecordSchema::NEXT)
+                    .read(&record, schema, &mut function)
+                    .reference(),
+                &mut function,
+            );
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION)
+            .write(
+                &parameters.frame,
+                GcOperand::reference(&next, schema),
+                schema,
+                &mut function,
+            );
+        let depth = schema.reserve_i64_local(&mut function);
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION_DEPTH)
+            .read(&parameters.frame, schema, &mut function)
+            .store_i64(depth, &mut function);
+        depth.load(&mut function);
+        function.instruction(&Instruction::I64Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::Unreachable);
+        function.instruction(&Instruction::End);
+        depth.load(&mut function);
+        function.instruction(&Instruction::I64Const(1));
+        function.instruction(&Instruction::I64Sub);
+        depth.store(&mut function);
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::PENDING_COMPLETION_DEPTH)
+            .write(
+                &parameters.frame,
+                GcOperand::i64_local(depth),
+                schema,
+                &mut function,
+            );
+        self.completion().kind().load(&mut function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        schema.struct_type::<CompletionRecord>().read_into(
+            &record,
+            self.completion(),
+            schema,
+            &mut function,
+        );
+        parameters
+            .async_gen
+            .load(schema, &mut function)
+            .is_null(&mut function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let activation = schema
+            .reserve_gc_local::<AsyncGeneratorActivation, NonNullable>(&mut function)
+            .initialize(
+                parameters
+                    .async_gen
+                    .load(schema, &mut function)
+                    .require_non_null(&mut function),
+                &mut function,
+            );
+        let stage =
+            GcI32DomainLocal::new(schema, AsyncGeneratorReturnStage::Unawaited, &mut function);
+        schema
+            .struct_type::<CompletionRecord>()
+            .field(CompletionRecordSchema::RETURN_STAGE)
+            .read(&record, schema, &mut function)
+            .store_domain(&stage, &mut function);
+        schema
+            .struct_type::<AsyncGeneratorActivation>()
+            .field(AsyncGeneratorActivationSchema::RETURN_STAGE)
+            .write(&activation, stage.operand(), schema, &mut function);
+        stage.clear(schema, &mut function);
+        activation.clear(&mut function);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+        schema.release_i64_local(depth, &mut function);
+        next.clear(&mut function);
+        record.clear(&mut function);
+        self.completion().emit(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     fn emit_push_generator_pending_completion(
         &mut self,
         function: &mut Function,
@@ -472,6 +666,42 @@ impl<'a> FunctionBuilder<'a> {
     fn emit_push_pending_completion(&self, function: &mut Function) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let frame = self.pending_completion_frame()?;
+        if let Ok(base) = self.runtime_helper_base() {
+            if let Some(crate::function_entry::ResumableEntryLocals::AsyncGenerator(activation)) =
+                self.body_entry_locals()
+                    .and_then(|entry| entry.resume_activation())
+            {
+                let return_stage = schema.reserve_i32_local(function);
+                schema
+                    .struct_type::<AsyncGeneratorActivation>()
+                    .field(AsyncGeneratorActivationSchema::RETURN_STAGE)
+                    .read(activation, schema, function)
+                    .store(return_stage, function);
+                schema.call_helper(
+                    crate::runtime_helpers::FramePushPendingCompletionArguments::new(
+                        frame,
+                        self.completion(),
+                        return_stage,
+                    ),
+                    base,
+                    function,
+                );
+                schema.release_i32_local(return_stage, function);
+            } else {
+                schema.call_helper(
+                    crate::runtime_helpers::FramePushPendingCompletionArguments::new(
+                        frame,
+                        self.completion(),
+                        GcIndex::Constant(
+                            GcI32Constant::encode(AsyncGeneratorReturnStage::Unawaited) as u32,
+                        ),
+                    ),
+                    base,
+                    function,
+                );
+            }
+            return Ok(());
+        }
         let previous = schema
             .reserve_gc_local::<CompletionRecord, Nullable>(function)
             .initialize(
@@ -537,11 +767,50 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
-    fn emit_pop_and_restore_generator_pending_completion(
-        &mut self,
+    fn emit_finish_finally_pending_completion(
+        &self,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_pop_and_restore_pending_completion(function)
+        let schema = self.runtime_schema();
+        if let Ok(base) = self.runtime_helper_base() {
+            let frame = self.pending_completion_frame()?;
+            let async_gen = if let Some(
+                crate::function_entry::ResumableEntryLocals::AsyncGenerator(activation),
+            ) = self
+                .body_entry_locals()
+                .and_then(|entry| entry.resume_activation())
+            {
+                schema
+                    .reserve_gc_local::<AsyncGeneratorActivation, Nullable>(function)
+                    .initialize(activation.load(schema, function).nullable(), function)
+            } else {
+                schema
+                    .reserve_gc_local::<AsyncGeneratorActivation, Nullable>(function)
+                    .initialize_null(schema, function)
+            };
+            schema
+                .call_helper(
+                    crate::runtime_helpers::FrameFinishFinallyCompletionArguments::new(
+                        frame,
+                        self.completion(),
+                        &async_gen,
+                    ),
+                    base,
+                    function,
+                )
+                .store(self.completion(), function);
+            async_gen.clear(function);
+            return Ok(());
+        }
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_pop_pending_completion(true, function)?;
+        function.instruction(&Instruction::Else);
+        self.emit_pop_pending_completion(false, function)?;
+        function.instruction(&Instruction::End);
+        Ok(())
     }
 
     fn emit_pop_and_restore_async_pending_completion(
@@ -555,6 +824,10 @@ impl<'a> FunctionBuilder<'a> {
         &self,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.runtime_helper_base().is_ok() {
+            self.completion().set_kind(CompletionKind::Normal, function);
+            return self.emit_finish_finally_pending_completion(function);
+        }
         self.emit_pop_pending_completion(true, function)
     }
 
@@ -641,26 +914,6 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
-    fn emit_discard_generator_pending_completion(
-        &mut self,
-        function: &mut Function,
-    ) -> Result<(), EmitError> {
-        self.emit_discard_pending_completion(function)
-    }
-
-    fn emit_discard_async_pending_completion(
-        &mut self,
-        function: &mut Function,
-    ) -> Result<(), EmitError> {
-        self.emit_discard_pending_completion(function)
-    }
-
-    fn emit_discard_pending_completion(&self, function: &mut Function) -> Result<(), EmitError> {
-        // A finalizer's new abrupt completion also owns its current Return
-        // stage; discarding the parked record must preserve both.
-        self.emit_pop_pending_completion(false, function)
-    }
-
     fn emit_prepare_fresh_return(&self, function: &mut Function) -> Result<(), EmitError> {
         if self.current_function_meta().is_some_and(|meta| {
             meta.protocol().execution_kind() == FunctionExecutionKind::AsyncGenerator
@@ -709,7 +962,7 @@ impl<'a> FunctionBuilder<'a> {
 
     pub(crate) fn emit_return_current_completion(&self, function: &mut Function) {
         self.emit_retire_abandoned_identifier_references_if_throw(function);
-        if self.statement_list_value_context.is_some() {
+        if self.generator_statement_list_has_retirement(None) {
             self.completion().kind().load(function);
             function.instruction(&Instruction::I32Const(CompletionKind::Return.code() as i32));
             function.instruction(&Instruction::I32Eq);
@@ -858,6 +1111,66 @@ impl<'a> FunctionBuilder<'a> {
     /// right, and they are now double counts: the sink sees those `If`s. There
     /// is no `extra_depth` to forward, so a caller standing inside frames of
     /// its own no longer has to declare them.
+    fn emit_propagate_current_return(&mut self, function: &mut Function) -> Result<(), EmitError> {
+        if let Some(target) = self.finally_stack.last().copied() {
+            self.emit_branch_to_target(target, function);
+        } else {
+            self.emit_derived_constructor_body_result(function)?;
+            self.emit_return_current_completion(function);
+        }
+        Ok(())
+    }
+
+    fn emit_propagate_async_generator_return(&self, function: &mut Function) {
+        self.emit_retire_abandoned_identifier_references(function);
+        if let Some(target) = self.finally_stack.last().copied() {
+            self.emit_branch_to_target(target, function);
+        } else {
+            self.emit_return_current_completion(function);
+        }
+    }
+
+    fn emit_dispatch_throw_or_return_completion(
+        &mut self,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(COMPLETION_KIND_THROW as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_propagate_current_throw(function);
+        function.instruction(&Instruction::Else);
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(COMPLETION_KIND_RETURN as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_propagate_current_return(function)?;
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+        Ok(())
+    }
+
+    fn emit_dispatch_async_generator_throw_or_return_completion(&self, function: &mut Function) {
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(COMPLETION_KIND_THROW as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_retire_abandoned_identifier_references(function);
+        if let Some(target) = self.active_throw_target() {
+            self.emit_branch_to_target(target, function);
+        } else {
+            self.emit_return_current_completion(function);
+        }
+        function.instruction(&Instruction::Else);
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(COMPLETION_KIND_RETURN as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_propagate_async_generator_return(function);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+    }
+
     pub(crate) fn emit_dispatch_current_completion(
         &mut self,
         function: &mut Function,
@@ -872,12 +1185,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(COMPLETION_KIND_RETURN as i32));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
-        if let Some(target) = self.finally_stack.last().copied() {
-            self.emit_branch_to_target(target, function);
-        } else {
-            self.emit_derived_constructor_body_result(function)?;
-            self.emit_return_current_completion(function);
-        }
+        self.emit_propagate_current_return(function)?;
         function.instruction(&Instruction::Else);
         self.completion().kind().load(function);
         function.instruction(&Instruction::I32Const(COMPLETION_KIND_BREAK as i32));
@@ -915,12 +1223,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(COMPLETION_KIND_RETURN as i32));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_retire_abandoned_identifier_references(function);
-        if let Some(target) = self.finally_stack.last().copied() {
-            self.emit_branch_to_target(target, function);
-        } else {
-            self.emit_return_current_completion(function);
-        }
+        self.emit_propagate_async_generator_return(function);
         // A Break or Continue that a yielding or awaiting finalizer has held
         // pending resumes toward its target once the finalizer completes
         // normally; dropping it here would silently continue the loop.
@@ -1215,7 +1518,6 @@ impl<'a> FunctionBuilder<'a> {
         initialize_bindings: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
         let generator = self.current_function_meta().is_some_and(|meta| {
             meta.protocol().execution_kind() == FunctionExecutionKind::Generator
         });
@@ -1233,26 +1535,14 @@ impl<'a> FunctionBuilder<'a> {
                     }
                 })
                 .unwrap_or(entry_state);
-            let point = self.emit_resumable_resume_point(function)?;
-            point.load(function);
-            function.instruction(&Instruction::I32Const(entry_state as i32));
-            function.instruction(&Instruction::I32GeU);
-            point.load(function);
-            function.instruction(&Instruction::I32Const(exit_state as i32));
-            function.instruction(&Instruction::I32LeU);
-            function.instruction(&Instruction::I32And);
-            schema.release_i32_local(point, function);
+            self.emit_resumable_state_in_range(entry_state, exit_state, true, function)?;
             self.open_frame(ControlFrameKind::If, function);
         }
         if let Some(environment) = &block.lexical_environment {
             self.emit_enter_resumable_block_environment(environment, entry_state, function)?;
         }
-        if initialize_bindings {
-            let point = self.emit_resumable_resume_point(function)?;
-            point.load(function);
-            function.instruction(&Instruction::I32Const(entry_state as i32));
-            function.instruction(&Instruction::I32Eq);
-            schema.release_i32_local(point, function);
+        if initialize_bindings && Self::has_direct_lexical_bindings(&block.statements) {
+            self.emit_resumable_state_equals(entry_state, function)?;
             self.open_frame(ControlFrameKind::If, function);
             self.initialize_direct_lexical_bindings(&block.statements, function);
             self.pop_control(ControlFrameKind::If);
@@ -1795,6 +2085,102 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
+    fn has_direct_lexical_bindings(statements: &[StatementIr]) -> bool {
+        for statement in statements {
+            let found = match statement {
+                StatementIr::AsyncGeneratorForIn(_)
+                | StatementIr::AsyncGeneratorForOf(_)
+                | StatementIr::AsyncGeneratorResourceScope(_)
+                | StatementIr::OrdinaryGeneratorSwitch(_)
+                | StatementIr::AsyncGeneratorSwitch(_) => false,
+                StatementIr::AsyncGeneratorResourceRegistration(_)
+                | StatementIr::Lexical { .. } => true,
+                StatementIr::OrdinaryGeneratorArrayDestructuring(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().block().statements)
+                }
+                StatementIr::AsyncFunctionArrayDestructuring(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().statements)
+                }
+                StatementIr::AsyncGeneratorArrayDestructuring(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().block().statements)
+                }
+                StatementIr::OrdinaryGeneratorWith(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().block().statements)
+                }
+                StatementIr::AsyncFunctionWith(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().statements)
+                }
+                StatementIr::AsyncGeneratorWith(plan) => {
+                    Self::has_direct_lexical_bindings(&plan.body().block().statements)
+                }
+                StatementIr::EmptyStatementCompletion(item) => {
+                    Self::has_direct_lexical_bindings(std::slice::from_ref(item.statement()))
+                }
+                StatementIr::LexicalBlock(statements) => {
+                    Self::has_direct_lexical_bindings(statements)
+                }
+                StatementIr::SyncDisposableScope {
+                    resources, body, ..
+                } => {
+                    resources.iter().next().is_some()
+                        || Self::has_direct_lexical_bindings(&body.statements)
+                }
+                StatementIr::AsyncDisposableScope {
+                    resources, body, ..
+                } => {
+                    resources.iter().next().is_some()
+                        || Self::has_direct_lexical_bindings(&body.statements)
+                }
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr:
+                        ExprIr::ArrayDestructure {
+                            pattern,
+                            evaluation: ArrayDestructuringEvaluationIr::BindingInitialization,
+                            ..
+                        },
+                    ..
+                }) => {
+                    let mut has_lexical = false;
+                    pattern.visit_bindings(&mut |mode, _| {
+                        if mode != BindingMode::Var {
+                            has_lexical = true;
+                        }
+                    });
+                    has_lexical
+                }
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr: ExprIr::ObjectDestructure { pattern, .. },
+                    ..
+                }) => {
+                    let mut has_lexical = false;
+                    pattern.visit_bindings(&mut |mode, _| {
+                        if mode != BindingMode::Var {
+                            has_lexical = true;
+                        }
+                    });
+                    has_lexical
+                }
+                StatementIr::DeclarationEvaluation(TypedExpr {
+                    expr: ExprIr::ObjectDestructuringOperation(operation),
+                    ..
+                }) => {
+                    let mut has_lexical = false;
+                    operation.visit_bindings(&mut |mode, _| {
+                        if mode != BindingMode::Var {
+                            has_lexical = true;
+                        }
+                    });
+                    has_lexical
+                }
+                _ => false,
+            };
+            if found {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(crate) fn initialize_direct_lexical_bindings(
         &mut self,
         statements: &[StatementIr],
@@ -1988,7 +2374,6 @@ impl<'a> FunctionBuilder<'a> {
             ));
         };
         let schema = self.runtime_schema();
-        let point = self.emit_resumable_resume_point(function)?;
         let frame = schema.reserve_gc_local(function).initialize(
             self.pending_completion_frame()?.load(schema, function),
             function,
@@ -1999,17 +2384,9 @@ impl<'a> FunctionBuilder<'a> {
                 Some(environment)
             }
         };
-        point.load(function);
-        function.instruction(&Instruction::I32Const(*entry_state as i32));
-        function.instruction(&Instruction::I32GeU);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(*resume_state as i32));
-        function.instruction(&Instruction::I32LeU);
-        function.instruction(&Instruction::I32And);
+        self.emit_resumable_state_in_range(*entry_state, *resume_state, true, function)?;
         self.open_frame(ControlFrameKind::If, function);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(*entry_state as i32));
-        function.instruction(&Instruction::I32Eq);
+        self.emit_resumable_state_equals(*entry_state, function)?;
         self.open_frame(ControlFrameKind::If, function);
         if fresh.is_none() {
             self.initialize_direct_lexical_bindings(before_suspension, function);
@@ -2099,7 +2476,6 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         frame.clear(function);
-        schema.release_i32_local(point, function);
         Ok(())
     }
 
@@ -2176,12 +2552,13 @@ impl<'a> FunctionBuilder<'a> {
         state: u32,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
-        let point = self.emit_resumable_resume_point(function)?;
-        point.load(function);
-        function.instruction(&Instruction::I32Const(state as i32));
-        function.instruction(&Instruction::I32Eq);
-        schema.release_i32_local(point, function);
+        self.emit_load_resumable_resume_point(function)?;
+        if state == 0 {
+            function.instruction(&Instruction::I32Eqz);
+        } else {
+            function.instruction(&Instruction::I32Const(state as i32));
+            function.instruction(&Instruction::I32Eq);
+        }
         Ok(())
     }
 
@@ -2191,11 +2568,37 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let point = schema.reserve_i32_local(function);
+        let entry = self.body_entry_locals().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
+        let activation = entry.resume_activation().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
+        let cached = entry.resume_point().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
         function.instruction(&Instruction::I32Const(state as i32));
-        point.store(function);
-        self.emit_set_resumable_resume_point_local(point, function)?;
-        schema.release_i32_local(point, function);
+        cached.store(function);
+        match activation {
+            crate::function_entry::ResumableEntryLocals::Generator(activation) => schema
+                .struct_type::<GeneratorActivation>()
+                .field(GeneratorActivationSchema::RESUME_POINT)
+                .write(activation, GcOperand::i32(state as i32), schema, function),
+            crate::function_entry::ResumableEntryLocals::Async(activation) => schema
+                .struct_type::<AsyncActivation>()
+                .field(AsyncActivationSchema::RESUME_POINT)
+                .write(activation, GcOperand::i32(state as i32), schema, function),
+            crate::function_entry::ResumableEntryLocals::AsyncGenerator(activation) => schema
+                .struct_type::<AsyncGeneratorActivation>()
+                .field(AsyncGeneratorActivationSchema::RESUME_POINT)
+                .write(activation, GcOperand::i32(state as i32), schema, function),
+        }
         Ok(())
     }
     fn emit_set_resumable_resume_point_local(
@@ -2204,14 +2607,23 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let activation = self
-            .body_entry_locals()
-            .and_then(|entry| entry.resume_activation())
-            .ok_or_else(|| {
-                EmitError::unsupported(
-                    "compiler invariant: state publication has no resumable activation",
-                )
-            })?;
+        let entry = self.body_entry_locals().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
+        let activation = entry.resume_activation().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
+        let cached = entry.resume_point().ok_or_else(|| {
+            EmitError::unsupported(
+                "compiler invariant: state publication has no resumable activation",
+            )
+        })?;
+        point.load(function);
+        cached.store(function);
         match activation {
             crate::function_entry::ResumableEntryLocals::Generator(activation) => schema
                 .struct_type::<GeneratorActivation>()
@@ -2270,21 +2682,13 @@ impl<'a> FunctionBuilder<'a> {
                 "compiler invariant: resumable branch requires its checked plan",
             ));
         };
-        let schema = self.runtime_schema();
-        let point = self.emit_resumable_resume_point(function)?;
-        point.load(function);
-        function.instruction(&Instruction::I32Const(*entry_state as i32));
-        function.instruction(&Instruction::I32Eq);
+        self.emit_resumable_state_equals(*entry_state, function)?;
         for state in [then_resume_state, else_resume_state].into_iter().flatten() {
-            point.load(function);
-            function.instruction(&Instruction::I32Const(*state as i32));
-            function.instruction(&Instruction::I32Eq);
+            self.emit_resumable_state_equals(*state, function)?;
             function.instruction(&Instruction::I32Or);
         }
         self.open_frame(ControlFrameKind::If, function);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(*entry_state as i32));
-        function.instruction(&Instruction::I32Eq);
+        self.emit_resumable_state_equals(*entry_state, function)?;
         self.open_frame(ControlFrameKind::If, function);
         self.compile_truthy_i32(condition, function)?;
         self.emit_propagate_current_throw_if_needed(function);
@@ -2320,9 +2724,7 @@ impl<'a> FunctionBuilder<'a> {
             ),
         ] {
             if let Some(resume_state) = resume_state {
-                point.load(function);
-                function.instruction(&Instruction::I32Const(resume_state as i32));
-                function.instruction(&Instruction::I32Eq);
+                self.emit_resumable_state_equals(resume_state, function)?;
                 self.open_frame(ControlFrameKind::If, function);
                 if let Some(yielded) = yielded {
                     self.compile_statement(yielded, function)?;
@@ -2338,7 +2740,6 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(point, function);
         Ok(())
     }
 
@@ -2494,7 +2895,7 @@ impl<'a> FunctionBuilder<'a> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        self.emit_dispatch_async_generator_completion(function);
+        self.emit_dispatch_async_generator_throw_or_return_completion(function);
         match resume_mode {
             GeneratorResumeModeIr::Ignore => {
                 if !self.has_generator_statement_list_value() {
@@ -2503,7 +2904,7 @@ impl<'a> FunctionBuilder<'a> {
             }
             GeneratorResumeModeIr::Return => {
                 self.set_completion_kind(CompletionKind::Return, function);
-                self.emit_dispatch_async_generator_completion(function);
+                self.emit_propagate_async_generator_return(function);
             }
             GeneratorResumeModeIr::AssignIdentifier(name) => {
                 self.emit_resumed_binding_assignment(name, &resumed, function)?;
@@ -2609,7 +3010,7 @@ impl<'a> FunctionBuilder<'a> {
         self.set_completion_kind(CompletionKind::Return, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.emit_dispatch_async_generator_completion(function);
+        self.emit_dispatch_async_generator_throw_or_return_completion(function);
         match resume_mode {
             AsyncResumeModeIr::Ignore => {
                 if !self.has_generator_statement_list_value() {
@@ -2619,7 +3020,7 @@ impl<'a> FunctionBuilder<'a> {
             AsyncResumeModeIr::Return => {
                 self.emit_mark_async_generator_return_awaited(&activation, function);
                 self.set_completion_kind(CompletionKind::Return, function);
-                self.emit_dispatch_async_generator_completion(function);
+                self.emit_propagate_async_generator_return(function);
             }
             AsyncResumeModeIr::AssignIdentifier(name) => {
                 self.emit_resumed_binding_assignment(name, &resumed, function)?;
@@ -2736,7 +3137,7 @@ impl<'a> FunctionBuilder<'a> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
         }
-        self.emit_dispatch_current_completion(function)?;
+        self.emit_dispatch_throw_or_return_completion(function)?;
         match resume_mode {
             GeneratorResumeModeIr::Ignore => {
                 if !self.has_generator_statement_list_value() {
@@ -2745,7 +3146,7 @@ impl<'a> FunctionBuilder<'a> {
             }
             GeneratorResumeModeIr::Return => {
                 self.set_completion_kind(CompletionKind::Return, function);
-                self.emit_dispatch_current_completion(function)?;
+                self.emit_propagate_current_return(function)?;
             }
             GeneratorResumeModeIr::AssignIdentifier(name) => {
                 self.emit_resumed_binding_assignment(name, &resumed, function)?;
@@ -2813,7 +3214,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
         self.set_completion_kind(CompletionKind::Throw, function);
-        self.emit_dispatch_current_completion(function)?;
+        self.emit_propagate_current_throw(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         match resume_mode {
@@ -2824,7 +3225,7 @@ impl<'a> FunctionBuilder<'a> {
             }
             AsyncResumeModeIr::Return => {
                 self.set_completion_kind(CompletionKind::Return, function);
-                self.emit_dispatch_current_completion(function)?;
+                self.emit_propagate_current_return(function)?;
             }
             AsyncResumeModeIr::AssignIdentifier(name) => {
                 self.emit_resumed_binding_assignment(name, &resumed, function)?;
@@ -3867,20 +4268,39 @@ impl<'a> FunctionBuilder<'a> {
         inclusive_end: bool,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
-        let point = self.emit_resumable_resume_point(function)?;
-        point.load(function);
-        function.instruction(&Instruction::I32Const(start_state as i32));
-        function.instruction(&Instruction::I32GeU);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(end_state as i32));
+        let _ = self
+            .body_entry_locals()
+            .and_then(|entry| entry.resume_point())
+            .ok_or_else(|| {
+                EmitError::unsupported(
+                    "compiler invariant: resumable statement has no body activation",
+                )
+            })?;
+        if (!inclusive_end && start_state >= end_state)
+            || (inclusive_end && start_state > end_state)
+        {
+            function.instruction(&Instruction::I32Const(0));
+            return Ok(());
+        }
+        if (inclusive_end && start_state == end_state)
+            || (!inclusive_end && end_state == start_state + 1)
+        {
+            return self.emit_resumable_state_equals(start_state, function);
+        }
+        self.emit_load_resumable_resume_point(function)?;
+        let span = if start_state == 0 {
+            end_state
+        } else {
+            function.instruction(&Instruction::I32Const(start_state as i32));
+            function.instruction(&Instruction::I32Sub);
+            end_state - start_state
+        };
+        function.instruction(&Instruction::I32Const(span as i32));
         function.instruction(&if inclusive_end {
             Instruction::I32LeU
         } else {
             Instruction::I32LtU
         });
-        function.instruction(&Instruction::I32And);
-        schema.release_i32_local(point, function);
         Ok(())
     }
 
@@ -3919,9 +4339,7 @@ impl<'a> FunctionBuilder<'a> {
         finally_entry_state: u32,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
-        let point = self.emit_resumable_resume_point(function)?;
-        point.load(function);
+        self.emit_load_resumable_resume_point(function)?;
         function.instruction(&Instruction::I32Const(finally_entry_state as i32));
         let inclusive = self.current_function_meta().is_some_and(|meta| {
             meta.protocol().execution_kind() == FunctionExecutionKind::AsyncGenerator
@@ -3931,7 +4349,6 @@ impl<'a> FunctionBuilder<'a> {
         } else {
             Instruction::I32LtU
         });
-        schema.release_i32_local(point, function);
         Ok(())
     }
 
@@ -3988,13 +4405,13 @@ impl<'a> FunctionBuilder<'a> {
         self.push_scope();
         let thrown = self.runtime_schema().reserve_value_local(function);
         thrown.copy_from(self.completion().value(), function);
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_set_resumable_resume_point(catch_entry_state, function)?;
-        function.instruction(&Instruction::End);
         if let Some(environment) = catch_parameter_environment {
+            self.completion().kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+            function.instruction(&Instruction::End);
             self.emit_enter_resumable_lexical_environment(
                 environment,
                 catch_entry_state,
@@ -4019,6 +4436,9 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
+        if catch_parameter_environment.is_none() {
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        }
         self.write_binding_from_locals(catch_storage, &thrown, function);
         self.emit_statement_result(function);
         function.instruction(&Instruction::End);
@@ -4105,14 +4525,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_pop_and_restore_generator_pending_completion(function)?;
-        function.instruction(&Instruction::Else);
-        self.emit_discard_generator_pending_completion(function)?;
-        function.instruction(&Instruction::End);
+        self.emit_finish_finally_pending_completion(function)?;
         self.emit_set_resumable_resume_point(generator_plan.exit_state, function)?;
         self.emit_dispatch_current_completion(function)?;
 
@@ -4192,13 +4605,13 @@ impl<'a> FunctionBuilder<'a> {
         self.push_scope();
         let thrown = self.runtime_schema().reserve_value_local(function);
         thrown.copy_from(self.completion().value(), function);
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_set_resumable_resume_point(catch_entry_state, function)?;
-        function.instruction(&Instruction::End);
         if let Some(environment) = catch_parameter_environment {
+            self.completion().kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+            function.instruction(&Instruction::End);
             self.emit_enter_resumable_lexical_environment(
                 environment,
                 catch_entry_state,
@@ -4223,6 +4636,9 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
+        if catch_parameter_environment.is_none() {
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        }
         self.write_binding_from_locals(catch_storage, &thrown, function);
         self.emit_statement_result(function);
         function.instruction(&Instruction::End);
@@ -4263,14 +4679,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_pop_and_restore_generator_pending_completion(function)?;
-        function.instruction(&Instruction::Else);
-        self.emit_discard_generator_pending_completion(function)?;
-        function.instruction(&Instruction::End);
+        self.emit_finish_finally_pending_completion(function)?;
         self.emit_set_resumable_resume_point(generator_plan.exit_state, function)?;
         self.emit_dispatch_current_completion(function)?;
 
@@ -4369,7 +4778,9 @@ impl<'a> FunctionBuilder<'a> {
             || self.current_function_meta().is_some_and(|meta| {
                 meta.protocol().execution_kind() == FunctionExecutionKind::Async
             });
-        if restores_catch_environment {
+        let set_resume_point_before_env =
+            restores_catch_environment && catch_parameter_environment.is_some();
+        if set_resume_point_before_env {
             self.completion().kind().load(function);
             function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
             function.instruction(&Instruction::I32Eq);
@@ -4417,7 +4828,9 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.write_binding_from_locals(catch_storage, &thrown, function);
         self.emit_statement_result(function);
-        self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        if !set_resume_point_before_env {
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        }
         function.instruction(&Instruction::End);
         thrown.clear(function);
 
@@ -4541,7 +4954,9 @@ impl<'a> FunctionBuilder<'a> {
             || self.current_function_meta().is_some_and(|meta| {
                 meta.protocol().execution_kind() == FunctionExecutionKind::Async
             });
-        if restores_catch_environment {
+        let set_resume_point_before_env =
+            restores_catch_environment && catch_parameter_environment.is_some();
+        if set_resume_point_before_env {
             self.completion().kind().load(function);
             function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
             function.instruction(&Instruction::I32Eq);
@@ -4589,7 +5004,9 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.write_binding_from_locals(catch_storage, &thrown, function);
         self.emit_statement_result(function);
-        self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        if !set_resume_point_before_env {
+            self.emit_set_resumable_resume_point(catch_entry_state, function)?;
+        }
         function.instruction(&Instruction::End);
         thrown.clear(function);
 
@@ -4626,14 +5043,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_pop_and_restore_async_pending_completion(function)?;
-        function.instruction(&Instruction::Else);
-        self.emit_discard_async_pending_completion(function)?;
-        function.instruction(&Instruction::End);
+        self.emit_finish_finally_pending_completion(function)?;
         self.emit_set_resumable_resume_point(async_plan.exit_state, function)?;
         self.emit_dispatch_async_completion(function)?;
 
@@ -4720,14 +5130,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        self.completion().kind().load(function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_pop_and_restore_async_pending_completion(function)?;
-        function.instruction(&Instruction::Else);
-        self.emit_discard_async_pending_completion(function)?;
-        function.instruction(&Instruction::End);
+        self.emit_finish_finally_pending_completion(function)?;
         self.emit_set_resumable_resume_point(async_plan.exit_state, function)?;
         self.emit_dispatch_async_completion(function)?;
 

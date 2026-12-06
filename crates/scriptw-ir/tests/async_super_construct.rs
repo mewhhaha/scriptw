@@ -130,10 +130,18 @@ fn awaited_super_captures_original_constructor_and_new_target_before_argument_ev
     });
     assert_eq!(slots.into_iter().collect::<BTreeSet<_>>().len(), 2);
     assert_eq!(operation.arguments().len(), 3);
-    assert!(operation
-        .arguments()
-        .iter()
-        .all(|argument| matches!(argument.expr, ExprIr::Identifier(_))));
+    assert!(matches!(
+        operation.arguments()[0].expr,
+        ExprIr::Identifier(_)
+    ));
+    assert!(matches!(
+        operation.arguments()[1].expr,
+        ExprIr::Identifier(_)
+    ));
+    assert!(matches!(
+        operation.arguments()[2].expr,
+        ExprIr::CallIndirect { .. }
+    ));
     assert!(!statements.iter().any(|statement| matches!(
         expression(statement).map(|value| &value.expr),
         Some(ExprIr::SuperConstruct { .. })

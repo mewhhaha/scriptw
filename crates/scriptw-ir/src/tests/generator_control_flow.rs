@@ -402,7 +402,7 @@ fn nested_generator_return_operands_retain_values_across_the_source_yield() {
             _ => None,
         })
         .expect("the source yield retains its resumed value");
-    let (return_index, lhs, rhs) = statements
+    let (return_index, rhs) = statements
         .iter()
         .enumerate()
         .find_map(|(index, statement)| {
@@ -413,39 +413,27 @@ fn nested_generator_return_operands_retain_values_across_the_source_yield() {
             else {
                 return None;
             };
-            let (ExprIr::Identifier(lhs), ExprIr::Identifier(rhs)) = (&lhs.expr, &rhs.expr) else {
-                panic!("addition consumes the two retained source operands");
+            assert!(
+                matches!(lhs.expr, ExprIr::Number(value) if value == 1f64.to_bits()),
+                "pure literal lhs stays inline without a redundant staging cell: {:?}",
+                lhs.expr
+            );
+            let ExprIr::Identifier(rhs) = &rhs.expr else {
+                panic!("addition consumes the retained yield operand: {:?}", rhs.expr);
             };
-            Some((index, lhs, rhs))
+            Some((index, rhs))
         })
         .expect("source addition follows the yield");
-    let lhs_index = statements
-        .iter()
-        .position(|statement| {
-            matches!(statement,
-        StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::Number(value), .. }, .. }
-            if name == lhs && *value == 1f64.to_bits())
-        })
-        .unwrap();
-    let rhs_index = statements
-        .iter()
-        .position(|statement| {
-            matches!(statement,
-        StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::Identifier(value), .. }, .. }
-            if name == rhs && value == received)
-        })
-        .unwrap();
-    assert!(lhs_index < yield_index && yield_index < rhs_index && rhs_index < return_index);
-    for name in [lhs, rhs, received] {
-        assert_eq!(
-            function
-                .owned_env_bindings
-                .iter()
-                .filter(|binding| &binding.name == name)
-                .count(),
-            1
-        );
-    }
+    assert_eq!(rhs, received);
+    assert!(yield_index < return_index);
+    assert_eq!(
+        function
+            .owned_env_bindings
+            .iter()
+            .filter(|binding| &binding.name == received)
+            .count(),
+        1
+    );
 }
 
 #[test]

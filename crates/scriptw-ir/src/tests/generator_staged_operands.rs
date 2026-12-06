@@ -81,30 +81,16 @@ fn generator_compound_identifier_retains_old_getvalue_and_the_original_declarati
         .unwrap();
     let mut statements = Vec::new();
     staged_operand_statements(&function.body.statements, &mut statements);
-    let (old_index, old_name, original, captured) = statements
+    let (old_index, old_name, original) = statements
         .iter()
         .enumerate()
         .find_map(|(index, statement)| {
             if let StatementIr::Lexical { name, init, .. } = statement {
                 if name.starts_with("$generator.compound.old.") {
-                    let ExprIr::EnvironmentIdentifier(identifier) = &init.expr else {
-                        panic!("actual captured GetValue must be retained");
+                    let ExprIr::Identifier(original) = &init.expr else {
+                        panic!("plain mutable local reads its declarative binding directly: {:?}", init.expr);
                     };
-                    let EnvironmentIdentifierOperationIr::CaptureAssignmentReference { capture } =
-                        &identifier.operation
-                    else {
-                        panic!("complete actual Reference capture");
-                    };
-                    let IdentifierReferenceCaptureDisposition::Located(
-                        IdentifierReferenceFallbackDisposition::Declarative { binding },
-                    ) = capture.disposition()
-                    else {
-                        panic!("actual original declarative cell");
-                    };
-                    let ExprIr::Identifier(original) = &binding.expr else {
-                        panic!("cell binding");
-                    };
-                    return Some((index, name, original, capture.reference().storage_name()));
+                    return Some((index, name, original));
                 }
             }
             None
@@ -119,6 +105,10 @@ fn generator_compound_identifier_retains_old_getvalue_and_the_original_declarati
         .owned_env_bindings
         .iter()
         .any(|binding| &binding.name == old_name));
+    assert!(!function
+        .owned_env_bindings
+        .iter()
+        .any(|binding| crate::CapturedIdentifierReferenceIr::is_slot_name(&binding.name)));
     let write = statements
         .iter()
         .find_map(|s| match s {
@@ -126,15 +116,10 @@ fn generator_compound_identifier_retains_old_getvalue_and_the_original_declarati
             _ => None,
         })
         .unwrap();
-    let ExprIr::EnvironmentIdentifier(identifier) = &write.expr else {
-        panic!("same captured Reference PutValue");
+    let ExprIr::AssignIdentifier { name, value } = &write.expr else {
+        panic!("direct declarative AssignIdentifier write expected: {:?}", write.expr);
     };
-    let EnvironmentIdentifierOperationIr::PutCapturedReference { reference, value } =
-        &identifier.operation
-    else {
-        panic!("one captured write");
-    };
-    assert_eq!(reference.storage_name(), captured);
+    assert_eq!(name, original);
     assert!(function
         .owned_env_bindings
         .iter()
@@ -185,7 +170,7 @@ fn classic_generator_heads_accept_staged_logical_tests_and_closed_compound_updat
 
 #[test]
 fn suspended_compound_identifiers_keep_dynamic_reference_ownership_explicit() {
-    for source in ["async function* g() { let i = 1; return i += yield 1; }"] {
+    for source in ["async function* g() { const i = 1; return i += yield 1; }"] {
         let function = identifier_reference_function(source);
         let capture = captured_assignment(&function.body.statements);
         assert_eq!(capture.access(), IdentifierReferenceCaptureAccess::ReadBeforeRhs);
@@ -196,4 +181,10 @@ fn suspended_compound_identifiers_keep_dynamic_reference_ownership_explicit() {
             [ResumableSuspensionKindIr::Yield, ResumableSuspensionKindIr::Await]);
         assert_eq!(points[0].resume_state, points[1].suspend_state);
     }
+    // Plain mutable local omits captured Reference allocation in async generators too.
+    let direct = identifier_reference_function("async function* g() { let i = 1; return i += yield 1; }");
+    assert!(!direct
+        .owned_env_bindings
+        .iter()
+        .any(|binding| crate::CapturedIdentifierReferenceIr::is_slot_name(&binding.name)));
 }

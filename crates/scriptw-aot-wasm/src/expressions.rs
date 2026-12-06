@@ -1917,10 +1917,24 @@ impl<'a> FunctionBuilder<'a> {
                 })?;
                 let old = schema.reserve_value_local(function);
                 let new = schema.reserve_value_local(function);
-                self.read_binding_to_locals(storage, &old, function)?;
-                self.emit_numeric_reference_old_value(*value_kind, &old, function)?;
-                self.emit_numeric_update_to_locals(*op, *value_kind, &old, &new, function)?;
-                self.write_binding_from_locals_checked(storage, &new, function)?;
+                match storage {
+                    BindingStorage::EnvSlot { slot, hops } => {
+                        let cell = self.emit_binding_cell_local(slot, hops, function);
+                        self.read_resolved_env_cell_to_locals(&cell, slot, hops, &old, function)?;
+                        self.emit_numeric_reference_old_value(*value_kind, &old, function)?;
+                        self.emit_numeric_update_to_locals(*op, *value_kind, &old, &new, function)?;
+                        self.write_resolved_env_cell_checked(
+                            &cell, slot, hops, true, &new, function,
+                        )?;
+                        cell.clear(function);
+                    }
+                    BindingStorage::Local(_) => {
+                        self.read_binding_to_locals(storage, &old, function)?;
+                        self.emit_numeric_reference_old_value(*value_kind, &old, function)?;
+                        self.emit_numeric_update_to_locals(*op, *value_kind, &old, &new, function)?;
+                        self.write_binding_from_locals_checked(storage, &new, function)?;
+                    }
+                }
                 self.mirror_binding_to_global_object(name, storage, function)?;
                 output.copy_from(
                     match return_mode {
@@ -1938,9 +1952,22 @@ impl<'a> FunctionBuilder<'a> {
                 })?;
                 let old = schema.reserve_value_local(function);
                 let result = schema.reserve_value_local(function);
-                self.read_binding_to_locals(storage, &old, function)?;
-                self.compile_retained_compound_result(*op, &old, value, &result, function)?;
-                self.write_binding_from_locals_checked(storage, &result, function)?;
+                match storage {
+                    BindingStorage::EnvSlot { slot, hops } => {
+                        let cell = self.emit_binding_cell_local(slot, hops, function);
+                        self.read_resolved_env_cell_to_locals(&cell, slot, hops, &old, function)?;
+                        self.compile_retained_compound_result(*op, &old, value, &result, function)?;
+                        self.write_resolved_env_cell_checked(
+                            &cell, slot, hops, true, &result, function,
+                        )?;
+                        cell.clear(function);
+                    }
+                    BindingStorage::Local(_) => {
+                        self.read_binding_to_locals(storage, &old, function)?;
+                        self.compile_retained_compound_result(*op, &old, value, &result, function)?;
+                        self.write_binding_from_locals_checked(storage, &result, function)?;
+                    }
+                }
                 self.mirror_binding_to_global_object(name, storage, function)?;
                 output.copy_from(&result, function);
                 result.clear(function);

@@ -50,6 +50,7 @@ pub(super) fn compile(
         LegacyReflectionResolve, compile_legacy_reflection_resolve_helper;
         LegacyParameterEnvironmentAllocate, compile_legacy_parameter_environment_allocate_helper;
         ActivationEnvironment2, compile_activation_environment_2_helper;
+        ActivationEnvironmentAllocate, compile_activation_environment_allocate_helper;
         ProgramLiteralsInitialize, compile_program_literals_initialize_helper;
         MainFunctionAllocate, compile_main_function_allocate_helper;
         ForOfArrayAcquire, compile_for_of_array_acquire_helper;

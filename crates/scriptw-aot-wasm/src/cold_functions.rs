@@ -18,6 +18,9 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::RuntimeErrorForThrow
             | H::RuntimeErrorInRealm
             | H::LexicalBindingUninitialized
+            | H::LexicalBindingImmutable
+            | H::FrameRetireIdentifierReferences
+            | H::GlobalGetterOrMiss
             | H::ForOfAbruptClose
             | H::ModuleRejected
             | H::LegacyReflectionResolve

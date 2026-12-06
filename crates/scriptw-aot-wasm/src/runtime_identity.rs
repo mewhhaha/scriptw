@@ -210,7 +210,11 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // sections using order-preserving compact-imports.
 // ABI 125 introduces BoxedNumber, PackedPrimitive (+ 4 immutable singleton globals), and
 // packs MapEntry, SetEntry, and PackedValueTable slots as single-word i31ref/eqref values.
-pub(crate) const LAYOUT_VERSION: u32 = 125;
+// ABI 126 adds ActivationEnvironmentAllocate, LexicalBindingImmutable, FrameReattachChildEnvironment,
+// FramePushPendingCompletion, FrameFinishFinallyCompletion, FrameRetireIdentifierReferences,
+// AsyncAwaitFulfilled, and GlobalGetterOrMiss to shrink resumable/async/generator bodies and global
+// read sites.
+pub(crate) const LAYOUT_VERSION: u32 = 126;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

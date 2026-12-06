@@ -2,43 +2,41 @@
 
 use super::*;
 use crate::function_entry::ResumableEntryLocals;
-use crate::gc_types::{
-    AsyncActivation, AsyncActivationSchema, AsyncGeneratorActivation,
-    AsyncGeneratorActivationSchema, GeneratorActivation, GeneratorActivationSchema, I32Local,
-};
+use crate::gc_types::I32Local;
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn emit_load_resumable_resume_point(
+        &self,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let point = self
+            .body_entry_locals()
+            .and_then(|entry| entry.resume_point())
+            .ok_or_else(|| {
+                EmitError::unsupported(
+                    "compiler invariant: resumable statement has no body activation",
+                )
+            })?;
+        point.load(function);
+        Ok(())
+    }
+
     pub(crate) fn emit_resumable_resume_point(
         &self,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
         let schema = self.runtime_schema();
-        let activation = self
+        let cached = self
             .body_entry_locals()
-            .and_then(|entry| entry.resume_activation())
+            .and_then(|entry| entry.resume_point())
             .ok_or_else(|| {
                 EmitError::unsupported(
                     "compiler invariant: resumable statement has no body activation",
                 )
             })?;
         let point = schema.reserve_i32_local(function);
-        match activation {
-            ResumableEntryLocals::Generator(activation) => schema
-                .struct_type::<GeneratorActivation>()
-                .field(GeneratorActivationSchema::RESUME_POINT)
-                .read(activation, schema, function)
-                .store(point, function),
-            ResumableEntryLocals::Async(activation) => schema
-                .struct_type::<AsyncActivation>()
-                .field(AsyncActivationSchema::RESUME_POINT)
-                .read(activation, schema, function)
-                .store(point, function),
-            ResumableEntryLocals::AsyncGenerator(activation) => schema
-                .struct_type::<AsyncGeneratorActivation>()
-                .field(AsyncGeneratorActivationSchema::RESUME_POINT)
-                .read(activation, schema, function)
-                .store(point, function),
-        }
+        cached.load(function);
+        point.store(function);
         Ok(point)
     }
 
@@ -59,10 +57,11 @@ impl FunctionBuilder<'_> {
             ResumableEntryLocals::Generator(_) => true,
             ResumableEntryLocals::Async(_) | ResumableEntryLocals::AsyncGenerator(_) => false,
         };
-        let schema = self.runtime_schema();
         self.emit_generator_statement_list_entry(entry_state, function)?;
         let mut segment_state = entry_state;
-        for statement in statements {
+        let mut index = 0;
+        while index < statements.len() {
+            let statement = &statements[index];
             let (statement_entry, statement_exit) = if generator {
                 (
                     Self::generator_statement_entry_state(statement),
@@ -81,14 +80,26 @@ impl FunctionBuilder<'_> {
                 }
                 self.compile_statement(statement, function)?;
                 segment_state = exit;
+                index += 1;
             } else {
-                let point = self.emit_resumable_resume_point(function)?;
-                point.load(function);
-                function.instruction(&Instruction::I32Const(segment_state as i32));
-                function.instruction(&Instruction::I32Eq);
-                schema.release_i32_local(point, function);
+                let run_start = index;
+                index += 1;
+                while index < statements.len() {
+                    let next_exit = if generator {
+                        Self::generator_statement_exit_state(&statements[index])
+                    } else {
+                        Self::async_statement_exit_state(&statements[index])
+                    };
+                    if next_exit.is_some() {
+                        break;
+                    }
+                    index += 1;
+                }
+                self.emit_resumable_state_equals(segment_state, function)?;
                 self.open_frame(ControlFrameKind::If, function);
-                self.compile_statement(statement, function)?;
+                for stmt in &statements[run_start..index] {
+                    self.compile_statement(stmt, function)?;
+                }
                 self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
             }

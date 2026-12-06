@@ -23,19 +23,35 @@ fn records_linear_async_await_resume_state() {
 
     assert_eq!(function.protocol, FunctionProtocolIr::Async);
     assert!(!function.protocol.is_constructable());
-    let capture = captured_assignment(&function.body.statements);
-    assert_eq!(capture.access(), IdentifierReferenceCaptureAccess::WriteOnly);
     let mut statements = Vec::new();
     staged_operand_statements(&function.body.statements, &mut statements);
-    let (await_index, resumed) = statements.iter().enumerate().find_map(|(index, statement)| match statement {
-        StatementIr::AsyncAwait { suspend_state: 0, resume_state: 1, resume_mode: AsyncResumeModeIr::AssignIdentifier(name), .. } => Some((index, name)),
-        _ => None,
-    }).expect("one original await boundary");
-    assert!(statements[await_index + 1..].iter().any(|statement| matches!(statement,
-        StatementIr::Expression(TypedExpr { expr: ExprIr::EnvironmentIdentifier(identifier), .. })
-        if identifier.name == "received" && matches!(&identifier.operation,
-            EnvironmentIdentifierOperationIr::PutCapturedReference { reference, value }
-            if reference == capture.reference() && matches!(&value.expr, ExprIr::Identifier(name) if name == resumed)))));
+    assert!(statements.iter().any(|statement| matches!(
+        statement,
+        StatementIr::AsyncAwait {
+            suspend_state: 0,
+            resume_state: 1,
+            resume_mode: AsyncResumeModeIr::AssignIdentifier(name),
+            ..
+        } if name == "received"
+    )));
+    assert!(!statements.iter().any(|statement| matches!(
+        statement,
+        StatementIr::Expression(TypedExpr {
+            expr: ExprIr::EnvironmentIdentifier(identifier),
+            ..
+        }) if matches!(
+            identifier.operation,
+            EnvironmentIdentifierOperationIr::CaptureAssignmentReference { .. }
+                | EnvironmentIdentifierOperationIr::PutCapturedReference { .. }
+        )
+    )));
+    assert!(statements.iter().any(|statement| matches!(
+        statement,
+        StatementIr::Return(TypedExpr {
+            expr: ExprIr::CoerciveAdd { .. },
+            ..
+        })
+    )));
 }
 
 #[test]
@@ -462,18 +478,30 @@ fn skips_await_in_statically_nullish_optional_chain_key() {
         "short-circuited key must not suspend: {statements:?}"
     );
     // The call retains its callee and receiver before evaluating arguments.
-    // The nullish argument still evaluates its base and never enters the key.
+    // The nullish argument still evaluates its base and never enters the key;
+    // because no later argument suspends, it stays inline in the call rather
+    // than allocating an extra retained binding.
+    let Some(StatementIr::Expression(TypedExpr {
+        expr: ExprIr::CallIndirect { args, .. },
+        ..
+    })) = statements.last()
+    else {
+        panic!("optional chain should still end in its call expression: {statements:?}");
+    };
     assert!(
-        matches!(statements.last(), Some(StatementIr::Expression(_))),
-        "optional chain should still end in its expression statement: {statements:?}"
+        statements
+            .iter()
+            .rev()
+            .skip(1)
+            .all(|statement| matches!(statement, StatementIr::Lexical { .. })),
+        "callee and receiver are retained before the call: {statements:?}"
     );
-    assert!(
-        statements.iter().rev().skip(1).all(|statement| matches!(statement, StatementIr::Lexical { .. })),
-        "callee, receiver and arguments are retained before the call: {statements:?}"
-    );
-    assert!(statements.iter().any(|statement| matches!(statement,
-        StatementIr::Lexical { init: TypedExpr { expr: ExprIr::MaterializeBinding { value, body, .. }, .. }, .. }
-        if matches!(&value.expr, ExprIr::GlobalPropertyRead { name } if name == "undefined") && matches!(body.expr, ExprIr::Undefined))));
+    assert!(args.iter().any(|arg| matches!(
+        &arg.expr,
+        ExprIr::MaterializeBinding { value, body, .. }
+            if matches!(&value.expr, ExprIr::GlobalPropertyRead { name } if name == "undefined")
+                && matches!(body.expr, ExprIr::Undefined)
+    )));
 }
 
 #[test]
@@ -513,4 +541,67 @@ fn skips_await_in_side_effecting_statically_nullish_optional_chain_key() {
             ..
         }
     ));
+}
+
+#[test]
+fn declarative_async_compound_assignment_preserves_types_and_avoids_hook_poisoning() {
+    let program = lower_script(
+        "function helper(n) { return n + 1; }
+         async function accumulate(p) {
+             let acc = 0;
+             acc += (await p) | 0;
+             return acc + 1;
+         }
+         async function addLiteral(p) {
+             return 1 + (await p);
+         }
+         helper(1);",
+    );
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+    let script = program.script.as_ref().expect("script ir should exist");
+    let helper = script
+        .functions
+        .iter()
+        .find(|function| function.name == "helper")
+        .expect("helper function should be registered");
+    assert!(
+        matches!(
+            helper.body.statements.as_slice(),
+            [StatementIr::Return(TypedExpr {
+                kind: ValueKind::Number,
+                expr: ExprIr::CoerciveBinaryNumber { lhs, .. },
+                ..
+            })] if lhs.kind == ValueKind::Number
+        ),
+        "helper should keep its unpoisoned Number specialization: {:?}",
+        helper.body.statements
+    );
+
+    let accumulate = script
+        .functions
+        .iter()
+        .find(|function| function.name == "accumulate")
+        .expect("accumulate function should be registered");
+    assert!(
+        matches!(
+            accumulate.body.statements.last(),
+            Some(StatementIr::Return(TypedExpr {
+                kind: ValueKind::Number,
+                expr: ExprIr::CoerciveBinaryNumber { lhs, .. },
+                ..
+            })) if lhs.kind == ValueKind::Number
+        ),
+        "accumulate should preserve Number on acc across compound async assignment: {:?}",
+        accumulate.body.statements
+    );
+
+    let add_literal = script
+        .functions
+        .iter()
+        .find(|function| function.name == "addLiteral")
+        .expect("addLiteral function should be registered");
+    assert!(!add_literal
+        .owned_env_bindings
+        .iter()
+        .any(|binding| binding.name.starts_with("$async.binary.lhs.")));
 }

@@ -66,3 +66,38 @@ fn generator_eager_operator_values_share_the_complete_source_suspension_plan() {
         );
     }
 }
+
+#[test]
+fn generator_binary_staging_omits_redundant_rhs_and_unneeded_lhs_temps() {
+    let program = lower_script(
+        "function* literal_lhs() { return 1 + (yield 2); }
+         function* eager_rhs() { return (yield 1) + 2; }
+         function* both_yield() { return (yield 1) + (yield 2); }",
+    );
+    assert!(program.is_wasm_supported(), "{:?}", program.diagnostics);
+    let script = program.script.as_ref().expect("script ir should exist");
+    for name in ["literal_lhs", "eager_rhs"] {
+        let function = script
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .unwrap();
+        assert!(!function
+            .owned_env_bindings
+            .iter()
+            .any(|binding| binding.name.starts_with("$generator.binary.")));
+    }
+    let both_yield = script
+        .functions
+        .iter()
+        .find(|function| function.name == "both_yield")
+        .unwrap();
+    assert!(both_yield
+        .owned_env_bindings
+        .iter()
+        .any(|binding| binding.name.starts_with("$generator.binary.lhs.")));
+    assert!(!both_yield
+        .owned_env_bindings
+        .iter()
+        .any(|binding| binding.name.starts_with("$generator.binary.rhs.")));
+}

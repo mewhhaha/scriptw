@@ -660,22 +660,13 @@ fn grouped_terminal_call_publishes_a_value_and_pins_it_before_the_unconditional_
         })
         .unwrap();
     let argument = identifier(&outer.2[0]);
-    let argument_index = statements
-        .iter()
-        .position(|statement| {
-            matches!(statement,
-        StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::Identifier(source), .. }, .. }
-            if name == argument && source == received)
-        })
-        .unwrap();
+    assert_eq!(argument, received);
     assert!(
         terminal_index < publications[0].0
             && publications[0].0 < pin_index
             && pin_index < outer_yield_index
-            && outer_yield_index < argument_index
     );
     cells.insert(received);
-    cells.insert(argument);
     owned(&function, &cells);
 }
 
@@ -764,13 +755,9 @@ fn grouped_terminal_call_tag_retains_the_actual_template_owner_before_outer_subs
         })
         .unwrap();
     let second = identifier(&outer.2[2]);
-    let second_index = statements.iter().position(|statement| matches!(statement,
-        StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::Identifier(source), .. }, .. } if name == second && source == received)).unwrap();
+    assert_eq!(second, received);
     assert!(
-        pin < template_index
-            && template_index < first_index
-            && first_index < outer_yield
-            && outer_yield < second_index
+        pin < template_index && template_index < first_index && first_index < outer_yield
     );
     assert!(unconditional(&function.body.statements).iter().any(|statement| matches!(statement,
         StatementIr::Lexical { name, init: TypedExpr { expr: ExprIr::TemplateObject(_), .. }, .. } if name == template_name)),
@@ -785,7 +772,6 @@ fn grouped_terminal_call_tag_retains_the_actual_template_owner_before_outer_subs
             template_name,
             first,
             received,
-            second,
         ]
         .into_iter()
         .collect(),

@@ -62,7 +62,7 @@ impl RetainedAssignmentReference {
 
     pub(super) fn release_operation(&self) -> Option<(String, EnvironmentIdentifierOperationIr)> {
         match self {
-            Self::Identifier(reference) => Some(reference.release_operation()),
+            Self::Identifier(reference) => reference.release_operation(),
             Self::Property(_) | Self::Super(_) | Self::Private { .. } => None,
         }
     }

@@ -394,12 +394,21 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcStackReference<FunctionObject>, EmitError> {
         let schema = self.runtime_schema();
         let is_source = meta.standard_builtin.is_none() && meta.host_builtin.is_none();
-        // A main-frame ordinary declaration has no class or private captures.
-        // P still owns executable references and relocatable literal operands.
-        if self.is_main()
-            && self.uses_heap
+        // Simple source functions without class, private, home-object or named-
+        // self captures share the generalized R allocator across all simple
+        // protocols; P still owns executable references and literal operands.
+        if self.uses_heap
             && is_source
-            && meta.protocol() == FunctionProtocolIr::OrdinaryCallAndConstruct
+            && matches!(
+                meta.protocol(),
+                FunctionProtocolIr::OrdinaryCallAndConstruct
+                    | FunctionProtocolIr::OrdinaryCallOnly
+                    | FunctionProtocolIr::Arrow
+                    | FunctionProtocolIr::Generator
+                    | FunctionProtocolIr::Async
+                    | FunctionProtocolIr::AsyncArrow
+                    | FunctionProtocolIr::AsyncGenerator
+            )
             && !meta.is_named_expression
             && !meta.captures_private_environment
             && !meta.has_home_object_execution_context()
@@ -427,11 +436,6 @@ impl FunctionBuilder<'_> {
                     self.emit_interned_string_reference(meta.runtime_name(), function)?,
                     function,
                 );
-                let ordinal = schema.reserve_i32_local(function);
-                function.program_literal_index(literal);
-                ordinal.store(function);
-                let strict = schema.reserve_i32_local(function);
-                strict.set_constant(i32::from(meta.strict), function);
                 let length = schema.reserve_i64_local(function);
                 length.set_constant((meta.length as f64).to_bits() as i64, function);
                 let result = schema.helper_reference_on_stack(schema.call_helper(
@@ -440,8 +444,8 @@ impl FunctionBuilder<'_> {
                         realm,
                         self.current_environment(),
                         template_source,
-                        ordinal,
-                        strict,
+                        crate::gc_types::GcIndex::Literal(literal),
+                        crate::gc_types::GcIndex::Constant(u32::from(meta.strict)),
                         &name,
                         length,
                         self.current_program(),
@@ -450,8 +454,6 @@ impl FunctionBuilder<'_> {
                     function,
                 ));
                 schema.release_i64_local(length, function);
-                schema.release_i32_local(strict, function);
-                schema.release_i32_local(ordinal, function);
                 name.clear(function);
                 code.clear(function);
                 return Ok(result);
@@ -539,26 +541,136 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn compile_main_function_allocate_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::gc_types::{ExecutableCodeSchema, FunctionProtocolCode, GcIndex, OrdinaryObject};
         use crate::runtime_helpers::{
             FunctionMetadataPublishArguments, HelperParameters, MainFunctionAllocateParameters,
-            RuntimeHelperId,
+            NativeFunctionAllocateArguments, RuntimeHelperId,
         };
 
         let mut body = self.begin_helper_body(RuntimeHelperId::MainFunctionAllocate);
         let f = &mut body;
         let p = self.helper_parameters::<MainFunctionAllocateParameters>(f);
         let s = self.runtime_schema();
+        let protocol = s.reserve_i32_local(f);
+        s.field(ExecutableCodeSchema::PROTOCOL)
+            .read(&p.code, s, f)
+            .store(protocol, f);
         let prototype = s.reserve_value_local(f);
+        let create_prototype = s.reserve_i32_local(f);
+        create_prototype.set_constant(0, f);
+        let has_caller = s.reserve_i32_local(f);
+        has_caller.set_constant(0, f);
+        let constructor_back_reference = s.reserve_i32_local(f);
+        constructor_back_reference.set_constant(0, f);
+
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::Generator.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::GeneratorFunctionPrototype,
+            &prototype,
+            f,
+        );
+        create_prototype.set_constant(1, f);
+        f.instruction(&Instruction::Else);
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::AsyncGenerator.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::AsyncGeneratorFunctionPrototype,
+            &prototype,
+            f,
+        );
+        create_prototype.set_constant(1, f);
+        f.instruction(&Instruction::Else);
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::Async.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::AsyncArrow.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32Or);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::AsyncFunctionPrototype,
+            &prototype,
+            f,
+        );
+        f.instruction(&Instruction::Else);
         self.emit_load_non_array_realm_intrinsic(
             &p.realm,
             NonArrayRealmIntrinsicSlot::FunctionPrototype,
             &prototype,
             f,
         );
-        let header = s.reserve_gc_local(f).initialize(
-            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?,
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::OrdinaryCallAndConstruct.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        create_prototype.set_constant(1, f);
+        constructor_back_reference.set_constant(1, f);
+        p.strict.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        has_caller.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        // Non-prototype simple functions (`Arrow`, `AsyncArrow`, `Async`,
+        // `OrdinaryCallOnly`) have no legacy caller fields and configurable
+        // `length`/`name`, so they share the compact metadata header directly.
+        let header_slot = s
+            .reserve_gc_local::<OrdinaryObject, Nullable>(f)
+            .initialize_null(s, f);
+        create_prototype.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        header_slot.replace(
+            self.emit_alloc_plain_object_with_prototype(Some(&prototype), f)?
+                .nullable(),
             f,
         );
+        f.instruction(&Instruction::Else);
+        header_slot.replace(
+            s.helper_reference_on_stack(s.call_helper(
+                NativeFunctionAllocateArguments::new(
+                    &prototype,
+                    &p.name,
+                    p.length_bits,
+                    GcIndex::Constant(1),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            ))
+            .nullable(),
+            f,
+        );
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let header = s
+            .reserve_gc_local::<OrdinaryObject, NonNullable>(f)
+            .initialize(header_slot.load(s, f).require_non_null(f), f);
+        header_slot.clear(f);
+
         let undefined = s.reserve_gc_local(f).initialize(s.stored_undefined(f), f);
         let context = s.reserve_gc_local(f).initialize(
             s.struct_type::<FunctionContext>().construct(
@@ -609,34 +721,66 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
+
+        create_prototype.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::Generator.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::GeneratorPrototype,
+            &prototype,
+            f,
+        );
+        f.instruction(&Instruction::Else);
+        protocol.load(f);
+        f.instruction(&Instruction::I32Const(
+            FunctionProtocolCode::AsyncGenerator.encoding(),
+        ));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_load_non_array_realm_intrinsic(
+            &p.realm,
+            NonArrayRealmIntrinsicSlot::AsyncGeneratorPrototype,
+            &prototype,
+            f,
+        );
+        f.instruction(&Instruction::Else);
         self.emit_load_non_array_realm_intrinsic(
             &p.realm,
             NonArrayRealmIntrinsicSlot::ObjectPrototype,
             &prototype,
             f,
         );
-        let one = s.reserve_i32_local(f);
-        one.set_constant(1, f);
-        let legacy = s.reserve_i32_local(f);
-        p.strict.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        legacy.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         s.call_helper(
             FunctionMetadataPublishArguments::new(
                 &callable,
                 p.length_bits,
                 &p.name,
-                one,
-                legacy,
-                one,
-                one,
+                GcIndex::Constant(1),
+                has_caller,
+                GcIndex::Constant(1),
+                constructor_back_reference,
                 &prototype,
             ),
             self.runtime_helper_base()?,
             f,
         );
-        s.release_i32_local(legacy, f);
-        s.release_i32_local(one, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        s.release_i32_local(constructor_back_reference, f);
+        s.release_i32_local(has_caller, f);
+        s.release_i32_local(create_prototype, f);
+        s.release_i32_local(protocol, f);
         prototype.clear(f);
         header.clear(f);
         undefined.clear(f);

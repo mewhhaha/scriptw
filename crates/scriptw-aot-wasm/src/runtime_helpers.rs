@@ -1162,6 +1162,8 @@ macro_rules! runtime_helper_domain {
                     Self::TemporalDangiYear => Self::TemporalChineseYear,
                     Self::ObjectSetPrototypeOf
                     | Self::ObjectDelete => Self::ObjectHasProperty,
+                    Self::AsyncAwaitFulfilled => Self::AsyncAwaitReactions,
+                    Self::LexicalBindingImmutable => Self::LexicalBindingUninitialized,
                     Self::AsyncGeneratorYieldReactions
                     | Self::AsyncGeneratorYieldReturnReactions
                     | Self::AsyncGeneratorAwaitReturnReactions => Self::AsyncGeneratorAwaitReactions,
@@ -1428,6 +1430,7 @@ runtime_helper_domain! {
     LegacyReflectionResolve / LegacyReflectionResolveArguments / LegacyReflectionResolveParameters / "legacy_reflection_resolve" { value:(Ref DeferredLegacyArguments NonNullable) } => (Ref StoredValue NonNullable);
     LegacyParameterEnvironmentAllocate / LegacyParameterEnvironmentAllocateArguments / LegacyParameterEnvironmentAllocateParameters / "legacy_parameter_environment_allocate" {} => (Ref Environment NonNullable);
     ActivationEnvironment2 / ActivationEnvironment2Arguments / ActivationEnvironment2Parameters / "activation_environment_2" { parent:(Ref Environment Nullable) } => (Ref Environment NonNullable);
+    ActivationEnvironmentAllocate / ActivationEnvironmentAllocateArguments / ActivationEnvironmentAllocateParameters / "activation_environment_allocate" { parent:(Ref Environment Nullable),count:I32,immutable_mask:I64,strict_mask:I64 } => (Ref Environment NonNullable);
     CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectGetPrototypeOf / ObjectGetPrototypeOfArguments / ObjectGetPrototypeOfParameters / "object_get_prototype_of" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectIsExtensible / ObjectIsExtensibleArguments / ObjectIsExtensibleParameters / "object_is_extensible" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1488,6 +1491,7 @@ runtime_helper_domain! {
     AsyncGeneratorDrainQueue / AsyncGeneratorDrainQueueArguments / AsyncGeneratorDrainQueueParameters / "async_generator_drain_queue" { activation:(Ref AsyncGeneratorActivation NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     PromiseDrainJobs / PromiseDrainJobsArguments / PromiseDrainJobsParameters / "promise_drain_jobs" { pending:Completion,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     AsyncAwaitReactions / AsyncAwaitReactionsArguments / AsyncAwaitReactionsParameters / "async_await_reactions" { activation:(Ref AsyncActivation NonNullable),value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    AsyncAwaitFulfilled / AsyncAwaitFulfilledArguments / AsyncAwaitFulfilledParameters / "async_await_fulfilled" { activation:(Ref AsyncActivation NonNullable),value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     AsyncGeneratorAwaitReactions / AsyncGeneratorAwaitReactionsArguments / AsyncGeneratorAwaitReactionsParameters / "async_generator_await_reactions" { activation:(Ref AsyncGeneratorActivation NonNullable),value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     AsyncGeneratorYieldReactions / AsyncGeneratorYieldReactionsArguments / AsyncGeneratorYieldReactionsParameters / "async_generator_yield_reactions" { activation:(Ref AsyncGeneratorActivation NonNullable),value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     AsyncGeneratorYieldReturnReactions / AsyncGeneratorYieldReturnReactionsArguments / AsyncGeneratorYieldReturnReactionsParameters / "async_generator_yield_return_reactions" { activation:(Ref AsyncGeneratorActivation NonNullable),value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1508,6 +1512,12 @@ runtime_helper_domain! {
     GlobalIdentifierTypeofSloppy / GlobalIdentifierTypeofSloppyArguments / GlobalIdentifierTypeofSloppyParameters / "global_identifier_typeof_sloppy" { name:(Ref StringValue NonNullable),global_environment:(Ref Environment NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     GlobalIdentifierTypeofStrict / GlobalIdentifierTypeofStrictArguments / GlobalIdentifierTypeofStrictParameters / "global_identifier_typeof_strict" { name:(Ref StringValue NonNullable),global_environment:(Ref Environment NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LexicalBindingUninitialized / LexicalBindingUninitializedArguments / LexicalBindingUninitializedParameters / "lexical_binding_uninitialized" { caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable) } => Completion;
+    LexicalBindingImmutable / LexicalBindingImmutableArguments / LexicalBindingImmutableParameters / "lexical_binding_immutable" { caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable) } => Completion;
+    FrameReattachChildEnvironment / FrameReattachChildEnvironmentArguments / FrameReattachChildEnvironmentParameters / "frame_reattach_child_environment" { frame:(Ref InvocationFrame NonNullable),target_parent:(Ref Environment Nullable) } => (Ref Environment Nullable);
+    FramePushPendingCompletion / FramePushPendingCompletionArguments / FramePushPendingCompletionParameters / "frame_push_pending_completion" { frame:(Ref InvocationFrame NonNullable),pending:Completion,return_stage:I32 } => Void;
+    FrameFinishFinallyCompletion / FrameFinishFinallyCompletionArguments / FrameFinishFinallyCompletionParameters / "frame_finish_finally_completion" { frame:(Ref InvocationFrame NonNullable),current:Completion,async_gen:(Ref AsyncGeneratorActivation Nullable) } => Completion;
+    FrameRetireIdentifierReferences / FrameRetireIdentifierReferencesArguments / FrameRetireIdentifierReferencesParameters / "frame_retire_identifier_references" { frame:(Ref InvocationFrame NonNullable) } => Void;
+    GlobalGetterOrMiss / GlobalGetterOrMissArguments / GlobalGetterOrMissParameters / "global_getter_or_miss" { descriptor:(Ref PropertyDescriptor NonNullable),global:(Ref Environment Nullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
     RelationalComparison / RelationalComparisonArguments / RelationalComparisonParameters / "relational_comparison" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LooseEquality / LooseEqualityArguments / LooseEqualityParameters / "loose_equality" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     HasInstance / HasInstanceArguments / HasInstanceParameters / "has_instance" { entry:I32,object:Value,constructor:Value,site:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1719,9 +1729,17 @@ impl RuntimeHelperId {
             Self::LegacyReflectionResolve | Self::LegacyParameterEnvironmentAllocate => {
                 HelperOwner::Runtime
             }
-            Self::ActivationEnvironment2 => HelperOwner::Runtime,
+            Self::ActivationEnvironment2 | Self::ActivationEnvironmentAllocate => {
+                HelperOwner::Runtime
+            }
             Self::CoerciveAdd => HelperOwner::Runtime,
-            Self::LexicalBindingUninitialized => HelperOwner::Runtime,
+            Self::LexicalBindingUninitialized
+            | Self::LexicalBindingImmutable
+            | Self::FrameReattachChildEnvironment
+            | Self::FramePushPendingCompletion
+            | Self::FrameFinishFinallyCompletion
+            | Self::FrameRetireIdentifierReferences
+            | Self::GlobalGetterOrMiss => HelperOwner::Runtime,
             Self::RelationalComparison => HelperOwner::Runtime,
             Self::LooseEquality => HelperOwner::Runtime,
             Self::HasInstance => HelperOwner::Runtime,
@@ -1793,7 +1811,7 @@ impl RuntimeHelperId {
             Self::AsyncGeneratorStartBody => HelperOwner::Runtime,
             Self::AsyncGeneratorDrainQueue => HelperOwner::Runtime,
             Self::PromiseDrainJobs => HelperOwner::Runtime,
-            Self::AsyncAwaitReactions => HelperOwner::Runtime,
+            Self::AsyncAwaitReactions | Self::AsyncAwaitFulfilled => HelperOwner::Runtime,
             Self::AsyncGeneratorAwaitReactions => HelperOwner::Runtime,
             Self::AsyncGeneratorYieldReactions => HelperOwner::Runtime,
             Self::AsyncGeneratorYieldReturnReactions => HelperOwner::Runtime,
@@ -1965,9 +1983,15 @@ impl RuntimeHelperId {
             Self::ValueToNumber => true,
             Self::ValueToNumeric => true,
             Self::LegacyReflectionResolve | Self::LegacyParameterEnvironmentAllocate => true,
-            Self::ActivationEnvironment2 => true,
+            Self::ActivationEnvironment2 | Self::ActivationEnvironmentAllocate => true,
             Self::CoerciveAdd => true,
-            Self::LexicalBindingUninitialized => true,
+            Self::LexicalBindingUninitialized
+            | Self::LexicalBindingImmutable
+            | Self::FrameReattachChildEnvironment
+            | Self::FramePushPendingCompletion
+            | Self::FrameFinishFinallyCompletion
+            | Self::FrameRetireIdentifierReferences
+            | Self::GlobalGetterOrMiss => true,
             Self::RelationalComparison => true,
             Self::LooseEquality => true,
             Self::HasInstance => true,
@@ -2055,7 +2079,7 @@ impl RuntimeHelperId {
             Self::AsyncGeneratorStartBody => true,
             Self::AsyncGeneratorDrainQueue => true,
             Self::PromiseDrainJobs => true,
-            Self::AsyncAwaitReactions => true,
+            Self::AsyncAwaitReactions | Self::AsyncAwaitFulfilled => true,
             Self::AsyncGeneratorAwaitReactions => true,
             Self::AsyncGeneratorYieldReactions => true,
             Self::AsyncGeneratorYieldReturnReactions => true,

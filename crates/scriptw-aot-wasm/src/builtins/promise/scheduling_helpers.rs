@@ -5,7 +5,8 @@ mod async_generator_reactions;
 
 use super::*;
 use crate::runtime_helpers::{
-    AsyncAwaitReactionsArguments, AsyncAwaitReactionsParameters, AsyncGeneratorDrainQueueArguments,
+    AsyncAwaitFulfilledArguments, AsyncAwaitFulfilledParameters, AsyncAwaitReactionsArguments,
+    AsyncAwaitReactionsParameters, AsyncGeneratorDrainQueueArguments,
     AsyncGeneratorDrainQueueParameters, HelperParameters, PromiseDrainJobsArguments,
     PromiseDrainJobsParameters, RuntimeHelperId,
 };
@@ -38,6 +39,45 @@ impl FunctionBuilder<'_> {
         let parameters = self.helper_parameters::<AsyncAwaitReactionsParameters>(&mut function);
         self.completion().initialize(&mut function);
         self.emit_async_await_reactions_inner(
+            &parameters.activation,
+            &parameters.value,
+            &mut function,
+        )?;
+        self.completion().emit(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(crate) fn emit_fulfilled_async_await(
+        &mut self,
+        activation: &GcLocal<AsyncActivation>,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        if let Ok(base) = self.runtime_helper_base() {
+            self.runtime_schema()
+                .call_helper(
+                    AsyncAwaitFulfilledArguments::new(
+                        activation,
+                        value,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    base,
+                    function,
+                )
+                .store(self.completion(), function);
+            return Ok(());
+        }
+        self.emit_fulfilled_async_await_inner(activation, value, function)
+    }
+
+    pub(crate) fn compile_async_await_fulfilled_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::AsyncAwaitFulfilled);
+        let parameters = self.helper_parameters::<AsyncAwaitFulfilledParameters>(&mut function);
+        self.completion().initialize(&mut function);
+        self.emit_fulfilled_async_await_inner(
             &parameters.activation,
             &parameters.value,
             &mut function,

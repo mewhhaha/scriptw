@@ -96,34 +96,51 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
         matches!(op, Operator::StructGet { struct_type_index, field_index }
         if *struct_type_index == descriptor && *field_index == GcSnapshotField::DescriptorGet.index())
     };
+    let (getter_helper_index, _) = runtime.named("helper::global_getter_or_miss");
+    let getter_helper = crate::linked_bodies::module_bodies(runtime_bytes)
+        .into_iter()
+        .find(|body| body.index == getter_helper_index)
+        .unwrap();
+    let getter_helper_body = getter_helper.operators();
+    assert!(
+        getter_helper_body.iter().any(reads_getter),
+        "outlined global_getter_or_miss reads the descriptor getter"
+    );
+    let entry_parameters = getter_helper_body
+        .iter()
+        .filter_map(|op| match op {
+            Operator::CallRef { type_index } => {
+                let CompositeInnerType::Func(signature) =
+                    &runtime.types[*type_index as usize].composite_type.inner
+                else {
+                    panic!("getter dispatch calls a typed function reference");
+                };
+                Some(signature.params().len())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        entry_parameters,
+        [15, 11],
+        "outlined global_getter_or_miss tries the two-lane local entry before the argument-vector entry"
+    );
+    let getter_import = program.imported_runtime_function(&runtime, getter_helper_index);
+    let calls_getter_helper = |op: &Operator<'_>| {
+        matches!(op, Operator::Call { function_index } if *function_index == getter_import)
+    };
     for name in ["js::value#", "js::kind#", "js::dynamicValue#"] {
         let (_, body) = program.named(name);
-        let getter = body.iter().position(reads_getter).expect(name);
+        let getter = body.iter().position(calls_getter_helper).expect(name);
         assert!(body[..getter].windows(4).any(|ops| matches!(ops,
             [Operator::StructGet { struct_type_index: cached, field_index: 4 },
              Operator::LocalGet { .. },
              Operator::StructGet { struct_type_index: current, field_index: 1 },
              Operator::RefEq] if *cached == record_type && *current == environment)),
             "{name} checks the current declarative table against the proven one before invoking a getter");
-        let refill = body[getter..].iter().position(refills).expect(name);
-        let entry_parameters = body[getter..getter + refill]
-            .iter()
-            .filter_map(|op| match op {
-                Operator::CallRef { type_index } => {
-                    let CompositeInnerType::Func(signature) =
-                        &program.types[*type_index as usize].composite_type.inner
-                    else {
-                        panic!("getter dispatch calls a typed function reference");
-                    };
-                    Some(signature.params().len())
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            entry_parameters,
-            [15, 11],
-            "{name} tries the two-lane local entry before the argument-vector entry and record refill"
+        assert!(
+            body[getter..].iter().any(refills),
+            "{name} dispatches the live getter before record refill"
         );
     }
 
@@ -147,6 +164,7 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
     );
     assert!(
         !guard.iter().any(reads_getter)
+            && !guard.iter().any(calls_getter_helper)
             && !guard
                 .iter()
                 .any(|op| matches!(op, Operator::CallRef { .. })),

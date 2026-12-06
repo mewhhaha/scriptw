@@ -1890,7 +1890,7 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
-    pub(crate) fn emit_fulfilled_async_await(
+    fn emit_fulfilled_async_await_inner(
         &mut self,
         activation: &GcLocal<AsyncActivation>,
         value: &ValueLocals,

@@ -357,17 +357,17 @@ fn escaped_switch_retains_captured_with_order_and_the_pre_rhs_reference() {
             if value == "selector")
         })
         .unwrap();
-    let selector_get = selector_statements
-        .iter()
-        .position(|statement| {
-            matches!(statement,
-        StatementIr::Lexical { init, .. }
-            if captured_with_objects(init, "key") == expected_order)
-        })
-        .unwrap();
     assert!(
-        selector_yield < selector_get,
-        "captured selector lookup follows its source suspension"
+        selector_yield < selector_statements.len(),
+        "selector suspension precedes the trailing selector value expression"
+    );
+    let ExprIr::Comma { rhs: selector_rhs, .. } = &selector.value().expr else {
+        panic!("expected comma selector value: {:?}", selector.value().expr);
+    };
+    assert_eq!(
+        captured_with_objects(selector_rhs, "key"),
+        expected_order,
+        "captured selector lookup follows its source suspension in the selector value"
     );
     let mut body = Vec::new();
     walk(&plan.cases()[0].body().block().statements, &mut body);

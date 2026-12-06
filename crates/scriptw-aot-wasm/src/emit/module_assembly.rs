@@ -1537,8 +1537,13 @@ fn emit_script_module_with_factory(
         register_runtime_helper!(StringConcatChecked, compile_string_concat_checked_helper);
         register_runtime_helper!(StringAppendValue, compile_string_append_value_helper);
         register_runtime_helper!(
-            LexicalBindingUninitialized,
-            compile_lexical_binding_uninitialized_helper
+            LexicalBindingUninitialized, compile_lexical_binding_uninitialized_helper;
+            LexicalBindingImmutable, compile_lexical_binding_immutable_helper;
+            FrameReattachChildEnvironment, compile_frame_reattach_child_environment_helper;
+            FramePushPendingCompletion, compile_frame_push_pending_completion_helper;
+            FrameFinishFinallyCompletion, compile_frame_finish_finally_completion_helper;
+            FrameRetireIdentifierReferences, compile_frame_retire_identifier_references_helper;
+            GlobalGetterOrMiss, compile_global_getter_or_miss_helper
         );
         register_runtime_helper!(RelationalComparison, compile_relational_comparison_helper);
         register_runtime_helper!(LooseEquality, compile_loose_equality_helper);
@@ -1642,6 +1647,7 @@ fn emit_script_module_with_factory(
             AsyncGeneratorDrainQueue, compile_async_generator_drain_queue_helper;
             PromiseDrainJobs, compile_promise_drain_jobs_helper;
             AsyncAwaitReactions, compile_async_await_reactions_helper;
+            AsyncAwaitFulfilled, compile_async_await_fulfilled_helper;
             AsyncGeneratorAwaitReactions, compile_async_generator_await_reactions_helper;
             AsyncGeneratorYieldReactions, compile_async_generator_yield_reactions_helper;
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;

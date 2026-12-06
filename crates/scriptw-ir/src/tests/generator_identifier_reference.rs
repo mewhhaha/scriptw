@@ -16,27 +16,46 @@ fn identifier_reference_function(source: &str) -> FunctionIr {
 
 #[test]
 fn retained_declarative_cells_export_source_policy_without_eval_visibility() {
-    for (source, expected) in [
-        ("function* g() { const value = 0; return value = yield 1; }", EnvironmentBindingMutabilityIr::Immutable { strict: true }),
-        ("async function g() { const value = 0; return value = await 1; }", EnvironmentBindingMutabilityIr::Immutable { strict: true }),
-        ("async function* g() { const value = 0; return value = await (yield 1); }", EnvironmentBindingMutabilityIr::Immutable { strict: true }),
-        ("async function g() { const value = 0; const read = () => value; return value = await read(); }", EnvironmentBindingMutabilityIr::Immutable { strict: true }),
-        ("async function g() { let value = 0; return value = await 1; }", EnvironmentBindingMutabilityIr::Mutable),
-        ("const named = async function g() { return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: false }),
-        ("const named = async function g(parameter) { return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: false }),
-        ("const named = async function g(g) { return g = await 1; };", EnvironmentBindingMutabilityIr::Mutable),
-        ("const named = async function g() { const g = 0; return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: true }),
+    for (source, expected, expects_capture) in [
+        ("function* g() { const value = 0; return value = yield 1; }", EnvironmentBindingMutabilityIr::Immutable { strict: true }, true),
+        ("async function g() { const value = 0; return value = await 1; }", EnvironmentBindingMutabilityIr::Immutable { strict: true }, true),
+        ("async function* g() { const value = 0; return value = await (yield 1); }", EnvironmentBindingMutabilityIr::Immutable { strict: true }, true),
+        ("async function g() { const value = 0; const read = () => value; return value = await read(); }", EnvironmentBindingMutabilityIr::Immutable { strict: true }, true),
+        ("async function g() { let value = 0; return value = await 1; }", EnvironmentBindingMutabilityIr::Mutable, false),
+        ("const named = async function g() { return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: false }, true),
+        ("const named = async function g(parameter) { return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: false }, true),
+        ("const named = async function g(g) { return g = await 1; };", EnvironmentBindingMutabilityIr::Mutable, false),
+        ("const named = async function g() { const g = 0; return g = await 1; };", EnvironmentBindingMutabilityIr::Immutable { strict: true }, true),
     ] {
         let function = identifier_reference_function(source);
         assert!(function.eval_environment.is_none(), "{source}");
-        let capture = captured_assignment(&function.body.statements);
-        let IdentifierReferenceCaptureDisposition::Located(
-            IdentifierReferenceFallbackDisposition::Declarative { binding },
-        ) = capture.disposition() else {
-            panic!("original declarative Reference: {source}");
-        };
-        let ExprIr::Identifier(name) = &binding.expr else {
-            panic!("declarative storage identifier: {source}");
+        let name: String = if expects_capture {
+            let capture = captured_assignment(&function.body.statements);
+            let IdentifierReferenceCaptureDisposition::Located(
+                IdentifierReferenceFallbackDisposition::Declarative { binding },
+            ) = capture.disposition() else {
+                panic!("original declarative Reference: {source}");
+            };
+            let ExprIr::Identifier(name) = &binding.expr else {
+                panic!("declarative storage identifier: {source}");
+            };
+            name.clone()
+        } else {
+            assert!(!function
+                .owned_env_bindings
+                .iter()
+                .any(|binding| crate::CapturedIdentifierReferenceIr::is_slot_name(&binding.name)), "{source}");
+            let mut rows = Vec::new();
+            identifier_reference_rows(&function.body.statements, &mut rows);
+            rows.into_iter()
+                .find_map(|statement| match statement {
+                    StatementIr::Return(TypedExpr {
+                        expr: ExprIr::AssignIdentifier { name, .. },
+                        ..
+                    }) => Some(name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("direct AssignIdentifier: {source}"))
         };
         let mut cells: Vec<_> = function.owned_env_bindings.iter().collect();
         if let Some(environment) = &function.body.lexical_environment {
@@ -51,7 +70,7 @@ fn retained_declarative_cells_export_source_policy_without_eval_visibility() {
                 }
             }
         }
-        let cell = cells.into_iter().find(|cell| &cell.name == name)
+        let cell = cells.into_iter().find(|cell| cell.name == name)
             .unwrap_or_else(|| panic!("owned cell for `{name}`: {source}"));
         assert_eq!(cell.mutability, expected, "{source}");
     }
@@ -273,8 +292,9 @@ fn suspended_identifier_assignment_captures_global_with_and_runtime_records_once
 #[test]
 fn generator_logical_assignments_own_the_complete_selected_rhs_and_release_skipped_references() {
     for operation in ["&&=", "||=", "??="] {
+        // Non-declarative / immutable targets still retain & release a captured Reference.
         let function = identifier_reference_function(&format!(
-            "function* g() {{ let value = 1; return value {operation} f(yield 'a', yield 'b'); }}"
+            "function* g() {{ const value = 1; return value {operation} f(yield 'a', yield 'b'); }}"
         ));
         let plan = function.generator_plan.as_ref().unwrap();
         assert_eq!(plan.suspension_points.len(), 2);
@@ -325,6 +345,14 @@ fn generator_logical_assignments_own_the_complete_selected_rhs_and_release_skipp
             ))
             .is_none()
         );
+        // Plain mutable local logical assignment needs no Reference capture or release.
+        let direct = identifier_reference_function(&format!(
+            "function* g() {{ let value = 1; return value {operation} f(yield 'a', yield 'b'); }}"
+        ));
+        assert!(!direct
+            .owned_env_bindings
+            .iter()
+            .any(|binding| crate::CapturedIdentifierReferenceIr::is_slot_name(&binding.name)));
     }
 }
 
@@ -337,9 +365,8 @@ fn plain_generator_assignment_retains_reference_without_get_value_before_the_com
         ("function* g(object) { let value = 0; with (object) { return value = f(yield 1, yield 2); } }", "with-cell", 2),
         ("function* g() { value = yield 1; let value; }", "cell", 1),
         ("function* g() { const value = 0; return value = yield 1; }", "cell", 1),
-        ("function* g() { let value; value = `A${yield 1}${yield 2}`; }", "cell", 2),
         ("function* g() { let value = 0; eval(''); return value = yield 1; }", "runtime", 1),
-        ("function* g() { let value = 0; for (let i = 0; i < 1; i++) { value = yield 1; } }", "cell", 1),
+        ("function* g() { const value = 0; for (let i = 0; i < 1; i++) { value = (yield 1) + 1; } }", "cell", 1),
     ] {
         let function = identifier_reference_function(source);
         let capture = captured_assignment(&function.body.statements);
@@ -362,13 +389,39 @@ fn plain_generator_assignment_retains_reference_without_get_value_before_the_com
             _ => panic!("wrong actual write-only Reference: {source}"),
         }
     }
+
+    // A direct `value = yield 1` into a plain mutable initialized declarative local
+    // inside an ordinary generator loop takes the direct AssignIdentifier fast path.
+    let direct = identifier_reference_function(
+        "function* g() { let value = 0; for (let i = 0; i < 1; i++) { value = yield 1; } }",
+    );
+    let mut rows = Vec::new();
+    identifier_reference_rows(&direct.body.statements, &mut rows);
+    assert!(rows.iter().any(|statement| matches!(
+        statement,
+        StatementIr::GeneratorYield {
+            resume_mode: GeneratorResumeModeIr::AssignIdentifier(name),
+            ..
+        } if name == "value"
+    )));
+    assert!(!rows.iter().any(|statement| matches!(
+        statement,
+        StatementIr::Expression(TypedExpr {
+            expr: ExprIr::EnvironmentIdentifier(identifier),
+            ..
+        }) if matches!(
+            identifier.operation,
+            EnvironmentIdentifierOperationIr::CaptureAssignmentReference { .. }
+                | EnvironmentIdentifierOperationIr::PutCapturedReference { .. }
+        )
+    )));
 }
 
 #[test]
 fn plain_assignment_put_consumes_the_same_owned_reference_after_suspension() {
     for source in [
         "function* g() { return missing = yield 1; }",
-        "function* g() { let value; return value = f(yield 1, yield 2); }",
+        "function* g() { const value = 0; return value = f(yield 1, yield 2); }",
         "function* g(object) { with (object) { return value = yield 1; } }",
     ] {
         let function = identifier_reference_function(source);

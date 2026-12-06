@@ -12,13 +12,23 @@ pub struct CapturedIdentifierReferenceIr {
 }
 
 impl CapturedIdentifierReferenceIr {
+    pub(crate) const SLOT_HINT: &'static str = "generator.identifier.reference.";
+    pub const SLOT_PREFIX: &'static str = "$generator.identifier.reference.";
+
     pub(crate) fn new(name: String) -> Self {
+        assert!(
+            Self::is_slot_name(&name),
+            "captured identifier reference slot must use the canonical prefix: {name}"
+        );
         Self {
             binding: Box::new(TypedExpr::from_info(
                 crate::ValueInfo::undefined(),
                 crate::ExprIr::Identifier(name),
             )),
         }
+    }
+    pub fn is_slot_name(name: &str) -> bool {
+        name.starts_with(Self::SLOT_PREFIX)
     }
     pub fn binding(&self) -> &TypedExpr {
         &self.binding

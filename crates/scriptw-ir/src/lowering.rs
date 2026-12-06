@@ -13912,23 +13912,11 @@ impl<'a> ScriptLowerer<'a> {
 
         let lhs_is_direct_await =
             matches!(Self::unwrap_parenthesized_expr(lhs), Expression::Await(_));
-        let mut lhs = self.lower_expression(lhs);
-        if self.async_expression_prefix.is_some()
+        let rhs_suspends = self.async_expression_prefix.is_some()
             && self.expression_contains_await(rhs)
-            && !lhs_is_direct_await
-        {
-            let lhs_name =
-                self.alloc_suspension_owned_binding("async.binary.lhs.", lhs.value_info());
-            self.async_expression_prefix
-                .as_mut()
-                .expect("async expression lowering must have a statement prefix")
-                .push(StatementIr::Lexical {
-                    mode: BindingMode::Let,
-                    name: lhs_name.clone(),
-                    init: lhs,
-                });
-            lhs = self.lower_identifier_name(lhs_name, false);
-        }
+            && !lhs_is_direct_await;
+        let lhs = self.lower_expression(lhs);
+        let lhs = self.pin_async_operand_before_suspension(lhs, rhs_suspends, "async.binary.lhs.");
         let rhs = self.lower_expression(rhs);
         self.combine_arithmetic(arithmetic, lhs, rhs)
     }

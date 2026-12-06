@@ -22,6 +22,19 @@ fn retain_value(
     name
 }
 
+fn is_pure_literal_expr(expr: &ExprIr) -> bool {
+    matches!(
+        expr,
+        ExprIr::Number(_)
+            | ExprIr::String(_)
+            | ExprIr::WellKnownSymbol(_)
+            | ExprIr::Boolean(_)
+            | ExprIr::BigInt(_)
+            | ExprIr::Null
+            | ExprIr::Undefined
+    )
+}
+
 impl ScriptLowerer<'_> {
     pub(super) fn lower_staged_generator_eager_value(
         &mut self,
@@ -30,12 +43,17 @@ impl ScriptLowerer<'_> {
         match source {
             Expression::Binary(binary) => {
                 let (mut prefix, lhs) = self.lower_staged_generator_expression(binary.lhs())?;
-                let lhs = retain_value(self, &mut prefix, lhs, "generator.binary.lhs.");
+                let rhs_suspends = self.expression_contains_yield(binary.rhs())
+                    || (self.async_generator_entry_state().is_some()
+                        && self.expression_contains_await(binary.rhs()));
+                let lhs = if rhs_suspends && !is_pure_literal_expr(&lhs.expr) {
+                    let lhs = retain_value(self, &mut prefix, lhs, "generator.binary.lhs.");
+                    self.lower_identifier_name(lhs, false)
+                } else {
+                    lhs
+                };
                 let (rhs_prefix, rhs) = self.lower_staged_generator_expression(binary.rhs())?;
                 prefix.extend(rhs_prefix);
-                let rhs = retain_value(self, &mut prefix, rhs, "generator.binary.rhs.");
-                let lhs = self.lower_identifier_name(lhs, false);
-                let rhs = self.lower_identifier_name(rhs, false);
                 let value = match binary.op() {
                     BinaryOp::Arithmetic(op) => self.combine_arithmetic(op, lhs, rhs),
                     BinaryOp::Relational(op) => self.combine_relational(op, lhs, rhs),
