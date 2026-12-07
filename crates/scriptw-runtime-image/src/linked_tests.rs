@@ -5,13 +5,16 @@ use sha2::{Digest, Sha256};
 /// every start: the attested digest, the link's alignment and the image's
 /// place in the executable file. Check each against the actual linked bytes.
 #[cfg(any(
-    not(feature = "external-native-image"),
+    not(any(feature = "external-native-image", feature = "compressed-images")),
     not(feature = "native-host-only")
 ))]
 #[test]
 fn linked_images_match_their_build_digest_and_map_from_the_executable() {
     let images = [
-        #[cfg(all(scriptw_host_image, not(feature = "external-native-image")))]
+        #[cfg(all(
+            scriptw_host_image,
+            not(any(feature = "external-native-image", feature = "compressed-images"))
+        ))]
         native().expect("linked NativeHost image"),
         #[cfg(not(feature = "native-host-only"))]
         portable_native().expect("linked Portable image"),
@@ -49,7 +52,11 @@ fn linked_images_match_their_build_digest_and_map_from_the_executable() {
     }
     #[cfg(all(
         scriptw_host_image,
-        not(any(feature = "native-host-only", feature = "external-native-image"))
+        not(any(
+            feature = "native-host-only",
+            feature = "external-native-image",
+            feature = "compressed-images"
+        ))
     ))]
     {
         let (host, portable) = (native().unwrap(), portable_native().unwrap());
@@ -63,6 +70,39 @@ fn linked_images_match_their_build_digest_and_map_from_the_executable() {
     }
     #[cfg(feature = "native-host-only")]
     assert!(portable_native().is_none());
+}
+
+#[cfg(all(
+    scriptw_host_image,
+    feature = "compressed-images",
+    not(feature = "external-native-image")
+))]
+#[test]
+fn compressed_image_materializes_verified_file_range_and_decompresses_package() {
+    use std::io::Read;
+
+    let image = try_native()
+        .expect("compressed NativeHost image materializes cleanly")
+        .expect("NativeHost image is present");
+    let range = image
+        .executable_range()
+        .expect("compressed NativeHost image exposes a verified file range");
+    assert_eq!(range.offset(), 0);
+    let mut file = range.try_clone_file().unwrap();
+    let mut buf = Vec::with_capacity(range.length());
+    file.read_to_end(&mut buf).unwrap();
+    assert_eq!(buf.len(), range.length());
+    assert_eq!(&buf[..4], b"\x7fELF", "a raw Wasmtime image");
+    assert_eq!(
+        <[u8; 32]>::from(Sha256::digest(&buf)),
+        *image.build_digest(),
+        "materialized cache file matches attested build digest"
+    );
+    #[cfg(feature = "embedded-package")]
+    {
+        let pkg = package();
+        assert!(!pkg.is_empty(), "compressed package decompresses cleanly");
+    }
 }
 
 #[cfg(not(feature = "embedded-package"))]

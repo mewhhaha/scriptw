@@ -50,7 +50,31 @@ pub fn intl_metadata() -> &'static [u8] {
 /// the `embedded-package` feature or on an unsupported target.
 #[inline(never)]
 pub fn package() -> &'static [u8] {
-    #[cfg(all(scriptw_host_image, feature = "embedded-package"))]
+    #[cfg(all(
+        scriptw_host_image,
+        feature = "embedded-package",
+        feature = "compressed-images"
+    ))]
+    {
+        static DECOMPRESSED: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+        return DECOMPRESSED.get_or_init(|| {
+            // SAFETY: the archive owns this immutable compressed array for the process lifetime.
+            let compressed = unsafe { SCRIPTW_RUNTIME_PACKAGE.as_slice() };
+            let raw = zstd::bulk::decompress(compressed, SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_LEN)
+                .expect("compressed Scriptw runtime package decompresses cleanly");
+            assert_eq!(
+                raw.len(),
+                SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_LEN,
+                "decompressed Scriptw runtime package length matches build metadata"
+            );
+            Box::leak(raw.into_boxed_slice())
+        });
+    }
+    #[cfg(all(
+        scriptw_host_image,
+        feature = "embedded-package",
+        not(feature = "compressed-images")
+    ))]
     // SAFETY: the archive owns this immutable array for the process lifetime.
     return unsafe { SCRIPTW_RUNTIME_PACKAGE.as_slice() };
     #[cfg(not(all(scriptw_host_image, feature = "embedded-package")))]

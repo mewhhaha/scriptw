@@ -203,7 +203,7 @@
     {
       "bytes": 21807,
       "path": "crates/scriptw-intl/data/iana-tzdb-2026a/manifest.json",
-      "sha256": "57bcb86631cf8ba1839a44527f22357964d0dbff67f13aa682a12957b7609979"
+      "sha256": "48e02b3a1f2a1019d00675fce43a2406c258aa9e19478d8c129f2a0aa5fb9ab0"
     },
     {
       "bytes": 8141,
@@ -523,7 +523,7 @@
     {
       "bytes": 565,
       "path": "crates/scriptw-intl/src/provider/named_time_zones/identity.rs",
-      "sha256": "f1b5a041906b7ccb9ed236a49c51084e99d082b134f88f1e22decebfe7349508"
+      "sha256": "f26f27154834ae6b8debf381932effdc02d67c50d2e6f5c531b06f63cc154cae"
     },
     {
       "bytes": 1169,
@@ -684,7 +684,7 @@
       "version": "1.0.149"
     }
   ],
-  "provider_data_sha256": "e775212a4147518d7c1b7f037a01c9b0966d4ad94757517334ef0a7feacfdf34",
+  "provider_data_sha256": "b993e411008f862f09142bd7e848973bac9f335e42250c81d6c0a3f7f77fe5e3",
   "purpose": "DateTimeFormat inherited CLDR profile and exact calendar/parts kernel",
   "schema_version": 1
 }

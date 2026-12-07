@@ -10,6 +10,7 @@ publish = false
 default = ["embedded-package"]
 embedded-package = []
 external-native-image = []
+compressed-images = ["dep:zstd"]
 native-host-only = []
 portable-native-only = []
 # The source compiler requires raw packages even when workspace features unify.
@@ -17,6 +18,7 @@ source-packages = []
 
 [dependencies]
 sha2 = "0.10.9"
+zstd = { version = "0.13", default-features = false, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1.1.4", features = ["mm", "param"] }
@@ -24,10 +26,11 @@ rustix = { version = "1.1.4", features = ["mm", "param"] }
 [build-dependencies]
 cc = "1.2.59"
 sha2 = "0.10.9"
+zstd = { version = "0.13", default-features = false, optional = true }
 scriptw-aot-wasm = { path = "../scriptw-aot-wasm", default-features = false, features = ["compiler"] }
 scriptw-intl = { path = "../scriptw-intl" }
 scriptw-ir = { path = "../scriptw-ir", default-features = false, features = ["compiler"] }
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "376f1ca7a10df11cad0ea06bac9dbedb05631673" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "3b30e2def5e20d1362ff02f9660b491ba253e92f" }
 
 # Contains audited unsafe code, so it cannot inherit the workspace
 # `unsafe_code = "forbid"`; it keeps the workspace `unused_must_use` denial.

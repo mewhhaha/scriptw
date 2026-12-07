@@ -443,7 +443,7 @@
   ],
   "formatting_DefaultLocale_selection": false,
   "global_union_selection": false,
-  "kernel_sha256": "d9df7e7b1bc850c3cef702793bcb0d21b8b898b81f67f38b90a2766a79d963bf",
+  "kernel_sha256": "9f767d56f25fc14ae0f35b2f8144d63c91373af96a7205252abe64009701eb63",
   "locale_independent_profile_admission": {
     "current_native_admission": "Setup loads and retains both profiles through existing checked ICU constructors; source-only recipe does not claim current execution.",
     "historical_admission_receipt_sha256": "3fe60ad649669c2e0a99e4374e3871bfaef222e339ebb3b6f1c808dd710f46e6",
@@ -555,9 +555,9 @@
   "producer_checks": "read-only historical genuine export/constructor ancestry; no new Cargo reexport or runtime admission",
   "production_sources": [
     {
-      "bytes": 92386,
+      "bytes": 92395,
       "path": "Cargo.lock",
-      "sha256": "772dbd86021a17c0bd9cb0f15ca111e087dff9c51bcedfae0025c4898c4787cf"
+      "sha256": "f7bc6dc7647b340e2d516c61b86e295ec7d9fe4d20d2dac9fc74fe1a02d157b7"
     },
     {
       "bytes": 6699,

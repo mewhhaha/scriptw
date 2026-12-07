@@ -11,26 +11,44 @@ use std::{fs::File, sync::Arc};
 mod external;
 #[cfg(feature = "external-native-image")]
 pub use external::configure_external_native_path;
+#[cfg(all(
+    scriptw_host_image,
+    feature = "compressed-images",
+    not(feature = "external-native-image")
+))]
+mod compressed;
 
 #[derive(Clone)]
-#[cfg_attr(not(feature = "external-native-image"), derive(Copy))]
+#[cfg_attr(
+    not(any(feature = "external-native-image", feature = "compressed-images")),
+    derive(Copy)
+)]
 enum Backing {
     #[cfg_attr(
         any(
             not(scriptw_runtime_image),
-            all(feature = "external-native-image", feature = "native-host-only")
+            all(
+                any(feature = "external-native-image", feature = "compressed-images"),
+                feature = "native-host-only"
+            )
         ),
         allow(dead_code)
     )]
     Linked(&'static [u8]),
-    #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
+    #[cfg(all(
+        scriptw_host_image,
+        any(feature = "external-native-image", feature = "compressed-images")
+    ))]
     External(ExecutableImageRange),
 }
 
 /// One of the checked Cargo-produced native images, together with the digest
 /// attested by that build.
 #[derive(Clone)]
-#[cfg_attr(not(feature = "external-native-image"), derive(Copy))]
+#[cfg_attr(
+    not(any(feature = "external-native-image", feature = "compressed-images")),
+    derive(Copy)
+)]
 pub struct LinkedNativeImage {
     backing: Backing,
     build_digest: &'static [u8; 32],
@@ -42,7 +60,10 @@ impl LinkedNativeImage {
     pub fn bytes(&self) -> &'static [u8] {
         match self.backing {
             Backing::Linked(bytes) => bytes,
-            #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
+            #[cfg(all(
+                scriptw_host_image,
+                any(feature = "external-native-image", feature = "compressed-images")
+            ))]
             Backing::External(_) => &[],
         }
     }
@@ -72,7 +93,10 @@ impl LinkedNativeImage {
                     None
                 }
             }
-            #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
+            #[cfg(all(
+                scriptw_host_image,
+                any(feature = "external-native-image", feature = "compressed-images")
+            ))]
             Backing::External(range) => Some(range.clone()),
         }
     }
@@ -90,7 +114,17 @@ pub fn native() -> Option<LinkedNativeImage> {
 pub fn try_native() -> Result<Option<LinkedNativeImage>, String> {
     #[cfg(all(scriptw_host_image, feature = "external-native-image"))]
     return external::native().map(Some);
-    #[cfg(all(scriptw_host_image, not(feature = "external-native-image")))]
+    #[cfg(all(
+        scriptw_host_image,
+        feature = "compressed-images",
+        not(feature = "external-native-image")
+    ))]
+    return compressed::native().map(Some);
+    #[cfg(all(
+        scriptw_host_image,
+        not(feature = "external-native-image"),
+        not(feature = "compressed-images")
+    ))]
     // SAFETY: Cargo's checked producer, its packaging step and the target
     // compiler define these exact immutable statics, with no mutable alias.
     return Ok(Some(unsafe {

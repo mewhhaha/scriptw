@@ -2373,6 +2373,7 @@ dependencies = [
  "scriptw-ir",
  "sha2",
  "wtime-aot-host",
+ "zstd",
 ]
 
 [[package]]
@@ -3609,8 +3610,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot"
-version = "0.8.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=376f1ca7a10df11cad0ea06bac9dbedb05631673#376f1ca7a10df11cad0ea06bac9dbedb05631673"
+version = "0.9.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=3b30e2def5e20d1362ff02f9660b491ba253e92f#3b30e2def5e20d1362ff02f9660b491ba253e92f"
 dependencies = [
  "sha2",
  "wtime-types",
@@ -3619,8 +3620,8 @@ dependencies = [
 
 [[package]]
 name = "wtime-aot-host"
-version = "0.8.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=376f1ca7a10df11cad0ea06bac9dbedb05631673#376f1ca7a10df11cad0ea06bac9dbedb05631673"
+version = "0.9.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=3b30e2def5e20d1362ff02f9660b491ba253e92f#3b30e2def5e20d1362ff02f9660b491ba253e92f"
 dependencies = [
  "libc",
  "sha2",
@@ -3631,21 +3632,21 @@ dependencies = [
 
 [[package]]
 name = "wtime-decode"
-version = "0.8.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=376f1ca7a10df11cad0ea06bac9dbedb05631673#376f1ca7a10df11cad0ea06bac9dbedb05631673"
+version = "0.9.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=3b30e2def5e20d1362ff02f9660b491ba253e92f#3b30e2def5e20d1362ff02f9660b491ba253e92f"
 dependencies = [
  "wtime-types",
 ]
 
 [[package]]
 name = "wtime-types"
-version = "0.8.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=376f1ca7a10df11cad0ea06bac9dbedb05631673#376f1ca7a10df11cad0ea06bac9dbedb05631673"
+version = "0.9.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=3b30e2def5e20d1362ff02f9660b491ba253e92f#3b30e2def5e20d1362ff02f9660b491ba253e92f"
 
 [[package]]
 name = "wtime-validate"
-version = "0.8.0"
-source = "git+https://github.com/mewhhaha/wtime.git?rev=376f1ca7a10df11cad0ea06bac9dbedb05631673#376f1ca7a10df11cad0ea06bac9dbedb05631673"
+version = "0.9.0"
+source = "git+https://github.com/mewhhaha/wtime.git?rev=3b30e2def5e20d1362ff02f9660b491ba253e92f#3b30e2def5e20d1362ff02f9660b491ba253e92f"
 dependencies = [
  "wtime-decode",
  "wtime-types",
