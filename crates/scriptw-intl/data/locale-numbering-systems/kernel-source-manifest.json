@@ -24,13 +24,13 @@
   ],
   "decimal_numbering_systems": 78,
   "domain": "scriptw-locale-numbering-systems-native-v1",
-  "kernel_sha256": "520bb920995edf32d45c519f132d1b356bc9e2f3a2a8fc31c77850552b2e713d",
+  "kernel_sha256": "22efb58aa9b05988202ac785355bcd57ed404480a831dbe54694e510c77ec1d3",
   "number_locales": 1082,
   "production_sources": [
     {
       "bytes": 92395,
       "path": "Cargo.lock",
-      "sha256": "f7bc6dc7647b340e2d516c61b86e295ec7d9fe4d20d2dac9fc74fe1a02d157b7"
+      "sha256": "3dfa5ee1841f21dd9422f32e30611c68d7ee6792e6e6b98aedd2cea358dc3b9a"
     },
     {
       "bytes": 6699,

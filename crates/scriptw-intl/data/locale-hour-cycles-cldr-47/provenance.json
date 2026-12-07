@@ -34,7 +34,7 @@
       {
         "bytes": 92395,
         "path": "Cargo.lock",
-        "sha256": "f7bc6dc7647b340e2d516c61b86e295ec7d9fe4d20d2dac9fc74fe1a02d157b7"
+        "sha256": "3dfa5ee1841f21dd9422f32e30611c68d7ee6792e6e6b98aedd2cea358dc3b9a"
       },
       {
         "bytes": 6699,
@@ -74,7 +74,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "846c8d977ca7c2ba5522afd4550f5d62c8efc6d5711d221144c33616329963e6"
+        "sha256": "e778c8d1b6bb324ddb240dacd1f245ad0f4a9b05f73d2d9f0c08e7dc1738475b"
       },
       {
         "bytes": 34690,
@@ -154,7 +154,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "87c0bb7acbc641432bddb19a8ba729bc0b38a23598d5acaa03e94b7cc4b2a440"
+        "sha256": "4c460cf899c566a5b2d90e9beee09a1a899c996a441552d1e0649d77530ca6a7"
       },
       {
         "bytes": 3906,
@@ -273,7 +273,7 @@
       }
     ]
   },
-  "kernel_sha256": "d2cd7b143049ef13a7328c882eec0efed3cbc9474da44159d8edc2fa15d7718f",
+  "kernel_sha256": "b9314c6f0622e69cccf0a2b1138067481fa6b1339275a5249af0ea5bef0a8881",
   "language_region_selector_count": 23,
   "normative_source": "https://tc39.es/ecma402/#sec-hourcyclesoflocale",
   "ordering": "allowed preference order; stable uniqueness after projection; never prepend preferred",
