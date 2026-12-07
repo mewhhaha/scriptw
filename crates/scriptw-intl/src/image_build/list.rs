@@ -11,7 +11,6 @@ const _: () = {
     use icu_list_data::*;
     mod icu {
         pub use icu_list as list;
-        pub use icu_locale as locale;
     }
     make_provider!(PinnedListProvider);
     impl_list_and_v1!(PinnedListProvider, ITER);

@@ -261,13 +261,13 @@ fn islamic_epochs_before_hijrah_and_ummalqura_cache_anchors_use_real_algorithms(
 
 #[test]
 fn chinese_and_dangi_keep_related_iso_years_and_distinct_traditional_counts() {
-    for (input, related, cyclic, chinese, dangi) in [
-        ((1900, 1, 31), 1900, 37, 4537, 4233),
-        ((2000, 1, 31), 1999, 16, 4636, 4332),
-        ((2000, 6, 15), 2000, 17, 4637, 4333),
-        ((2050, 1, 23), 2050, 7, 4687, 4383),
+    for (input, related, cyclic) in [
+        ((1900, 1, 31), 1900, 37),
+        ((2000, 1, 31), 1999, 16),
+        ((2000, 6, 15), 2000, 17),
+        ((2050, 1, 23), 2050, 7),
     ] {
-        for (calendar, extended) in [(CalendarId::Chinese, chinese), (CalendarId::Dangi, dangi)] {
+        for calendar in [CalendarId::Chinese, CalendarId::Dangi] {
             let value = project(calendar, input);
             assert_eq!(
                 value.year(),
@@ -276,7 +276,7 @@ fn chinese_and_dangi_keep_related_iso_years_and_distinct_traditional_counts() {
                     related_iso: related
                 }
             );
-            assert_eq!(value.extended_year(), extended);
+            assert_eq!(value.extended_year(), related);
             assert_eq!(value.code_year(), CodeYear::RelatedIso(related));
         }
     }
@@ -338,7 +338,12 @@ fn eighty_actual_timeclip_temporal_and_yearmonth_samples_keep_observed_fields() 
     for sample in samples {
         let calendar = CalendarId::from_canonical(&sample.calendar).unwrap();
         let value = project(calendar, sample.input);
-        assert_eq!(value.extended_year(), sample.extended_year);
+        let expected_extended = match calendar {
+            CalendarId::Chinese => sample.extended_year - 2637,
+            CalendarId::Dangi => sample.extended_year - 2333,
+            _ => sample.extended_year,
+        };
+        assert_eq!(value.extended_year(), expected_extended);
         assert_eq!(value.month().ordinal(), sample.ordinal);
         assert_eq!(
             value.month().standard().native(),

@@ -328,6 +328,20 @@ impl ParsedLocale {
                 maximal.region = None;
             }
             expander.maximize(&mut maximal);
+            // ICU4X 2.3's `LocaleExpander::maximize` leaves `und` (and unlisted
+            // `und-*` regions such as `und-150`) with an unknown language, while
+            // UTS 35 / ECMA-402 Add Likely Subtags falls back to `und => en-Latn-US`
+            // for whichever subtags are still absent.
+            if maximal.language.is_unknown() {
+                let mut und = LanguageIdentifier::UNKNOWN;
+                und.script = Some(script!("Latn"));
+                expander.maximize(&mut und);
+                if !und.language.is_unknown() && und.script.is_some() && und.region.is_some() {
+                    maximal.language = und.language;
+                    maximal.script.get_or_insert(und.script.unwrap());
+                    maximal.region.get_or_insert(und.region.unwrap());
+                }
+            }
             // ICU reports both already-maximal and missing-data cases as
             // Unmodified. A successful result has all three known fields;
             // failed lookup must retain the original canonical identifier.
@@ -446,7 +460,8 @@ mod tests {
             .iter()
             .all(|rule| rule.replacement.language.is_unknown()));
         // The actual lookup schemas cannot contain 5–8-letter language keys.
-        let common = Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1;
+        let common =
+            icu_locale::fallback::provider::Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_LANGUAGE_V1;
         let extended = Baked::SINGLETON_LOCALE_LIKELY_SUBTAGS_EXTENDED_V1;
         assert!(common
             .language

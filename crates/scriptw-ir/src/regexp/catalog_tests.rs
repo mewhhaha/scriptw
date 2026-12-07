@@ -45,7 +45,7 @@ fn every_catalog_row_matches_uncached_native_property_resolution() {
     assert!(!ranges_contain(ranges("sc=Hira"), 0x30fc));
     assert!(ranges_contain(ranges("scx=Hira"), 0x30fc));
     for (name, alias, witness) in [
-        ("Arabic", "Arab", 0x088f), // Unicode 17 addition to an ICU Script.
+        ("Arabic", "Arab", 0x088f), // Unicode 17 addition to Arabic.
         ("Beria_Erfe", "Berf", 0x16ea0),
         ("Sidetic", "Sidt", 0x10940),
         ("Tai_Yo", "Tayo", 0x1e6c0),
@@ -53,14 +53,6 @@ fn every_catalog_row_matches_uncached_native_property_resolution() {
     ] {
         for (family, short_family) in [("Script", "sc"), ("Script_Extensions", "scx")] {
             let canonical = format!("{family}={name}");
-            let base = RegExpCodePointProperty::parse(&canonical)
-                .unwrap()
-                .icu_ranges();
-            if name == "Arabic" {
-                assert!(!ranges_contain(&base.unwrap(), witness));
-            } else {
-                assert!(base.is_none(), "{canonical} must use the Unicode 17 owner");
-            }
             for spelling in [
                 format!("{family}={alias}"),
                 format!("{short_family}={name}"),
@@ -71,11 +63,6 @@ fn every_catalog_row_matches_uncached_native_property_resolution() {
             assert!(ranges_contain(ranges(&canonical), witness), "{canonical}");
         }
     }
-    let cased_base = RegExpCodePointProperty::parse("Cased")
-        .unwrap()
-        .icu_ranges()
-        .unwrap();
-    assert!(ranges_contain(&cased_base, 0x0295));
     assert!(!ranges_contain(ranges("Cased"), 0x0295));
 }
 

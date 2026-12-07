@@ -47,10 +47,14 @@ impl CalendarProjection {
         kernels: &CalendarKernels,
     ) -> Result<Self, DateTimeFormatError> {
         // The caller owns TimeClip / Temporal input-kind limits. This adapter
-        // rejects malformed ISO days, without inventing a universal range claim.
-        let iso = Date::try_new_iso(fields.year, fields.month, fields.day)
+        // rejects malformed ISO days across the full Temporal ISO domain.
+        let mut iso_fields = icu_calendar::types::DateFields::default();
+        iso_fields.extended_year = Some(fields.year);
+        iso_fields.ordinal_month = Some(fields.month);
+        iso_fields.day = Some(fields.day);
+        let iso = Date::try_from_fields(iso_fields, Default::default(), icu_calendar::Iso)
             .map_err(|_| DateTimeFormatError::InvalidRequest("invalid local ISO date"))?;
-        let weekday = iso.day_of_week() as u8 % 7;
+        let weekday = iso.weekday() as u8 % 7;
         let date = iso.to_calendar(kernels.get(calendar));
         let year_info = if calendar == CalendarId::Iso8601
             || (calendar == CalendarId::Japanese && fields.year < 1873)
@@ -94,7 +98,7 @@ impl CalendarProjection {
         Ok(Self {
             year,
             #[cfg(test)]
-            extended_year: date.extended_year(),
+            extended_year: date.year().extended_year(),
             month,
             day,
             weekday,

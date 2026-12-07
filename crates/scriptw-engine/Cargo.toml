@@ -17,7 +17,7 @@ rayon = "1.11.0"
 blake3 = { version = "1.8.7", default-features = false, features = ["std"] }
 sha2 = "0.10.9"
 wasmparser = "0.245.1"
-wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "c994c4b28828c12557ef7d4b96dc9fd8da7b9fc6" }
+wasmtime = { package = "wtime-aot-host", git = "https://github.com/mewhhaha/wtime.git", rev = "376f1ca7a10df11cad0ea06bac9dbedb05631673" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["fs", "mm", "param"] }

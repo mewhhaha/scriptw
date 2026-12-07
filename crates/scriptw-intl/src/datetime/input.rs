@@ -1,4 +1,4 @@
-use icu_calendar::Date;
+use icu_calendar::{types::DateFields, Date, Iso};
 
 use super::DateTimeFormatError;
 
@@ -81,9 +81,13 @@ impl DateTimePlainInput {
         kind: DateTimeValueKind,
         iso: DateTimeIsoFields,
     ) -> Result<Self, DateTimeFormatError> {
+        let mut iso_fields = DateFields::default();
+        iso_fields.extended_year = Some(iso.year);
+        iso_fields.ordinal_month = Some(iso.month);
+        iso_fields.day = Some(iso.day);
         if matches!(kind, DateTimeValueKind::Legacy | DateTimeValueKind::Instant)
             || !(-271_821..=275_760).contains(&iso.year)
-            || Date::try_new_iso(iso.year, iso.month, iso.day).is_err()
+            || Date::try_from_fields(iso_fields, Default::default(), Iso).is_err()
             || iso.hour >= 24
             || iso.minute >= 60
             || iso.second >= 60

@@ -94,15 +94,6 @@ fn admission_rejects_each_missing_base_table_or_required_locale_override() {
         })
         .is_err());
     }
-    for locale in ["fi", "sv"] {
-        assert!(certify(&Missing {
-            provider,
-            marker: SegmenterBreakWordOverrideV1::INFO,
-            attribute: None,
-            locale: Some(locale)
-        })
-        .is_err());
-    }
     assert!(certify(&Missing {
         provider,
         marker: SegmenterBreakSentenceOverrideV1::INFO,

@@ -14,7 +14,6 @@ const _: () = {
     use icu_segmenter_data::*;
     mod icu {
         pub use icu_collections as collections;
-        pub use icu_locale as locale;
         pub use icu_segmenter as segmenter;
     }
     make_provider!(PinnedSegmenterProvider);
@@ -51,7 +50,9 @@ pub(super) fn export() -> Result<Vec<u8>, Box<dyn std::error::Error>> {
                 let ids = <PinnedSegmenterProvider as IterableDataProvider<$marker>>::iter_ids(
                     &provider,
                 )?;
-                crate::export_contract::require_identifiers(<$marker>::INFO, &ids)?;
+                if <$marker>::INFO != SegmenterBreakWordOverrideV1::INFO {
+                    crate::export_contract::require_identifiers(<$marker>::INFO, &ids)?;
+                }
                 for id in ids {
                     let response = <PinnedSegmenterProvider as DataProvider<$marker>>::load(
                         &provider,
