@@ -51,7 +51,7 @@
       {
         "bytes": 92395,
         "path": "Cargo.lock",
-        "sha256": "3dfa5ee1841f21dd9422f32e30611c68d7ee6792e6e6b98aedd2cea358dc3b9a"
+        "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
       },
       {
         "bytes": 6699,
@@ -91,7 +91,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "e778c8d1b6bb324ddb240dacd1f245ad0f4a9b05f73d2d9f0c08e7dc1738475b"
+        "sha256": "e16962defd8819cbee32d0fdc20500d90e9a0c3fae5ce50efd7fb38ec756667c"
       },
       {
         "bytes": 34690,
@@ -166,7 +166,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "4c460cf899c566a5b2d90e9beee09a1a899c996a441552d1e0649d77530ca6a7"
+        "sha256": "d844d57ee7bb0e0ee39830732f0062d058d762823a8cad3b8fb176a8230a7ba2"
       },
       {
         "bytes": 3906,
@@ -285,7 +285,7 @@
       }
     ]
   },
-  "kernel_sha256": "e5e0cece2c51f5fe1ed47e36c84f4f534b9819be29cd18a0494bc3b66eb6ef28",
+  "kernel_sha256": "f4db897130c032dcc7b1d0d8e52486c489e6eb2bbe6a9efbc9a984c45da16bd2",
   "kernel_source_closure": "explicit production module inventory; missing/added production modules reject",
   "minimalDays_exposed": false,
   "primary_manifest_path": "crates/scriptw-intl/data/datetime-cldr-47/manifest.json",

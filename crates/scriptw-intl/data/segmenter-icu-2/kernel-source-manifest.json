@@ -10,7 +10,7 @@
     ]
   },
   "host_call_abi": 17,
-  "kernel_sha256": "915dbb167d7960810625c0e69dc2f6e09482d2649a0d07f7804db4a3cd53e285",
+  "kernel_sha256": "10b95c1b018c1406d5f53094aa1674452645ce79adc4ffdf2ef9510a8164bd9d",
   "operations_reserved": [
     33,
     34,
@@ -416,7 +416,7 @@
     {
       "bytes": 92395,
       "path": "Cargo.lock",
-      "sha256": "3dfa5ee1841f21dd9422f32e30611c68d7ee6792e6e6b98aedd2cea358dc3b9a"
+      "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
     },
     {
       "bytes": 6699,

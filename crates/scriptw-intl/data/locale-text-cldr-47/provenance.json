@@ -37,7 +37,7 @@
       {
         "bytes": 92395,
         "path": "Cargo.lock",
-        "sha256": "3dfa5ee1841f21dd9422f32e30611c68d7ee6792e6e6b98aedd2cea358dc3b9a"
+        "sha256": "e9ca3c4b69879c2e002b04a6a2777399f76a1fd77bfe0561426f3139658be3a3"
       },
       {
         "bytes": 6699,
@@ -77,7 +77,7 @@
       {
         "bytes": 25988,
         "path": "crates/scriptw-intl/data/datetime-cldr-47/kernel-identity.json",
-        "sha256": "e778c8d1b6bb324ddb240dacd1f245ad0f4a9b05f73d2d9f0c08e7dc1738475b"
+        "sha256": "e16962defd8819cbee32d0fdc20500d90e9a0c3fae5ce50efd7fb38ec756667c"
       },
       {
         "bytes": 34690,
@@ -152,7 +152,7 @@
       {
         "bytes": 328,
         "path": "crates/scriptw-intl/src/provider/datetime/identity.rs",
-        "sha256": "4c460cf899c566a5b2d90e9beee09a1a899c996a441552d1e0649d77530ca6a7"
+        "sha256": "d844d57ee7bb0e0ee39830732f0062d058d762823a8cad3b8fb176a8230a7ba2"
       },
       {
         "bytes": 3906,
@@ -266,7 +266,7 @@
       }
     ]
   },
-  "kernel_sha256": "fc2db893ce946f5da6073dd7c61200c4296139f3f2db574a9af6ae1c9d3afbc4",
+  "kernel_sha256": "8cb3b1c5e1c53bf44553f4f5b6fb7e482b882470c18738c86c07c447f58f77ba",
   "kernel_source_closure": "explicit production module inventory; unknown/missing production source rejects",
   "license": "UNICODE LICENSE V3; exact same-commit pinned LICENSE copied",
   "normative_source": "https://tc39.es/ecma402/#sec-textdirectionoflocale",
