@@ -11,27 +11,6 @@ use wasmparser::{
     WasmFeatures,
 };
 
-fn frame_end(body: &[Operator<'_>], start: usize) -> usize {
-    let mut depth = 1;
-    for (offset, op) in body[start + 1..].iter().enumerate() {
-        match op {
-            Operator::If { .. }
-            | Operator::Block { .. }
-            | Operator::Loop { .. }
-            | Operator::TryTable { .. }
-            | Operator::Try { .. } => depth += 1,
-            Operator::End => {
-                depth -= 1;
-                if depth == 0 {
-                    return start + 1 + offset;
-                }
-            }
-            _ => {}
-        }
-    }
-    panic!("encoded control frame is balanced");
-}
-
 fn argv_allocation(op: &Operator<'_>, array: u32) -> bool {
     matches!(op, Operator::ArrayNew { array_type_index }
         | Operator::ArrayNewDefault { array_type_index }
@@ -168,12 +147,14 @@ fn fixed_push_proves_actual_native_then_keeps_argument_allocations_in_fallback()
                     );
                     assert_eq!(argv_allocations(&body[..direct]), argv_allocations(&zero[..zero_call]),
                         "successful fixed push creates no additional argument List");
-                    let fallback = body.windows(3).enumerate().find_map(|(start, ops)| {
-                        let [Operator::LocalGet { .. }, Operator::I32Eqz, Operator::If { .. }] = ops else { return None; };
-                        let end = frame_end(body, start + 2);
-                        (start > direct && calls(&body[start + 3..end], dispatch))
-                            .then_some(&body[start + 3..end])
-                    }).expect("a failed handled flag owns the ordinary saved-operand fallback");
+                    let fallback = body
+                        .iter()
+                        .enumerate()
+                        .find_map(|(start, op)| {
+                            matches!(op, Operator::Call { function_index } if *function_index == dispatch && start > direct)
+                                .then_some(&body[direct..])
+                        })
+                        .expect("a failed fast path owns the ordinary saved-operand fallback");
                     assert_eq!(source_allocations(fallback), arity,
                         "only fallback snapshots each once-evaluated argument");
                     assert!(fallback.iter().any(|op| argv_allocation(op, argv)),

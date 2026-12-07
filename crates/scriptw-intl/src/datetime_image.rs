@@ -4,14 +4,16 @@ use crate::data_pack::Asset;
 use crate::datetime::*;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::{DateTimeProvider, LocaleCanonicalizationData, NamedTimeZones};
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use crate::{
-    embedded_locale_data_image, embedded_named_time_zone_data_image, CustomProfileId,
-    IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage, LocaleId,
-    NamedTimeZoneDataImage,
+    embedded_locale_data_image, embedded_named_time_zone_data_image, IntlDataDigest,
+    IntlDataImageError, IntlDataProfile, LocaleDataImage, NamedTimeZoneDataImage,
 };
 use icu_provider_blob::BlobDataProvider;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 pub const INTL_DATETIME_DATA_CUSTOM_SECTION: &str = "scriptw.intl-datetime-data.v1";
@@ -137,19 +139,28 @@ impl DateTimeDataImage {
         locale: &LocaleDataImage,
         named: &NamedTimeZoneDataImage,
     ) -> Result<Self, IntlDataImageError> {
-        if let IntlDataProfile::Custom(id) = &profile {
+        if let IntlDataProfile::Custom(_id) = &profile {
             if named.named_time_zone_selection().is_some() {
-                let native = projection::produce_named(id, locale, named)?;
-                return Self::from_bytes(
-                    DataImageEnvelope::encode(
-                        DataImageComponent::DateTime,
-                        &profile,
-                        DATETIME_IMAGE_MARKERS,
-                        &payload_with_native(&native)?,
-                    )?,
-                    locale,
-                    named,
-                );
+                #[cfg(feature = "projection")]
+                {
+                    let native = projection::produce_named(_id, locale, named)?;
+                    return Self::from_bytes(
+                        DataImageEnvelope::encode(
+                            DataImageComponent::DateTime,
+                            &profile,
+                            DATETIME_IMAGE_MARKERS,
+                            &payload_with_native(&native)?,
+                        )?,
+                        locale,
+                        named,
+                    );
+                }
+                #[cfg(not(feature = "projection"))]
+                {
+                    return Err(IntlDataImageError::consumer(
+                        "projected DateTime image requires the projection feature",
+                    ));
+                }
             }
         }
         Self::from_bytes(
@@ -165,6 +176,7 @@ impl DateTimeDataImage {
     }
     /// Project real pinned locale rows and their complete reachable native pools.
     /// The shared calendar data and named-zone inventory retain their full extent.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         public_locales: &[LocaleId],
@@ -185,6 +197,7 @@ impl DateTimeDataImage {
     }
     /// Select localized calendar records while retaining each locale's actual
     /// default and the complete shared calculation kernels.
+    #[cfg(feature = "projection")]
     pub fn for_custom_data_projection(
         id: &CustomProfileId,
         public_locales: Option<&[LocaleId]>,
@@ -246,23 +259,32 @@ impl DateTimeDataImage {
                 None,
             )
         } else {
-            let catalogue =
-                projection::admit(native, envelope.profile(), locale, named, &canonicalizer)?;
-            (
-                DateTimeProvider::from_projection(
-                    &catalogue,
-                    &calendar_data,
-                    &canonicalizer,
-                    locale.keyword_aliases(),
-                    named.zones(),
-                    envelope.digest(),
-                    locale.digest(),
-                    named.digest(),
-                ),
-                catalogue
-                    .numbering_systems()
-                    .map(|systems| systems.to_vec().into_boxed_slice()),
-            )
+            #[cfg(feature = "projection")]
+            {
+                let catalogue =
+                    projection::admit(native, envelope.profile(), locale, named, &canonicalizer)?;
+                (
+                    DateTimeProvider::from_projection(
+                        &catalogue,
+                        &calendar_data,
+                        &canonicalizer,
+                        locale.keyword_aliases(),
+                        named.zones(),
+                        envelope.digest(),
+                        locale.digest(),
+                        named.digest(),
+                    ),
+                    catalogue
+                        .numbering_systems()
+                        .map(|systems| systems.to_vec().into_boxed_slice()),
+                )
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected DateTime image requires the projection feature",
+                ));
+            }
         };
         let provider = provider.map_err(IntlDataImageError::consumer)?;
         // Localized availability is derived from the actual checked records,
@@ -278,6 +300,7 @@ impl DateTimeDataImage {
             numbering_systems,
         })))
     }
+    #[cfg(feature = "projection")]
     pub fn for_custom_numbering_projection(
         id: &CustomProfileId,
         public_locales: Option<&[LocaleId]>,
@@ -374,6 +397,7 @@ impl DateTimeDataImage {
     }
 }
 
+#[cfg(any(test, feature = "projection"))]
 pub(crate) fn pinned_profile() -> Result<&'static str, IntlDataImageError> {
     core::str::from_utf8(Asset::DateTimeProfile.bytes()?).map_err(IntlDataImageError::consumer)
 }

@@ -125,7 +125,9 @@ use crate::ir::reference::{
 };
 use async_expression_prefix::{AwaitedLogicalAssignmentSource, CheckedAsyncPrefixSource};
 mod awaited_while_condition;
+mod captured_const_propagation;
 use awaited_while_condition::AsyncValueBranchContext;
+use captured_const_propagation::CapturedConstPrimitive;
 mod eager_async_while_body;
 mod module_execution;
 mod named_evaluation;
@@ -1735,6 +1737,7 @@ pub(crate) struct ScriptLowerer<'a> {
     dynamic_function_sources: Vec<DynamicFunctionSource>,
     function_source_binding_candidates: BTreeMap<FiniteSourceBindingKey, SourceCandidates>,
     finite_source_capture_keys: BTreeMap<(usize, String), FiniteSourceBindingKey>,
+    captured_const_primitives: BTreeMap<(usize, String), (String, CapturedConstPrimitive)>,
     finite_source_body_scope: Option<usize>,
     function_source_parameter_candidates: BTreeMap<(FunctionId, usize), SourceCandidates>,
     finite_source_value_cache: std::cell::RefCell<(
@@ -2454,6 +2457,7 @@ impl<'a> ScriptLowerer<'a> {
             dynamic_function_sources: Vec::new(),
             function_source_binding_candidates: BTreeMap::new(),
             finite_source_capture_keys: BTreeMap::new(),
+            captured_const_primitives: BTreeMap::new(),
             finite_source_body_scope: None,
             function_source_parameter_candidates: BTreeMap::new(),
             finite_source_value_cache: std::cell::RefCell::new((
@@ -6629,13 +6633,23 @@ impl<'a> ScriptLowerer<'a> {
         // field on the resolved record, and the `Uninitialized` arm has to be
         // written. 13.5.3 step 3 exempts only an *unresolvable* Reference, so
         // this covers `typeof x` too.
-        let binding = match self.resolve_binding_reference(&name) {
-            BindingResolution::Uninitialized(violation) => return violation.into_throw(),
-            BindingResolution::Initialized(binding) => Some(binding),
-            BindingResolution::Unresolvable => None,
+        let (binding, location) = match self.lookup_binding_with_location(&name) {
+            Some((binding, location)) => match BindingResolution::of(Some(binding)) {
+                BindingResolution::Uninitialized(violation) => return violation.into_throw(),
+                BindingResolution::Initialized(binding) => (Some(binding), Some(location)),
+                BindingResolution::Unresolvable => (None, None),
+            },
+            None => (None, None),
         };
         if let Some(binding) = binding.filter(|_| !self.is_unshadowed_script_global_binding(&name))
         {
+            if let Some(location) = location {
+                if let Some(constant) =
+                    self.lookup_captured_const_primitive(&name, &binding, location)
+                {
+                    return constant.to_typed_expr();
+                }
+            }
             if binding.storage_name == LEXICAL_ARGUMENTS_NAME {
                 if binding.possible_kinds == KindSet::from_kind(ValueKind::Arguments) {
                     // The owner's own implicit binding, unassigned on this path.
@@ -13936,6 +13950,12 @@ impl<'a> ScriptLowerer<'a> {
     ) -> TypedExpr {
         match arithmetic {
             ArithmeticOp::Add => {
+                if let (ExprIr::Number(lhs), ExprIr::Number(rhs)) = (&lhs.expr, &rhs.expr) {
+                    return TypedExpr::from_info(
+                        ValueInfo::new(ValueKind::Number),
+                        ExprIr::Number((f64::from_bits(*lhs) + f64::from_bits(*rhs)).to_bits()),
+                    );
+                }
                 if let (ExprIr::String(left), ExprIr::String(right)) = (&lhs.expr, &rhs.expr) {
                     // Bound work and temporary storage per expression. Larger
                     // constants retain ordinary runtime concatenation rather
@@ -14136,6 +14156,21 @@ impl<'a> ScriptLowerer<'a> {
                 )
             }
             ArithmeticOp::Sub | ArithmeticOp::Mul | ArithmeticOp::Div | ArithmeticOp::Mod => {
+                if let (ExprIr::Number(lhs), ExprIr::Number(rhs)) = (&lhs.expr, &rhs.expr) {
+                    let left = f64::from_bits(*lhs);
+                    let right = f64::from_bits(*rhs);
+                    let folded = match arithmetic {
+                        ArithmeticOp::Sub => left - right,
+                        ArithmeticOp::Mul => left * right,
+                        ArithmeticOp::Div => left / right,
+                        ArithmeticOp::Mod => left % right,
+                        ArithmeticOp::Add | ArithmeticOp::Exp => unreachable!(),
+                    };
+                    return TypedExpr::from_info(
+                        ValueInfo::new(ValueKind::Number),
+                        ExprIr::Number(folded.to_bits()),
+                    );
+                }
                 let lhs_primitive = self.to_primitive_info(&lhs, ToPrimitiveHint::Number);
                 let rhs_primitive = self.to_primitive_info(&rhs, ToPrimitiveHint::Number);
                 if let (Some(lhs_primitive), Some(rhs_primitive)) = (&lhs_primitive, &rhs_primitive)
@@ -15794,8 +15829,11 @@ impl<'a> ScriptLowerer<'a> {
     }
 
     fn declare_binding(&mut self, name: String, info: BindingInfo) {
+        let scope_index = self.scopes.len() - 1;
         self.finite_source_capture_keys
-            .remove(&(self.scopes.len() - 1, name.clone()));
+            .remove(&(scope_index, name.clone()));
+        self.captured_const_primitives
+            .remove(&(scope_index, name.clone()));
         self.scopes
             .last_mut()
             .expect("scope stack must exist")
@@ -17131,6 +17169,8 @@ impl<'a> ScriptLowerer<'a> {
     fn pop_scope(&mut self) {
         let leaving = self.scopes.len() - 1;
         self.finite_source_capture_keys
+            .retain(|(index, _), _| *index != leaving);
+        self.captured_const_primitives
             .retain(|(index, _), _| *index != leaving);
         if self.finite_source_body_scope == Some(leaving) {
             self.finite_source_body_scope = None;

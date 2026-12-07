@@ -67,6 +67,12 @@ fn captured_reads_keep_tdz_when_initialization_can_be_observed() {
                     function readDeclared() { return declared; },
                 ];
             }
+            export function observableBeforeInit() {
+                function readBeforeInit() { return lexical; }
+                let capturedBefore = readBeforeInit;
+                let lexical = 2;
+                return capturedBefore;
+            }
             export function own(parameter) {
                 var local = parameter;
                 function hold() { return parameter + local; }
@@ -94,10 +100,21 @@ fn captured_reads_keep_tdz_when_initialization_can_be_observed() {
                 .filter(|op| matches!(op, Operator::Call { function_index } if *function_index == tdz))
                 .count()
         };
-        for name in ["js::readVar#", "js::readParam#", "js::readDeclared#", "js::hold#", "js::own#"] {
-            assert_eq!(calls(name), 0, "{name}: an instantiated cell has no TDZ branch");
+        for name in [
+            "js::readVar#",
+            "js::readLet#",
+            "js::readParam#",
+            "js::readDeclared#",
+            "js::hold#",
+            "js::own#",
+        ] {
+            assert_eq!(calls(name), 0, "{name}: a proven-before-use cell has no TDZ branch");
         }
-        assert_eq!(calls("js::readLet#"), 1, "a captured let keeps its TDZ branch");
+        assert_eq!(
+            calls("js::readBeforeInit#"),
+            1,
+            "a closure observable before a captured let declaration keeps its TDZ branch"
+        );
         assert_eq!(calls("js::readLater#"), 0,
             "the literal default permits sharing the body record and creates no closure");
         assert_eq!(calls("js::readDuringDefault#"), 1,

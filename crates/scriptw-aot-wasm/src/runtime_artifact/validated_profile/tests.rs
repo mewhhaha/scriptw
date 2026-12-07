@@ -55,7 +55,7 @@ fn corrupt_runtime(bytes: Vec<u8>, admitted: bool) -> Arc<RuntimeArtifact> {
 
 fn profile_image(profile: IntlCompilationProfile, duplicate: bool) -> Vec<u8> {
     let selection = IntlDataSelection::new(profile);
-    let selected = selection.selected().unwrap();
+    let selected = selection.compilation_data().unwrap();
     let runtime = runtime();
     let mut module = Module::new();
     for payload in
@@ -76,7 +76,7 @@ fn profile_image(profile: IntlCompilationProfile, duplicate: bool) -> Vec<u8> {
     for (name, data) in selected.component_sections() {
         module.section(&CustomSection {
             name: Cow::Borrowed(name),
-            data: Cow::Borrowed(&data),
+            data: Cow::Borrowed(data.as_ref()),
         });
     }
     let artifact_identity = selected.identity().artifact_identity();

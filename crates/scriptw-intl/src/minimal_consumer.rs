@@ -50,7 +50,15 @@ impl IntlCompilationData {
             .into_iter()
             .find_map(|(name, bytes)| (name == component.section_name()).then_some(bytes))
             .ok_or_else(|| IntlDataImageError::consumer("selected Minimal component is absent"))?;
-        Ok(bytes)
+        match crate::decode_intl_custom_section(
+            bytes.as_ref(),
+            crate::MAX_INTL_COMPONENT_IMAGE_BYTES,
+        )? {
+            std::borrow::Cow::Borrowed(_) => Ok(bytes),
+            std::borrow::Cow::Owned(decoded) => {
+                Ok(IntlCompilationBytes::Shared(Arc::from(decoded)))
+            }
+        }
     }
 
     pub fn minimal_locale_kernel(

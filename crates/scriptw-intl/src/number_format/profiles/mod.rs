@@ -7,9 +7,11 @@ use super::plural_rules::{CardinalCategory, CardinalRules, PluralVariants};
 
 mod domains;
 mod fingerprint;
+#[cfg(feature = "projection")]
 mod projection;
 pub(crate) use domains::NumberLocaleDomains;
 pub(crate) use domains::NumberLocaleView;
+#[cfg(feature = "projection")]
 pub(crate) use projection::{
     encode_full, encode_selected, encode_selected_currencies, encode_selected_numbering,
 };
@@ -381,6 +383,7 @@ impl NumberProfiles {
     pub fn available_locales(&self) -> &[Box<str>] {
         match &self.domains {
             NumberLocaleDomains::Complete => &self.locales,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected { public, .. } => public,
         }
     }
@@ -408,6 +411,7 @@ impl NumberProfiles {
         })
     }
 
+    #[cfg(any(test, feature = "projection"))]
     pub(crate) fn has_currency_data(&self, locale: &str, code: &CurrencyCode) -> bool {
         self.profile(locale).is_some_and(|profile| {
             self.currency_sets[profile.currencies.0]

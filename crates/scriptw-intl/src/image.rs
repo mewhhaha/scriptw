@@ -1,16 +1,107 @@
 //! Canonical immutable component framing shared by actual typed consumers.
 
-use crate::{CustomProfileId, IntlDataDigest, IntlDataProfile, IntlDataVersions};
+use crate::{
+    CustomProfileId, IntlDataComponent, IntlDataDigest, IntlDataProfile, IntlDataVersions,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const MAGIC: &[u8; 8] = b"SCRWI001";
 const SCHEMA: u16 = 1;
 const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 pub const MAX_INTL_COMPONENT_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Magic prefix for zstd-compressed Wasm `scriptw.intl-*` component custom sections.
+/// Framing: 8-byte magic (`SCRWIZ01`) + 4-byte LE uncompressed length + zstd payload.
+pub const INTL_CUSTOM_SECTION_ZSTD_MAGIC: &[u8; 8] = b"SCRWIZ01";
+const INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES: usize = 12;
+const INTL_CUSTOM_SECTION_ZSTD_LEVEL: i32 = 9;
+
+/// Compresses canonical Intl component bytes into the bounded `SCRWIZ01`
+/// Wasm custom-section framing. Identity digests remain over canonical raw bytes.
+pub fn encode_intl_custom_section(raw: &[u8]) -> Result<Vec<u8>, IntlDataImageError> {
+    if raw.is_empty() || raw.len() > MAX_INTL_COMPONENT_IMAGE_BYTES {
+        return Err(IntlDataImageError::Framing(
+            "Intl custom section exceeds the admitted resource extent",
+        ));
+    }
+    let raw_len = u32::try_from(raw.len())
+        .map_err(|_| IntlDataImageError::Framing("Intl custom section length overflow"))?;
+    let compressed = zstd::bulk::compress(raw, INTL_CUSTOM_SECTION_ZSTD_LEVEL)
+        .map_err(IntlDataImageError::consumer)?;
+    let mut output = Vec::with_capacity(INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES + compressed.len());
+    output.extend_from_slice(INTL_CUSTOM_SECTION_ZSTD_MAGIC);
+    output.extend_from_slice(&raw_len.to_le_bytes());
+    output.extend_from_slice(&compressed);
+    Ok(output)
+}
+
+/// Decodes a `SCRWIZ01` zstd-compressed Wasm `scriptw.intl-*` custom section,
+/// or borrows raw uncompressed bytes for backward compatibility. Enforces
+/// `max_bytes` before allocation to prevent zip-bomb expansion.
+pub fn decode_intl_custom_section(
+    bytes: &[u8],
+    max_bytes: usize,
+) -> Result<Cow<'_, [u8]>, IntlDataImageError> {
+    let limit = max_bytes.min(MAX_INTL_COMPONENT_IMAGE_BYTES);
+    if !bytes.starts_with(INTL_CUSTOM_SECTION_ZSTD_MAGIC) {
+        if bytes.len() > limit {
+            return Err(IntlDataImageError::Framing(
+                "Intl custom section exceeds the admitted resource extent",
+            ));
+        }
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let header = bytes
+        .get(..INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES)
+        .ok_or(IntlDataImageError::Framing(
+            "truncated SCRWIZ01 Intl custom section header",
+        ))?;
+    let expected_len =
+        u32::from_le_bytes(header[8..12].try_into().expect("four-byte length")) as usize;
+    if expected_len == 0 || expected_len > limit {
+        return Err(IntlDataImageError::Framing(
+            "SCRWIZ01 Intl custom section length exceeds bound",
+        ));
+    }
+    let payload = &bytes[INTL_CUSTOM_SECTION_ZSTD_HEADER_BYTES..];
+    if payload.is_empty() || payload.len() > limit {
+        return Err(IntlDataImageError::Framing(
+            "SCRWIZ01 Intl custom section payload extent",
+        ));
+    }
+    let decoded = zstd::bulk::decompress(payload, expected_len)
+        .map_err(|_| IntlDataImageError::Framing("invalid SCRWIZ01 zstd payload"))?;
+    if decoded.len() != expected_len {
+        return Err(IntlDataImageError::Framing(
+            "SCRWIZ01 Intl custom section length mismatch",
+        ));
+    }
+    Ok(Cow::Owned(decoded))
+}
+
+/// Caches deterministic `SCRWIZ01` wire bytes for the immutable canonical Minimal
+/// components so repeated Wasm emission and identity checks pay zero compression cost.
+pub(crate) fn encode_minimal_custom_section(
+    component: IntlDataComponent,
+    raw: &[u8],
+) -> Result<Arc<[u8]>, IntlDataImageError> {
+    static CACHE: [OnceLock<Arc<[u8]>>; IntlDataComponent::ALL.len()] =
+        [const { OnceLock::new() }; IntlDataComponent::ALL.len()];
+    let index = IntlDataComponent::ALL
+        .iter()
+        .position(|candidate| *candidate == component)
+        .expect("known IntlDataComponent");
+    if let Some(cached) = CACHE[index].get() {
+        return Ok(Arc::clone(cached));
+    }
+    let encoded: Arc<[u8]> = encode_intl_custom_section(raw)?.into();
+    Ok(Arc::clone(CACHE[index].get_or_init(|| encoded)))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]

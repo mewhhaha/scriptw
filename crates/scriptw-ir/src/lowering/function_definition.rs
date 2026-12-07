@@ -532,6 +532,9 @@ impl<'a> ScriptLowerer<'a> {
                 capture.environment_id,
                 name,
             );
+            if let Some(constant) = lowerer.captured_const_primitive_for_capture(name, capture) {
+                lowerer.install_captured_const_primitive(&capture.source_name, name, constant);
+            }
         }
 
         if function.protocol.flavor() == FunctionFlavor::Ordinary {

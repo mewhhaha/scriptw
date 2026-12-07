@@ -49,41 +49,248 @@ impl FunctionBuilder<'_> {
         flags: TemporalZonedParseFlags,
         function: &mut Function,
     ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
-        let has_time = self.runtime_schema().reserve_i64_local(function);
-        let offset_kind = self.runtime_schema().reserve_i64_local(function);
-        let offset_has_seconds = self.runtime_schema().reserve_i64_local(function);
+        let schema = self.runtime_schema();
+        let flags_word = schema.reserve_i32_local(function);
         match flags {
             TemporalZonedParseFlags::String {
-                has_time: parsed_time,
-                offset_kind: parsed_offset,
-                offset_has_seconds: parsed_seconds,
+                has_time,
+                offset_kind,
+                offset_has_seconds,
             } => {
-                for (source, destination) in [
-                    (parsed_time, has_time),
-                    (parsed_offset, offset_kind),
-                    (parsed_seconds, offset_has_seconds),
+                for (local, maximum) in [
+                    (has_time, 1),
+                    (offset_kind, 2),
+                    (offset_has_seconds, 1),
                 ] {
-                    (source).load(function);
-                    (destination).store(function);
+                    local.load(function);
+                    function.instruction(&Instruction::I64Const(maximum));
+                    function.instruction(&Instruction::I64GtU);
+                    self.emit_temporal_provider_corruption_if_i32(function);
                 }
+                has_time.load(function);
+                function.instruction(&Instruction::I32WrapI64);
+                offset_kind.load(function);
+                function.instruction(&Instruction::I32WrapI64);
+                function.instruction(&Instruction::I32Const(1));
+                function.instruction(&Instruction::I32Shl);
+                function.instruction(&Instruction::I32Or);
+                offset_has_seconds.load(function);
+                function.instruction(&Instruction::I32WrapI64);
+                function.instruction(&Instruction::I32Const(3));
+                function.instruction(&Instruction::I32Shl);
+                function.instruction(&Instruction::I32Or);
+                flags_word.store(function);
             }
             TemporalZonedParseFlags::Bag { offset_present } => {
+                offset_present.load(function);
                 function.instruction(&Instruction::I64Const(1));
-                (has_time).store(function);
-                (offset_present).load(function);
-                function.instruction(&Instruction::I64Const(2));
-                function.instruction(&Instruction::I64Mul);
-                (offset_kind).store(function);
-                function.instruction(&Instruction::I64Const(1));
-                (offset_has_seconds).store(function);
+                function.instruction(&Instruction::I64GtU);
+                self.emit_temporal_provider_corruption_if_i32(function);
+                // has_time = 1, offset_kind = offset_present * 2, offset_has_seconds = 1
+                function.instruction(&Instruction::I32Const(1 | (1 << 3)));
+                offset_present.load(function);
+                function.instruction(&Instruction::I32WrapI64);
+                function.instruction(&Instruction::I32Const(2));
+                function.instruction(&Instruction::I32Shl);
+                function.instruction(&Instruction::I32Or);
+                flags_word.store(function);
             }
         }
-        for (local, maximum) in [(has_time, 1), (offset_kind, 2), (offset_has_seconds, 1)] {
-            (local).load(function);
-            function.instruction(&Instruction::I64Const(maximum));
-            function.instruction(&Instruction::I64GtU);
-            self.emit_temporal_provider_corruption_if_i32(function);
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let f = iso.fields();
+        let nullable_epoch = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalParsedZonedEpochArguments::new(
+                    f[0],
+                    f[1],
+                    f[2],
+                    f[3],
+                    f[4],
+                    f[5],
+                    f[6],
+                    f[7],
+                    f[8],
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    supplied.local(),
+                    policies.disambiguation().local(),
+                    policies.offset().local(),
+                    flags_word,
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, &pending, output.seconds, output.nano, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        let value = schema.reserve_gc_local(function).initialize(
+            nullable_epoch
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        nullable_epoch.clear(function);
+        pending.clear(function);
+        realm.clear(function);
+        schema.release_i32_local(flags_word, function);
+        Ok(NormalizedTemporalInstantLocals::from_epoch(
+            crate::builtins::temporal::TemporalEpochNanoseconds::from_validated_helper(
+                value,
+                output.seconds,
+                output.nano,
+            ),
+        ))
+    }
+
+    pub(crate) fn compile_temporal_parsed_zoned_epoch_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalParsedZonedEpochParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalParsedZonedEpoch)
+            );
         }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalParsedZonedEpoch);
+        let parameters =
+            self.helper_parameters::<TemporalParsedZonedEpochParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_epoch = schema
+            .reserve_gc_local::<BigIntValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_seconds = schema.reserve_i64_local(&mut function);
+        let out_nano = schema.reserve_i64_local(&mut function);
+        for slot in [out_seconds, out_nano] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let iso_fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        for (src, dst) in [
+            parameters.year,
+            parameters.month,
+            parameters.day,
+            parameters.hour,
+            parameters.minute,
+            parameters.second,
+            parameters.millisecond,
+            parameters.microsecond,
+            parameters.nanosecond,
+        ]
+        .into_iter()
+        .zip(iso_fields)
+        {
+            src.load(&mut function);
+            dst.store(&mut function);
+        }
+        let iso = RegulatedTemporalIsoRecordLocals { fields: iso_fields };
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let supplied = TemporalOffsetNanosecondsLocals {
+            local: schema.reserve_i64_local(&mut function),
+        };
+        parameters.supplied_offset.load(&mut function);
+        supplied.local.store(&mut function);
+        let disambig_local = schema.reserve_i64_local(&mut function);
+        parameters.disambiguation.load(&mut function);
+        disambig_local.store(&mut function);
+        let offset_local = schema.reserve_i64_local(&mut function);
+        parameters.offset_option.load(&mut function);
+        offset_local.store(&mut function);
+        let disambiguation = self.emit_temporal_disambiguation_from_raw(disambig_local);
+        let offset_option = self.emit_temporal_offset_option_from_raw(offset_local);
+        let has_time = schema.reserve_i64_local(&mut function);
+        let offset_kind = schema.reserve_i64_local(&mut function);
+        let offset_has_seconds = schema.reserve_i64_local(&mut function);
+        parameters.flags.load(&mut function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32And);
+        function.instruction(&Instruction::I64ExtendI32U);
+        has_time.store(&mut function);
+        parameters.flags.load(&mut function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32ShrU);
+        function.instruction(&Instruction::I32Const(3));
+        function.instruction(&Instruction::I32And);
+        function.instruction(&Instruction::I64ExtendI32U);
+        offset_kind.store(&mut function);
+        parameters.flags.load(&mut function);
+        function.instruction(&Instruction::I32Const(3));
+        function.instruction(&Instruction::I32ShrU);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32And);
+        function.instruction(&Instruction::I64ExtendI32U);
+        offset_has_seconds.store(&mut function);
+        let output = self.reserve_temporal_instant_result(&mut function);
+        let instant = self.emit_temporal_parsed_zoned_epoch_into_kernel(
+            output,
+            &iso,
+            &zone,
+            &supplied,
+            &disambiguation,
+            &offset_option,
+            has_time,
+            offset_kind,
+            offset_has_seconds,
+            &mut function,
+        )?;
+        out_epoch.replace(
+            instant.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        instant.floor_seconds().load(&mut function);
+        out_seconds.store(&mut function);
+        instant.nanosecond().load(&mut function);
+        out_nano.store(&mut function);
+        instant.release(self, &mut function);
+        for local in [offset_has_seconds, offset_kind, has_time] {
+            schema.release_i64_local(local, &mut function);
+        }
+        offset_option.release(self, &mut function);
+        disambiguation.release(self, &mut function);
+        supplied.release(self, &mut function);
+        zone.release(self, &mut function);
+        iso.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_epoch.load(schema, &mut function);
+        out_seconds.load(&mut function);
+        out_nano.load(&mut function);
+        schema.release_i64_local(out_nano, &mut function);
+        schema.release_i64_local(out_seconds, &mut function);
+        out_epoch.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_parsed_zoned_epoch_into_kernel(
+        &mut self,
+        output: PreparedTemporalInstantLocals,
+        iso: &RegulatedTemporalIsoRecordLocals,
+        zone: &ResolvedTemporalZoneLocals,
+        supplied: &TemporalOffsetNanosecondsLocals,
+        disambiguation: &TemporalDisambiguationLocals,
+        offset_option: &TemporalOffsetOptionLocals,
+        has_time: I64Local,
+        offset_kind: I64Local,
+        offset_has_seconds: I64Local,
+        function: &mut Function,
+    ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
         let days = self.runtime_schema().reserve_i64_local(function);
         self.emit_temporal_plain_date_epoch_days(
             iso.fields()[0],
@@ -106,12 +313,6 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I64Add);
         }
         (output.seconds).store(function);
-        // A syntactically valid six-digit year can exceed the provider's
-        // contextual domain. Every offset is strictly less than one day, and
-        // certified gap endpoints are within one day of their local window.
-        // Beyond Instant +/- two days every prescribed candidate/endpoint or
-        // exact-offset path necessarily throws RangeError. Emit that semantic
-        // outcome after options, before the trusted coordinate constructor.
         let context_limit = 8_640_000_000_000 + 2 * 86_400;
         (output.seconds).load(function);
         function.instruction(&Instruction::I64Const(-context_limit));
@@ -147,8 +348,8 @@ impl FunctionBuilder<'_> {
                 zone,
                 behavior,
                 supplied,
-                policies.disambiguation(),
-                policies.offset(),
+                disambiguation,
+                offset_option,
                 TemporalOffsetMatchBehavior::MatchExactly,
                 function,
             )?;
@@ -168,8 +369,8 @@ impl FunctionBuilder<'_> {
                 zone,
                 TemporalOffsetBehavior::Option,
                 supplied,
-                policies.disambiguation(),
-                policies.offset(),
+                disambiguation,
+                offset_option,
                 match_behavior,
                 function,
             )?;
@@ -182,9 +383,6 @@ impl FunctionBuilder<'_> {
         for _ in 0..4 {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
-        }
-        for local in [offset_has_seconds, offset_kind, has_time] {
-            self.runtime_schema().release_i64_local(local, function);
         }
         self.emit_temporal_complete_selected_instant(output, function)
     }
@@ -211,52 +409,191 @@ impl FunctionBuilder<'_> {
         disambiguation: &TemporalDisambiguationLocals,
         function: &mut Function,
     ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
-        let output = self.reserve_temporal_instant_result(function);
-        let possible = self.emit_temporal_checked_possible_epochs(zone, local, function)?;
-        self.emit_temporal_disambiguate_into(
-            &output,
-            &possible,
+        self.emit_temporal_get_epoch_nanoseconds_for_call(
             zone,
             local,
-            disambiguation,
+            disambiguation.local(),
             function,
-        )?;
-        possible.release(self, function);
-        self.emit_temporal_complete_selected_instant(output, function)
+        )
     }
-    pub(in crate::builtins) fn emit_temporal_get_start_of_day(
+
+    fn emit_temporal_get_epoch_nanoseconds_for_call(
         &mut self,
         zone: &ResolvedTemporalZoneLocals,
-        date: &TemporalIsoDateLocals,
+        local: &TemporalLocalCoordinateLocals,
+        disambiguation: I64Local,
         function: &mut Function,
     ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
-        let output = self.reserve_temporal_instant_result(function);
-        let local = self.emit_temporal_midnight_coordinate_from_date(date, function);
-        let possible = self.emit_temporal_checked_possible_epochs(zone, &local, function)?;
-        (possible.kind()).load(function);
-        function.instruction(&Instruction::I64Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        // The immutable catalogue certificate proves this boundary is the
-        // globally first valid local coordinate after midnight's empty gap,
-        // and its inverse is sole. PR3966 explicitly validates that result.
-        (possible.transition()).load(function);
-        (output.seconds).store(function);
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let seconds = schema.reserve_i64_local(function);
+        let nano = schema.reserve_i64_local(function);
+        let nullable_epoch = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalGetEpochNanosecondsForArguments::new(
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    local.floor_seconds(),
+                    local.nanosecond(),
+                    disambiguation,
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, &pending, seconds, nano, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        let value = schema.reserve_gc_local(function).initialize(
+            nullable_epoch
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        nullable_epoch.clear(function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(NormalizedTemporalInstantLocals::from_epoch(
+            crate::builtins::temporal::TemporalEpochNanoseconds::from_validated_helper(
+                value, seconds, nano,
+            ),
+        ))
+    }
+
+    pub(crate) fn compile_temporal_get_epoch_nanoseconds_for_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalGetEpochNanosecondsForParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalGetEpochNanosecondsFor,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalGetEpochNanosecondsFor);
+        let parameters =
+            self.helper_parameters::<TemporalGetEpochNanosecondsForParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_epoch = schema
+            .reserve_gc_local::<BigIntValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_seconds = schema.reserve_i64_local(&mut function);
+        let out_nano = schema.reserve_i64_local(&mut function);
+        for slot in [out_seconds, out_nano] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let local_seconds = schema.reserve_i64_local(&mut function);
+        let local_nano = schema.reserve_i64_local(&mut function);
+        parameters.local_seconds.load(&mut function);
+        local_seconds.store(&mut function);
+        parameters.local_nano.load(&mut function);
+        local_nano.store(&mut function);
+        let local = TemporalLocalCoordinateLocals {
+            seconds: local_seconds,
+            nano: local_nano,
+        };
+        let output = self.reserve_temporal_instant_result(&mut function);
+        let possible = self.emit_temporal_checked_possible_epochs(&zone, &local, &mut function)?;
+        // disambiguation < 0 encodes GetStartOfDay; otherwise Disambiguation::code().
+        parameters.disambiguation.load(&mut function);
         function.instruction(&Instruction::I64Const(0));
-        (output.nano).store(function);
-        self.emit_temporal_require_instant_pair(output.seconds, output.nano, function)?;
+        function.instruction(&Instruction::I64LtS);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        (possible.kind()).load(&mut function);
+        function.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        (possible.transition()).load(&mut function);
+        (output.seconds).store(&mut function);
+        function.instruction(&Instruction::I64Const(0));
+        (output.nano).store(&mut function);
+        self.emit_temporal_require_instant_pair(output.seconds, output.nano, &mut function)?;
         function.instruction(&Instruction::Else);
         self.emit_temporal_candidate_end_into(
             &possible,
             CandidateEnd::First,
             output.seconds,
             output.nano,
-            function,
+            &mut function,
         );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        possible.release(self, function);
+        function.instruction(&Instruction::Else);
+        let disambig_local = schema.reserve_i64_local(&mut function);
+        parameters.disambiguation.load(&mut function);
+        disambig_local.store(&mut function);
+        let disambiguation = self.emit_temporal_disambiguation_from_raw(disambig_local);
+        self.emit_temporal_disambiguate_into(
+            &output,
+            &possible,
+            &zone,
+            &local,
+            &disambiguation,
+            &mut function,
+        )?;
+        disambiguation.release(self, &mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        possible.release(self, &mut function);
+        let instant = self.emit_temporal_complete_selected_instant(output, &mut function)?;
+        out_epoch.replace(
+            instant.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        instant.floor_seconds().load(&mut function);
+        out_seconds.store(&mut function);
+        instant.nanosecond().load(&mut function);
+        out_nano.store(&mut function);
+        instant.release(self, &mut function);
+        local.release(self, &mut function);
+        zone.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_epoch.load(schema, &mut function);
+        out_seconds.load(&mut function);
+        out_nano.load(&mut function);
+        schema.release_i64_local(out_nano, &mut function);
+        schema.release_i64_local(out_seconds, &mut function);
+        out_epoch.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(in crate::builtins) fn emit_temporal_get_start_of_day(
+        &mut self,
+        zone: &ResolvedTemporalZoneLocals,
+        date: &TemporalIsoDateLocals,
+        function: &mut Function,
+    ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
+        let local = self.emit_temporal_midnight_coordinate_from_date(date, function);
+        let start_of_day_mode = self.runtime_schema().reserve_i64_local(function);
+        function.instruction(&Instruction::I64Const(-1));
+        start_of_day_mode.store(function);
+        let instant = self.emit_temporal_get_epoch_nanoseconds_for_call(
+            zone,
+            &local,
+            start_of_day_mode,
+            function,
+        )?;
+        self.runtime_schema()
+            .release_i64_local(start_of_day_mode, function);
         local.release(self, function);
-        self.emit_temporal_complete_selected_instant(output, function)
+        Ok(instant)
     }
     fn emit_temporal_candidate_end_into(
         &mut self,

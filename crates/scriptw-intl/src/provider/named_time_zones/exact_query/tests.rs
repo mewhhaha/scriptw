@@ -364,6 +364,7 @@ fn conflicting_gap_topology_prevents_catalogue_publication() {
     assert!(synthetic(&[0, 100, -100, 200], &[0, 10, 20], &[1, 2, 3], 200).is_err());
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn selected_actual_alias_tzif_keeps_exact_dst_inverse_tail_and_transition_queries() {
     let id = crate::CustomProfileId::parse("selected-exact-zone-queries").unwrap();

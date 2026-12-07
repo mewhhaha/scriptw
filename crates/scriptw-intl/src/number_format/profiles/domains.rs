@@ -5,6 +5,7 @@ use super::*;
 #[derive(Debug)]
 pub(crate) enum NumberLocaleDomains {
     Complete,
+    #[cfg(feature = "projection")]
     Projected {
         public: Box<[Box<str>]>,
         relative_time: Box<[Box<str>]>,
@@ -15,6 +16,7 @@ pub(crate) enum NumberLocaleDomains {
     },
 }
 
+#[cfg(feature = "projection")]
 #[derive(Debug, Clone, Copy)]
 enum NumberLocalePurpose {
     Public,
@@ -26,6 +28,7 @@ enum NumberLocalePurpose {
 #[derive(Clone, Copy)]
 pub(crate) struct NumberLocaleView<'a> {
     owner: &'a Arc<NumberProfiles>,
+    #[cfg(feature = "projection")]
     purpose: NumberLocalePurpose,
 }
 
@@ -33,6 +36,7 @@ impl<'a> NumberLocaleView<'a> {
     pub(crate) fn public(owner: &'a Arc<NumberProfiles>) -> Self {
         Self {
             owner,
+            #[cfg(feature = "projection")]
             purpose: NumberLocalePurpose::Public,
         }
     }
@@ -40,6 +44,7 @@ impl<'a> NumberLocaleView<'a> {
     pub(crate) fn relative(owner: &'a Arc<NumberProfiles>) -> Self {
         Self {
             owner,
+            #[cfg(feature = "projection")]
             purpose: NumberLocalePurpose::RelativeTime,
         }
     }
@@ -47,6 +52,7 @@ impl<'a> NumberLocaleView<'a> {
     pub(crate) fn duration(owner: &'a Arc<NumberProfiles>) -> Self {
         Self {
             owner,
+            #[cfg(feature = "projection")]
             purpose: NumberLocalePurpose::Duration,
         }
     }
@@ -58,6 +64,7 @@ impl<'a> NumberLocaleView<'a> {
     pub(crate) fn locales(self) -> &'a [Box<str>] {
         match &self.owner.domains {
             NumberLocaleDomains::Complete => &self.owner.locales,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected {
                 public,
                 relative_time,
@@ -94,6 +101,7 @@ impl NumberProfiles {
     ) -> Option<&[crate::number_format::NumberingSystemOption]> {
         match &self.domains {
             NumberLocaleDomains::Complete => None,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected {
                 numbering_systems, ..
             } => numbering_systems.as_deref(),
@@ -102,6 +110,7 @@ impl NumberProfiles {
     pub(crate) fn currency_codes(&self) -> Option<&[CurrencyCode]> {
         match &self.domains {
             NumberLocaleDomains::Complete => None,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected { currency_codes, .. } => currency_codes.as_deref(),
         }
     }
@@ -110,6 +119,7 @@ impl NumberProfiles {
             NumberLocaleDomains::Complete => self
                 .profile(locale)
                 .map(|profile| profile.default_numbering),
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected { defaults, .. } => defaults
                 .binary_search_by(|(name, _)| name.as_ref().cmp(locale))
                 .ok()
@@ -119,6 +129,7 @@ impl NumberProfiles {
 
     /// Only the actual image's exact rederivation admission can supply this
     /// catalogue. Hidden rows remain physical data, not public availability.
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projected_bytes(
         catalogue: &crate::number_image::projection::NumberCatalogue<'_>,
         locale: &crate::LocaleDataImage,
@@ -138,6 +149,7 @@ impl NumberProfiles {
     pub(crate) fn required_relative_time_locales(&self) -> Option<&[Box<str>]> {
         match &self.domains {
             NumberLocaleDomains::Complete => None,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected { relative_time, .. } => Some(relative_time),
         }
     }
@@ -145,6 +157,7 @@ impl NumberProfiles {
     pub(crate) fn required_duration_locales(&self) -> Option<&[Box<str>]> {
         match &self.domains {
             NumberLocaleDomains::Complete => None,
+            #[cfg(feature = "projection")]
             NumberLocaleDomains::Projected { duration, .. } => Some(duration),
         }
     }

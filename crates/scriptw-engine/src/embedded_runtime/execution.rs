@@ -9,7 +9,17 @@ use std::sync::Arc;
 
 pub(crate) struct CargoExecutionRuntime {
     admitted: ExecutionAdmission,
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     wasm: &'static [u8],
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     compilation: OnceLock<Result<Arc<IntlCompilationData>, String>>,
 }
 
@@ -25,6 +35,11 @@ pub(crate) struct ExecutionAdmission {
 /// A source-capable build can also resolve Intl components from the linked package.
 pub(crate) enum PortableExecution {
     NativeOnly(ExecutionAdmission),
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     Packaged(Arc<CargoExecutionRuntime>),
 }
 
@@ -47,9 +62,24 @@ impl PortableExecution {
                         "Cargo Portable native-only execution receipt failed admission".into()
                     })
                 } else {
-                    CargoExecutionRuntime::portable()
-                        .map(Self::Packaged)
-                        .map_err(|error| error.to_string())
+                    #[cfg(all(
+                        feature = "portable-native-only",
+                        not(feature = "compiler"),
+                        not(feature = "native-host-only")
+                    ))]
+                    {
+                        Err("Cargo Portable native-only execution receipt is unavailable".into())
+                    }
+                    #[cfg(not(all(
+                        feature = "portable-native-only",
+                        not(feature = "compiler"),
+                        not(feature = "native-host-only")
+                    )))]
+                    {
+                        CargoExecutionRuntime::portable()
+                            .map(Self::Packaged)
+                            .map_err(|error| error.to_string())
+                    }
                 }
             })
             .as_ref()
@@ -59,6 +89,11 @@ impl PortableExecution {
     pub(crate) fn admission(&self) -> &ExecutionAdmission {
         match self {
             Self::NativeOnly(admitted) => admitted,
+            #[cfg(not(all(
+                feature = "portable-native-only",
+                not(feature = "compiler"),
+                not(feature = "native-host-only")
+            )))]
             Self::Packaged(owner) => &owner.admitted,
         }
     }
@@ -69,6 +104,11 @@ impl PortableExecution {
             Self::NativeOnly(admitted) => {
                 WasmIntlKernel::cargo_identity(admitted.identity().clone())
             }
+            #[cfg(not(all(
+                feature = "portable-native-only",
+                not(feature = "compiler"),
+                not(feature = "native-host-only")
+            )))]
             Self::Packaged(owner) => WasmIntlKernel::cargo_minimal(Arc::clone(owner)),
         }
     }
@@ -83,11 +123,29 @@ impl std::ops::Deref for CargoExecutionRuntime {
 }
 
 impl CargoExecutionRuntime {
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     pub(crate) fn portable() -> Result<Arc<Self>, EngineError> {
         Self::current(RuntimeSourceCompilationProfile::Portable).map(Arc::clone)
     }
 
     pub(crate) fn native_host() -> Option<Result<&'static Arc<Self>, EngineError>> {
+        #[cfg(all(
+            feature = "portable-native-only",
+            not(feature = "compiler"),
+            not(feature = "native-host-only")
+        ))]
+        {
+            None
+        }
+        #[cfg(not(all(
+            feature = "portable-native-only",
+            not(feature = "compiler"),
+            not(feature = "native-host-only")
+        )))]
         (!scriptw_runtime_image::execution_metadata().is_empty()).then(|| {
             let trace = std::env::var_os("SCRIPTW_WASM_TRACE").map(|_| std::time::Instant::now());
             let admitted = Self::current(RuntimeSourceCompilationProfile::NativeHost);
@@ -101,6 +159,11 @@ impl CargoExecutionRuntime {
         })
     }
 
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     fn current(
         profile: RuntimeSourceCompilationProfile,
     ) -> Result<&'static Arc<Self>, EngineError> {
@@ -122,6 +185,11 @@ impl CargoExecutionRuntime {
 
     // No caller bytes, paths, cache entries or claimed digests reach this
     // constructor. Only exact immutable Cargo accessors supply every input.
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     fn admit(profile: RuntimeSourceCompilationProfile) -> Option<Self> {
         let images = Images::for_profile(profile);
         let package = images.package;
@@ -337,9 +405,29 @@ impl ExecutionAdmission {
 
 impl CargoExecutionRuntime {
     pub(crate) fn compilation_data(&self) -> Result<&IntlCompilationData, EngineError> {
+        #[cfg(all(
+            feature = "portable-native-only",
+            not(feature = "compiler"),
+            not(feature = "native-host-only")
+        ))]
+        {
+            Err(EngineError::new(
+                "Cargo packaged Intl runtime is unavailable in portable-native-only mode",
+            ))
+        }
+        #[cfg(not(all(
+            feature = "portable-native-only",
+            not(feature = "compiler"),
+            not(feature = "native-host-only")
+        )))]
         self.compilation_owner().map(Arc::as_ref)
     }
 
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     fn compilation_owner(&self) -> Result<&Arc<IntlCompilationData>, EngineError> {
         self.compilation
             .get_or_init(|| {
@@ -374,6 +462,11 @@ impl CargoExecutionRuntime {
         Ok(runtime)
     }
 
+    #[cfg(not(all(
+        feature = "portable-native-only",
+        not(feature = "compiler"),
+        not(feature = "native-host-only")
+    )))]
     fn decode_compilation_data(&self) -> Result<Arc<IntlCompilationData>, EngineError> {
         let package = self.native.images.package;
         if package.is_empty() {

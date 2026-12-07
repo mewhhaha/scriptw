@@ -144,6 +144,18 @@ fn only_known_paths_replace_a_header_storage() {
                 "compile_ordinary_property_storage_ensure_helper",
                 "write"
             ),
+            // A cached inline shape-transition add replaces an InlineCompactDataStorage
+            // with an InlineCompactDataStorage one key longer (never a dictionary header).
+            (
+                "objects/compact_data/cache/site.rs",
+                "emit_inline_compact_record_append",
+                "write"
+            ),
+            (
+                "objects/compact_data/cache/site.rs",
+                "emit_inline_compact_record_append",
+                "write"
+            ),
             // A compact storage is replaced by a compact storage one key longer
             // (inline or array-backed).
             (

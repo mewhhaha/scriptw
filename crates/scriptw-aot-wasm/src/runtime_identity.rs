@@ -214,7 +214,12 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // FramePushPendingCompletion, FrameFinishFinallyCompletion, FrameRetireIdentifierReferences,
 // AsyncAwaitFulfilled, and GlobalGetterOrMiss to shrink resumable/async/generator bodies and global
 // read sites.
-pub(crate) const LAYOUT_VERSION: u32 = 126;
+// ABI 127 outlines shared Temporal zone/calendar/relative-arithmetic, getter, conversion, and
+// symmetric builtin-pair helpers plus IntlCreateDateTimeFormat in R.
+// ABI 128 adds GlobalReadSiteMiss, CountedNarrowUnpack, LegacyActivationEnterMapped,
+// LegacyActivationLeaveMapped, AsyncFromSyncIteratorMethod, and AsyncGeneratorYieldStarStep,
+// plus per-name global read, per-shape CompactDataShape, and stable-global FunctionObject P globals.
+pub(crate) const LAYOUT_VERSION: u32 = 128;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

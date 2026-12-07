@@ -53,28 +53,46 @@ impl FunctionBuilder<'_> {
     pub(super) fn emit_dtf_time_zone_option(
         &mut self,
         options: &ValueLocals,
-        forced: Option<&ResolvedDtfTimeZone>,
+        forced_identifier: &GcLocal<StringValue, Nullable>,
+        forced_kind: I32Local,
+        forced_fixed_seconds: I64Local,
         f: &mut Function,
     ) -> Result<ResolvedDtfTimeZone, EmitError> {
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(f);
         self.emit_intl_number_get_option(options, "timeZone", &value, f)?;
         let zone = ResolvedDtfTimeZone::new(self, f)?;
-        if let Some(forced) = forced {
-            emit_tag_is(&value, WasmRuntimeValueTag::Undefined, f);
-            f.instruction(&Instruction::I32Eqz);
+        forced_identifier.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        emit_tag_is(&value, WasmRuntimeValueTag::Undefined, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_intl_number_type_error(RuntimeErrorMessage::TEMPORAL_ZONEDDATETIME_PROTOTYPE_TOLOCALESTRING_DOES_NOT_SUPPORT_THE_TIMEZONE_OPTION,f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        zone.identifier
+            .replace(forced_identifier.load(schema, f).require_non_null(f), f);
+        for kind in [TimeZoneKind::Named, TimeZoneKind::FixedOffset] {
+            forced_kind.load(f);
+            f.instruction(&Instruction::I32Const(kind.encode()));
+            f.instruction(&Instruction::I32Eq);
             self.open_frame(ControlFrameKind::If, f);
-            self.emit_intl_number_type_error(RuntimeErrorMessage::TEMPORAL_ZONEDDATETIME_PROTOTYPE_TOLOCALESTRING_DOES_NOT_SUPPORT_THE_TIMEZONE_OPTION,f)?;
+            zone.kind.set_constant(kind, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            zone.identifier
-                .replace(forced.identifier.load(schema, f), f);
-            zone.kind.copy_from(&forced.kind, f);
-            forced.fixed_seconds.load(f);
-            zone.fixed_seconds.store(f);
-        } else {
-            emit_tag_is(&value, WasmRuntimeValueTag::Undefined, f);
-            self.open_frame(ControlFrameKind::If, f);
+        }
+        forced_fixed_seconds.load(f);
+        zone.fixed_seconds.store(f);
+        f.instruction(&Instruction::Else);
+        emit_tag_is(&value, WasmRuntimeValueTag::Undefined, f);
+        self.open_frame(ControlFrameKind::If, f);
+        if self
+            .functions
+            .gc_host_imports()
+            .get(GcHostImport::SystemTimeZoneSnapshot)
+            .is_some()
+        {
             let system = self.emit_system_time_zone(f)?;
             zone.identifier
                 .replace(system.identifier().load(schema, f), f);
@@ -100,13 +118,17 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
             }
             system.release(self, f);
-            f.instruction(&Instruction::Else);
-            let text = self.emit_intl_number_to_string(&value, f)?;
-            self.emit_dtf_resolve_zone_string(&text, &zone, false, f)?;
-            text.clear(f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+        } else {
+            f.instruction(&Instruction::Unreachable);
         }
+        f.instruction(&Instruction::Else);
+        let text = self.emit_intl_number_to_string(&value, f)?;
+        self.emit_dtf_resolve_zone_string(&text, &zone, false, f)?;
+        text.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         value.clear(f);
         Ok(zone)
     }

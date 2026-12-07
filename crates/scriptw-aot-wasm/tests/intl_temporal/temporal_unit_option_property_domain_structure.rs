@@ -1,3 +1,4 @@
+const CONTROL_FLOW_SOURCE: &str = include_str!("../../src/control_flow.rs");
 const RECORDS_SOURCE: &str = include_str!("../../src/builtins/temporal/records.rs");
 const TEMPORAL_SOURCE: &str = include_str!("../../src/builtins/temporal.rs");
 const INSTANT_ROUND_SOURCE: &str =
@@ -105,8 +106,16 @@ fn temporal_unit_option_reader_validates_spelling_before_returning_to_its_consum
         .find("self.completion().copy_from(&pending,function);")
         .unwrap();
     let abrupt_return = error
-        .find("self.emit_return_current_completion(function);")
+        .find("self.emit_propagate_current_throw(function);")
         .expect("a spelling error cannot reach later option reads");
+    let propagate = normalized(bounded(
+        CONTROL_FLOW_SOURCE,
+        "pub(crate) fn emit_propagate_current_throw(",
+        "pub(crate) fn emit_resume_after_finally(",
+    ));
+    assert!(propagate.contains("ifletSome(target)=self.active_throw_target(){"));
+    assert!(propagate.contains("self.emit_branch_to_target(target,function);"));
+    assert!(propagate.contains("}else{self.emit_return_current_completion(function);}"));
     assert!(auto < units && units < rejection);
     assert!(throw < publish && publish < abrupt_return);
     assert!(!reader.contains("emit_temporal_require_unit_range("));

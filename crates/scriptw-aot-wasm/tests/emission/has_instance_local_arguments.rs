@@ -50,7 +50,8 @@ fn publishes_narrow_entry(bytes: &[u8], code_type: u32, ordinary: u32, local: u3
                     });
                     let local_tail = record.windows(6).any(|ops| {
                         matches!(ops,
-                        [Operator::LocalGet { local_index }, Operator::RefNull { .. },
+                        [Operator::LocalGet { local_index },
+                            Operator::RefNull { .. } | Operator::LocalGet { .. },
                             Operator::RefNull { .. }, Operator::RefNull { .. },
                             Operator::I32Const { value: 0 }, Operator::StructNew { struct_type_index }]
                             if *local_index == local_arguments_local && *struct_type_index == code_type)

@@ -58,6 +58,21 @@ impl TemporalDataResponse {
         builder.emit_temporal_provider_corruption_if_i32(f);
         Self { bytes, length }
     }
+    pub(super) fn from_raw_bytes(
+        bytes: GcLocal<ByteArray>,
+        builder: &FunctionBuilder<'_>,
+        f: &mut Function,
+    ) -> Self {
+        let schema = builder.runtime_schema();
+        let length = schema.reserve_i64_local(f);
+        schema.array_type::<ByteArray>().length(&bytes, schema, f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        length.store(f);
+        Self { bytes, length }
+    }
+    pub(super) fn bytes(&self) -> &GcLocal<ByteArray> {
+        &self.bytes
+    }
     pub(super) fn length(&self) -> I64Local {
         self.length
     }
@@ -237,6 +252,11 @@ pub(in crate::builtins) enum NamedTimeZoneDataRequest<'a> {
         zone: &'a ResolvedTemporalZoneLocals,
         instant: &'a NormalizedTemporalInstantLocals,
     },
+    OffsetRaw {
+        identifier: &'a GcLocal<StringValue>,
+        seconds: I64Local,
+        nano: I64Local,
+    },
     Inverse {
         zone: &'a ResolvedTemporalZoneLocals,
         local: &'a TemporalLocalCoordinateLocals,
@@ -250,7 +270,7 @@ pub(in crate::builtins) enum NamedTimeZoneDataRequest<'a> {
 impl NamedTimeZoneDataRequest<'_> {
     fn operation(&self) -> TemporalDataOperation {
         match self {
-            Self::Offset { .. } => TemporalDataOperation::Offset,
+            Self::Offset { .. } | Self::OffsetRaw { .. } => TemporalDataOperation::Offset,
             Self::Inverse { .. } => TemporalDataOperation::Inverse,
             Self::Transition { .. } => TemporalDataOperation::Transition,
         }
@@ -260,6 +280,7 @@ impl NamedTimeZoneDataRequest<'_> {
             Self::Offset { zone, .. }
             | Self::Inverse { zone, .. }
             | Self::Transition { zone, .. } => zone.identifier(),
+            Self::OffsetRaw { identifier, .. } => identifier,
         }
     }
     fn coordinate(&self) -> (I64Local, I64Local) {
@@ -267,6 +288,7 @@ impl NamedTimeZoneDataRequest<'_> {
             Self::Offset { instant, .. } | Self::Transition { instant, .. } => {
                 (instant.floor_seconds(), instant.nanosecond())
             }
+            Self::OffsetRaw { seconds, nano, .. } => (*seconds, *nano),
             Self::Inverse { local, .. } => (local.floor_seconds(), local.nanosecond()),
         }
     }
@@ -287,7 +309,9 @@ impl FunctionBuilder<'_> {
             NamedTimeZoneDataRequest::Transition { direction, .. } => {
                 message.append_u64(direction.local(), schema, f)
             }
-            NamedTimeZoneDataRequest::Offset { .. } | NamedTimeZoneDataRequest::Inverse { .. } => {
+            NamedTimeZoneDataRequest::Offset { .. }
+            | NamedTimeZoneDataRequest::OffsetRaw { .. }
+            | NamedTimeZoneDataRequest::Inverse { .. } => {
                 message.append_u64_constant(0, schema, f)
             }
         }

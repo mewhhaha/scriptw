@@ -17,43 +17,57 @@ impl FunctionBuilder<'_> {
             unreachable!("registered literal shapes have static site IDs")
         };
 
-        // Read the same 64-slot pages that ProgramInstance::compact_shapes
-        // grows on a miss. Neither a missing directory nor a missing leaf is
-        // an error: all three miss paths share the descriptor below.
+        let cached_global = if self.functions.allows_cached_executable_code_globals() {
+            let position = self.functions.cached_compact_shape_site(id)?;
+            Some(schema.site_record_global::<CompactDataShape>(position)?)
+        } else {
+            None
+        };
+
         let output = schema.reference_type::<CompactDataShape>(GcNullability::NonNullable);
         f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        let miss = f.label_depth();
-        let directory = schema.array_type::<CompactShapePageTable>();
-        let pages = schema
-            .field(ProgramInstanceSchema::COMPACT_SHAPES)
-            .read_top(self.current_program().reference(schema, f), f)
+        if let Some(shape_global) = cached_global {
+            let _ = shape_global.load(schema, f);
+            f.likely(&Instruction::BrOnNonNull(0));
+            f.rarely_reached();
+        } else {
+            // Read the same 64-slot pages that ProgramInstance::compact_shapes
+            // grows on a miss for reusable NativeFactory templates (empty GlobalSection).
+            f.instruction(&Instruction::Block(BlockType::Empty));
+            let miss = f.label_depth();
+            let directory = schema.array_type::<CompactShapePageTable>();
+            let pages = schema
+                .field(ProgramInstanceSchema::COMPACT_SHAPES)
+                .read_top(self.current_program().reference(schema, f), f)
+                .reference()
+                .non_null_or_branch(miss, f);
+            let page_number = id >> 6;
+            let page_index = GcIndex::Constant(page_number);
+            // A published directory always holds at least one page slot. Only
+            // later pages need a length guard before probing the leaf.
+            let page = if page_number == 0 {
+                directory.read_top(pages, page_index, f)
+            } else {
+                let pages = schema.reserve_non_null_gc_local(f).initialize(pages, f);
+                // `initialize` + `length` fuses to `local.tee`.
+                directory.length(&pages, schema, f);
+                page_index.emit(f);
+                f.instruction(&Instruction::I32LeU);
+                f.branch_if_to_label(miss);
+                let page = directory.read(&pages, page_index, schema, f);
+                pages.clear(f);
+                page
+            }
             .reference()
             .non_null_or_branch(miss, f);
-        let page_number = id >> 6;
-        let page_index = GcIndex::Constant(page_number);
-        // A published directory always holds at least one page slot. Only
-        // later pages need a length guard before probing the leaf.
-        let page = if page_number == 0 {
-            directory.read_top(pages, page_index, f)
-        } else {
-            let pages = schema.reserve_non_null_gc_local(f).initialize(pages, f);
-            page_index.emit(f);
-            directory.length(&pages, schema, f);
-            f.instruction(&Instruction::I32GeU);
-            f.branch_if_to_label(miss);
-            let page = directory.read(&pages, page_index, schema, f);
-            pages.clear(f);
-            page
+            let _ = schema.array_type::<CompactShapeTable>().read_top(
+                page,
+                GcIndex::Constant(id & 63),
+                f,
+            );
+            f.likely(&Instruction::BrOnNonNull(1));
+            f.instruction(&Instruction::End);
         }
-        .reference()
-        .non_null_or_branch(miss, f);
-        let _ =
-            schema
-                .array_type::<CompactShapeTable>()
-                .read_top(page, GcIndex::Constant(id & 63), f);
-        f.likely(&Instruction::BrOnNonNull(1));
-        f.instruction(&Instruction::End);
 
         // A P data segment would bury ordinals outside the native template's
         // relocation ledger. array.new_fixed preserves each P index as a
@@ -70,7 +84,7 @@ impl FunctionBuilder<'_> {
                 }
             });
         }
-        let ordinals = schema.reserve_gc_local(f).initialize(
+        let ordinals = schema.reserve_non_null_gc_local(f).initialize(
             schema.array_type::<OrdinaryPropertyIndex>().fixed(words, f),
             f,
         );
@@ -88,8 +102,17 @@ impl FunctionBuilder<'_> {
         );
         let shape = schema.helper_reference_on_stack(made);
         ordinals.clear(f);
+        let result = if let Some(shape_global) = cached_global {
+            let resolved = schema.reserve_non_null_gc_local(f).initialize(shape, f);
+            shape_global.store(resolved.load(schema, f), f);
+            let stack = resolved.load(schema, f);
+            resolved.clear(f);
+            stack
+        } else {
+            shape
+        };
         f.instruction(&Instruction::End);
-        Ok(schema.reserve_gc_local(f).initialize(shape, f))
+        Ok(schema.reserve_non_null_gc_local(f).initialize(result, f))
     }
 
     pub(crate) fn compile_compact_data_shape_resolve_helper(
@@ -422,7 +445,7 @@ mod tests {
                     && matches!(op, Operator::ArrayNewFixed { array_type_index, array_size: 2 } if *array_type_index == words)
                 {
                     assert!(
-                        matches!(&ops[..position], [.., Operator::BrOnNonNull{ relative_depth: 1 }, Operator::End,
+                        matches!(&ops[..position], [.., Operator::GlobalGet { .. }, Operator::BrOnNonNull { relative_depth: 0 },
                         Operator::I32Const { value: runtime }, Operator::I32Const { value: program }]
                         if *runtime < 0 && *program >= 0),
                         "a shape hit must jump past both literal operands and the miss call"

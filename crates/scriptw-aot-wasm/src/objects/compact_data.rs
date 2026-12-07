@@ -793,7 +793,7 @@ impl RuntimeSchema {
     /// shape: the record holds the slot it found by probing that very
     /// immutable shape, so the slot lies within the shape's extent and the
     /// extent check above would repeat the proof.
-    fn emit_inline_compact_recorded_value_at(
+    pub(crate) fn emit_inline_compact_recorded_value_at(
         &self,
         storage: &GcLocal<InlineCompactDataStorage>,
         slot: I32Local,
@@ -803,9 +803,7 @@ impl RuntimeSchema {
         let schema = self;
         schema
             .field(InlineCompactDataStorageSchema::PACKED_TAGS)
-            .read(storage, schema, f)
-            .store(value.tag(), f);
-        value.tag().load(f);
+            .read(storage, schema, f);
         slot.load(f);
         f.instruction(&Instruction::I32Const(3));
         f.instruction(&Instruction::I32Shl);
@@ -864,7 +862,7 @@ impl RuntimeSchema {
         f.instruction(&Instruction::End);
     }
 
-    fn emit_array_compact_value_at(
+    pub(crate) fn emit_array_compact_value_at(
         &self,
         storage: &GcLocal<ArrayCompactDataStorage>,
         slot: I32Local,

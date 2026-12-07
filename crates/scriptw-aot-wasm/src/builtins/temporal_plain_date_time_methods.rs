@@ -49,51 +49,37 @@ pub(super) enum TemporalPlainDifferenceOperation {
     Since,
 }
 
-/// Receiver kind and direction jointly select the default unit and rounding
-/// mode. Each entry reads options once before calling shared arithmetic.
+/// Receiver kind selects the default unit and allowed unit range. The runtime
+/// `is_since` flag controls rounding-mode negation inside the shared helper.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum TemporalDateTimeDifferenceSettingsPlan {
-    PlainUntil,
-    PlainSince,
-    ZonedUntil,
-    ZonedSince,
-    InstantUntil,
-    InstantSince,
+    Plain,
+    Zoned,
+    Instant,
 }
 
 impl TemporalDateTimeDifferenceSettingsPlan {
     const fn fallback_largest_unit(self) -> TemporalUnit {
         match self {
-            Self::PlainUntil | Self::PlainSince => TemporalUnit::Day,
-            Self::ZonedUntil | Self::ZonedSince => TemporalUnit::Hour,
-            Self::InstantUntil | Self::InstantSince => TemporalUnit::Second,
+            Self::Plain => TemporalUnit::Day,
+            Self::Zoned => TemporalUnit::Hour,
+            Self::Instant => TemporalUnit::Second,
         }
     }
 
     const fn largest_allowed_unit(self) -> TemporalUnit {
         match self {
-            Self::PlainUntil | Self::PlainSince | Self::ZonedUntil | Self::ZonedSince => {
-                TemporalUnit::Year
-            }
-            Self::InstantUntil | Self::InstantSince => TemporalUnit::Hour,
+            Self::Plain | Self::Zoned => TemporalUnit::Year,
+            Self::Instant => TemporalUnit::Hour,
         }
     }
 
     const fn invalid_unit_message(self) -> RuntimeErrorMessage {
         match self {
-            Self::PlainUntil | Self::PlainSince | Self::ZonedUntil | Self::ZonedSince => {
+            Self::Plain | Self::Zoned => {
                 RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_UNIT_OPTION
             }
-            Self::InstantUntil | Self::InstantSince => {
-                RuntimeErrorMessage::INVALID_TEMPORAL_INSTANT_UNIT_OPTION
-            }
-        }
-    }
-
-    const fn negates_rounding_mode(self) -> bool {
-        match self {
-            Self::PlainUntil | Self::ZonedUntil | Self::InstantUntil => false,
-            Self::PlainSince | Self::ZonedSince | Self::InstantSince => true,
+            Self::Instant => RuntimeErrorMessage::INVALID_TEMPORAL_INSTANT_UNIT_OPTION,
         }
     }
 }
@@ -607,7 +593,7 @@ impl<'a> FunctionBuilder<'a> {
                                 ToPrimitiveHint::String,
                                 &value,
                                 &primitive,
-                                ToPrimitiveAbruptRoute::ReturnCurrentFunction,
+                                ToPrimitiveAbruptRoute::ActiveHandler,
                                 function,
                             )?;
                             value.copy_from(primitive.value(), function);
@@ -723,6 +709,103 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let pending = schema.reserve_completion(function);
+        let options = match overflow_options {
+            TemporalConversionOverflowOptions::Read(options) => Some(options),
+            TemporalConversionOverflowOptions::Omit => None,
+        };
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "PlainDateTime conversion requires the actual called FunctionContext",
+            )
+        })?;
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateTimeConvertArguments::new(
+                    argument,
+                    options,
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, function);
+        pending.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let record = schema.reserve_gc_local(function).initialize(
+            pending
+                .value()
+                .cast_reference::<TemporalPlainDateTimeObject>(schema, function),
+            function,
+        );
+        self.emit_temporal_plain_date_time_load_record(&record, fields, calendar_out, function);
+        record.clear(function);
+        function.instruction(&Instruction::Else);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_time_convert_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalPlainDateTimeConvertParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateTimeConvert,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeConvert);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateTimeConvertParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        let calendar_value = schema.reserve_value_local(&mut function);
+        self.emit_to_temporal_date_time_kernel(
+            &parameters.input,
+            &parameters.overflow_options,
+            &fields,
+            &calendar_value,
+            &mut function,
+        )?;
+        let calendar =
+            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, &mut function)?;
+        self.emit_alloc_temporal_plain_date_time(
+            &fields,
+            &calendar,
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        calendar.release(self, &mut function);
+        calendar_value.clear(&mut function);
+        self.release_temporal_plain_date_time_field_locals(fields, &mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_to_temporal_date_time_kernel(
+        &mut self,
+        argument: &ValueLocals,
+        overflow_options: &crate::runtime_helpers::RuntimeHelperOptionalValueParameter,
+        fields: &[I64Local; 9],
+        calendar_out: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let handled = schema.reserve_i64_local(function);
         let overflow = schema.reserve_i64_local(function);
         let fraction = schema.reserve_i64_local(function);
@@ -764,9 +847,9 @@ impl<'a> FunctionBuilder<'a> {
         );
         self.emit_temporal_plain_date_time_load_record(&record, fields, calendar_out, function);
         record.clear(function);
-        if let TemporalConversionOverflowOptions::Read(options) = overflow_options {
-            self.emit_temporal_plain_date_time_overflow_option(options, overflow, function)?;
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_date_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         self.pop_control(ControlFrameKind::If);
@@ -793,9 +876,9 @@ impl<'a> FunctionBuilder<'a> {
             function,
         );
         record.clear(function);
-        if let TemporalConversionOverflowOptions::Read(options) = overflow_options {
-            self.emit_temporal_plain_date_time_overflow_option(options, overflow, function)?;
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_date_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         self.pop_control(ControlFrameKind::If);
@@ -828,9 +911,9 @@ impl<'a> FunctionBuilder<'a> {
         zone.release(self, function);
         epoch.release(self, function);
         branded.release(function);
-        if let TemporalConversionOverflowOptions::Read(options) = overflow_options {
-            self.emit_temporal_plain_date_time_overflow_option(options, overflow, function)?;
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_date_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         self.pop_control(ControlFrameKind::If);
@@ -861,9 +944,9 @@ impl<'a> FunctionBuilder<'a> {
             TemporalDateTimeFieldReadMode::Conversion,
             function,
         )?;
-        if let TemporalConversionOverflowOptions::Read(options) = overflow_options {
-            self.emit_temporal_plain_date_time_overflow_option(options, overflow, function)?;
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_date_time_overflow_option(options, overflow, function)
+        })?;
         let resolved_year = self.emit_temporal_resolve_era_to_calendar_year(
             era,
             calendar.calendar_id(),
@@ -932,9 +1015,9 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I64DivS);
             fraction.store(function);
         }
-        if let TemporalConversionOverflowOptions::Read(options) = overflow_options {
-            self.emit_temporal_plain_date_time_overflow_option(options, overflow, function)?;
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_date_time_overflow_option(options, overflow, function)
+        })?;
         self.emit_temporal_reject_iso_date(fields[0], fields[1], fields[2], function)?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
@@ -1418,34 +1501,98 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalPlainArithmeticOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainDateTime add/subtract requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDateTime add/subtract entry absent"))?
+                .this_value(),
+            function,
+        );
         let argument = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
-        let calendar_value = schema.reserve_value_local(function);
-        let overflow_local = schema.reserve_i64_local(function);
-        let seconds_local = schema.reserve_i64_local(function);
-        let subsecond_local = schema.reserve_i64_local(function);
-        let total_local = schema.reserve_i64_local(function);
-        let day_delta_local = schema.reserve_i64_local(function);
-        let field_locals = self.reserve_temporal_plain_date_time_field_locals(function);
-        let duration_locals = self.reserve_temporal_duration_field_locals(function);
-        self.emit_temporal_plain_date_time_fields_from_receiver(
-            &field_locals,
-            &calendar_value,
-            function,
-        )?;
         self.emit_builtin_arg_to_value(0, &argument, function);
         self.emit_builtin_arg_to_value(1, &options, function);
-        self.emit_to_temporal_duration(&argument, &duration_locals, function)?;
-        self.emit_temporal_plain_date_time_overflow_option(&options, overflow_local, function)?;
-        match operation {
-            TemporalPlainArithmeticOperation::Add => {}
-            TemporalPlainArithmeticOperation::Subtract => {
-                self.emit_temporal_duration_negate_fields(&duration_locals, function);
-            }
+        let mode = match operation {
+            TemporalPlainArithmeticOperation::Add => 0i32,
+            TemporalPlainArithmeticOperation::Subtract => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateTimeAddSubtractArguments::new(
+                    &this_value,
+                    &argument,
+                    &options,
+                    GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_time_add_subtract_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalPlainDateTimeAddSubtractParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateTimeAddSubtract,
+            ));
         }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeAddSubtract);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateTimeAddSubtractParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let overflow_local = schema.reserve_i64_local(&mut function);
+        let seconds_local = schema.reserve_i64_local(&mut function);
+        let subsecond_local = schema.reserve_i64_local(&mut function);
+        let total_local = schema.reserve_i64_local(&mut function);
+        let day_delta_local = schema.reserve_i64_local(&mut function);
+        let field_locals = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        let duration_locals = self.reserve_temporal_duration_field_locals(&mut function);
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateTimeObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        self.emit_temporal_plain_date_time_load_record(
+            &record,
+            &field_locals,
+            &calendar_value,
+            &mut function,
+        );
+        record.clear(&mut function);
+        self.emit_to_temporal_duration(&parameters.first, &duration_locals, &mut function)?;
+        self.emit_temporal_plain_date_time_overflow_option(
+            &parameters.second,
+            overflow_local,
+            &mut function,
+        )?;
+        parameters.mode.load(&mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_temporal_duration_negate_fields(&duration_locals, &mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         let date_fields =
-            self.reserve_temporal_duration_date_field_locals(&duration_locals, function);
+            self.reserve_temporal_duration_date_field_locals(&duration_locals, &mut function);
 
         // Hours and below fold into a nanosecond offset; the whole days that
         // fall out of it join the duration's own day count.
@@ -1454,42 +1601,42 @@ impl<'a> FunctionBuilder<'a> {
             TemporalUnit::Hour,
             seconds_local,
             subsecond_local,
-            function,
+            &mut function,
         );
-        (seconds_local).load(function);
+        (seconds_local).load(&mut function);
         function.instruction(&Instruction::I64Const(86_400));
         function.instruction(&Instruction::I64DivS);
-        (day_delta_local).store(function);
-        (seconds_local).load(function);
-        (day_delta_local).load(function);
+        (day_delta_local).store(&mut function);
+        (seconds_local).load(&mut function);
+        (day_delta_local).load(&mut function);
         function.instruction(&Instruction::I64Const(86_400));
         function.instruction(&Instruction::I64Mul);
         function.instruction(&Instruction::I64Sub);
-        (seconds_local).store(function);
+        (seconds_local).store(&mut function);
         let time_locals = Self::temporal_plain_date_time_time_locals(&field_locals);
-        self.emit_temporal_plain_time_total_nanoseconds(&time_locals, total_local, function);
-        (total_local).load(function);
-        (seconds_local).load(function);
+        self.emit_temporal_plain_time_total_nanoseconds(&time_locals, total_local, &mut function);
+        (total_local).load(&mut function);
+        (seconds_local).load(&mut function);
         function.instruction(&Instruction::I64Const(1_000_000_000));
         function.instruction(&Instruction::I64Mul);
         function.instruction(&Instruction::I64Add);
-        (subsecond_local).load(function);
+        (subsecond_local).load(&mut function);
         function.instruction(&Instruction::I64Add);
-        (total_local).store(function);
-        self.emit_temporal_split_days_and_nanoseconds(total_local, seconds_local, function);
-        (day_delta_local).load(function);
-        (seconds_local).load(function);
+        (total_local).store(&mut function);
+        self.emit_temporal_split_days_and_nanoseconds(total_local, seconds_local, &mut function);
+        (day_delta_local).load(&mut function);
+        (seconds_local).load(&mut function);
         function.instruction(&Instruction::I64Add);
-        (date_fields[3]).load(function);
+        (date_fields[3]).load(&mut function);
         function.instruction(&Instruction::I64Add);
-        (day_delta_local).store(function);
-        self.emit_temporal_plain_time_from_nanoseconds(total_local, &time_locals, function);
+        (day_delta_local).store(&mut function);
+        self.emit_temporal_plain_time_from_nanoseconds(total_local, &time_locals, &mut function);
         for index in 0..6 {
-            (time_locals[index]).load(function);
-            (field_locals[index + 3]).store(function);
+            (time_locals[index]).load(&mut function);
+            (field_locals[index + 3]).store(&mut function);
         }
         let calendar =
-            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, function)?;
+            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, &mut function)?;
         self.emit_temporal_add_calendar_date(
             &calendar,
             field_locals[0],
@@ -1500,23 +1647,24 @@ impl<'a> FunctionBuilder<'a> {
             date_fields[2],
             day_delta_local,
             overflow_local,
-            function,
+            &mut function,
         )?;
 
-        self.emit_temporal_reject_date_time_lower_bound(&field_locals, function)?;
+        self.emit_temporal_reject_date_time_lower_bound(&field_locals, &mut function)?;
         self.emit_alloc_temporal_plain_date_time(
             &field_locals,
             &calendar,
             TemporalPrototypeSource::Intrinsic,
-            function,
+            &mut function,
         )?;
 
-        calendar.release(self, function);
+        calendar.release(self, &mut function);
         for local in date_fields.into_iter().rev() {
-            self.runtime_schema().release_i64_local(local, function);
+            self.runtime_schema()
+                .release_i64_local(local, &mut function);
         }
-        self.release_temporal_duration_field_locals(duration_locals, function);
-        self.release_temporal_plain_date_time_field_locals(field_locals, function);
+        self.release_temporal_duration_field_locals(duration_locals, &mut function);
+        self.release_temporal_plain_date_time_field_locals(field_locals, &mut function);
         for local in [
             day_delta_local,
             total_local,
@@ -1524,12 +1672,15 @@ impl<'a> FunctionBuilder<'a> {
             seconds_local,
             overflow_local,
         ] {
-            self.runtime_schema().release_i64_local(local, function);
+            self.runtime_schema()
+                .release_i64_local(local, &mut function);
         }
-        calendar_value.clear(function);
-        options.clear(function);
-        argument.clear(function);
-        Ok(())
+        calendar_value.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// `RoundISODateTime`: round the selected wall-clock field and smaller
@@ -1727,14 +1878,45 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
+    pub(super) fn emit_temporal_negate_rounding_mode_if_since(
+        &mut self,
+        mode_local: I64Local,
+        is_since: I32Local,
+        function: &mut Function,
+    ) {
+        is_since.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let original_mode_local = self.runtime_schema().reserve_i64_local(function);
+        // `NegateRoundingMode`: ceil and floor swap, as do halfCeil and
+        // halfFloor; the sign-symmetric modes are unchanged.
+        (mode_local).load(function);
+        (original_mode_local).store(function);
+        for mode in TemporalRoundingMode::ALL {
+            if mode.negated() == mode {
+                continue;
+            }
+            (original_mode_local).load(function);
+            function.instruction(&Instruction::I64Const(mode.code()));
+            function.instruction(&Instruction::I64Eq);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            function.instruction(&Instruction::I64Const(mode.negated().code()));
+            (mode_local).store(function);
+            function.instruction(&Instruction::End);
+        }
+        self.runtime_schema()
+            .release_i64_local(original_mode_local, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+    }
+
     /// The shared `GetDifferenceSettings` boundary for PlainDateTime,
-    /// ZonedDateTime and Instant differences. `plan` is compile-time policy:
-    /// no raw unit or direction flag can cross this boundary independently of
-    /// the consumer that owns it.
+    /// ZonedDateTime and Instant differences. `plan` is compile-time policy;
+    /// `is_since` toggles rounding-mode negation at runtime.
     pub(super) fn emit_temporal_date_time_difference_settings(
         &mut self,
         options: &ValueLocals,
         plan: TemporalDateTimeDifferenceSettingsPlan,
+        is_since: I32Local,
         function: &mut Function,
     ) -> Result<ResolvedTemporalDateTimeDifferenceSettings, EmitError> {
         let largest_unit_local = self.runtime_schema().reserve_i64_local(function);
@@ -1758,27 +1940,7 @@ impl<'a> FunctionBuilder<'a> {
             mode_local,
             function,
         )?;
-        if plan.negates_rounding_mode() {
-            let original_mode_local = self.runtime_schema().reserve_i64_local(function);
-            // `NegateRoundingMode`: ceil and floor swap, as do halfCeil and
-            // halfFloor; the sign-symmetric modes are unchanged.
-            (mode_local).load(function);
-            (original_mode_local).store(function);
-            for mode in TemporalRoundingMode::ALL {
-                if mode.negated() == mode {
-                    continue;
-                }
-                (original_mode_local).load(function);
-                function.instruction(&Instruction::I64Const(mode.code()));
-                function.instruction(&Instruction::I64Eq);
-                function.instruction(&Instruction::If(BlockType::Empty));
-                function.instruction(&Instruction::I64Const(mode.negated().code()));
-                (mode_local).store(function);
-                function.instruction(&Instruction::End);
-            }
-            self.runtime_schema()
-                .release_i64_local(original_mode_local, function);
-        }
+        self.emit_temporal_negate_rounding_mode_if_since(mode_local, is_since, function);
         self.emit_temporal_duration_unit_option(
             options,
             TemporalUnitOptionProperty::SmallestUnit,
@@ -1862,61 +2024,125 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalPlainDifferenceOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainDateTime until/since requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDateTime until/since entry absent"))?
+                .this_value(),
+            function,
+        );
         let argument = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
-        let calendar_value = schema.reserve_value_local(function);
-        let other_calendar_value = schema.reserve_value_local(function);
-        let fields = self.reserve_temporal_plain_date_time_field_locals(function);
-        let other = self.reserve_temporal_plain_date_time_field_locals(function);
-        self.emit_temporal_plain_date_time_fields_from_receiver(
-            &fields,
-            &calendar_value,
-            function,
-        )?;
         self.emit_builtin_arg_to_value(0, &argument, function);
         self.emit_builtin_arg_to_value(1, &options, function);
+        let mode = match operation {
+            TemporalPlainDifferenceOperation::Until => 0i32,
+            TemporalPlainDifferenceOperation::Since => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateTimeSinceUntilArguments::new(
+                    &this_value,
+                    &argument,
+                    &options,
+                    GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_time_since_until_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalPlainDateTimeSinceUntilParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateTimeSinceUntil,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeSinceUntil);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateTimeSinceUntilParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let other_calendar_value = schema.reserve_value_local(&mut function);
+        let fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        let other = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateTimeObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        self.emit_temporal_plain_date_time_load_record(
+            &record,
+            &fields,
+            &calendar_value,
+            &mut function,
+        );
+        record.clear(&mut function);
         self.emit_to_temporal_date_time(
-            &argument,
+            &parameters.first,
             TemporalConversionOverflowOptions::Omit,
             &other,
             &other_calendar_value,
-            function,
+            &mut function,
         )?;
         let calendar =
-            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, function)?;
+            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, &mut function)?;
         let other_calendar =
-            self.emit_temporal_plain_date_time_calendar_slot(&other_calendar_value, function)?;
+            self.emit_temporal_plain_date_time_calendar_slot(&other_calendar_value, &mut function)?;
         // Calendar agreement precedes every observable options Get.
         self.emit_temporal_require_same_calendar(
             calendar.calendar_id(),
             other_calendar.calendar_id(),
             TemporalDifferenceGuard::PlainDateTimeSameCalendar,
-            function,
+            &mut function,
         )?;
-        let plan = match operation {
-            TemporalPlainDifferenceOperation::Until => {
-                TemporalDateTimeDifferenceSettingsPlan::PlainUntil
-            }
-            TemporalPlainDifferenceOperation::Since => {
-                TemporalDateTimeDifferenceSettingsPlan::PlainSince
-            }
-        };
-        let settings =
-            self.emit_temporal_date_time_difference_settings(&options, plan, function)?;
+        let settings = self.emit_temporal_date_time_difference_settings(
+            &parameters.second,
+            TemporalDateTimeDifferenceSettingsPlan::Plain,
+            parameters.mode,
+            &mut function,
+        )?;
         self.emit_temporal_difference_date_time(
-            &calendar, &fields, &other, &settings, operation, function,
+            &calendar,
+            &fields,
+            &other,
+            &settings,
+            parameters.mode,
+            &mut function,
         )?;
-        settings.release(self, function);
-        other_calendar.release(self, function);
-        calendar.release(self, function);
-        self.release_temporal_plain_date_time_field_locals(other, function);
-        self.release_temporal_plain_date_time_field_locals(fields, function);
-        other_calendar_value.clear(function);
-        calendar_value.clear(function);
-        options.clear(function);
-        argument.clear(function);
-        Ok(())
+        settings.release(self, &mut function);
+        other_calendar.release(self, &mut function);
+        calendar.release(self, &mut function);
+        self.release_temporal_plain_date_time_field_locals(other, &mut function);
+        self.release_temporal_plain_date_time_field_locals(fields, &mut function);
+        other_calendar_value.clear(&mut function);
+        calendar_value.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// `Temporal.PlainDateTime.prototype.toLocaleString`.
@@ -1947,116 +2173,184 @@ impl<'a> FunctionBuilder<'a> {
         mode: TemporalPlainDateTimeStringMode,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainDateTime toString/toJSON requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
-        let options = schema.reserve_value_local(function);
-        let calendar_value = schema.reserve_value_local(function);
-        let output_value = schema.reserve_value_local(function);
-        let time_value = schema.reserve_value_local(function);
-        let show_calendar = schema.reserve_i64_local(function);
-        let digits = schema.reserve_i64_local(function);
-        let unit = schema.reserve_i64_local(function);
-        let rounding_mode = schema.reserve_i64_local(function);
-        let precision = schema.reserve_i64_local(function);
-        let increment = schema.reserve_i64_local(function);
-        let quantum = schema.reserve_i64_local(function);
-        let fields = self.reserve_temporal_plain_date_time_field_locals(function);
-        self.emit_temporal_plain_date_time_fields_from_receiver(
-            &fields,
-            &calendar_value,
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDateTime toString entry absent"))?
+                .this_value(),
             function,
-        )?;
-        function.instruction(&Instruction::I64Const(TEMPORAL_PRECISION_AUTO));
-        precision.store(function);
-        function.instruction(&Instruction::I64Const(ShowCalendarName::Auto.code()));
-        show_calendar.store(function);
-        match mode {
+        );
+        let options = schema.reserve_value_local(function);
+        let mode_code = match mode {
             TemporalPlainDateTimeStringMode::ToString => {
                 self.emit_builtin_arg_to_value(0, &options, function);
-                self.emit_temporal_duration_options_object(&options, function)?;
-                self.emit_temporal_string_valued_option::<ShowCalendarName>(
-                    &options, show_calendar,
-                    RuntimeErrorMessage::TEMPORAL_PLAINDATETIME_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
-                    RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_CALENDARNAME_OPTION, function)?;
-                self.emit_temporal_plain_time_fractional_digits_option(&options, digits, function)?;
-                self.emit_temporal_duration_rounding_mode_option(
-                    &options,
-                    TemporalRoundingMode::Trunc,
-                    rounding_mode,
-                    function,
-                )?;
-                self.emit_temporal_duration_unit_option(
-                    &options,
-                    TemporalUnitOptionProperty::SmallestUnit,
-                    unit,
-                    function,
-                )?;
-                self.emit_temporal_seconds_string_precision(
-                    digits,
-                    unit,
-                    precision,
-                    increment,
-                    RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_UNIT_OPTION,
-                    function,
-                )?;
-                self.emit_temporal_plain_time_rounding_quantum(unit, increment, quantum, function);
-                self.emit_temporal_round_iso_date_time(
-                    &fields,
-                    unit,
-                    quantum,
-                    rounding_mode,
-                    function,
-                )?;
+                0i32
             }
-            TemporalPlainDateTimeStringMode::ToJson => {}
+            TemporalPlainDateTimeStringMode::ToJson => {
+                options.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateTimeToStringArguments::new(
+                    &this_value,
+                    &options,
+                    GcIndex::Constant(mode_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_time_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainDateTimeToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateTimeToString,
+            ));
         }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeToString);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateTimeToStringParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let output_value = schema.reserve_value_local(&mut function);
+        let time_value = schema.reserve_value_local(&mut function);
+        let show_calendar = schema.reserve_i64_local(&mut function);
+        let digits = schema.reserve_i64_local(&mut function);
+        let unit = schema.reserve_i64_local(&mut function);
+        let rounding_mode = schema.reserve_i64_local(&mut function);
+        let precision = schema.reserve_i64_local(&mut function);
+        let increment = schema.reserve_i64_local(&mut function);
+        let quantum = schema.reserve_i64_local(&mut function);
+        let fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateTimeObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        self.emit_temporal_plain_date_time_load_record(
+            &record,
+            &fields,
+            &calendar_value,
+            &mut function,
+        );
+        record.clear(&mut function);
+        function.instruction(&Instruction::I64Const(TEMPORAL_PRECISION_AUTO));
+        precision.store(&mut function);
+        function.instruction(&Instruction::I64Const(ShowCalendarName::Auto.code()));
+        show_calendar.store(&mut function);
+        parameters.mode.load(&mut function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_temporal_duration_options_object(&parameters.first, &mut function)?;
+        self.emit_temporal_string_valued_option::<ShowCalendarName>(
+            &parameters.first,
+            show_calendar,
+            RuntimeErrorMessage::TEMPORAL_PLAINDATETIME_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
+            RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_CALENDARNAME_OPTION,
+            &mut function,
+        )?;
+        self.emit_temporal_plain_time_fractional_digits_option(
+            &parameters.first,
+            digits,
+            &mut function,
+        )?;
+        self.emit_temporal_duration_rounding_mode_option(
+            &parameters.first,
+            TemporalRoundingMode::Trunc,
+            rounding_mode,
+            &mut function,
+        )?;
+        self.emit_temporal_duration_unit_option(
+            &parameters.first,
+            TemporalUnitOptionProperty::SmallestUnit,
+            unit,
+            &mut function,
+        )?;
+        self.emit_temporal_seconds_string_precision(
+            digits,
+            unit,
+            precision,
+            increment,
+            RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_UNIT_OPTION,
+            &mut function,
+        )?;
+        self.emit_temporal_plain_time_rounding_quantum(unit, increment, quantum, &mut function);
+        self.emit_temporal_round_iso_date_time(
+            &fields,
+            unit,
+            quantum,
+            rounding_mode,
+            &mut function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_iso_date_string(
             fields[0],
             fields[1],
             fields[2],
             &output_value,
-            function,
+            &mut function,
         )?;
-        let output = schema.reserve_gc_local(function).initialize(
-            output_value.cast_reference::<StringValue>(schema, function),
-            function,
+        let output = schema.reserve_gc_local(&mut function).initialize(
+            output_value.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
         );
-        let separator = schema.reserve_gc_local(function).initialize(
-            self.emit_interned_string_reference("T", function)?,
-            function,
+        let separator = schema.reserve_gc_local(&mut function).initialize(
+            self.emit_interned_string_reference("T", &mut function)?,
+            &mut function,
         );
         output.replace(
-            self.emit_concat_gc_strings(&output, &separator, function),
-            function,
+            self.emit_concat_gc_strings(&output, &separator, &mut function),
+            &mut function,
         );
-        separator.clear(function);
+        separator.clear(&mut function);
         self.emit_temporal_plain_time_record_to_string(
             &Self::temporal_plain_date_time_time_locals(&fields),
             precision,
             &time_value,
-            function,
+            &mut function,
         )?;
-        let time = schema.reserve_gc_local(function).initialize(
-            time_value.cast_reference::<StringValue>(schema, function),
-            function,
+        let time = schema.reserve_gc_local(&mut function).initialize(
+            time_value.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
         );
         output.replace(
-            self.emit_concat_gc_strings(&output, &time, function),
-            function,
+            self.emit_concat_gc_strings(&output, &time, &mut function),
+            &mut function,
         );
-        time.clear(function);
-        output_value.set_reference(&output, schema, function);
-        output.clear(function);
+        time.clear(&mut function);
+        output_value.set_reference(&output, schema, &mut function);
+        output.clear(&mut function);
         let calendar =
-            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, function)?;
+            self.emit_temporal_plain_date_time_calendar_slot(&calendar_value, &mut function)?;
         self.emit_temporal_append_calendar_annotation(
             &calendar,
             show_calendar,
             &output_value,
-            function,
+            &mut function,
         )?;
-        calendar.release(self, function);
-        self.completion().set_normal(&output_value, function);
-        self.release_temporal_plain_date_time_field_locals(fields, function);
+        calendar.release(self, &mut function);
+        self.completion().set_normal(&output_value, &mut function);
+        self.release_temporal_plain_date_time_field_locals(fields, &mut function);
         for local in [
             quantum,
             increment,
@@ -2066,13 +2360,16 @@ impl<'a> FunctionBuilder<'a> {
             digits,
             show_calendar,
         ] {
-            schema.release_i64_local(local, function);
+            schema.release_i64_local(local, &mut function);
         }
-        time_value.clear(function);
-        output_value.clear(function);
-        calendar_value.clear(function);
-        options.clear(function);
-        Ok(())
+        time_value.clear(&mut function);
+        output_value.clear(&mut function);
+        calendar_value.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// Resolve the zone before options, retain disambiguation through inverse

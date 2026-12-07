@@ -2,9 +2,7 @@
 
 use super::super::*;
 use super::temporal_options::{TemporalOverflow, TemporalUnit};
-use super::temporal_plain_date_time_methods::{
-    ResolvedTemporalDateTimeDifferenceSettings, TemporalPlainDifferenceOperation,
-};
+use super::temporal_plain_date_time_methods::ResolvedTemporalDateTimeDifferenceSettings;
 use super::temporal_plain_time::NANOSECONDS_PER_TEMPORAL_DAY;
 use super::temporal_zone_provider::TemporalCalendarSlotLocals;
 use crate::gc_types::*;
@@ -80,7 +78,7 @@ impl<'a> FunctionBuilder<'a> {
         field_locals: &[I64Local; 9],
         other_locals: &[I64Local; 9],
         settings: &ResolvedTemporalDateTimeDifferenceSettings,
-        operation: TemporalPlainDifferenceOperation,
+        is_since: I32Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let expanded_local = self.runtime_schema().reserve_i64_local(function);
@@ -407,24 +405,23 @@ impl<'a> FunctionBuilder<'a> {
             function,
         )?;
 
-        match operation {
-            TemporalPlainDifferenceOperation::Until => {}
-            TemporalPlainDifferenceOperation::Since => {
-                for local in [
-                    years_local,
-                    months_local,
-                    weeks_local,
-                    days_local,
-                    total_local,
-                    seconds_local,
-                ] {
-                    function.instruction(&Instruction::I64Const(0));
-                    (local).load(function);
-                    function.instruction(&Instruction::I64Sub);
-                    (local).store(function);
-                }
-            }
+        is_since.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        for local in [
+            years_local,
+            months_local,
+            weeks_local,
+            days_local,
+            total_local,
+            seconds_local,
+        ] {
+            function.instruction(&Instruction::I64Const(0));
+            (local).load(function);
+            function.instruction(&Instruction::I64Sub);
+            (local).store(function);
         }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         (total_local).load(function);
         function.instruction(&Instruction::I64Const(1_000_000_000));
         function.instruction(&Instruction::I64DivS);

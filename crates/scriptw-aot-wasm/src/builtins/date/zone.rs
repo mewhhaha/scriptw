@@ -84,6 +84,42 @@ impl DateLocalProjectionLocals {
 }
 
 impl FunctionBuilder<'_> {
+    pub(in crate::builtins) fn emit_date_local_offset(
+        &mut self,
+        value: &FiniteDateValueLocals,
+        local_payload: I64Local,
+        offset_seconds: I64Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::DateLocalOffsetArguments::new(value.payload()),
+                base,
+                function,
+            )
+            .store(local_payload, offset_seconds, function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_date_local_offset_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateLocalOffsetParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateLocalOffset);
+        let parameters = self.helper_parameters::<DateLocalOffsetParameters>(&mut function);
+        let finite = FiniteDateValueLocals {
+            payload: parameters.payload,
+        };
+        let projection = self.emit_date_local_projection(&finite, &mut function)?;
+        projection.local_payload().load(&mut function);
+        projection.offset_seconds().load(&mut function);
+        projection.release(self, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     pub(in crate::builtins) fn emit_date_local_projection(
         &mut self,
         value: &FiniteDateValueLocals,
@@ -126,6 +162,50 @@ impl FunctionBuilder<'_> {
     }
 
     pub(in crate::builtins) fn emit_date_utc_time_clip_from_make_date_into(
+        &mut self,
+        prepared: PreparedDateClipLocals,
+        local: &CompletedDateMakeDateLocals,
+        function: &mut Function,
+    ) -> Result<CompletedDateClipLocals, EmitError> {
+        let base = self.runtime_helper_base()?;
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::DateUtcTimeClipFromMakeDateArguments::new(local.payload()),
+                base,
+                function,
+            )
+            .store(prepared.payload, function);
+        Ok(CompletedDateClipLocals {
+            payload: prepared.payload,
+        })
+    }
+
+    pub(crate) fn compile_date_utc_time_clip_from_make_date_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateUtcTimeClipFromMakeDateParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateUtcTimeClipFromMakeDate);
+        let parameters =
+            self.helper_parameters::<DateUtcTimeClipFromMakeDateParameters>(&mut function);
+        let prepared = self.reserve_date_clip_result(&mut function);
+        let local = CompletedDateMakeDateLocals {
+            payload: parameters.local_payload,
+        };
+        let output = self.emit_date_utc_time_clip_from_make_date_kernel(
+            prepared,
+            &local,
+            &mut function,
+        )?;
+        output.payload().load(&mut function);
+        output.release(self, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_date_utc_time_clip_from_make_date_kernel(
         &mut self,
         prepared: PreparedDateClipLocals,
         local: &CompletedDateMakeDateLocals,

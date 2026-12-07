@@ -48,7 +48,7 @@ impl FunctionBuilder<'_> {
         self.emit_throw_runtime_error(kind, message, &pending, function)?;
         self.completion().copy_from(&pending, function);
         pending.clear(function);
-        self.emit_return_current_completion(function);
+        self.emit_propagate_current_throw(function);
         Ok(())
     }
 
@@ -75,18 +75,12 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    pub(in crate::builtins) fn emit_temporal_record_from_receiver<T: TemporalReceiverRecord>(
+    pub(in crate::builtins) fn emit_temporal_record_from_value<T: TemporalReceiverRecord>(
         &mut self,
+        receiver: &ValueLocals,
         function: &mut Function,
     ) -> Result<GcLocal<T>, EmitError> {
         let schema = self.runtime_schema();
-        let receiver = schema.reserve_value_local(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Temporal receiver has no callable entry"))?
-                .this_value(),
-            function,
-        );
         receiver.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -105,6 +99,22 @@ impl FunctionBuilder<'_> {
         let record = schema
             .reserve_gc_local(function)
             .initialize(receiver.cast_reference::<T>(schema, function), function);
+        Ok(record)
+    }
+
+    pub(in crate::builtins) fn emit_temporal_record_from_receiver<T: TemporalReceiverRecord>(
+        &mut self,
+        function: &mut Function,
+    ) -> Result<GcLocal<T>, EmitError> {
+        let schema = self.runtime_schema();
+        let receiver = schema.reserve_value_local(function);
+        receiver.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("Temporal receiver has no callable entry"))?
+                .this_value(),
+            function,
+        );
+        let record = self.emit_temporal_record_from_value::<T>(&receiver, function)?;
         receiver.clear(function);
         Ok(record)
     }

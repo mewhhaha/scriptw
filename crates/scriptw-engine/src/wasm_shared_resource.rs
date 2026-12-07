@@ -3,15 +3,87 @@
 use super::*;
 use std::collections::BTreeMap;
 use std::num::NonZeroI64;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize};
-use std::sync::Condvar;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use std::sync::{Condvar, Weak};
 use std::time::{Duration, Instant};
+
+/// Bounded per-runtime cache of untouched initial-size (`0` or `1` page)
+/// `WasmtimeSharedMemory` reservations. Every pooled memory has zero guest
+/// allocations, zero growth generation, and was never exposed to a caller-owned
+/// Linker, external view, or dirty snapshot restore.
+pub(super) const UNUSED_SHARED_MEMORY_POOL_CAPACITY: usize = 16;
+
+pub(super) struct UnusedSharedMemoryPool {
+    ty: wasmtime::MemoryType,
+    idle: Mutex<Vec<WasmtimeSharedMemory>>,
+}
+
+impl UnusedSharedMemoryPool {
+    pub(super) fn new(ty: wasmtime::MemoryType) -> Arc<Self> {
+        debug_assert!(ty.is_shared() && ty.minimum() <= 1);
+        Arc::new(Self {
+            ty,
+            idle: Mutex::new(Vec::new()),
+        })
+    }
+
+    pub(super) fn checkout(
+        &self,
+        expected_ty: &wasmtime::MemoryType,
+    ) -> Option<WasmtimeSharedMemory> {
+        if &self.ty != expected_ty {
+            return None;
+        }
+        let mut idle = self.idle.lock().unwrap_or_else(|error| error.into_inner());
+        while let Some(memory) = idle.pop() {
+            if is_pristine_initial(&memory, expected_ty) {
+                return Some(memory);
+            }
+        }
+        None
+    }
+
+    fn recycle(&self, memory: WasmtimeSharedMemory) {
+        if !is_pristine_initial(&memory, &self.ty) {
+            return;
+        }
+        let mut idle = self.idle.lock().unwrap_or_else(|error| error.into_inner());
+        if idle.len() < UNUSED_SHARED_MEMORY_POOL_CAPACITY {
+            idle.push(memory);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn idle_len(&self) -> usize {
+        self.idle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .len()
+    }
+}
+
+#[inline]
+fn is_pristine_initial(memory: &WasmtimeSharedMemory, expected_ty: &wasmtime::MemoryType) -> bool {
+    let min_pages = expected_ty.minimum();
+    let Some(expected_bytes) = usize::try_from(min_pages)
+        .ok()
+        .and_then(|pages| pages.checked_mul(64 * 1024))
+    else {
+        return false;
+    };
+    memory.ty() == *expected_ty
+        && memory.size() == min_pages
+        && memory.data_size() == expected_bytes
+        && memory.growth_generation() == 0
+}
 
 pub(super) struct WasmSharedMemoryBacking {
     pub(super) memory: WasmtimeSharedMemory,
     allocations: Mutex<SharedByteAllocations>,
     async_waiters: Mutex<SharedWaiters>,
     pub(super) live_external_views: AtomicUsize,
+    recyclable: AtomicBool,
+    recycle_pool: Option<Weak<UnusedSharedMemoryPool>>,
 }
 
 struct SharedByteAllocations {
@@ -199,6 +271,21 @@ pub(super) struct WasmStoreAsyncWaiters {
 
 impl WasmSharedMemoryBacking {
     pub(super) fn new(memory: WasmtimeSharedMemory) -> Arc<Self> {
+        Self::with_recycle_pool(memory, None)
+    }
+
+    pub(super) fn new_pooled(
+        memory: WasmtimeSharedMemory,
+        pool: Weak<UnusedSharedMemoryPool>,
+    ) -> Arc<Self> {
+        Self::with_recycle_pool(memory, Some(pool))
+    }
+
+    fn with_recycle_pool(
+        memory: WasmtimeSharedMemory,
+        recycle_pool: Option<Weak<UnusedSharedMemoryPool>>,
+    ) -> Arc<Self> {
+        let recyclable = recycle_pool.is_some();
         Arc::new(Self {
             memory,
             allocations: Mutex::new(SharedByteAllocations {
@@ -210,7 +297,24 @@ impl WasmSharedMemoryBacking {
                 next_id: NonZeroI64::new(1),
                 waiters: VecDeque::new(),
             }),
+            recyclable: AtomicBool::new(recyclable),
+            recycle_pool,
         })
+    }
+
+    /// Permanently prevents recycling this backing's `WasmtimeSharedMemory`
+    /// back into its runtime pool (e.g. once exposed to a caller-owned Linker
+    /// that may outlive the Store, or once guest shared bytes are allocated).
+    pub(super) fn disable_recycling(&self) {
+        self.recyclable.store(false, Ordering::Release);
+    }
+
+    /// True when no shared-buffer allocations, external views, growths, or
+    /// Linker exposures have touched this backing's linear shared memory.
+    pub(super) fn is_untouched(&self) -> bool {
+        self.recyclable.load(Ordering::Acquire)
+            && self.live_external_views.load(Ordering::Acquire) == 0
+            && is_pristine_initial(&self.memory, &self.memory.ty())
     }
 
     pub(super) fn allocate(
@@ -273,6 +377,9 @@ impl WasmSharedMemoryBacking {
             .allocations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Any shared-buffer or external-view allocation may dirty the initial
+        // shared page even without growing past `minimum`, so never recycle it.
+        self.disable_recycling();
         let reusable = allocations.free.iter().find_map(|(&start, &size)| {
             let aligned = start.next_multiple_of(alignment);
             aligned
@@ -470,6 +577,9 @@ impl WasmSharedMemoryBacking {
             .allocations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // Any shared-buffer or external-view allocation may dirty the initial
+        // shared page even without growing past `minimum`, so never recycle it.
+        self.disable_recycling();
         if !already_zero {
             self.zero(base, reserved);
         }
@@ -496,6 +606,17 @@ impl WasmSharedMemoryBacking {
         // Shared-memory host accesses use atomics even during exclusive reuse.
         for byte in &self.memory.data()[base as usize..(base + length) as usize] {
             unsafe { AtomicU8::from_ptr(byte.get()) }.store(0, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for WasmSharedMemoryBacking {
+    fn drop(&mut self) {
+        if !*self.recyclable.get_mut() || *self.live_external_views.get_mut() != 0 {
+            return;
+        }
+        if let Some(pool) = self.recycle_pool.as_ref().and_then(Weak::upgrade) {
+            pool.recycle(self.memory.clone());
         }
     }
 }
@@ -1021,5 +1142,94 @@ mod tests {
             retained_weak.upgrade().is_none(),
             "Store exit cancels retained waits"
         );
+    }
+
+    #[test]
+    fn unused_zero_page_shared_memory_is_recycled_and_grown_memory_is_never_recycled() {
+        let engine = shared_wasm_engine().expect("required shared-memory runtime");
+        let ty = wasmtime::MemoryType::shared(0, 4);
+        let pool = UnusedSharedMemoryPool::new(ty.clone());
+
+        let mem1 = WasmtimeSharedMemory::new(&engine, ty.clone()).expect("0-page shared memory");
+        let ptr1 = mem1.data_ptr() as usize;
+        let backing1 = WasmSharedMemoryBacking::new_pooled(mem1, Arc::downgrade(&pool));
+        assert_eq!(pool.idle_len(), 0);
+        drop(backing1);
+        assert_eq!(pool.idle_len(), 1);
+
+        let reused = pool.checkout(&ty).expect("recycled 0-page shared memory");
+        assert_eq!(pool.idle_len(), 0);
+        assert_eq!(reused.data_ptr() as usize, ptr1);
+        assert_eq!(reused.size(), 0);
+        assert_eq!(reused.data_size(), 0);
+        assert_eq!(reused.growth_generation(), 0);
+
+        // Growing the memory (e.g. SharedArrayBuffer allocation) permanently
+        // disqualifies it from recycling.
+        let backing2 = WasmSharedMemoryBacking::new_pooled(reused, Arc::downgrade(&pool));
+        let resource = backing2.allocate(16, 16, false).unwrap().unwrap();
+        let byte = &backing2.memory.data()[resource.base() as usize];
+        unsafe { AtomicU8::from_ptr(byte.get()) }.store(0x5a, Ordering::Relaxed);
+        assert!(backing2.memory.size() > 0);
+        drop(resource);
+        drop(backing2);
+        assert_eq!(
+            pool.idle_len(),
+            0,
+            "grown shared memory must never be returned to the 0-page pool"
+        );
+        assert!(pool.checkout(&ty).is_none());
+    }
+
+    #[test]
+    fn zero_page_grow_and_disabled_recycling_prevent_pool_return() {
+        let engine = shared_wasm_engine().expect("required shared-memory runtime");
+        let ty = wasmtime::MemoryType::shared(0, 4);
+        let pool = UnusedSharedMemoryPool::new(ty.clone());
+
+        // Even a 0-page grow mutates `growth_generation` and disqualifies recycling.
+        let mem_grow0 = WasmtimeSharedMemory::new(&engine, ty.clone()).expect("0-page memory");
+        let backing_grow0 = WasmSharedMemoryBacking::new_pooled(mem_grow0, Arc::downgrade(&pool));
+        assert_eq!(backing_grow0.memory.grow(0).unwrap(), 0);
+        assert_eq!(backing_grow0.memory.size(), 0);
+        assert_eq!(backing_grow0.memory.growth_generation(), 1);
+        drop(backing_grow0);
+        assert_eq!(pool.idle_len(), 0);
+
+        // Disabling recycling (for caller-owned Linker exposure) prevents return.
+        let mem_linker = WasmtimeSharedMemory::new(&engine, ty.clone()).expect("0-page memory");
+        let backing_linker = WasmSharedMemoryBacking::new_pooled(mem_linker, Arc::downgrade(&pool));
+        backing_linker.disable_recycling();
+        drop(backing_linker);
+        assert_eq!(pool.idle_len(), 0);
+    }
+
+    #[test]
+    fn shared_memory_pool_enforces_capacity_bound_type_check_and_weak_owner_drop() {
+        let engine = shared_wasm_engine().expect("required shared-memory runtime");
+        let ty = wasmtime::MemoryType::shared(0, 4);
+        let wrong_ty = wasmtime::MemoryType::shared(0, 8);
+        let pool = UnusedSharedMemoryPool::new(ty.clone());
+
+        let mut live = Vec::new();
+        for _ in 0..UNUSED_SHARED_MEMORY_POOL_CAPACITY + 4 {
+            let mem = WasmtimeSharedMemory::new(&engine, ty.clone()).expect("0-page memory");
+            live.push(WasmSharedMemoryBacking::new_pooled(
+                mem,
+                Arc::downgrade(&pool),
+            ));
+        }
+        let survivor = live.pop().unwrap();
+        drop(live);
+        assert_eq!(pool.idle_len(), UNUSED_SHARED_MEMORY_POOL_CAPACITY);
+        assert!(pool.checkout(&wrong_ty).is_none());
+        assert_eq!(pool.idle_len(), UNUSED_SHARED_MEMORY_POOL_CAPACITY);
+
+        // Dropping the pool owner releases all idle reservations cleanly; a
+        // still-live Store backing drops without panicking when its Weak fails.
+        let weak_pool = Arc::downgrade(&pool);
+        drop(pool);
+        assert!(weak_pool.upgrade().is_none());
+        drop(survivor);
     }
 }

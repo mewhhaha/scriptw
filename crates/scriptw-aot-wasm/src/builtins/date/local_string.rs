@@ -6,10 +6,11 @@ enum DateTimeValueSource {
     ReceiverSlot,
     RealmHostClock,
 }
+#[derive(Clone, Copy)]
 enum DateLocalStringFormat {
-    Date,
-    Time,
-    DateAndTime,
+    Date = 0,
+    Time = 1,
+    DateAndTime = 2,
 }
 
 impl FunctionBuilder<'_> {
@@ -67,24 +68,49 @@ impl FunctionBuilder<'_> {
         format: DateLocalStringFormat,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let (date, time) = match format {
-            DateLocalStringFormat::Date => (true, false),
-            DateLocalStringFormat::Time => (false, true),
-            DateLocalStringFormat::DateAndTime => (true, true),
-        };
         let schema = self.runtime_schema();
         let bits = schema.reserve_i64_local(function);
-        let fields: [I64Local; 7] = std::array::from_fn(|_| schema.reserve_i64_local(function));
         let value = schema.reserve_value_local(function);
-        let output = schema
-            .reserve_gc_local(function)
-            .initialize(self.emit_interned_string_reference("", function)?, function);
         self.emit_date_time_value_from_source(source, bits, function)?;
-        let prepared = self.reserve_date_clip_result(function);
-        let clip = self.emit_date_time_clip_into(prepared, bits, function);
+        let base = self.runtime_helper_base()?;
+        let output = schema.reserve_gc_local(function).initialize(
+            schema.helper_reference_on_stack(schema.call_helper(
+                crate::runtime_helpers::DateLocalStringArguments::new(
+                    bits,
+                    crate::gc_types::GcIndex::Constant(format as u32),
+                ),
+                base,
+                function,
+            )),
+            function,
+        );
+        value.set_reference(&output, schema, function);
+        self.completion().set_normal(&value, function);
+        output.clear(function);
+        value.clear(function);
+        schema.release_i64_local(bits, function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_date_local_string_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateLocalStringParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateLocalString);
+        let parameters = self.helper_parameters::<DateLocalStringParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let fields: [I64Local; 7] =
+            std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let output = schema.reserve_gc_local(&mut function).initialize(
+            self.emit_interned_string_reference("", &mut function)?,
+            &mut function,
+        );
+        let prepared = self.reserve_date_clip_result(&mut function);
+        let clip = self.emit_date_time_clip_into(prepared, parameters.bits, &mut function);
+        let format = parameters.format;
         clip.emit_valid_branch(
             self,
-            function,
+            &mut function,
             |builder, function, finite| {
                 let projection = builder.emit_date_local_projection(finite, function)?;
                 builder.emit_date_components_from_time(
@@ -98,22 +124,36 @@ impl FunctionBuilder<'_> {
                     fields[6],
                     function,
                 );
-                if date {
-                    builder.emit_date_append_calendar_date(
-                        &output,
-                        projection.local_payload(),
-                        &fields,
-                        false,
-                        function,
-                    )?;
-                }
-                if date && time {
-                    builder.emit_date_append_literal(&output, " ", function)?;
-                }
-                if time {
-                    builder.emit_date_append_clock_time(&output, &fields, function)?;
-                    builder.emit_date_append_time_zone_string(&projection, &output, function)?;
-                }
+                format.load(function);
+                function.instruction(&Instruction::I32Const(DateLocalStringFormat::Time as i32));
+                function.instruction(&Instruction::I32Ne);
+                builder.open_frame(ControlFrameKind::If, function);
+                builder.emit_date_append_calendar_date(
+                    &output,
+                    projection.local_payload(),
+                    &fields,
+                    false,
+                    function,
+                )?;
+                builder.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                format.load(function);
+                function.instruction(&Instruction::I32Const(
+                    DateLocalStringFormat::DateAndTime as i32,
+                ));
+                function.instruction(&Instruction::I32Eq);
+                builder.open_frame(ControlFrameKind::If, function);
+                builder.emit_date_append_literal(&output, " ", function)?;
+                builder.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                format.load(function);
+                function.instruction(&Instruction::I32Const(DateLocalStringFormat::Date as i32));
+                function.instruction(&Instruction::I32Ne);
+                builder.open_frame(ControlFrameKind::If, function);
+                builder.emit_date_append_clock_time(&output, &fields, function)?;
+                builder.emit_date_append_time_zone_string(&projection, &output, function)?;
+                builder.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
                 projection.release(builder, function);
                 Ok(())
             },
@@ -125,16 +165,15 @@ impl FunctionBuilder<'_> {
                 Ok(())
             },
         )?;
-        value.set_reference(&output, schema, function);
-        self.completion().set_normal(&value, function);
-        clip.release(self, function);
-        output.clear(function);
-        value.clear(function);
+        clip.release(self, &mut function);
+        output.load(schema, &mut function);
+        output.clear(&mut function);
         for field in fields.into_iter().rev() {
-            schema.release_i64_local(field, function);
+            schema.release_i64_local(field, &mut function);
         }
-        schema.release_i64_local(bits, function);
-        Ok(())
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// Root Date.parse accepts this complete grammar, including historical

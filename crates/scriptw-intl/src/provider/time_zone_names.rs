@@ -227,18 +227,19 @@ impl TimeZoneNames {
         bytes: &[u8],
         named: Arc<NamedTimeZones>,
     ) -> Result<Self, InvalidTimeZoneData> {
-        Self::from_bytes(bytes, named, None)
+        Self::from_bytes(bytes, named, false)
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projection(
         catalogue: &crate::time_zone_names_image::projection::TimeZoneNameCatalogue<'_>,
         named: Arc<NamedTimeZones>,
     ) -> Result<Self, InvalidTimeZoneData> {
-        Self::from_bytes(catalogue.bytes(), named, Some(catalogue))
+        Self::from_bytes(catalogue.bytes(), named, true)
     }
     fn from_bytes(
         bytes: &[u8],
         named: Arc<NamedTimeZones>,
-        catalogue: Option<&crate::time_zone_names_image::projection::TimeZoneNameCatalogue<'_>>,
+        projected: bool,
     ) -> Result<Self, InvalidTimeZoneData> {
         let raw: raw::NativeProfile = serde_json::from_slice(bytes)
             .map_err(|_| InvalidTimeZoneData("invalid native time-zone names JSON"))?;
@@ -250,7 +251,7 @@ impl TimeZoneNames {
                 != "51a23e38b7a70a0fd831c4c9779d72d9fc75bf85f4ac86ad23d4f82da7abafbd"
             || raw.supported_locales != ["en", "en-US"]
             || raw.fallback_chain != ["root", "en", "en_US"]
-            || (catalogue.is_none()
+            || (!projected
                 && (raw.rows.zones.len() != 446
                     || raw.rows.aliases.len() != 600
                     || raw.rows.metazones.len() != 190
@@ -406,7 +407,7 @@ impl TimeZoneNames {
                     .all(|pair| pair[0].0 < pair[1].0)
                 || metazone.preferred.iter().any(|(territory, identifier)| {
                     territory.is_empty()
-                        || (catalogue.is_none()
+                        || (!projected
                             && owner.zone(identifier).is_none_or(|zone| {
                                 !zone.periods.iter().any(|period| period.metazone == index)
                             }))

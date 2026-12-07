@@ -107,7 +107,7 @@ impl TemporalZonedInternalDurationLocals {
 impl<'a> FunctionBuilder<'a> {
     pub(super) fn emit_temporal_zoned_internal_duration(
         &mut self,
-        operation: TemporalZonedArithmeticOperation,
+        is_subtract: I32Local,
         input: &ValueLocals,
         function: &mut Function,
     ) -> Result<TemporalZonedInternalDurationLocals, EmitError> {
@@ -116,12 +116,11 @@ impl<'a> FunctionBuilder<'a> {
         let subsecond = self.runtime_schema().reserve_i64_local(function);
         let fields = self.reserve_temporal_duration_field_locals(function);
         self.emit_to_temporal_duration(input, &fields, function)?;
-        match operation {
-            TemporalZonedArithmeticOperation::Add => {}
-            TemporalZonedArithmeticOperation::Subtract => {
-                self.emit_temporal_duration_negate_fields(&fields, function);
-            }
-        }
+        is_subtract.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&fields, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_relative_internal_from_fields(
             &fields, date, seconds, subsecond, function,
         );
@@ -228,6 +227,167 @@ impl<'a> FunctionBuilder<'a> {
         overflow: &TemporalOverflowLocals,
         function: &mut Function,
     ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let seconds = schema.reserve_i64_local(function);
+        let nano = schema.reserve_i64_local(function);
+        let nullable_epoch = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalAddZonedInternalDurationArguments::new(
+                    origin.floor_seconds(),
+                    origin.nanosecond(),
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    calendar.calendar_id(),
+                    duration.date[0],
+                    duration.date[1],
+                    duration.date[2],
+                    duration.date[3],
+                    duration.seconds,
+                    duration.subsecond,
+                    overflow.local(),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, &pending, seconds, nano, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        let value = schema.reserve_gc_local(function).initialize(
+            nullable_epoch
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        nullable_epoch.clear(function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(NormalizedTemporalInstantLocals::from_epoch(
+            super::temporal::TemporalEpochNanoseconds::from_validated_helper(value, seconds, nano),
+        ))
+    }
+
+    pub(crate) fn compile_temporal_add_zoned_internal_duration_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalAddZonedInternalDurationParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalAddZonedInternalDuration,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalAddZonedInternalDuration);
+        let parameters =
+            self.helper_parameters::<TemporalAddZonedInternalDurationParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_epoch = schema
+            .reserve_gc_local::<BigIntValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_seconds = schema.reserve_i64_local(&mut function);
+        let out_nano = schema.reserve_i64_local(&mut function);
+        for slot in [out_seconds, out_nano] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let origin = NormalizedTemporalInstantLocals::from_helper_pair(
+            self,
+            parameters.origin_seconds,
+            parameters.origin_nano,
+            &mut function,
+        );
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let calendar =
+            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let date: [I64Local; 4] = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        for (src, dst) in [
+            parameters.dur_years,
+            parameters.dur_months,
+            parameters.dur_weeks,
+            parameters.dur_days,
+        ]
+        .into_iter()
+        .zip(date)
+        {
+            src.load(&mut function);
+            dst.store(&mut function);
+        }
+        let dur_seconds = schema.reserve_i64_local(&mut function);
+        let dur_subsecond = schema.reserve_i64_local(&mut function);
+        parameters.dur_seconds.load(&mut function);
+        dur_seconds.store(&mut function);
+        parameters.dur_subsecond.load(&mut function);
+        dur_subsecond.store(&mut function);
+        let duration = TemporalZonedInternalDurationLocals {
+            date,
+            seconds: dur_seconds,
+            subsecond: dur_subsecond,
+        };
+        let ov_local = schema.reserve_i64_local(&mut function);
+        parameters.overflow.load(&mut function);
+        ov_local.store(&mut function);
+        let overflow = self.emit_temporal_overflow_from_raw(ov_local);
+        let result = self.emit_temporal_add_zoned_internal_duration_kernel(
+            &origin,
+            &zone,
+            &calendar,
+            &duration,
+            &overflow,
+            &mut function,
+        )?;
+        out_epoch.replace(
+            result.epoch_nanoseconds().load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        result.floor_seconds().load(&mut function);
+        out_seconds.store(&mut function);
+        result.nanosecond().load(&mut function);
+        out_nano.store(&mut function);
+        result.release(self, &mut function);
+        overflow.release(self, &mut function);
+        duration.release(self, &mut function);
+        calendar.release(self, &mut function);
+        zone.release(self, &mut function);
+        origin.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_epoch.load(schema, &mut function);
+        out_seconds.load(&mut function);
+        out_nano.load(&mut function);
+        schema.release_i64_local(out_nano, &mut function);
+        schema.release_i64_local(out_seconds, &mut function);
+        out_epoch.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_temporal_add_zoned_internal_duration_kernel(
+        &mut self,
+        origin: &NormalizedTemporalInstantLocals,
+        zone: &ResolvedTemporalZoneLocals,
+        calendar: &TemporalCalendarSlotLocals,
+        duration: &TemporalZonedInternalDurationLocals,
+        overflow: &TemporalOverflowLocals,
+        function: &mut Function,
+    ) -> Result<NormalizedTemporalInstantLocals, EmitError> {
         let destination = self.reserve_temporal_instant_result(function);
         let selected_seconds = self.runtime_schema().reserve_i64_local(function);
         let selected_nanosecond = self.runtime_schema().reserve_i64_local(function);
@@ -299,13 +459,13 @@ impl<'a> FunctionBuilder<'a> {
     pub(super) fn emit_temporal_add_duration_to_zoned_date_time(
         &mut self,
         receiver: &BrandedTemporalZonedRecordLocals,
-        operation: TemporalZonedArithmeticOperation,
+        is_subtract: I32Local,
         duration_input: &ValueLocals,
         options: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let duration =
-            self.emit_temporal_zoned_internal_duration(operation, duration_input, function)?;
+            self.emit_temporal_zoned_internal_duration(is_subtract, duration_input, function)?;
         // All observable duration and overflow reads finish before the first
         // projection, calendar operation, inverse query or epoch range check.
         let overflow = self.emit_temporal_zoned_overflow(options, function)?;

@@ -3,7 +3,7 @@
 use super::*;
 use crate::gc_types::{
     pack_value_to_eqref, ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, GcOperand,
-    NumberBitsI64Array, NumberPresenceU64Array, OrdinaryObjectSchema, PackedValueTable,
+    I32Local, NumberBitsI64Array, NumberPresenceU64Array, OrdinaryObjectSchema, PackedValueTable,
     ProgramInstanceLocals, ValueLocals,
 };
 use crate::runtime_helpers::{
@@ -12,11 +12,13 @@ use crate::runtime_helpers::{
 };
 
 impl FunctionBuilder<'_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_packed_array_push_call(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[TypedExpr],
+        proven_push: Option<I32Local>,
         continuation: &CallContinuation,
         output: &ValueLocals,
         function: &mut Function,
@@ -43,6 +45,63 @@ impl FunctionBuilder<'_> {
             saved.push(value);
         }
         if let ([first], CallContinuation::Continue) = (saved.as_slice(), continuation) {
+            if !self.compact_source_operations() {
+                let done = self.open_frame(ControlFrameKind::Block, function);
+                let fallback = self.open_frame(ControlFrameKind::Block, function);
+                self.rarely_taken(fallback, function);
+                if let Some(proven) = proven_push {
+                    let proved = self.open_frame(ControlFrameKind::Block, function);
+                    proven.load(function);
+                    self.emit_branch_if_to_target(proved, function);
+                    self.emit_current_native_builtin_or_branch(
+                        callee,
+                        StandardBuiltinId::ArrayPrototypePush,
+                        fallback,
+                        function,
+                    );
+                    self.pop_control(ControlFrameKind::Block);
+                    function.instruction(&Instruction::End);
+                } else {
+                    self.emit_current_native_builtin_or_branch(
+                        callee,
+                        StandardBuiltinId::ArrayPrototypePush,
+                        fallback,
+                        function,
+                    );
+                }
+                self.emit_single_packed_push_within_capacity(
+                    receiver, first, output, fallback, fallback, function,
+                );
+                self.emit_branch_to_target(done, function);
+                self.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+                function.rarely_reached();
+                let result = s.reserve_completion(function);
+                let realm = self.load_current_realm(function);
+                s.call_helper(
+                    ArrayGuardedPush1Arguments::new(
+                        callee,
+                        receiver,
+                        first,
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .store(&result, function);
+                realm.clear(function);
+                self.emit_propagate_pending_throw(&result, &[], function);
+                output.copy_from(result.value(), function);
+                result.clear(function);
+                self.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+                for value in saved {
+                    value.clear(function);
+                }
+                return Ok(true);
+            }
             let result = s.reserve_completion(function);
             let realm = self.load_current_realm(function);
             s.call_helper(
@@ -67,141 +126,144 @@ impl FunctionBuilder<'_> {
             }
             return Ok(true);
         }
-        let handled = s.reserve_i32_local(function);
-        handled.set_constant(0, function);
-        self.emit_with_current_native_builtin(
-            callee,
-            StandardBuiltinId::ArrayPrototypePush,
-            function,
-            |builder, function| {
-                let pending = s.reserve_completion(function);
-                let base = builder.runtime_helper_base()?;
-                let emit_chunk = |chunk: &[ValueLocals], function: &mut Function| match chunk {
-                    [first] => s
-                        .call_helper(
-                            ArrayPackedPush1Arguments::new(receiver, first),
-                            base,
-                            function,
-                        )
-                        .store(&pending, function),
-                    [first, second] => s
-                        .call_helper(
-                            ArrayPackedPush2Arguments::new(receiver, first, second),
-                            base,
-                            function,
-                        )
-                        .store(&pending, function),
-                    [first, second, third] => s
-                        .call_helper(
-                            ArrayPackedPush3Arguments::new(receiver, first, second, third),
-                            base,
-                            function,
-                        )
-                        .store(&pending, function),
-                    _ => unreachable!("packed push chunks have arity 1..=3"),
-                };
-                if saved.len() <= 3 {
-                    let inline_done = (saved.len() == 1)
-                        .then(|| builder.open_frame(ControlFrameKind::Block, function));
-                    if let (Some(inline_done), [first]) = (inline_done, saved.as_slice()) {
-                        let inline_miss = builder.open_frame(ControlFrameKind::Block, function);
-                        builder.emit_single_packed_push_within_capacity(
-                            receiver,
-                            first,
-                            output,
-                            inline_miss,
-                            inline_miss,
-                            function,
-                        );
-                        handled.set_constant(1, function);
-                        builder.emit_branch_to_target(inline_done, function);
-                        builder.pop_control(ControlFrameKind::Block);
-                        function.instruction(&Instruction::End);
-                    }
-                    emit_chunk(&saved, function);
-                    pending.kind().load(function);
-                    function
-                        .instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-                    function.instruction(&Instruction::I32Eq);
-                    builder.open_frame(ControlFrameKind::If, function);
-                    builder.completion().copy_from(&pending, function);
-                    builder.emit_propagate_current_throw(function);
-                    builder.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    // A completed Number is the helper's publication capability;
-                    // Undefined means a pure miss before any mutation or user code.
-                    pending.value().tag().load(function);
-                    function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
-                    function.instruction(&Instruction::I32Eq);
-                    builder.open_frame(ControlFrameKind::If, function);
-                    output.copy_from(pending.value(), function);
-                    handled.set_constant(1, function);
-                    builder.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                    if inline_done.is_some() {
-                        builder.pop_control(ControlFrameKind::Block);
-                        function.instruction(&Instruction::End);
-                    }
-                } else {
-                    // For 4..=8 arguments, require an actual ArrayObject whose
-                    // post-push length stays strictly within PACKED_INDEX_LIMIT
-                    // and whose prototype chain is the untouched %Array.prototype%
-                    // -> %Object.prototype% -> null (zero indexed descriptors at
-                    // any index), so once chunk 1 validates storage/extensibility/
-                    // length-writability and commits, all remaining chunks are
-                    // guaranteed to succeed without partial commits.
-                    let skip = builder.open_frame(ControlFrameKind::Block, function);
-                    let arr = s.reserve_gc_local(function).initialize(
-                        receiver.sealed_reference_or_branch::<crate::gc_types::ArrayObject>(
-                            s,
-                            builder.local_branch_label(skip),
-                            function,
-                        ),
+        let pending = s.reserve_completion(function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(fallback, function);
+        if let Some(proven) = proven_push {
+            let proved = self.open_frame(ControlFrameKind::Block, function);
+            proven.load(function);
+            self.emit_branch_if_to_target(proved, function);
+            self.emit_current_native_builtin_or_branch(
+                callee,
+                StandardBuiltinId::ArrayPrototypePush,
+                fallback,
+                function,
+            );
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_current_native_builtin_or_branch(
+                callee,
+                StandardBuiltinId::ArrayPrototypePush,
+                fallback,
+                function,
+            );
+        }
+        {
+            let base = self.runtime_helper_base()?;
+            let emit_chunk = |chunk: &[ValueLocals], function: &mut Function| match chunk {
+                [first] => s
+                    .call_helper(
+                        ArrayPackedPush1Arguments::new(receiver, first),
+                        base,
+                        function,
+                    )
+                    .store(&pending, function),
+                [first, second] => s
+                    .call_helper(
+                        ArrayPackedPush2Arguments::new(receiver, first, second),
+                        base,
+                        function,
+                    )
+                    .store(&pending, function),
+                [first, second, third] => s
+                    .call_helper(
+                        ArrayPackedPush3Arguments::new(receiver, first, second, third),
+                        base,
+                        function,
+                    )
+                    .store(&pending, function),
+                _ => unreachable!("packed push chunks have arity 1..=3"),
+            };
+            if saved.len() <= 3 {
+                if let [first] = saved.as_slice() {
+                    let inline_miss = self.open_frame(ControlFrameKind::Block, function);
+                    self.emit_single_packed_push_within_capacity(
+                        receiver,
+                        first,
+                        output,
+                        inline_miss,
+                        inline_miss,
                         function,
                     );
-                    s.field(crate::gc_types::ArrayObjectSchema::LENGTH)
-                        .read(&arr, s, function);
-                    function.instruction(&Instruction::I64Const((1i64 << 20) - 8));
-                    function.instruction(&Instruction::I64GtU);
-                    builder.emit_branch_if_to_target(skip, function);
-                    let header = s.reserve_gc_local(function).initialize(
-                        s.field(crate::gc_types::ArrayObjectSchema::OBJECT)
-                            .read(&arr, s, function)
-                            .reference(),
-                        function,
-                    );
-                    arr.clear(function);
-                    let prototype = s.reserve_gc_local(function).initialize(
-                        s.field(crate::gc_types::OrdinaryObjectSchema::PROTOTYPE)
-                            .read(&header, s, function)
-                            .reference(),
-                        function,
-                    );
-                    header.clear(function);
-                    builder.emit_array_prototype_chain_without_indices_or_branch(
-                        &prototype, skip, function,
-                    );
-                    prototype.clear(function);
-                    emit_chunk(&saved[..3], function);
-                    pending.value().tag().load(function);
-                    function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
-                    function.instruction(&Instruction::I32Ne);
-                    builder.emit_branch_if_to_target(skip, function);
-                    for chunk in saved[3..].chunks(3) {
-                        emit_chunk(chunk, function);
-                    }
-                    output.copy_from(pending.value(), function);
-                    handled.set_constant(1, function);
-                    builder.pop_control(ControlFrameKind::Block);
+                    self.emit_branch_to_target(done, function);
+                    self.pop_control(ControlFrameKind::Block);
                     function.instruction(&Instruction::End);
                 }
-                pending.clear(function);
-                Ok(())
-            },
-        )?;
-        handled.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
+                emit_chunk(&saved, function);
+                pending.kind().load(function);
+                function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+                function.instruction(&Instruction::I32Eq);
+                self.open_frame(ControlFrameKind::If, function);
+                self.completion().copy_from(&pending, function);
+                self.emit_propagate_current_throw(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                // A completed Number is the helper's publication capability;
+                // Undefined means a pure miss before any mutation or user code.
+                pending.value().tag().load(function);
+                function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
+                function.instruction(&Instruction::I32Eq);
+                self.open_frame(ControlFrameKind::If, function);
+                output.copy_from(pending.value(), function);
+                self.emit_branch_to_target(done, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            } else {
+                // For 4..=8 arguments, require an actual ArrayObject whose
+                // post-push length stays strictly within PACKED_INDEX_LIMIT
+                // and whose prototype chain is the untouched %Array.prototype%
+                // -> %Object.prototype% -> null (zero indexed descriptors at
+                // any index), so once chunk 1 validates storage/extensibility/
+                // length-writability and commits, all remaining chunks are
+                // guaranteed to succeed without partial commits.
+                let arr = s.reserve_non_null_gc_local(function).initialize(
+                    receiver.sealed_reference_or_branch::<crate::gc_types::ArrayObject>(
+                        s,
+                        self.local_branch_label(fallback),
+                        function,
+                    ),
+                    function,
+                );
+                s.field(crate::gc_types::ArrayObjectSchema::LENGTH)
+                    .read(&arr, s, function);
+                function.instruction(&Instruction::I64Const((1i64 << 20) - 8));
+                function.instruction(&Instruction::I64GtU);
+                self.emit_branch_if_to_target(fallback, function);
+                let header = s.reserve_non_null_gc_local(function).initialize(
+                    s.field(crate::gc_types::ArrayObjectSchema::OBJECT)
+                        .read(&arr, s, function)
+                        .reference(),
+                    function,
+                );
+                arr.clear(function);
+                let prototype = s.reserve_gc_local(function).initialize(
+                    s.field(crate::gc_types::OrdinaryObjectSchema::PROTOTYPE)
+                        .read(&header, s, function)
+                        .reference(),
+                    function,
+                );
+                header.clear(function);
+                self.emit_array_prototype_chain_without_indices_or_branch(
+                    &prototype, fallback, function,
+                );
+                prototype.clear(function);
+                emit_chunk(&saved[..3], function);
+                pending.value().tag().load(function);
+                function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
+                function.instruction(&Instruction::I32Ne);
+                self.emit_branch_if_to_target(fallback, function);
+                for chunk in saved[3..].chunks(3) {
+                    emit_chunk(chunk, function);
+                }
+                output.copy_from(pending.value(), function);
+                self.emit_branch_to_target(done, function);
+            }
+        }
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
         let references = saved.iter().collect::<Vec<_>>();
         let list = self.emit_pre_evaluated_arg_vector(&references, function);
         self.emit_indirect_call_with_argv_to_value(
@@ -213,9 +275,9 @@ impl FunctionBuilder<'_> {
             function,
         )?;
         list.clear(function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        s.release_i32_local(handled, function);
+        pending.clear(function);
         for value in saved.into_iter().rev() {
             value.clear(function);
         }
@@ -303,7 +365,11 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64GtU);
         self.emit_branch_if_to_target(repack, function);
         let packed = s.reserve_eqref_local(function);
-        self.emit_pack_value_to_eqref(first, &packed, function);
+        if self.compact_source_operations() {
+            self.emit_pack_value_to_eqref(first, &packed, function);
+        } else {
+            pack_value_to_eqref(first, &packed, s, function);
+        }
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,
@@ -406,45 +472,46 @@ impl FunctionBuilder<'_> {
         let result = s.reserve_completion(&mut f);
         let done = self.open_frame(ControlFrameKind::Block, &mut f);
         let miss = self.open_frame(ControlFrameKind::Block, &mut f);
-        self.emit_with_current_native_builtin(
+        self.rarely_taken(miss, &mut f);
+        self.emit_realm_standard_builtin_or_branch(
             &params.callee,
             StandardBuiltinId::ArrayPrototypePush,
+            &params.caller_execution_realm,
+            miss,
             &mut f,
-            |builder, f| {
-                let repack = builder.open_frame(ControlFrameKind::Block, f);
-                builder.rarely_taken(repack, f);
-                builder.emit_single_packed_push_within_capacity(
-                    &params.this_value,
-                    &params.first,
-                    result.value(),
-                    miss,
-                    repack,
-                    f,
-                );
-                result.set_normal(result.value(), f);
-                builder.emit_branch_to_target(done, f);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                s.call_helper(
-                    ArrayPackedPush1Arguments::new(&params.this_value, &params.first),
-                    base,
-                    f,
-                )
-                .store(&result, f);
-                // Only Normal(Undefined) is a pure packed decline.
-                result.kind().load(f);
-                f.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
-                f.instruction(&Instruction::I32Ne);
-                result.value().tag().load(f);
-                f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-                f.instruction(&Instruction::I32Ne);
-                f.instruction(&Instruction::I32Or);
-                builder.emit_branch_if_to_target(done, f);
-                Ok(())
-            },
-        )?;
+        );
+        let repack = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.rarely_taken(repack, &mut f);
+        self.emit_single_packed_push_within_capacity(
+            &params.this_value,
+            &params.first,
+            result.value(),
+            miss,
+            repack,
+            &mut f,
+        );
+        result.set_normal(result.value(), &mut f);
+        self.emit_branch_to_target(done, &mut f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        s.call_helper(
+            ArrayPackedPush1Arguments::new(&params.this_value, &params.first),
+            base,
+            &mut f,
+        )
+        .store(&result, &mut f);
+        // Only Normal(Undefined) is a pure packed decline.
+        result.kind().load(&mut f);
+        f.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        f.instruction(&Instruction::I32Ne);
+        result.value().tag().load(&mut f);
+        f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::I32Or);
+        self.emit_branch_if_to_target(done, &mut f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        f.rarely_reached();
         let program = ProgramInstanceLocals::bind(s, params.caller_program.load(s, &mut f), &mut f);
         s.return_call_helper(
             LocalCall1Arguments::new(

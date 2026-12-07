@@ -46,7 +46,7 @@ use crate::gc_types::{
     BuiltinEntryProof, BuiltinEntryProofSchema, CompactDataStorage, Environment, EnvironmentSchema,
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObject,
     FunctionObjectSchema, GcFieldNullability, GcI32Constant, GcLocal, GcOperand,
-    GlobalReadSiteRecord, GlobalReadSiteRecordSchema, IntrinsicPropertyStorage,
+    GlobalReadSiteRecord, GlobalReadSiteRecordSchema, I32Local, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable, NonNullable, Nullable,
     ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
     OrdinaryPropertyStorageSchema, PropertyDescriptorSchema, PropertyEntry, PropertyEntrySchema,
@@ -1372,12 +1372,15 @@ impl FunctionBuilder<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum IntrinsicMethodReceiver {
     MapPrototype,
     ObjectConstructor,
     NumberConstructor,
     Math,
+    Json,
+    ArrayPrototype,
+    StringPrototype,
 }
 
 impl IntrinsicMethodReceiver {
@@ -1387,21 +1390,42 @@ impl IntrinsicMethodReceiver {
             Self::ObjectConstructor => IntrinsicPropertyLayoutId::ObjectConstructor,
             Self::NumberConstructor => IntrinsicPropertyLayoutId::NumberConstructor,
             Self::Math => IntrinsicPropertyLayoutId::Math,
+            Self::Json => IntrinsicPropertyLayoutId::Json,
+            Self::ArrayPrototype => IntrinsicPropertyLayoutId::ArrayPrototype,
+            Self::StringPrototype => IntrinsicPropertyLayoutId::StringPrototype,
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum IntrinsicMethodReadTarget {
+    Single {
+        owner: IntrinsicMethodReceiver,
+        property: crate::data::RNamedDataProperty,
+        require_current_realm: bool,
+    },
+    StringOrArray {
+        string_property: crate::data::RNamedDataProperty,
+        array_property: crate::data::RNamedDataProperty,
+    },
 }
 
 impl FunctionBuilder<'_> {
     /// Acquire the actual data property's resolved value before arguments. Row
     /// promotion, an unmaterialized group, or a different layout takes the Get.
+    /// When `proven` is supplied, writes `1` on an inline cache hit (which
+    /// proves the current Realm's unmodified intrinsic method when
+    /// `require_current_realm` is set or the receiver is a current-Realm
+    /// prototype) and `0` on the fallback Get.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn compile_intrinsic_method_read(
         &mut self,
-        owner: IntrinsicMethodReceiver,
-        property: crate::data::RNamedDataProperty,
+        target_plan: IntrinsicMethodReadTarget,
         expression: &TypedExpr,
         target: &TypedExpr,
         name: &str,
         callee: &ValueLocals,
+        proven: Option<I32Local>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
@@ -1410,36 +1434,96 @@ impl FunctionBuilder<'_> {
         self.emit_propagate_current_throw_if_needed(f);
         let done = self.open_frame(ControlFrameKind::Block, f);
         let miss = self.open_frame(ControlFrameKind::Block, f);
+        self.rarely_taken(miss, f);
         let label = self.local_branch_label(miss);
-        let header = match owner {
-            IntrinsicMethodReceiver::MapPrototype => {
-                self.emit_unshadowed_map_prototype(&receiver, miss, f)
+        match target_plan {
+            IntrinsicMethodReadTarget::Single {
+                owner: IntrinsicMethodReceiver::ArrayPrototype,
+                property,
+                ..
+            } => {
+                self.emit_cached_array_prototype_method(&receiver, property, callee, miss, f);
             }
-            IntrinsicMethodReceiver::Math => s.reserve_gc_local(f).initialize(
-                receiver.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
-                f,
-            ),
-            IntrinsicMethodReceiver::ObjectConstructor
-            | IntrinsicMethodReceiver::NumberConstructor => {
-                let constructor = s.reserve_gc_local(f).initialize(
-                    receiver.sealed_reference_or_branch::<FunctionObject>(s, label, f),
+            IntrinsicMethodReadTarget::Single {
+                owner: IntrinsicMethodReceiver::StringPrototype,
+                property,
+                ..
+            } => {
+                self.emit_cached_string_prototype_method(&receiver, property, callee, miss, f);
+            }
+            IntrinsicMethodReadTarget::Single {
+                owner,
+                property,
+                require_current_realm,
+            } => {
+                let header = match owner {
+                    IntrinsicMethodReceiver::MapPrototype => {
+                        self.emit_unshadowed_map_prototype(&receiver, miss, f)
+                    }
+                    IntrinsicMethodReceiver::Math | IntrinsicMethodReceiver::Json => {
+                        s.reserve_non_null_gc_local(f).initialize(
+                            receiver.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
+                            f,
+                        )
+                    }
+                    IntrinsicMethodReceiver::ObjectConstructor
+                    | IntrinsicMethodReceiver::NumberConstructor => {
+                        let constructor = s.reserve_non_null_gc_local(f).initialize(
+                            receiver.sealed_reference_or_branch::<FunctionObject>(s, label, f),
+                            f,
+                        );
+                        let header = s.reserve_non_null_gc_local(f).initialize(
+                            s.field(FunctionObjectSchema::OBJECT)
+                                .read(&constructor, s, f)
+                                .reference(),
+                            f,
+                        );
+                        constructor.clear(f);
+                        header
+                    }
+                    IntrinsicMethodReceiver::ArrayPrototype
+                    | IntrinsicMethodReceiver::StringPrototype => unreachable!(),
+                };
+                // MapPrototype already verified `header` is this Realm's
+                // canonical %Map.prototype%, so only namespace/constructor
+                // reads need an explicit IntrinsicPropertyStorage::REALM check.
+                let check_realm =
+                    require_current_realm && owner != IntrinsicMethodReceiver::MapPrototype;
+                self.emit_cached_intrinsic_method(&header, property, callee, check_realm, miss, f);
+                header.clear(f);
+            }
+            IntrinsicMethodReadTarget::StringOrArray {
+                string_property,
+                array_property,
+            } => {
+                debug_assert!(
+                    proven.is_none(),
+                    "polymorphic StringOrArray read does not witness a single builtin"
+                );
+                let not_string = self.open_frame(ControlFrameKind::Block, f);
+                self.emit_cached_string_prototype_method(
+                    &receiver,
+                    string_property,
+                    callee,
+                    not_string,
                     f,
                 );
-                let header = s.reserve_gc_local(f).initialize(
-                    s.field(FunctionObjectSchema::OBJECT)
-                        .read(&constructor, s, f)
-                        .reference(),
-                    f,
-                );
-                constructor.clear(f);
-                header
+                self.emit_branch_to_target(done, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                self.emit_cached_array_prototype_method(&receiver, array_property, callee, miss, f);
             }
-        };
-        self.emit_cached_intrinsic_method(&header, property, callee, miss, f);
-        header.clear(f);
+        }
+        if let Some(flag) = proven {
+            flag.set_constant(1, f);
+        }
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        f.rarely_reached();
+        if let Some(flag) = proven {
+            flag.set_constant(0, f);
+        }
         match &expression.expr {
             ExprIr::PropertyRead { key, .. } => {
                 self.compile_property_read_from_locals(target, key, &receiver, callee, f)?
@@ -1487,24 +1571,24 @@ impl FunctionBuilder<'_> {
         use crate::gc_types::{MapObject, MapObjectSchema};
         let s = self.runtime_schema();
         let label = self.local_branch_label(miss);
-        let map = s.reserve_gc_local(f).initialize(
+        let map = s.reserve_non_null_gc_local(f).initialize(
             receiver.sealed_reference_or_branch::<MapObject>(s, label, f),
             f,
         );
-        let header = s.reserve_gc_local(f).initialize(
+        let header = s.reserve_non_null_gc_local(f).initialize(
             s.field(MapObjectSchema::OBJECT)
                 .read(&map, s, f)
                 .reference(),
             f,
         );
         map.clear(f);
-        let properties = s.reserve_gc_local(f).initialize(
+        let properties = s.reserve_non_null_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&header, s, f)
                 .reference(),
             f,
         );
-        let dictionary = s.reserve_gc_local(f).initialize(
+        let dictionary = s.reserve_non_null_gc_local(f).initialize(
             properties.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
             f,
         );
@@ -1530,7 +1614,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
-        let parent = s.reserve_gc_local(f).initialize(
+        let parent = s.reserve_non_null_gc_local(f).initialize(
             prototype.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
             f,
         );
@@ -1538,24 +1622,167 @@ impl FunctionBuilder<'_> {
         parent
     }
 
-    fn emit_cached_intrinsic_method(
+    /// Arrays start with an empty own dictionary. When an actual ArrayObject
+    /// inherits directly from the current Realm's untouched %Array.prototype%,
+    /// its cached prototype method is read directly in P and proves the
+    /// current Realm's canonical builtin.
+    fn emit_cached_array_prototype_method(
         &mut self,
-        header: &GcLocal<OrdinaryObject>,
+        receiver: &ValueLocals,
         property: crate::data::RNamedDataProperty,
         callee: &ValueLocals,
         miss: ControlTarget,
         f: &mut Function,
     ) {
-        use crate::gc_types::{GcIndex, IntrinsicPropertyValueCache, StoredValue};
+        use crate::gc_types::{ArrayObject, ArrayObjectSchema, RealmProtectorsSchema};
         let s = self.runtime_schema();
         let label = self.local_branch_label(miss);
-        let base = s.reserve_gc_local(f).initialize(
+        let array = s.reserve_non_null_gc_local(f).initialize(
+            receiver.sealed_reference_or_branch::<ArrayObject>(s, label, f),
+            f,
+        );
+        let header = s.reserve_non_null_gc_local(f).initialize(
+            s.field(ArrayObjectSchema::OBJECT)
+                .read(&array, s, f)
+                .reference(),
+            f,
+        );
+        array.clear(f);
+        let properties = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(&header, s, f)
+                .reference(),
+            f,
+        );
+        let dictionary = s.reserve_non_null_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
+            f,
+        );
+        properties.clear(f);
+        s.field(OrdinaryPropertyStorageSchema::LENGTH)
+            .read(&dictionary, s, f);
+        dictionary.clear(f);
+        self.emit_branch_if_to_target(miss, f);
+
+        let realm = self.load_current_realm(f);
+        let protectors = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmRecordSchema::PROTECTORS)
+                .read(&realm, s, f)
+                .reference()
+                .non_null_or_branch(label, f),
+            f,
+        );
+        realm.clear(f);
+        let array_proto = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE)
+                .read(&protectors, s, f)
+                .reference(),
+            f,
+        );
+        s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
+        header.clear(f);
+        let _ = array_proto.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+
+        let rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(label, f),
+            f,
+        );
+        protectors.clear(f);
+        let proto_header = s
+            .field(ArrayObjectSchema::OBJECT)
+            .read(&array_proto, s, f)
+            .reference();
+        array_proto.clear(f);
+        s.field(OrdinaryObjectSchema::PROPERTIES)
+            .read_top(proto_header, f);
+        let _ = rows.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+
+        self.emit_read_cached_intrinsic_slot(&rows, property, callee, miss, f);
+        rows.clear(f);
+    }
+
+    /// Primitive Strings have no own non-index named properties, so an
+    /// untouched current-Realm %String.prototype% answers cached method reads
+    /// directly without boxing or calling into R.
+    fn emit_cached_string_prototype_method(
+        &mut self,
+        receiver: &ValueLocals,
+        property: crate::data::RNamedDataProperty,
+        callee: &ValueLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        use crate::gc_types::{PrimitiveBoxSchema, RealmProtectorsSchema};
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        receiver.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, f);
+
+        let realm = self.load_current_realm(f);
+        let protectors = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmRecordSchema::PROTECTORS)
+                .read(&realm, s, f)
+                .reference()
+                .non_null_or_branch(label, f),
+            f,
+        );
+        realm.clear(f);
+        let rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(label, f),
+            f,
+        );
+        let string_proto = s
+            .field(RealmProtectorsSchema::STRING_PROTOTYPE)
+            .read(&protectors, s, f)
+            .reference();
+        protectors.clear(f);
+        let string_header = s
+            .field(PrimitiveBoxSchema::OBJECT)
+            .read_top(string_proto, f)
+            .reference();
+        s.field(OrdinaryObjectSchema::PROPERTIES)
+            .read_top(string_header, f);
+        let _ = rows.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, f);
+
+        self.emit_read_cached_intrinsic_slot(&rows, property, callee, miss, f);
+        rows.clear(f);
+    }
+
+    fn emit_cached_intrinsic_method(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        property: crate::data::RNamedDataProperty,
+        callee: &ValueLocals,
+        require_current_realm: bool,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        let base = s.reserve_non_null_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(header, s, f)
                 .reference(),
             f,
         );
-        let rows = s.reserve_gc_local(f).initialize(
+        let rows = s.reserve_non_null_gc_local(f).initialize(
             base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(s, label, f),
             f,
         );
@@ -1565,17 +1792,38 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(property.span().address() as i32));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
-        let cache = s.reserve_gc_local(f).initialize(
+        if require_current_realm {
+            let realm = self.load_current_realm(f);
+            s.field(IntrinsicPropertyStorageSchema::REALM)
+                .read(&rows, s, f);
+            let _ = realm.load(s, f);
+            realm.clear(f);
+            f.instruction(&Instruction::RefEq);
+            f.instruction(&Instruction::I32Eqz);
+            self.emit_branch_if_to_target(miss, f);
+        }
+        self.emit_read_cached_intrinsic_slot(&rows, property, callee, miss, f);
+        rows.clear(f);
+    }
+
+    fn emit_read_cached_intrinsic_slot(
+        &mut self,
+        rows: &GcLocal<IntrinsicPropertyStorage>,
+        property: crate::data::RNamedDataProperty,
+        callee: &ValueLocals,
+        miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        use crate::gc_types::{GcIndex, IntrinsicPropertyValueCache, StoredValue};
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        let groups = s.reserve_non_null_gc_local(f).initialize(
             s.field(IntrinsicPropertyStorageSchema::CACHE)
-                .read(&rows, s, f)
-                .reference(),
+                .read(rows, s, f)
+                .reference()
+                .non_null_or_branch(label, f),
             f,
         );
-        rows.clear(f);
-        let groups = s
-            .reserve_gc_local(f)
-            .initialize(cache.non_null_or_branch(label, f), f);
-        cache.clear(f);
         let slot = s.reserve_gc_local(f).initialize(
             s.array_type::<IntrinsicPropertyValueCache>()
                 .read(&groups, GcIndex::Constant(property.group().index()), s, f)
@@ -1584,7 +1832,7 @@ impl FunctionBuilder<'_> {
         );
         groups.clear(f);
         let stored = s
-            .reserve_gc_local(f)
+            .reserve_non_null_gc_local(f)
             .initialize(slot.sealed_subtype_or_branch::<StoredValue>(s, label, f), f);
         slot.clear(f);
         s.struct_type::<StoredValue>()
@@ -1606,13 +1854,14 @@ macro_rules! guarded_map_helper {
                 let mut $f = $builder.begin_helper_body($params::ID);
                 let $p = $builder.helper_parameters::<$params>(&mut $f);
                 let miss = $builder.open_frame(ControlFrameKind::Block, &mut $f);
+                $builder.rarely_taken(miss, &mut $f);
                 $builder.emit_standard_builtin_or_branch(
                     &$p.callee,
                     StandardBuiltinId::$builtin,
                     miss,
                     &mut $f,
                 );
-                let $map = s.reserve_gc_local(&mut $f).initialize(
+                let $map = s.reserve_non_null_gc_local(&mut $f).initialize(
                     $p.this_value.sealed_reference_or_branch::<MapObject>(
                         s,
                         $builder.local_branch_label(miss),
@@ -1628,6 +1877,7 @@ macro_rules! guarded_map_helper {
                 $f.instruction(&Instruction::Return);
                 $builder.pop_control(ControlFrameKind::Block);
                 $f.instruction(&Instruction::End);
+                $f.rarely_reached();
                 s.return_call_helper(
                     $fallback::new(
                         &$p.callee,

@@ -125,6 +125,91 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let pending = schema.reserve_completion(function);
+        let options = match overflow_options {
+            TemporalConversionOverflowOptions::Read(options) => Some(options),
+            TemporalConversionOverflowOptions::Omit => None,
+        };
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "PlainTime conversion requires the actual called FunctionContext",
+            )
+        })?;
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainTimeConvertArguments::new(
+                    argument,
+                    options,
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, function);
+        pending.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let record = schema.reserve_gc_local(function).initialize(
+            pending
+                .value()
+                .cast_reference::<TemporalPlainTimeObject>(schema, function),
+            function,
+        );
+        self.emit_temporal_plain_time_load_record(&record, fields, function);
+        record.clear(function);
+        function.instruction(&Instruction::Else);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_time_convert_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeConvertParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalPlainTimeConvert)
+            );
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeConvert);
+        let parameters =
+            self.helper_parameters::<TemporalPlainTimeConvertParameters>(&mut function);
+        let fields = self.reserve_temporal_plain_time_field_locals(&mut function);
+        self.emit_to_temporal_time_kernel(
+            &parameters.input,
+            &parameters.overflow_options,
+            &fields,
+            &mut function,
+        )?;
+        self.emit_alloc_temporal_plain_time(
+            &fields,
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        self.release_temporal_plain_time_field_locals(fields, &mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_to_temporal_time_kernel(
+        &mut self,
+        argument: &ValueLocals,
+        overflow_options: &crate::runtime_helpers::RuntimeHelperOptionalValueParameter,
+        fields: &[I64Local; 6],
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let overflow = schema.reserve_i64_local(function);
         let handled = schema.reserve_i64_local(function);
         let any_present = schema.reserve_i64_local(function);
@@ -152,12 +237,9 @@ impl<'a> FunctionBuilder<'a> {
             function,
         );
         self.emit_temporal_plain_time_load_record(&time, fields, function);
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_plain_time_overflow_option(options, overflow, function)?;
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         time.clear(function);
@@ -197,12 +279,9 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I64ExtendI32S);
             destination.store(function);
         }
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_plain_time_overflow_option(options, overflow, function)?;
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         schema.release_i32_local(component, function);
@@ -236,12 +315,9 @@ impl<'a> FunctionBuilder<'a> {
         zone.release(self, function);
         epoch.release(self, function);
         zoned.release(function);
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_plain_time_overflow_option(options, overflow, function)?;
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_time_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         self.pop_control(ControlFrameKind::If);
@@ -259,12 +335,9 @@ impl<'a> FunctionBuilder<'a> {
             any_present,
             function,
         )?;
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_plain_time_overflow_option(options, overflow, function)?;
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_time_overflow_option(options, overflow, function)
+        })?;
         self.emit_temporal_regulate_time(fields, overflow, function)?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
@@ -313,12 +386,9 @@ impl<'a> FunctionBuilder<'a> {
             nanoseconds.store(function);
         }
         // Overflow is observed only after successful parsing.
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_plain_time_overflow_option(options, overflow, function)?;
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_plain_time_overflow_option(options, overflow, function)
+        })?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.release_temporal_plain_time_field_locals(present_fields, function);
@@ -533,22 +603,76 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalPlainArithmeticOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let argument = self.runtime_schema().reserve_value_local(function);
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainTime add/subtract requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainTime add/subtract entry absent"))?
+                .this_value(),
+            function,
+        );
+        let argument = schema.reserve_value_local(function);
+        self.emit_builtin_arg_to_value(0, &argument, function);
+        let mode = match operation {
+            TemporalPlainArithmeticOperation::Add => 0i32,
+            TemporalPlainArithmeticOperation::Subtract => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainTimeAddSubtractArguments::new(
+                    &this_value,
+                    &argument,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_time_add_subtract_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeAddSubtractParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainTimeAddSubtract,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeAddSubtract);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainTimeAddSubtractParameters>(function);
         let seconds_local = self.runtime_schema().reserve_i64_local(function);
         let subsecond_local = self.runtime_schema().reserve_i64_local(function);
         let total_local = self.runtime_schema().reserve_i64_local(function);
         let field_locals = self.reserve_temporal_plain_time_field_locals(function);
         let duration_locals = self.reserve_temporal_duration_field_locals(function);
-
-        self.emit_temporal_plain_time_fields_from_receiver(&field_locals, function)?;
-        self.emit_builtin_arg_to_value(0, &argument, function);
-        self.emit_to_temporal_duration(&argument, &duration_locals, function)?;
-        match operation {
-            TemporalPlainArithmeticOperation::Add => {}
-            TemporalPlainArithmeticOperation::Subtract => {
-                self.emit_temporal_duration_negate_fields(&duration_locals, function);
-            }
-        }
+        let record = self.emit_temporal_record_from_value::<TemporalPlainTimeObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_time_load_record(&record, &field_locals, function);
+        record.clear(function);
+        self.emit_to_temporal_duration(&parameters.first, &duration_locals, function)?;
+        parameters.mode.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&duration_locals, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         // Hours and below only: `AddDurationToTime` never consults the date
         // fields.
         self.emit_temporal_duration_normalize_seconds(
@@ -588,8 +712,11 @@ impl<'a> FunctionBuilder<'a> {
         for local in [total_local, subsecond_local, seconds_local] {
             self.runtime_schema().release_i64_local(local, function);
         }
-        argument.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// `ValidateTemporalRoundingIncrement` with `inclusive` false: the
@@ -842,13 +969,67 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalPlainDifferenceOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let argument = self.runtime_schema().reserve_value_local(function);
-        let options = self.runtime_schema().reserve_value_local(function);
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainTime until/since requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainTime until/since entry absent"))?
+                .this_value(),
+            function,
+        );
+        let argument = schema.reserve_value_local(function);
+        let options = schema.reserve_value_local(function);
+        self.emit_builtin_arg_to_value(0, &argument, function);
+        self.emit_builtin_arg_to_value(1, &options, function);
+        let mode = match operation {
+            TemporalPlainDifferenceOperation::Until => 0i32,
+            TemporalPlainDifferenceOperation::Since => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainTimeSinceUntilArguments::new(
+                    &this_value,
+                    &argument,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_time_since_until_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeSinceUntilParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainTimeSinceUntil,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeSinceUntil);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainTimeSinceUntilParameters>(function);
         let largest_unit_local = self.runtime_schema().reserve_i64_local(function);
         let smallest_unit_local = self.runtime_schema().reserve_i64_local(function);
         let increment_local = self.runtime_schema().reserve_i64_local(function);
         let mode_local = self.runtime_schema().reserve_i64_local(function);
-        let original_mode_local = self.runtime_schema().reserve_i64_local(function);
         let quantum_local = self.runtime_schema().reserve_i64_local(function);
         let total_local = self.runtime_schema().reserve_i64_local(function);
         let other_total_local = self.runtime_schema().reserve_i64_local(function);
@@ -858,11 +1039,14 @@ impl<'a> FunctionBuilder<'a> {
         let other_locals = self.reserve_temporal_plain_time_field_locals(function);
         let duration_locals = self.reserve_temporal_duration_field_locals(function);
 
-        self.emit_temporal_plain_time_fields_from_receiver(&field_locals, function)?;
-        self.emit_builtin_arg_to_value(0, &argument, function);
-        self.emit_builtin_arg_to_value(1, &options, function);
+        let record = self.emit_temporal_record_from_value::<TemporalPlainTimeObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_time_load_record(&record, &field_locals, function);
+        record.clear(function);
         self.emit_to_temporal_time(
-            &argument,
+            &parameters.first,
             TemporalConversionOverflowOptions::Omit,
             &other_locals,
             function,
@@ -870,45 +1054,27 @@ impl<'a> FunctionBuilder<'a> {
 
         // `GetDifferenceSettings` reads largestUnit, then the two rounding
         // options, then smallestUnit — the order is observable.
-        self.emit_temporal_duration_options_object(&options, function)?;
+        self.emit_temporal_duration_options_object(&parameters.second, function)?;
         self.emit_temporal_duration_unit_option(
-            &options,
+            &parameters.second,
             TemporalUnitOptionProperty::LargestUnit,
             largest_unit_local,
             function,
         )?;
-        self.emit_temporal_duration_rounding_increment_option(&options, increment_local, function)?;
+        self.emit_temporal_duration_rounding_increment_option(
+            &parameters.second,
+            increment_local,
+            function,
+        )?;
         self.emit_temporal_duration_rounding_mode_option(
-            &options,
+            &parameters.second,
             TemporalRoundingMode::Trunc,
             mode_local,
             function,
         )?;
-        match operation {
-            TemporalPlainDifferenceOperation::Until => {}
-            TemporalPlainDifferenceOperation::Since => {
-                // `NegateRoundingMode`: ceil and floor swap, as do halfCeil and
-                // halfFloor; the sign-symmetric modes are unchanged. The original
-                // code is captured first so the four rewrites cannot cascade.
-                mode_local.load(function);
-                original_mode_local.store(function);
-                for mode in TemporalRoundingMode::ALL {
-                    if mode.negated() == mode {
-                        continue;
-                    }
-                    original_mode_local.load(function);
-                    function.instruction(&Instruction::I64Const(mode.code()));
-                    function.instruction(&Instruction::I64Eq);
-                    self.open_frame(ControlFrameKind::If, function);
-                    function.instruction(&Instruction::I64Const(mode.negated().code()));
-                    mode_local.store(function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                }
-            }
-        }
+        self.emit_temporal_negate_rounding_mode_if_since(mode_local, parameters.mode, function);
         self.emit_temporal_duration_unit_option(
-            &options,
+            &parameters.second,
             TemporalUnitOptionProperty::SmallestUnit,
             smallest_unit_local,
             function,
@@ -978,15 +1144,14 @@ impl<'a> FunctionBuilder<'a> {
             mode_local,
             function,
         );
-        match operation {
-            TemporalPlainDifferenceOperation::Until => {}
-            TemporalPlainDifferenceOperation::Since => {
-                function.instruction(&Instruction::I64Const(0));
-                total_local.load(function);
-                function.instruction(&Instruction::I64Sub);
-                total_local.store(function);
-            }
-        }
+        parameters.mode.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        function.instruction(&Instruction::I64Const(0));
+        total_local.load(function);
+        function.instruction(&Instruction::I64Sub);
+        total_local.store(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         total_local.load(function);
         function.instruction(&Instruction::I64Const(1_000_000_000));
         function.instruction(&Instruction::I64DivS);
@@ -1013,7 +1178,6 @@ impl<'a> FunctionBuilder<'a> {
             other_total_local,
             total_local,
             quantum_local,
-            original_mode_local,
             mode_local,
             increment_local,
             smallest_unit_local,
@@ -1021,9 +1185,11 @@ impl<'a> FunctionBuilder<'a> {
         ] {
             self.runtime_schema().release_i64_local(local, function);
         }
-        argument.clear(function);
-        options.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// `GetTemporalFractionalSecondDigitsOption`: `"auto"` or an integer in
@@ -1399,67 +1565,128 @@ impl<'a> FunctionBuilder<'a> {
         mode: TemporalPlainTimeStringMode,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainTime toString/toJSON requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainTime toString entry absent"))?
+                .this_value(),
+            function,
+        );
+        let options = schema.reserve_value_local(function);
+        let mode_code = match mode {
+            TemporalPlainTimeStringMode::ToString => {
+                self.emit_builtin_arg_to_value(0, &options, function);
+                0i32
+            }
+            TemporalPlainTimeStringMode::ToJson => {
+                options.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainTimeToStringArguments::new(
+                    &this_value,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_time_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainTimeToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainTimeToString,
+            ));
+        }
+        let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalPlainTimeToString);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainTimeToStringParameters>(function);
         let schema = self.runtime_schema();
         let fields = self.reserve_temporal_plain_time_field_locals(function);
         let precision = schema.reserve_i64_local(function);
         let output = schema.reserve_value_local(function);
-        self.emit_temporal_plain_time_fields_from_receiver(&fields, function)?;
+        let record = self.emit_temporal_record_from_value::<TemporalPlainTimeObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_time_load_record(&record, &fields, function);
+        record.clear(function);
         function.instruction(&Instruction::I64Const(TEMPORAL_PRECISION_AUTO));
         precision.store(function);
-        match mode {
-            TemporalPlainTimeStringMode::ToJson => {}
-            TemporalPlainTimeStringMode::ToString => {
-                let options = schema.reserve_value_local(function);
-                let digits = schema.reserve_i64_local(function);
-                let unit = schema.reserve_i64_local(function);
-                let rounding_mode = schema.reserve_i64_local(function);
-                let increment = schema.reserve_i64_local(function);
-                let quantum = schema.reserve_i64_local(function);
-                let total = schema.reserve_i64_local(function);
-                self.emit_builtin_arg_to_value(0, &options, function);
-                self.emit_temporal_duration_options_object(&options, function)?;
-                self.emit_temporal_plain_time_fractional_digits_option(&options, digits, function)?;
-                self.emit_temporal_duration_rounding_mode_option(
-                    &options,
-                    TemporalRoundingMode::Trunc,
-                    rounding_mode,
-                    function,
-                )?;
-                self.emit_temporal_duration_unit_option(
-                    &options,
-                    TemporalUnitOptionProperty::SmallestUnit,
-                    unit,
-                    function,
-                )?;
-                self.emit_temporal_seconds_string_precision(
-                    digits,
-                    unit,
-                    precision,
-                    increment,
-                    RuntimeErrorMessage::INVALID_TEMPORAL_PLAINTIME_UNIT_OPTION,
-                    function,
-                )?;
-                self.emit_temporal_plain_time_rounding_quantum(unit, increment, quantum, function);
-                self.emit_temporal_plain_time_total_nanoseconds(&fields, total, function);
-                self.emit_temporal_round_time_nanoseconds(
-                    total,
-                    unit,
-                    quantum,
-                    rounding_mode,
-                    function,
-                );
-                self.emit_temporal_plain_time_from_nanoseconds(total, &fields, function);
-                for local in [total, quantum, increment, rounding_mode, unit, digits] {
-                    schema.release_i64_local(local, function);
-                }
-                options.clear(function);
-            }
+        parameters.mode.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let digits = schema.reserve_i64_local(function);
+        let unit = schema.reserve_i64_local(function);
+        let rounding_mode = schema.reserve_i64_local(function);
+        let increment = schema.reserve_i64_local(function);
+        let quantum = schema.reserve_i64_local(function);
+        let total = schema.reserve_i64_local(function);
+        self.emit_temporal_duration_options_object(&parameters.first, function)?;
+        self.emit_temporal_plain_time_fractional_digits_option(
+            &parameters.first,
+            digits,
+            function,
+        )?;
+        self.emit_temporal_duration_rounding_mode_option(
+            &parameters.first,
+            TemporalRoundingMode::Trunc,
+            rounding_mode,
+            function,
+        )?;
+        self.emit_temporal_duration_unit_option(
+            &parameters.first,
+            TemporalUnitOptionProperty::SmallestUnit,
+            unit,
+            function,
+        )?;
+        self.emit_temporal_seconds_string_precision(
+            digits,
+            unit,
+            precision,
+            increment,
+            RuntimeErrorMessage::INVALID_TEMPORAL_PLAINTIME_UNIT_OPTION,
+            function,
+        )?;
+        self.emit_temporal_plain_time_rounding_quantum(unit, increment, quantum, function);
+        self.emit_temporal_plain_time_total_nanoseconds(&fields, total, function);
+        self.emit_temporal_round_time_nanoseconds(total, unit, quantum, rounding_mode, function);
+        self.emit_temporal_plain_time_from_nanoseconds(total, &fields, function);
+        for local in [total, quantum, increment, rounding_mode, unit, digits] {
+            schema.release_i64_local(local, function);
         }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_plain_time_record_to_string(&fields, precision, &output, function)?;
         self.completion().set_normal(&output, function);
         output.clear(function);
         schema.release_i64_local(precision, function);
         self.release_temporal_plain_time_field_locals(fields, function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 }

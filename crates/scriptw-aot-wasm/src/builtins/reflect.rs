@@ -177,19 +177,19 @@ impl FunctionBuilder<'_> {
                     ReflectPropertyBuiltin::DefineProperty => {
                         let attributes = schema.reserve_value_local(function);
                         builder.emit_builtin_arg_to_value(2, &attributes, function);
-                        let converted = builder.emit_to_property_descriptor(
+                        let converted = builder.emit_to_partial_property_descriptor(
                             &attributes,
                             RuntimeErrorMessage::REFLECT_DEFINEPROPERTY_ATTRIBUTES_MUST_BE_OBJECT,
                             function,
                         )?;
-                        builder.emit_object_define_entry_validated(
+                        builder.emit_object_define_partial_descriptor(
                             target.0,
                             &key,
-                            &converted.definition_descriptor(),
+                            &converted,
                             result,
                             function,
                         )?;
-                        converted.clear(schema, function);
+                        converted.clear(function);
                         attributes.clear(function);
                     }
                     ReflectPropertyBuiltin::DeleteProperty => {

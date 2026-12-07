@@ -1,11 +1,11 @@
-use super::builtin_entry_guard::IntrinsicMethodReceiver;
+use super::builtin_entry_guard::{IntrinsicMethodReadTarget, IntrinsicMethodReceiver};
 use super::guarded_builtin_call::GuardedBuiltinCall1;
 use super::guarded_string_call::GuardedStringCall;
 use super::*;
 use crate::gc_types::{
     ExecutableCodeKind, ExecutableCodeSchema, FunctionContext, FunctionContextSchema,
-    FunctionObject, FunctionObjectSchema, GcI32Constant, GcNullability, SourceDepthOverflow,
-    ValueLocals,
+    FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, GcNullability, I32Local,
+    RealmRecord, SourceDepthOverflow, ValueLocals,
 };
 use crate::planning::static_member;
 use crate::runtime_helpers::{
@@ -122,6 +122,16 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
+        if self.try_emit_pre_evaluated_stable_global_call(
+            callee_expression,
+            this_expression,
+            arguments,
+            continuation,
+            output,
+            function,
+        )? {
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let callee = schema.reserve_value_local(function);
         let receiver = schema.reserve_value_local(function);
@@ -135,15 +145,47 @@ impl FunctionBuilder<'_> {
         let cached_read = static_member(callee_expression).and_then(|(target, name)| {
             if !fixed_member
                 || self.functions.property_access != crate::planning::ProgramPropertyAccess::Inline
+                || self.compact_source_operations()
             {
                 return None;
             }
-            let owner = match (guarded_method, name, arguments.len()) {
-                (Some(GuardedStaticMethod::MapGet | GuardedStaticMethod::MapSet), _, _) => {
-                    IntrinsicMethodReceiver::MapPrototype
-                }
+            let same_receiver = this_expression.is_some_and(|this| {
+                matches!(
+                    (&target.expr, &this.expr),
+                    (ExprIr::Identifier(a), ExprIr::Identifier(b)) if a == b
+                )
+            });
+            let single = |owner: IntrinsicMethodReceiver,
+                          proven: Option<StandardBuiltinId>,
+                          proves_map: bool| {
+                let property = self
+                    .strings
+                    .intrinsic_named_data_property(owner.layout(), name)?;
+                Some((
+                    IntrinsicMethodReadTarget::Single {
+                        owner,
+                        property,
+                        require_current_realm: proven.is_some(),
+                    },
+                    proven,
+                    proves_map && same_receiver,
+                    target,
+                    name,
+                ))
+            };
+            match (guarded_method, name, arguments.len()) {
+                (Some(GuardedStaticMethod::MapGet), _, _) => single(
+                    IntrinsicMethodReceiver::MapPrototype,
+                    Some(StandardBuiltinId::MapPrototypeGet),
+                    true,
+                ),
+                (Some(GuardedStaticMethod::MapSet), _, _) => single(
+                    IntrinsicMethodReceiver::MapPrototype,
+                    Some(StandardBuiltinId::MapPrototypeSet),
+                    true,
+                ),
                 (Some(GuardedStaticMethod::ObjectHasOwn), _, _) => {
-                    IntrinsicMethodReceiver::ObjectConstructor
+                    single(IntrinsicMethodReceiver::ObjectConstructor, None, false)
                 }
                 (
                     Some(
@@ -151,28 +193,147 @@ impl FunctionBuilder<'_> {
                     ),
                     _,
                     _,
-                ) => IntrinsicMethodReceiver::NumberConstructor,
-                (_, "floor", 1) | (_, "min" | "max", 2) => IntrinsicMethodReceiver::Math,
-                _ => return None,
-            };
-            let property = self
-                .strings
-                .intrinsic_named_data_property(owner.layout(), name)?;
-            Some((owner, property, target, name))
+                ) => single(IntrinsicMethodReceiver::NumberConstructor, None, false),
+                (_, "floor", 1) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathFloor),
+                    false,
+                ),
+                (_, "ceil", 1) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathCeil),
+                    false,
+                ),
+                (_, "trunc", 1) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathTrunc),
+                    false,
+                ),
+                (_, "abs", 1) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathAbs),
+                    false,
+                ),
+                (_, "sqrt", 1) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathSqrt),
+                    false,
+                ),
+                (_, "min", 2) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathMin),
+                    false,
+                ),
+                (_, "max", 2) if target.possible_kinds.contains(ValueKind::Object) => single(
+                    IntrinsicMethodReceiver::Math,
+                    Some(StandardBuiltinId::MathMax),
+                    false,
+                ),
+                (_, "stringify" | "parse", _)
+                    if target.possible_kinds.contains(ValueKind::Object) =>
+                {
+                    single(IntrinsicMethodReceiver::Json, None, false)
+                }
+                (_, "push", 1..=8) if target.possible_kinds.contains(ValueKind::Array) => single(
+                    IntrinsicMethodReceiver::ArrayPrototype,
+                    Some(StandardBuiltinId::ArrayPrototypePush),
+                    false,
+                ),
+                (_, "trim" | "toLowerCase", 0) | (_, "split" | "endsWith", 1)
+                    if target.possible_kinds.contains(ValueKind::String) =>
+                {
+                    single(IntrinsicMethodReceiver::StringPrototype, None, false)
+                }
+                (_, "indexOf", 1) | (_, "slice", 1 | 2) => {
+                    let may_be_string = target.possible_kinds.contains(ValueKind::String);
+                    let may_be_array = target.possible_kinds.contains(ValueKind::Array);
+                    match (may_be_string, may_be_array) {
+                        (true, true) => {
+                            let string_property = self.strings.intrinsic_named_data_property(
+                                IntrinsicMethodReceiver::StringPrototype.layout(),
+                                name,
+                            );
+                            let array_property = self.strings.intrinsic_named_data_property(
+                                IntrinsicMethodReceiver::ArrayPrototype.layout(),
+                                name,
+                            );
+                            match (string_property, array_property) {
+                                (Some(string_property), Some(array_property)) => Some((
+                                    IntrinsicMethodReadTarget::StringOrArray {
+                                        string_property,
+                                        array_property,
+                                    },
+                                    None,
+                                    false,
+                                    target,
+                                    name,
+                                )),
+                                (Some(property), None) => Some((
+                                    IntrinsicMethodReadTarget::Single {
+                                        owner: IntrinsicMethodReceiver::StringPrototype,
+                                        property,
+                                        require_current_realm: false,
+                                    },
+                                    None,
+                                    false,
+                                    target,
+                                    name,
+                                )),
+                                (None, Some(property)) => Some((
+                                    IntrinsicMethodReadTarget::Single {
+                                        owner: IntrinsicMethodReceiver::ArrayPrototype,
+                                        property,
+                                        require_current_realm: false,
+                                    },
+                                    None,
+                                    false,
+                                    target,
+                                    name,
+                                )),
+                                (None, None) => None,
+                            }
+                        }
+                        (true, false) => {
+                            single(IntrinsicMethodReceiver::StringPrototype, None, false)
+                        }
+                        (false, true) => {
+                            single(IntrinsicMethodReceiver::ArrayPrototype, None, false)
+                        }
+                        (false, false) => None,
+                    }
+                }
+                _ => None,
+            }
         });
-        if let Some((owner, property, target, name)) = cached_read {
-            self.compile_intrinsic_method_read(
-                owner,
-                property,
-                callee_expression,
-                target,
-                name,
-                &callee,
-                function,
-            )?;
-        } else {
-            self.compile_callee_to_value(callee_expression, &callee, function)?;
-        }
+        let proven_callee =
+            if let Some((plan, proven_builtin, proves_map_receiver, target, name)) = cached_read {
+                let proven_local = proven_builtin.map(|_| schema.reserve_i32_local(function));
+                self.compile_intrinsic_method_read(
+                    plan,
+                    callee_expression,
+                    target,
+                    name,
+                    &callee,
+                    proven_local,
+                    function,
+                )?;
+                proven_builtin
+                    .zip(proven_local)
+                    .map(|(builtin, proven)| ProvenIntrinsicCallee {
+                        builtin,
+                        proven,
+                        proves_map_receiver,
+                    })
+            } else {
+                self.compile_callee_to_value(callee_expression, &callee, function)?;
+                None
+            };
+        let release_proven = |proven_callee: Option<ProvenIntrinsicCallee>,
+                              function: &mut Function| {
+            if let Some(proven) = proven_callee {
+                schema.release_i32_local(proven.proven, function);
+            }
+        };
         self.emit_propagate_current_throw_if_needed(function);
         match this_expression {
             Some(expression) => {
@@ -186,6 +347,7 @@ impl FunctionBuilder<'_> {
                 &callee, &receiver, arguments, output, function,
             )?
         {
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -200,12 +362,26 @@ impl FunctionBuilder<'_> {
                 function,
             )?
         {
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
         }
         if let Some(site) = guarded_method {
-            site.emit(self, &callee, &receiver, arguments, output, function)?;
+            let known_map = matches!(
+                callee_expression
+                    .function_targets
+                    .exact_single_target()
+                    .and_then(|id| StandardBuiltinId::from_function_id(id)),
+                Some(StandardBuiltinId::MapPrototypeGet | StandardBuiltinId::MapPrototypeSet)
+            );
+            let proven_map = proven_callee
+                .filter(|proven| proven.proves_map_receiver)
+                .map(|proven| proven.proven);
+            site.emit(
+                self, &callee, &receiver, arguments, known_map, proven_map, output, function,
+            )?;
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -248,6 +424,7 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
             self.runtime_schema().release_i32_local(handled, function);
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -262,6 +439,7 @@ impl FunctionBuilder<'_> {
                 output,
                 function,
             )? {
+                release_proven(proven_callee, function);
                 receiver.clear(function);
                 callee.clear(function);
                 return Ok(());
@@ -304,6 +482,7 @@ impl FunctionBuilder<'_> {
                         output,
                         function,
                     )?;
+                    release_proven(proven_callee, function);
                     receiver.clear(function);
                     callee.clear(function);
                     if plan.effects() == SmallInlineEffects::StrictActivation {
@@ -324,6 +503,7 @@ impl FunctionBuilder<'_> {
                 function,
             )?
         {
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -343,6 +523,7 @@ impl FunctionBuilder<'_> {
             continuation,
         ) {
             site.emit(self, &callee, &receiver, argument, output, function)?;
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -357,17 +538,24 @@ impl FunctionBuilder<'_> {
                 &callee,
                 &receiver,
                 arguments,
+                proven_callee.and_then(|p| p.local_for(StandardBuiltinId::ArrayPrototypePush)),
                 continuation,
                 output,
                 function,
             )?
         {
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
         }
         let receiver_may_be_string = this_expression
             .is_some_and(|expression| expression.possible_kinds.contains(ValueKind::String));
+        let receiver_may_be_non_string = this_expression.is_none_or(|expression| {
+            !expression
+                .possible_kinds
+                .is_subset_of(scriptw_ir::KindSet::from_kind(ValueKind::String))
+        });
         if let Some(site) = GuardedStringCall::nominate(arguments.len(), |builtin, name| {
             targets_builtin(builtin) || (receiver_may_be_string && has_member_name(name))
         }) {
@@ -375,11 +563,13 @@ impl FunctionBuilder<'_> {
                 self,
                 &callee,
                 &receiver,
+                receiver_may_be_non_string,
                 arguments,
                 continuation,
                 output,
                 function,
             )? {
+                release_proven(proven_callee, function);
                 receiver.clear(function);
                 callee.clear(function);
                 return Ok(());
@@ -398,6 +588,7 @@ impl FunctionBuilder<'_> {
                 function,
             )?
         {
+            release_proven(proven_callee, function);
             receiver.clear(function);
             callee.clear(function);
             return Ok(());
@@ -489,6 +680,7 @@ impl FunctionBuilder<'_> {
                         &receiver,
                         arguments,
                         builtin,
+                        proven_callee.and_then(|p| p.local_for(builtin)),
                         continuation,
                         output,
                         function,
@@ -503,6 +695,7 @@ impl FunctionBuilder<'_> {
                         &receiver,
                         arguments,
                         builtin,
+                        proven_callee.and_then(|p| p.local_for(builtin)),
                         continuation,
                         output,
                         function,
@@ -588,6 +781,7 @@ impl FunctionBuilder<'_> {
                 function,
             )?;
         }
+        release_proven(proven_callee, function);
         receiver.clear(function);
         callee.clear(function);
         Ok(())
@@ -605,10 +799,6 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        value.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
-        function.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(miss, function);
         let callable = schema.reserve_non_null_gc_local(function).initialize(
             value.sealed_reference_or_branch::<FunctionObject>(
                 schema,
@@ -642,11 +832,95 @@ impl FunctionBuilder<'_> {
         code.clear(function);
     }
 
+    /// Proves that `value` is a sealed `FunctionObject` whose immutable code
+    /// identifies `builtin` and whose defining Realm is `realm`, returning the
+    /// narrowed callable or branching to `miss`.
+    pub(super) fn emit_realm_standard_builtin_callable_or_branch(
+        &self,
+        value: &ValueLocals,
+        builtin: StandardBuiltinId,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> GcLocal<FunctionObject> {
+        let schema = self.runtime_schema();
+        let callable = schema.reserve_non_null_gc_local(function).initialize(
+            value.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(miss),
+                function,
+            ),
+            function,
+        );
+        let code = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(ExecutableCodeSchema::KIND)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(
+            ExecutableCodeKind::StandardBuiltin.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        schema
+            .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(builtin.encode()));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        code.clear(function);
+        let context = schema
+            .field(FunctionObjectSchema::CONTEXT)
+            .read(&callable, schema, function)
+            .reference();
+        schema
+            .field(FunctionContextSchema::REALM)
+            .read_top(context, function);
+        let _ = realm.load(schema, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, function);
+        callable
+    }
+
+    /// Proves `value` is `realm`'s canonical `builtin`, branching to `miss`.
+    pub(super) fn emit_realm_standard_builtin_or_branch(
+        &self,
+        value: &ValueLocals,
+        builtin: StandardBuiltinId,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let callable = self
+            .emit_realm_standard_builtin_callable_or_branch(value, builtin, realm, miss, function);
+        callable.clear(function);
+    }
+
+    /// Proves `value` is the current execution Realm's canonical `builtin`,
+    /// branching to `miss`.
+    pub(super) fn emit_current_native_builtin_or_branch(
+        &self,
+        value: &ValueLocals,
+        builtin: StandardBuiltinId,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let realm = self.load_current_realm(function);
+        self.emit_realm_standard_builtin_or_branch(value, builtin, &realm, miss, function);
+        realm.clear(function);
+    }
+
     /// Dispatches once-evaluated operands through the typed local-arguments
     /// entry first, falling back to argv dispatch only when the actual callee
     /// lacks a matching local entry. Preserves proper tail calls for
     /// `CallContinuation::Return`.
-    pub(super) fn emit_pre_evaluated_fallback_call(
+    pub(crate) fn emit_pre_evaluated_fallback_call(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
@@ -1024,6 +1298,21 @@ fn callee_nominates_identifier(callee: &TypedExpr, expected: &str) -> bool {
     }
 }
 
+/// Runtime proof emitted by `compile_intrinsic_method_read` that `callee` is
+/// the current Realm's unmodified canonical `builtin`.
+#[derive(Clone, Copy)]
+struct ProvenIntrinsicCallee {
+    builtin: StandardBuiltinId,
+    proven: I32Local,
+    proves_map_receiver: bool,
+}
+
+impl ProvenIntrinsicCallee {
+    fn local_for(self, expected: StandardBuiltinId) -> Option<I32Local> {
+        (self.builtin == expected).then_some(self.proven)
+    }
+}
+
 #[derive(Clone, Copy)]
 enum GuardedStaticMethod {
     MapGet,
@@ -1068,12 +1357,15 @@ impl GuardedStaticMethod {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit(
         self,
         builder: &mut FunctionBuilder<'_>,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[TypedExpr],
+        known_map: bool,
+        proven_map_receiver: Option<I32Local>,
         output: &ValueLocals,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -1087,15 +1379,26 @@ impl GuardedStaticMethod {
         }
 
         // Map and WeakMap share the same two method names. Preserve the existing
-        // inline WeakMap probe with the values acquired before this dispatch.
+        // inline WeakMap probe with the values acquired before this dispatch,
+        // but skip it completely on statically known Maps or when the preceding
+        // MapPrototype intrinsic read already proved `receiver` is a MapObject.
         let done = builder.open_frame(ControlFrameKind::Block, f);
-        if self.map_name().is_some() {
+        if self.map_name().is_some() && !known_map {
+            if let Some(proven) = proven_map_receiver {
+                proven.load(f);
+                f.instruction(&Instruction::I32Eqz);
+                builder.open_frame(ControlFrameKind::If, f);
+                f.rarely_reached();
+            }
             receiver.reference().load(f);
             f.instruction(&Instruction::RefTestNonNull(
                 s.reference_type::<crate::gc_types::WeakMapObject>(GcNullability::NonNullable)
                     .heap_type,
             ));
             builder.open_frame(ControlFrameKind::If, f);
+            if proven_map_receiver.is_none() {
+                f.rarely_reached();
+            }
             builder.push_scope();
             let (operands, bindings): (Vec<_>, Vec<_>) = ["$map.key", "$map.value"]
                 .into_iter()
@@ -1129,6 +1432,10 @@ impl GuardedStaticMethod {
             builder.emit_branch_to_target(done, f);
             builder.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
+            if proven_map_receiver.is_some() {
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+            }
         }
 
         let realm = builder.load_current_realm(f);

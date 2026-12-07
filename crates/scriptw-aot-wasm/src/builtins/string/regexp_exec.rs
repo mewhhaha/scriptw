@@ -17,6 +17,63 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
+        let context = self
+            .current_function_context()
+            .expect("RegExpExec requires a callable context");
+        s.call_helper(
+            crate::runtime_helpers::RegExpExecArguments::new(
+                regexp,
+                input,
+                acquired_exec,
+                context,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.runtime_helper_base()?,
+            f,
+        )
+        .store(result, f);
+        Ok(())
+    }
+
+    pub(crate) fn compile_regexp_exec_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, RegExpExecParameters, RuntimeHelperId};
+        let mut f = self.begin_helper_body(RuntimeHelperId::RegExpExec);
+        let parameters = self.helper_parameters::<RegExpExecParameters>(&mut f);
+        let s = self.runtime_schema();
+        self.completion().initialize(&mut f);
+        let output = s.reserve_completion(&mut f);
+        output.initialize(&mut f);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.throw_handler_stack.push(exit);
+        self.emit_regexp_exec_from_values_kernel(
+            &parameters.regexp,
+            &parameters.input,
+            &parameters.acquired_exec,
+            &output,
+            &mut f,
+        )?;
+        self.completion().copy_from(&output, &mut f);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.clear(&mut f);
+        self.completion().emit(&mut f);
+        self.clear_helper_function_context(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_regexp_exec_from_values_kernel(
+        &mut self,
+        regexp: &ValueLocals,
+        input: &GcLocal<StringValue>,
+        acquired_exec: &ValueLocals,
+        result: &CompletionLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         result.initialize(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
         self.emit_is_callable_i32(acquired_exec, f)?;
@@ -385,6 +442,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.emit_native_regexp_match_array(
+            &program,
             input,
             input_length,
             &flags,
@@ -572,8 +630,10 @@ impl FunctionBuilder<'_> {
         end.store(f);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_native_regexp_match_array(
         &mut self,
+        program: &GcLocal<RegExpProgram>,
         input: &GcLocal<StringValue>,
         input_length: I64Local,
         flags: &GcLocal<StringValue>,
@@ -727,18 +787,10 @@ impl FunctionBuilder<'_> {
         self.emit_native_regexp_metadata(&header, "index", &value, f)?;
         value.set_reference(input, s, f);
         self.emit_native_regexp_metadata(&header, "input", &value, f)?;
-        self.emit_native_regexp_named_groups(
-            layout,
-            scratch,
-            &matches,
-            &indices,
-            has_indices,
-            result,
-            exit,
-            &value,
-            &pair_value,
-            f,
-        )?;
+        layout.named_groups().load(f);
+        f.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        value.set_undefined(f);
         self.emit_native_regexp_metadata(&header, "groups", &value, f)?;
         has_indices.load(f);
         self.open_frame(ControlFrameKind::If, f);
@@ -748,10 +800,33 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        self.emit_native_regexp_metadata(&indices_header, "groups", &pair_value, f)?;
+        self.emit_native_regexp_metadata(&indices_header, "groups", &value, f)?;
         indices_header.clear(f);
         value.set_reference(&indices, s, f);
         self.emit_native_regexp_metadata(&header, "indices", &value, f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Else);
+        let context = self
+            .current_function_context()
+            .expect("RegExpNamedGroups requires a callable context");
+        let groups_pending = s.reserve_completion(f);
+        s.call_helper(
+            crate::runtime_helpers::RegExpNamedGroupsArguments::new(
+                program,
+                scratch,
+                &header,
+                &matches,
+                &indices,
+                has_indices,
+                context,
+            ),
+            self.runtime_helper_base()?,
+            f,
+        )
+        .store(&groups_pending, f);
+        self.emit_native_string_abrupt_exit(&groups_pending, result, exit, f);
+        groups_pending.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         value.set_reference(&matches, s, f);
@@ -775,6 +850,78 @@ impl FunctionBuilder<'_> {
 }
 
 impl FunctionBuilder<'_> {
+    pub(crate) fn compile_regexp_named_groups_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, RegExpNamedGroupsParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::RegExpNamedGroups);
+        let parameters = self.helper_parameters::<RegExpNamedGroupsParameters>(&mut f);
+        let s = self.runtime_schema();
+        self.completion().initialize(&mut f);
+        let output = s.reserve_completion(&mut f);
+        output.initialize(&mut f);
+        let value = s.reserve_value_local(&mut f);
+        let pair_value = s.reserve_value_local(&mut f);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.throw_handler_stack.push(exit);
+        let layout_pending = self.reserve_regexp_program_layout(&mut f);
+        let layout = self.emit_validate_regexp_program_layout(
+            &parameters.program,
+            layout_pending,
+            RegExpProgramLayoutFailure::Exec {
+                result: &output,
+                exit,
+            },
+            &mut f,
+        )?;
+        self.emit_native_regexp_named_groups(
+            &layout,
+            parameters.scratch,
+            &parameters.matches,
+            &parameters.indices,
+            parameters.has_indices,
+            &output,
+            exit,
+            &value,
+            &pair_value,
+            &mut f,
+        )?;
+        self.emit_native_regexp_metadata(&parameters.header, "groups", &value, &mut f)?;
+        parameters.has_indices.load(&mut f);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        let indices_header = s.reserve_gc_local(&mut f).initialize(
+            s.field(ArrayObjectSchema::OBJECT)
+                .read(&parameters.indices, s, &mut f)
+                .reference(),
+            &mut f,
+        );
+        self.emit_native_regexp_metadata(&indices_header, "groups", &pair_value, &mut f)?;
+        indices_header.clear(&mut f);
+        value.set_reference(&parameters.indices, s, &mut f);
+        self.emit_native_regexp_metadata(&parameters.header, "indices", &value, &mut f)?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.release_regexp_program_layout(layout, &mut f);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.kind().load(&mut f);
+        f.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut f);
+        self.completion().copy_from(&output, &mut f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        pair_value.clear(&mut f);
+        value.clear(&mut f);
+        output.clear(&mut f);
+        self.completion().emit(&mut f);
+        self.clear_helper_function_context(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
     fn emit_native_regexp_named_groups(
         &mut self,
         layout: &ValidatedRegExpProgramLayoutLocals,

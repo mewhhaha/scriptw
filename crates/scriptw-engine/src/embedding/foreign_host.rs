@@ -304,14 +304,14 @@ impl EmbeddedRuntime {
                 .and_then(|r| r.heap_type().as_concrete_array())
                 .cloned()
         });
-        let authority = Arc::clone(&self.authority);
+        let authority = self.authority;
         linker
             .func_new(
                 module,
                 name,
                 signature,
                 move |mut caller, inputs, outputs| {
-                    check_foreign_caller(&caller, &authority)?;
+                    check_foreign_caller(&caller, authority)?;
                     let arguments = ForeignArguments {
                         types: declaration.parameters(),
                         values: inputs,
@@ -386,14 +386,14 @@ impl EmbeddedRuntime {
         }
         let (declaration, signature) =
             self.foreign_signature(module, name, ForeignFunctionMode::Asynchronous)?;
-        let authority = Arc::clone(&self.authority);
+        let authority = self.authority;
         linker
             .func_new(
                 module,
                 name,
                 signature,
                 move |mut caller, inputs, _outputs| {
-                    check_foreign_caller(&caller, &authority)?;
+                    check_foreign_caller(&caller, authority)?;
                     let values = arguments(&mut caller, declaration.parameters(), inputs)?;
                     let n = declaration.parameters().len();
                     let resolve = resolver(&mut caller, &inputs[n])?;
@@ -429,14 +429,14 @@ fn resolver(
 
 fn check_foreign_caller(
     caller: &Caller<'_, WasmStoreState>,
-    authority: &Arc<()>,
+    authority: RuntimeAuthorityId,
 ) -> wasmtime::Result<()> {
     let state = caller
         .data()
         .embedding
         .as_ref()
         .ok_or_else(|| wasmtime::Error::msg("foreign callback has no embedding authority"))?;
-    if !Arc::ptr_eq(&state.module, authority) {
+    if state.module != authority {
         return Err(wasmtime::Error::msg(
             "foreign callback belongs to a different admitted program",
         ));

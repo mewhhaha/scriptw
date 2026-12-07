@@ -1,6 +1,11 @@
 //! External input can only construct the existing physical projection owner.
-use super::{CustomIntlProfile, InvalidCustomIntlProfile};
-use crate::{CustomProfileId, InvalidCustomProfileId};
+use super::InvalidCustomIntlProfile;
+#[cfg(feature = "projection")]
+use super::CustomIntlProfile;
+#[cfg(feature = "projection")]
+use crate::CustomProfileId;
+use crate::InvalidCustomProfileId;
+#[cfg(feature = "projection")]
 use serde::{Deserialize, Deserializer};
 
 #[derive(Debug)]
@@ -30,6 +35,10 @@ impl std::error::Error for InvalidCustomIntlManifest {
         }
     }
 }
+#[cfg(feature = "projection")]
+mod decode {
+    use super::*;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
@@ -143,10 +152,10 @@ impl CustomIntlProfile {
         if json.len() > Self::MANIFEST_MAX_BYTES {
             return Err(InvalidCustomIntlManifest::TooLarge);
         }
-        let version: ManifestVersion = serde_json::from_str(json)
+        let version: ManifestVersion = serde_json::from_slice(json.as_bytes())
             .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
         if version.schema_version == 6 {
-            let manifest: ServiceManifest = serde_json::from_str(json)
+            let manifest: ServiceManifest = serde_json::from_slice(json.as_bytes())
                 .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
             let id = CustomProfileId::parse(manifest.custom_id)
                 .map_err(InvalidCustomIntlManifest::Identity)?;
@@ -198,7 +207,7 @@ impl CustomIntlProfile {
         let (id, fields, currencies, calendars, numbering, named_zones) =
             match version.schema_version {
                 1 => {
-                    let manifest: Manifest = serde_json::from_str(json)
+                    let manifest: Manifest = serde_json::from_slice(json.as_bytes())
                         .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
                     if manifest.schema_version != 1 {
                         return Err(InvalidCustomIntlManifest::UnsupportedVersion(
@@ -215,7 +224,7 @@ impl CustomIntlProfile {
                     )
                 }
                 2 => {
-                    let manifest: CurrencyManifest = serde_json::from_str(json)
+                    let manifest: CurrencyManifest = serde_json::from_slice(json.as_bytes())
                         .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
                     if manifest.schema_version != 2 {
                         return Err(InvalidCustomIntlManifest::UnsupportedVersion(
@@ -232,7 +241,7 @@ impl CustomIntlProfile {
                     )
                 }
                 3 => {
-                    let manifest: CalendarManifest = serde_json::from_str(json)
+                    let manifest: CalendarManifest = serde_json::from_slice(json.as_bytes())
                         .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
                     if manifest.schema_version != 3 {
                         return Err(InvalidCustomIntlManifest::UnsupportedVersion(
@@ -249,7 +258,7 @@ impl CustomIntlProfile {
                     )
                 }
                 4 => {
-                    let manifest: NumberingManifest = serde_json::from_str(json)
+                    let manifest: NumberingManifest = serde_json::from_slice(json.as_bytes())
                         .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
                     if manifest.schema_version != 4 {
                         return Err(InvalidCustomIntlManifest::UnsupportedVersion(
@@ -266,7 +275,7 @@ impl CustomIntlProfile {
                     )
                 }
                 5 => {
-                    let manifest: NamedZoneManifest = serde_json::from_str(json)
+                    let manifest: NamedZoneManifest = serde_json::from_slice(json.as_bytes())
                         .map_err(|error| InvalidCustomIntlManifest::Decode(error.to_string()))?;
                     if manifest.schema_version != 5 {
                         return Err(InvalidCustomIntlManifest::UnsupportedVersion(
@@ -831,4 +840,5 @@ mod tests {
             Err(InvalidCustomIntlManifest::TooLarge)
         ));
     }
+}
 }

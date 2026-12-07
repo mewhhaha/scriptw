@@ -77,6 +77,7 @@ impl RelativeProfiles {
     ) -> Result<Self, RelativeTimeError> {
         Self::from_json_with_locales(source, &LOCALES, number_profiles)
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projected_json(
         source: &str,
         catalogue: &crate::relative_time_image::projection::RelativeCatalogue,
@@ -89,7 +90,7 @@ impl RelativeProfiles {
         locale_names: &[&'static str],
         number_profiles: &Arc<NumberProfiles>,
     ) -> Result<Self, RelativeTimeError> {
-        let raw: raw::Profile = serde_json::from_str(source)
+        let raw: raw::Profile = serde_json::from_slice(source.as_bytes())
             .map_err(|_| RelativeTimeError::InvalidProfile("JSON schema"))?;
         if raw.schema != 1
             || raw.cldr_commit != CLDR_COMMIT

@@ -59,6 +59,60 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<RegulatedTemporalIsoRecordLocals, EmitError> {
         let output = self.reserve_temporal_iso_record_result(function);
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::TemporalZoneSnapshotIsoRecordArguments::new(
+                    snapshot.epoch.floor_seconds(),
+                    snapshot.epoch.nanosecond(),
+                    snapshot.offset,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&output.fields, function);
+        Ok(RegulatedTemporalIsoRecordLocals {
+            fields: output.fields,
+        })
+    }
+
+    pub(crate) fn compile_temporal_zone_snapshot_iso_record_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalZoneSnapshotIsoRecordParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZoneSnapshotIsoRecord,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZoneSnapshotIsoRecord);
+        let parameters =
+            self.helper_parameters::<TemporalZoneSnapshotIsoRecordParameters>(&mut function);
+        let output = self.reserve_temporal_iso_record_result(&mut function);
+        self.emit_temporal_zone_snapshot_iso_record_kernel(
+            parameters.epoch_seconds,
+            parameters.epoch_nano,
+            parameters.offset_seconds,
+            &output.fields,
+            &mut function,
+        );
+        for field in output.fields {
+            field.load(&mut function);
+        }
+        self.release_temporal_plain_date_time_field_locals(output.fields, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_temporal_zone_snapshot_iso_record_kernel(
+        &mut self,
+        epoch_seconds: I64Local,
+        epoch_nano: I64Local,
+        offset_seconds: I64Local,
+        fields: &[I64Local; 9],
+        function: &mut Function,
+    ) {
         let time = self.runtime_schema().reserve_i64_local(function);
         let components = [
             self.runtime_schema().reserve_i64_local(function),
@@ -72,14 +126,14 @@ impl FunctionBuilder<'_> {
         // Floor milliseconds and canonical subseconds are exact for negative
         // fractional epochs as well as positive epochs. Offset is seconds,
         // and the resulting integral milliseconds fit f64's exact integer grid.
-        (snapshot.epoch.floor_seconds()).load(function);
+        (epoch_seconds).load(function);
         function.instruction(&Instruction::I64Const(1000));
         function.instruction(&Instruction::I64Mul);
-        (snapshot.epoch.nanosecond()).load(function);
+        (epoch_nano).load(function);
         function.instruction(&Instruction::I64Const(1_000_000));
         function.instruction(&Instruction::I64DivU);
         function.instruction(&Instruction::I64Add);
-        (snapshot.offset).load(function);
+        (offset_seconds).load(function);
         function.instruction(&Instruction::I64Const(1000));
         function.instruction(&Instruction::I64Mul);
         function.instruction(&Instruction::I64Add);
@@ -107,7 +161,7 @@ impl FunctionBuilder<'_> {
             milli,
         ]
         .into_iter()
-        .zip(output.fields[..7].iter().copied())
+        .zip(fields[..7].iter().copied())
         {
             (source).load(function);
             function.instruction(&Instruction::F64ReinterpretI64);
@@ -115,20 +169,20 @@ impl FunctionBuilder<'_> {
             (dest).store(function);
         }
         // Date's MonthFromTime is zero based.
-        (output.fields[1]).load(function);
+        (fields[1]).load(function);
         function.instruction(&Instruction::I64Const(1));
         function.instruction(&Instruction::I64Add);
-        (output.fields[1]).store(function);
-        (snapshot.epoch.nanosecond()).load(function);
+        (fields[1]).store(function);
+        (epoch_nano).load(function);
         function.instruction(&Instruction::I64Const(1_000_000));
         function.instruction(&Instruction::I64RemU);
         function.instruction(&Instruction::I64Const(1000));
         function.instruction(&Instruction::I64DivU);
-        (output.fields[7]).store(function);
-        (snapshot.epoch.nanosecond()).load(function);
+        (fields[7]).store(function);
+        (epoch_nano).load(function);
         function.instruction(&Instruction::I64Const(1000));
         function.instruction(&Instruction::I64RemU);
-        (output.fields[8]).store(function);
+        (fields[8]).store(function);
         for slot in [milli, second, minute, hour] {
             self.runtime_schema().release_i64_local(slot, function);
         }
@@ -136,11 +190,6 @@ impl FunctionBuilder<'_> {
             self.runtime_schema().release_i64_local(slot, function);
         }
         self.runtime_schema().release_i64_local(time, function);
-        // GetISODateTimeFor balances fields; it does not impose the unrelated
-        // PlainDateTime construction limits here.
-        Ok(RegulatedTemporalIsoRecordLocals {
-            fields: output.fields,
-        })
     }
 }
 
@@ -178,6 +227,31 @@ pub(crate) struct PreparedTemporalInstantLocals {
 impl NormalizedTemporalInstantLocals {
     pub(in crate::builtins) fn from_epoch(epoch: TemporalEpochNanoseconds) -> Self {
         Self { epoch }
+    }
+    /// Construct a helper-local instant from already validated `(seconds, nano)`
+    /// coordinates when the helper body only projects floor seconds/nanoseconds
+    /// and never exposes the BigInt payload.
+    pub(in crate::builtins) fn from_helper_pair(
+        builder: &mut FunctionBuilder<'_>,
+        seconds: I64Local,
+        nano: I64Local,
+        f: &mut Function,
+    ) -> Self {
+        let schema = builder.runtime_schema();
+        let zero = schema.reserve_i64_local(f);
+        f.instruction(&Instruction::I64Const(0));
+        zero.store(f);
+        let dummy = builder.emit_temporal_epoch_nanoseconds_bigint(zero, zero, f);
+        schema.release_i64_local(zero, f);
+        let sec = schema.reserve_i64_local(f);
+        let ns = schema.reserve_i64_local(f);
+        seconds.load(f);
+        sec.store(f);
+        nano.load(f);
+        ns.store(f);
+        Self {
+            epoch: TemporalEpochNanoseconds::from_validated_helper(dummy, sec, ns),
+        }
     }
     pub(crate) fn epoch_nanoseconds(&self) -> &GcLocal<BigIntValue> {
         self.epoch.value()
@@ -219,6 +293,9 @@ pub(crate) struct TemporalIsoDateLocals {
     pub(super) fields: [I64Local; 3],
 }
 impl RegulatedTemporalIsoRecordLocals {
+    pub(in crate::builtins) fn from_helper_fields(fields: [I64Local; 9]) -> Self {
+        Self { fields }
+    }
     pub(crate) fn fields(&self) -> &[I64Local; 9] {
         &self.fields
     }
@@ -241,6 +318,23 @@ pub(crate) struct TemporalCalendarSlotLocals {
     calendar_id: I64Local,
 }
 impl TemporalCalendarSlotLocals {
+    pub(in crate::builtins) fn from_helper_id(
+        builder: &mut FunctionBuilder<'_>,
+        calendar_id: I64Local,
+        f: &mut Function,
+    ) -> Result<Self, EmitError> {
+        let schema = builder.runtime_schema();
+        let identifier = schema
+            .reserve_gc_local(f)
+            .initialize(builder.emit_interned_string_reference("", f)?, f);
+        let id = schema.reserve_i64_local(f);
+        calendar_id.load(f);
+        id.store(f);
+        Ok(Self {
+            identifier,
+            calendar_id: id,
+        })
+    }
     pub(crate) fn identifier(&self) -> &GcLocal<StringValue> {
         &self.identifier
     }
@@ -261,6 +355,32 @@ pub(crate) struct ResolvedTemporalZoneLocals {
     pub(super) fixed_seconds: I64Local,
 }
 impl ResolvedTemporalZoneLocals {
+    pub(in crate::builtins) fn from_helper_parts(
+        schema: &RuntimeSchema,
+        identifier: &GcLocal<StringValue>,
+        kind: I64Local,
+        fixed_seconds: I64Local,
+        f: &mut Function,
+    ) -> Self {
+        let id_copy = schema
+            .reserve_gc_local(f)
+            .initialize(identifier.load(schema, f), f);
+        let primary_copy = schema
+            .reserve_gc_local(f)
+            .initialize(identifier.load(schema, f), f);
+        let kind_copy = schema.reserve_i64_local(f);
+        let fixed_copy = schema.reserve_i64_local(f);
+        kind.load(f);
+        kind_copy.store(f);
+        fixed_seconds.load(f);
+        fixed_copy.store(f);
+        Self {
+            identifier: id_copy,
+            primary: primary_copy,
+            kind: kind_copy,
+            fixed_seconds: fixed_copy,
+        }
+    }
     pub(crate) fn identifier(&self) -> &GcLocal<StringValue> {
         &self.identifier
     }
@@ -381,6 +501,24 @@ single_local_owner!(TemporalOffsetNanosecondsLocals);
 single_local_owner!(TemporalTransitionDirectionLocals);
 
 impl FunctionBuilder<'_> {
+    pub(super) fn emit_temporal_disambiguation_from_raw(
+        &self,
+        local: I64Local,
+    ) -> TemporalDisambiguationLocals {
+        RetainedTemporalOptionLocals::proved(local)
+    }
+    pub(super) fn emit_temporal_offset_option_from_raw(
+        &self,
+        local: I64Local,
+    ) -> TemporalOffsetOptionLocals {
+        RetainedTemporalOptionLocals::proved(local)
+    }
+    pub(in crate::builtins) fn emit_temporal_overflow_from_raw(
+        &self,
+        local: I64Local,
+    ) -> TemporalOverflowLocals {
+        RetainedTemporalOptionLocals::proved(local)
+    }
     pub(in crate::builtins) fn reserve_temporal_instant_result(
         &mut self,
         f: &mut Function,
@@ -404,6 +542,15 @@ impl FunctionBuilder<'_> {
     ) -> Result<BrandedTemporalInstantRecordLocals, EmitError> {
         Ok(BrandedTemporalInstantRecordLocals {
             record: self.emit_temporal_record_from_receiver::<TemporalInstantObject>(f)?,
+        })
+    }
+    pub(in crate::builtins) fn emit_temporal_branded_instant_record_from_value(
+        &mut self,
+        input: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<BrandedTemporalInstantRecordLocals, EmitError> {
+        Ok(BrandedTemporalInstantRecordLocals {
+            record: self.emit_temporal_record_from_value::<TemporalInstantObject>(input, f)?,
         })
     }
     pub(in crate::builtins) fn emit_temporal_branded_zoned_receiver(
@@ -1210,9 +1357,90 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<TemporalCalendarSlotLocals, EmitError> {
         let schema = self.runtime_schema();
-        let chosen = schema.reserve_value_local(f);
-        chosen.set_undefined(f);
+        let realm = self.emit_execution_realm(f);
+        let pending = schema.reserve_completion(f);
         let calendar_id = schema.reserve_i64_local(f);
+        let context_code = match context {
+            TemporalCalendarCanonicalizationContext::PlainDateFamily => 0i32,
+            TemporalCalendarCanonicalizationContext::ZonedDateTime => 1i32,
+        };
+        let nullable_identifier = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalCalendarCanonicalizeArguments::new(
+                    input,
+                    crate::gc_types::GcIndex::Constant(context_code as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .bind(schema, &pending, calendar_id, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
+        let identifier = schema
+            .reserve_gc_local(f)
+            .initialize(nullable_identifier.load(schema, f).require_non_null(f), f);
+        nullable_identifier.clear(f);
+        pending.clear(f);
+        realm.clear(f);
+        Ok(TemporalCalendarSlotLocals {
+            identifier,
+            calendar_id,
+        })
+    }
+
+    pub(crate) fn compile_temporal_calendar_canonicalize_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalCalendarCanonicalizeParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalCalendarCanonicalize,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCalendarCanonicalize);
+        let parameters =
+            self.helper_parameters::<TemporalCalendarCanonicalizeParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_identifier = schema
+            .reserve_gc_local::<StringValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_calendar_id = schema.reserve_i64_local(&mut function);
+        function.instruction(&Instruction::I64Const(0));
+        out_calendar_id.store(&mut function);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        self.emit_temporal_calendar_canonical_string_kernel(
+            &parameters.input,
+            parameters.context,
+            &out_identifier,
+            out_calendar_id,
+            &mut function,
+        )?;
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_identifier.load(schema, &mut function);
+        out_calendar_id.load(&mut function);
+        schema.release_i64_local(out_calendar_id, &mut function);
+        out_identifier.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_temporal_calendar_canonical_string_kernel(
+        &mut self,
+        input: &GcLocal<StringValue>,
+        context_code: I32Local,
+        out_identifier: &GcLocal<StringValue, Nullable>,
+        calendar_id: I64Local,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let matched = schema.reserve_i32_local(f);
         let fold = schema.reserve_i32_local(f);
         f.instruction(&Instruction::I64Const(0));
@@ -1237,7 +1465,7 @@ impl FunctionBuilder<'_> {
                     self.emit_interned_string_reference(calendar.canonical(), f)?,
                     f,
                 );
-                chosen.set_reference(&canonical, schema, f);
+                out_identifier.replace(canonical.load(schema, f).nullable(), f);
                 canonical.clear(f);
                 f.instruction(&Instruction::I64Const(calendar.runtime_code()));
                 calendar_id.store(f);
@@ -1251,23 +1479,26 @@ impl FunctionBuilder<'_> {
         matched.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
+        context_code.load(f);
+        self.open_frame(ControlFrameKind::If, f);
         self.emit_temporal_error_and_return(
             scriptw_ir::NativeErrorKind::RangeError,
-            context.range_error_message(),
+            TemporalCalendarCanonicalizationContext::ZonedDateTime.range_error_message(),
+            f,
+        )?;
+        f.instruction(&Instruction::Else);
+        self.emit_temporal_error_and_return(
+            scriptw_ir::NativeErrorKind::RangeError,
+            TemporalCalendarCanonicalizationContext::PlainDateFamily.range_error_message(),
             f,
         )?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let identifier = schema
-            .reserve_gc_local(f)
-            .initialize(chosen.cast_reference::<StringValue>(schema, f), f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         schema.release_i32_local(fold, f);
         schema.release_i32_local(matched, f);
-        chosen.clear(f);
-        Ok(TemporalCalendarSlotLocals {
-            identifier,
-            calendar_id,
-        })
+        Ok(())
     }
 
     pub(in crate::builtins) fn emit_temporal_canonicalize_calendar(
@@ -1372,7 +1603,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         self.completion().copy_from(&pending, f);
-        self.emit_return_current_completion(f);
+        self.emit_propagate_current_throw(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let canonical = schema

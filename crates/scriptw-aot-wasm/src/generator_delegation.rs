@@ -659,16 +659,50 @@ impl FunctionBuilder<'_> {
         stored.clear(function);
     }
 
+    fn emit_save_async_generator_helper_state(
+        &self,
+        activation: &GcLocal<AsyncGeneratorActivation>,
+        resume_point: I32Local,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let row = schema.struct_type::<AsyncGeneratorActivation>();
+        row.field(AsyncGeneratorActivationSchema::RESUME_POINT)
+            .write(
+                activation,
+                GcOperand::i32_local(resume_point),
+                schema,
+                function,
+            );
+        let frame = schema.reserve_gc_local(function).initialize(
+            row.field(AsyncGeneratorActivationSchema::FRAME)
+                .read(activation, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .struct_type::<InvocationFrame>()
+            .field(InvocationFrameSchema::LEXICAL_ENVIRONMENT)
+            .write(
+                &frame,
+                GcOperand::reference(self.current_environment(), schema),
+                schema,
+                function,
+            );
+        frame.clear(function);
+    }
+
     fn emit_async_generator_delegate_await(
         &mut self,
         activation: &GcLocal<AsyncGeneratorActivation>,
         value: &ValueLocals,
-        resume_state: u32,
+        resume_point: I32Local,
+        action: I32Local,
+        exit: crate::emit::ControlTarget,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        self.emit_set_resumable_resume_point(resume_state, function)?;
-        self.emit_save_resumable_environment(function)?;
+        self.emit_save_async_generator_helper_state(activation, resume_point, function);
         self.emit_async_generator_await_reactions(activation, value, function)?;
         self.emit_propagate_current_throw_if_needed(function);
         let row = schema.struct_type::<AsyncGeneratorActivation>();
@@ -687,7 +721,8 @@ impl FunctionBuilder<'_> {
                 function,
             );
         self.emit_statement_result(function);
-        self.emit_return_current_completion(function);
+        action.set_constant(0, function);
+        self.emit_branch_to_target(exit, function);
         Ok(())
     }
 
@@ -695,12 +730,13 @@ impl FunctionBuilder<'_> {
         &mut self,
         activation: &GcLocal<AsyncGeneratorActivation>,
         value: &ValueLocals,
-        resume_state: u32,
+        resume_point: I32Local,
+        action: I32Local,
+        exit: crate::emit::ControlTarget,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        self.emit_set_resumable_resume_point(resume_state, function)?;
-        self.emit_save_resumable_environment(function)?;
+        self.emit_save_async_generator_helper_state(activation, resume_point, function);
         let stored = schema.reserve_gc_local(function).initialize(
             schema
                 .struct_type::<StoredValue>()
@@ -731,7 +767,8 @@ impl FunctionBuilder<'_> {
                 function,
             );
         self.completion().set_normal(value, function);
-        self.emit_return_current_completion(function);
+        action.set_constant(0, function);
+        self.emit_branch_to_target(exit, function);
         Ok(())
     }
 
@@ -740,6 +777,7 @@ impl FunctionBuilder<'_> {
         pending: &GcI32DomainLocal<GeneratorDelegatePending>,
         value: &ValueLocals,
         activation: &GcLocal<AsyncGeneratorActivation>,
+        dispatch_target: crate::emit::ControlTarget,
         function: &mut Function,
     ) {
         self.completion().set_normal(value, function);
@@ -755,9 +793,10 @@ impl FunctionBuilder<'_> {
         self.emit_mark_async_generator_return_awaited(activation, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        self.emit_dispatch_async_generator_completion(function);
+        self.emit_branch_to_target(dispatch_target, function);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_async_for_await_delegate_close(
         &mut self,
         activation: &GcLocal<AsyncGeneratorActivation>,
@@ -766,7 +805,10 @@ impl FunctionBuilder<'_> {
         pending: &GcI32DomainLocal<GeneratorDelegatePending>,
         original: &ValueLocals,
         is_async: I32Local,
-        resume_state: u32,
+        resume_point: I32Local,
+        action: I32Local,
+        exit: crate::emit::ControlTarget,
+        dispatch_target: crate::emit::ControlTarget,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -795,7 +837,13 @@ impl FunctionBuilder<'_> {
         )));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_async_for_await_delegate_completion(pending, original, activation, function);
+        self.emit_async_for_await_delegate_completion(
+            pending,
+            original,
+            activation,
+            dispatch_target,
+            function,
+        );
         function.instruction(&Instruction::Else);
         self.emit_generator_delegate_propagate(&method, function);
         self.pop_control(ControlFrameKind::If);
@@ -804,7 +852,13 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.compile_nullish_tagged_i32(method.value().tag(), function)?;
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_async_for_await_delegate_completion(pending, original, activation, function);
+        self.emit_async_for_await_delegate_completion(
+            pending,
+            original,
+            activation,
+            dispatch_target,
+            function,
+        );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.emit_generator_delegate_call(method.value(), iterator, &[], &called, function)?;
@@ -818,7 +872,13 @@ impl FunctionBuilder<'_> {
         )));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_async_for_await_delegate_completion(pending, original, activation, function);
+        self.emit_async_for_await_delegate_completion(
+            pending,
+            original,
+            activation,
+            dispatch_target,
+            function,
+        );
         function.instruction(&Instruction::Else);
         self.emit_generator_delegate_propagate(&called, function);
         self.pop_control(ControlFrameKind::If);
@@ -842,7 +902,14 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         let await_failure = self.open_frame(ControlFrameKind::Block, function);
         self.throw_handler_stack.push(await_failure);
-        self.emit_async_generator_delegate_await(activation, &awaited, resume_state, function)?;
+        self.emit_async_generator_delegate_await(
+            activation,
+            &awaited,
+            resume_point,
+            action,
+            exit,
+            function,
+        )?;
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
@@ -854,9 +921,15 @@ impl FunctionBuilder<'_> {
         )));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_async_for_await_delegate_completion(pending, original, activation, function);
+        self.emit_async_for_await_delegate_completion(
+            pending,
+            original,
+            activation,
+            dispatch_target,
+            function,
+        );
         function.instruction(&Instruction::Else);
-        self.emit_dispatch_async_generator_completion(function);
+        self.emit_branch_to_target(dispatch_target, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
 
@@ -866,30 +939,31 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    pub(crate) fn compile_async_generator_delegation(
+    /// Outlined R protocol step for async generator `yield*` (`delegation_kind == 0`)
+    /// and transparent `for await (x of iterable) yield x` (`delegation_kind == 1`).
+    ///
+    /// Returns `(completion, action)`:
+    /// - `0 = SuspendReturn`: return completion immediately from the async generator body
+    ///   (the helper already saved `current_environment` and `resume_point` into `FRAME`),
+    /// - `1 = FinishValue`: delegation completed normally with `completion.value()`,
+    /// - `2 = DispatchCompletion`: abrupt `Throw`/`Return` completion to route through P's
+    ///   enclosing `try`/`catch`/`finally` handlers (`DELEGATE` already cleared).
+    pub(crate) fn compile_async_generator_yield_star_step_helper(
         &mut self,
-        expression: &TypedExpr,
-        suspend_state: u32,
-        resume_state: u32,
-        resume_mode: &GeneratorResumeModeIr,
-        delegation_kind: AsyncGeneratorDelegationKind,
-        function: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            AsyncGeneratorYieldStarStepParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut body = self.begin_helper_body(RuntimeHelperId::AsyncGeneratorYieldStarStep);
+        let p = self.helper_parameters::<AsyncGeneratorYieldStarStepParameters>(&mut body);
+        let function = &mut body;
         let schema = self.runtime_schema();
-        let activation = self.control_flow_async_generator_activation(function)?;
+        self.push_scope();
+        self.completion().initialize(function);
         let row = schema.struct_type::<AsyncGeneratorActivation>();
-        let point = self.emit_resumable_resume_point(function)?;
-        point.load(function);
-        function.instruction(&Instruction::I32Const(suspend_state as i32));
-        function.instruction(&Instruction::I32Eq);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(resume_state as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.instruction(&Instruction::I32Or);
-        self.open_frame(ControlFrameKind::If, function);
-        let terminal = self.open_frame(ControlFrameKind::Block, function);
-        self.throw_handler_stack.push(terminal);
-        self.finally_stack.push(terminal);
+        let delegate_row = schema.struct_type::<GeneratorDelegate>();
+        let action = schema.reserve_i32_local(function);
+        action.set_constant(2, function);
         let incoming = schema.reserve_value_local(function);
         let original = schema.reserve_value_local(function);
         let iterator = schema.reserve_value_local(function);
@@ -902,21 +976,20 @@ impl FunctionBuilder<'_> {
         let is_async = schema.reserve_i32_local(function);
         let done = schema.reserve_i32_local(function);
         let pending = GcI32DomainLocal::new(schema, GeneratorDelegatePending::Normal, function);
+
+        let exit = self.open_frame(ControlFrameKind::Block, function);
+        let terminal = self.open_frame(ControlFrameKind::Block, function);
+        self.throw_handler_stack.push(terminal);
+        self.finally_stack.push(terminal);
+
         let root = schema
             .reserve_gc_local::<GeneratorDelegate, Nullable>(function)
             .initialize_null(schema, function);
-        point.load(function);
-        function.instruction(&Instruction::I32Const(suspend_state as i32));
-        function.instruction(&Instruction::I32Eq);
+        p.is_entry.load(function);
         self.open_frame(ControlFrameKind::If, function);
-        if let GeneratorResumeModeIr::AssignProperty(reference) = resume_mode {
-            self.prepare_suspended_property_reference(reference, function)?;
-        }
-        self.compile_expr_to_value(expression, &value, function)?;
-        self.emit_propagate_current_throw_if_needed(function);
-        let delegate = self.emit_acquire_generator_delegate(&value, true, function)?;
+        let delegate = self.emit_acquire_generator_delegate(&p.initial_source, true, function)?;
         row.field(AsyncGeneratorActivationSchema::DELEGATE).write(
-            &activation,
+            &p.activation,
             GcOperand::nullable_reference(&delegate, schema),
             schema,
             function,
@@ -931,16 +1004,16 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::Else);
         root.replace(
             row.field(AsyncGeneratorActivationSchema::DELEGATE)
-                .read(&activation, schema, function)
+                .read(&p.activation, schema, function)
                 .reference(),
             function,
         );
         row.field(AsyncGeneratorActivationSchema::RESUME_KIND)
-            .read(&activation, schema, function)
+            .read(&p.activation, schema, function)
             .store(incoming_kind, function);
         let stored = schema.reserve_gc_local(function).initialize(
             row.field(AsyncGeneratorActivationSchema::RESUME_VALUE)
-                .read(&activation, schema, function)
+                .read(&p.activation, schema, function)
                 .reference(),
             function,
         );
@@ -950,6 +1023,7 @@ impl FunctionBuilder<'_> {
         stored.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+
         let delegate = schema.reserve_gc_local(function).initialize(
             root.load(schema, function).require_non_null(function),
             function,
@@ -957,7 +1031,6 @@ impl FunctionBuilder<'_> {
         root.clear(function);
         let record =
             self.emit_load_generator_delegate_record(&delegate, &iterator, &next, function);
-        let delegate_row = schema.struct_type::<GeneratorDelegate>();
         delegate_row
             .field(GeneratorDelegateSchema::ASYNC_ITERATOR)
             .read(&delegate, schema, function)
@@ -977,6 +1050,7 @@ impl FunctionBuilder<'_> {
             .struct_type::<StoredValue>()
             .read_into(&stored, &original, schema, function);
         stored.clear(function);
+
         incoming_kind.load(function);
         function.instruction(&Instruction::I32Const(GcI32Constant::encode(
             AsyncGeneratorResumeKind::Fulfill,
@@ -991,59 +1065,67 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         self.completion().set_normal(&incoming, function);
         self.set_completion_kind(CompletionKind::Return, function);
-        self.emit_mark_async_generator_return_awaited(&activation, function);
-        self.emit_dispatch_async_generator_completion(function);
+        self.emit_mark_async_generator_return_awaited(&p.activation, function);
+        self.emit_branch_to_target(terminal, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        if matches!(delegation_kind, AsyncGeneratorDelegationKind::ForAwaitYield) {
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::YieldValue,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_async_generator_delegate_yield(
-                &activation,
-                &incoming,
-                resume_state,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Throw,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_async_for_await_delegate_completion(
-                &pending,
-                &original,
-                &activation,
-                function,
-            );
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Return,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_require_generator_delegate_object(
-                &incoming,
-                GeneratorDelegateProtocolError::IteratorResultNotObject,
-                function,
-            )?;
-            self.emit_async_for_await_delegate_completion(
-                &pending,
-                &original,
-                &activation,
-                function,
-            );
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
+
+        p.delegation_kind.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::YieldValue,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_generator_delegate_yield(
+            &p.activation,
+            &incoming,
+            p.resume_point,
+            action,
+            exit,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Throw,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_for_await_delegate_completion(
+            &pending,
+            &original,
+            &p.activation,
+            terminal,
+            function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Return,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_require_generator_delegate_object(
+            &incoming,
+            GeneratorDelegateProtocolError::IteratorResultNotObject,
+            function,
+        )?;
+        self.emit_async_for_await_delegate_completion(
+            &pending,
+            &original,
+            &p.activation,
+            terminal,
+            function,
+        );
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
         self.emit_require_generator_delegate_object(
             &incoming,
             GeneratorDelegateProtocolError::IteratorResultNotObject,
@@ -1077,39 +1159,43 @@ impl FunctionBuilder<'_> {
             .field(IteratorRecordSchema::DONE)
             .write(&record, GcOperand::boolean(true), schema, function);
         row.field(AsyncGeneratorActivationSchema::DELEGATE).write(
-            &activation,
+            &p.activation,
             GcOperand::null(schema),
             schema,
             function,
         );
-        match delegation_kind {
-            AsyncGeneratorDelegationKind::YieldStar => {
-                self.emit_generator_delegate_property_read(
-                    &incoming,
-                    GeneratorDelegateProperty::Value,
-                    &method,
-                    function,
-                )?;
-                self.emit_generator_delegate_propagate(&method, function);
-                value.copy_from(method.value(), function);
-                pending.load(function);
-                function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                    GeneratorDelegatePending::Return,
-                )));
-                function.instruction(&Instruction::I32Eq);
-                self.open_frame(ControlFrameKind::If, function);
-                self.completion().set_normal(&value, function);
-                self.set_completion_kind(CompletionKind::Return, function);
-                self.emit_dispatch_async_generator_completion(function);
-                function.instruction(&Instruction::Else);
-                self.emit_finish_generator_delegation_value(&value, resume_mode, true, function)?;
-                self.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-            }
-            AsyncGeneratorDelegationKind::ForAwaitYield => self.emit_statement_result(function),
-        }
-        self.emit_set_resumable_resume_point(resume_state, function)?;
+        p.delegation_kind.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_property_read(
+            &incoming,
+            GeneratorDelegateProperty::Value,
+            &method,
+            function,
+        )?;
+        self.emit_generator_delegate_propagate(&method, function);
+        value.copy_from(method.value(), function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Return,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.completion().set_normal(&value, function);
+        self.set_completion_kind(CompletionKind::Return, function);
         self.emit_branch_to_target(terminal, function);
+        function.instruction(&Instruction::Else);
+        self.completion().set_normal(&value, function);
+        action.set_constant(1, function);
+        self.emit_branch_to_target(exit, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        self.emit_statement_result(function);
+        action.set_constant(1, function);
+        self.emit_branch_to_target(exit, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         function.instruction(&Instruction::Else);
         self.emit_generator_delegate_property_read(
             &incoming,
@@ -1119,32 +1205,37 @@ impl FunctionBuilder<'_> {
         )?;
         self.emit_generator_delegate_propagate(&method, function);
         value.copy_from(method.value(), function);
-        match delegation_kind {
-            AsyncGeneratorDelegationKind::YieldStar => self.emit_async_generator_delegate_yield(
-                &activation,
-                &value,
-                resume_state,
-                function,
-            )?,
-            AsyncGeneratorDelegationKind::ForAwaitYield => {
-                // The source body is plain Yield(value), which owns Await(value)
-                // even when the iterator itself is a genuine async iterator.
-                pending.set_constant(GeneratorDelegatePending::YieldValue, function);
-                self.emit_store_async_generator_delegate_pending(
-                    &delegate, &pending, &value, function,
-                );
-                self.emit_async_generator_delegate_await(
-                    &activation,
-                    &value,
-                    resume_state,
-                    function,
-                )?;
-            }
-        }
+        p.delegation_kind.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_generator_delegate_yield(
+            &p.activation,
+            &value,
+            p.resume_point,
+            action,
+            exit,
+            function,
+        )?;
+        function.instruction(&Instruction::Else);
+        // The source body is plain Yield(value), which owns Await(value)
+        // even when the iterator itself is a genuine async iterator.
+        pending.set_constant(GeneratorDelegatePending::YieldValue, function);
+        self.emit_store_async_generator_delegate_pending(&delegate, &pending, &value, function);
+        self.emit_async_generator_delegate_await(
+            &p.activation,
+            &value,
+            p.resume_point,
+            action,
+            exit,
+            function,
+        )?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
         // A wrapper rejection owns any sync IteratorClose. A plain-Yield Await
         // rejection belongs to the for-await body and must close its iterator.
         incoming_kind.load(function);
@@ -1153,43 +1244,47 @@ impl FunctionBuilder<'_> {
         )));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        if matches!(delegation_kind, AsyncGeneratorDelegationKind::ForAwaitYield) {
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::YieldValue,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                AsyncGeneratorResumeKind::Throw,
-            )));
-            incoming_kind.store(function);
-            function.instruction(&Instruction::Else);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Throw,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_async_for_await_delegate_completion(
-                &pending,
-                &original,
-                &activation,
-                function,
-            );
-            function.instruction(&Instruction::Else);
-            self.completion().set_throw(&incoming, function);
-            self.emit_dispatch_async_generator_completion(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        } else {
-            self.completion().set_throw(&incoming, function);
-            self.emit_dispatch_async_generator_completion(function);
-        }
+        p.delegation_kind.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::YieldValue,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            AsyncGeneratorResumeKind::Throw,
+        )));
+        incoming_kind.store(function);
+        function.instruction(&Instruction::Else);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Throw,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_for_await_delegate_completion(
+            &pending,
+            &original,
+            &p.activation,
+            terminal,
+            function,
+        );
+        function.instruction(&Instruction::Else);
+        self.completion().set_throw(&incoming, function);
+        self.emit_branch_to_target(terminal, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        self.completion().set_throw(&incoming, function);
+        self.emit_branch_to_target(terminal, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
         pending.set_constant(GeneratorDelegatePending::Normal, function);
         incoming_kind.load(function);
         function.instruction(&Instruction::I32Const(GcI32Constant::encode(
@@ -1210,280 +1305,460 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.emit_store_async_generator_delegate_pending(&delegate, &pending, &incoming, function);
-        if matches!(delegation_kind, AsyncGeneratorDelegationKind::ForAwaitYield) {
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Normal,
-            )));
-            function.instruction(&Instruction::I32Ne);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_async_for_await_delegate_close(
-                &activation,
-                &record,
-                &iterator,
-                &pending,
-                &incoming,
-                is_async,
-                resume_state,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            incoming.set_undefined(function);
-            is_async.load(function);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_generator_delegate_call(&next, &iterator, &[], &called, function)?;
-            self.emit_generator_delegate_propagate(&called, function);
-            awaited.copy_from(called.value(), function);
-            function.instruction(&Instruction::Else);
-            let realm = self.load_current_realm(function);
-            let promise = self.emit_async_from_sync_iterator_method(
-                &record,
-                AsyncFromSyncIteratorMethod::Next,
-                None,
-                &realm,
-                function,
-            )?;
-            awaited.set_reference(&promise, schema, function);
-            promise.clear(function);
-            realm.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        } else {
-            is_async.load(function);
-            self.open_frame(ControlFrameKind::If, function);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Throw,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_generator_delegate_property_read(
-                &iterator,
-                GeneratorDelegateProperty::Throw,
-                &method,
-                function,
-            )?;
-            self.emit_generator_delegate_propagate(&method, function);
-            self.compile_nullish_tagged_i32(method.value().tag(), function)?;
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_generator_delegate_property_read(
-                &iterator,
-                GeneratorDelegateProperty::Return,
-                &method,
-                function,
-            )?;
-            self.emit_generator_delegate_propagate(&method, function);
-            self.compile_nullish_tagged_i32(method.value().tag(), function)?;
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_generator_delegate_protocol_error(
-                GeneratorDelegateProtocolError::MissingThrowMethod,
-                function,
-            )?;
-            function.instruction(&Instruction::Else);
-            self.emit_generator_delegate_call(method.value(), &iterator, &[], &called, function)?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            pending.set_constant(GeneratorDelegatePending::MissingThrowClose, function);
-            function.instruction(&Instruction::Else);
-            self.emit_generator_delegate_call(
-                method.value(),
-                &iterator,
-                &[&incoming],
-                &called,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            function.instruction(&Instruction::Else);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Return,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_generator_delegate_property_read(
-                &iterator,
-                GeneratorDelegateProperty::Return,
-                &method,
-                function,
-            )?;
-            self.emit_generator_delegate_propagate(&method, function);
-            self.compile_nullish_tagged_i32(method.value().tag(), function)?;
-            self.open_frame(ControlFrameKind::If, function);
-            pending.set_constant(GeneratorDelegatePending::ReturnValue, function);
-            self.emit_store_async_generator_delegate_pending(
-                &delegate, &pending, &incoming, function,
-            );
-            self.emit_async_generator_delegate_await(
-                &activation,
-                &incoming,
-                resume_state,
-                function,
-            )?;
-            function.instruction(&Instruction::Else);
-            self.emit_generator_delegate_call(
-                method.value(),
-                &iterator,
-                &[&incoming],
-                &called,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            function.instruction(&Instruction::Else);
-            self.emit_generator_delegate_call(&next, &iterator, &[&incoming], &called, function)?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.emit_generator_delegate_propagate(&called, function);
-            awaited.copy_from(called.value(), function);
-            function.instruction(&Instruction::Else);
-            let realm = self.load_current_realm(function);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Throw,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            let promise = self.emit_async_from_sync_iterator_method(
-                &record,
-                AsyncFromSyncIteratorMethod::Throw,
-                Some(&incoming),
-                &realm,
-                function,
-            )?;
-            awaited.set_reference(&promise, schema, function);
-            promise.clear(function);
-            function.instruction(&Instruction::Else);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Return,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            let promise = self.emit_async_from_sync_iterator_method(
-                &record,
-                AsyncFromSyncIteratorMethod::Return,
-                Some(&incoming),
-                &realm,
-                function,
-            )?;
-            awaited.set_reference(&promise, schema, function);
-            promise.clear(function);
-            function.instruction(&Instruction::Else);
-            let promise = self.emit_async_from_sync_iterator_method(
-                &record,
-                AsyncFromSyncIteratorMethod::Next,
-                Some(&incoming),
-                &realm,
-                function,
-            )?;
-            awaited.set_reference(&promise, schema, function);
-            promise.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            realm.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
+
+        p.delegation_kind.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Normal,
+        )));
+        function.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_for_await_delegate_close(
+            &p.activation,
+            &record,
+            &iterator,
+            &pending,
+            &incoming,
+            is_async,
+            p.resume_point,
+            action,
+            exit,
+            terminal,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        incoming.set_undefined(function);
+        is_async.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_call(&next, &iterator, &[], &called, function)?;
+        self.emit_generator_delegate_propagate(&called, function);
+        awaited.copy_from(called.value(), function);
+        function.instruction(&Instruction::Else);
+        let realm = self.load_current_realm(function);
+        let promise = self.emit_async_from_sync_iterator_method(
+            &record,
+            AsyncFromSyncIteratorMethod::Next,
+            None,
+            &realm,
+            function,
+        )?;
+        awaited.set_reference(&promise, schema, function);
+        promise.clear(function);
+        realm.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        is_async.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Throw,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_property_read(
+            &iterator,
+            GeneratorDelegateProperty::Throw,
+            &method,
+            function,
+        )?;
+        self.emit_generator_delegate_propagate(&method, function);
+        self.compile_nullish_tagged_i32(method.value().tag(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_property_read(
+            &iterator,
+            GeneratorDelegateProperty::Return,
+            &method,
+            function,
+        )?;
+        self.emit_generator_delegate_propagate(&method, function);
+        self.compile_nullish_tagged_i32(method.value().tag(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_protocol_error(
+            GeneratorDelegateProtocolError::MissingThrowMethod,
+            function,
+        )?;
+        function.instruction(&Instruction::Else);
+        self.emit_generator_delegate_call(method.value(), &iterator, &[], &called, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.set_constant(GeneratorDelegatePending::MissingThrowClose, function);
+        function.instruction(&Instruction::Else);
+        self.emit_generator_delegate_call(
+            method.value(),
+            &iterator,
+            &[&incoming],
+            &called,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Return,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_generator_delegate_property_read(
+            &iterator,
+            GeneratorDelegateProperty::Return,
+            &method,
+            function,
+        )?;
+        self.emit_generator_delegate_propagate(&method, function);
+        self.compile_nullish_tagged_i32(method.value().tag(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        pending.set_constant(GeneratorDelegatePending::ReturnValue, function);
         self.emit_store_async_generator_delegate_pending(&delegate, &pending, &incoming, function);
-        self.emit_async_generator_delegate_await(&activation, &awaited, resume_state, function)?;
+        self.emit_async_generator_delegate_await(
+            &p.activation,
+            &incoming,
+            p.resume_point,
+            action,
+            exit,
+            function,
+        )?;
+        function.instruction(&Instruction::Else);
+        self.emit_generator_delegate_call(
+            method.value(),
+            &iterator,
+            &[&incoming],
+            &called,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        self.emit_generator_delegate_call(&next, &iterator, &[&incoming], &called, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_generator_delegate_propagate(&called, function);
+        awaited.copy_from(called.value(), function);
+        function.instruction(&Instruction::Else);
+        let realm = self.load_current_realm(function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Throw,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let promise = self.emit_async_from_sync_iterator_method(
+            &record,
+            AsyncFromSyncIteratorMethod::Throw,
+            Some(&incoming),
+            &realm,
+            function,
+        )?;
+        awaited.set_reference(&promise, schema, function);
+        promise.clear(function);
+        function.instruction(&Instruction::Else);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Return,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let promise = self.emit_async_from_sync_iterator_method(
+            &record,
+            AsyncFromSyncIteratorMethod::Return,
+            Some(&incoming),
+            &realm,
+            function,
+        )?;
+        awaited.set_reference(&promise, schema, function);
+        promise.clear(function);
+        function.instruction(&Instruction::Else);
+        let promise = self.emit_async_from_sync_iterator_method(
+            &record,
+            AsyncFromSyncIteratorMethod::Next,
+            Some(&incoming),
+            &realm,
+            function,
+        )?;
+        awaited.set_reference(&promise, schema, function);
+        promise.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        realm.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        self.emit_store_async_generator_delegate_pending(&delegate, &pending, &incoming, function);
+        self.emit_async_generator_delegate_await(
+            &p.activation,
+            &awaited,
+            p.resume_point,
+            action,
+            exit,
+            function,
+        )?;
+        record.clear(function);
+        delegate.clear(function);
         self.finally_stack.pop();
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        if matches!(delegation_kind, AsyncGeneratorDelegationKind::ForAwaitYield) {
-            // Await's PromiseResolve may itself throw synchronously. The parked
-            // closed phase distinguishes a body failure from an iterator fault.
-            let cleanup_exit = self.open_frame(ControlFrameKind::Block, function);
-            self.throw_handler_stack.push(cleanup_exit);
-            self.finally_stack.push(cleanup_exit);
-            let current = schema.reserve_gc_local(function).initialize(
-                row.field(AsyncGeneratorActivationSchema::DELEGATE)
-                    .read(&activation, schema, function)
-                    .reference(),
-                function,
-            );
-            current.load(schema, function).is_null(function);
-            function.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, function);
-            let retained = schema.reserve_gc_local(function).initialize(
-                current.load(schema, function).require_non_null(function),
-                function,
-            );
+
+        p.delegation_kind.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        // Await's PromiseResolve may itself throw synchronously. The parked
+        // closed phase distinguishes a body failure from an iterator fault.
+        let cleanup_exit = self.open_frame(ControlFrameKind::Block, function);
+        self.throw_handler_stack.push(cleanup_exit);
+        self.finally_stack.push(cleanup_exit);
+        let current = schema.reserve_gc_local(function).initialize(
+            row.field(AsyncGeneratorActivationSchema::DELEGATE)
+                .read(&p.activation, schema, function)
+                .reference(),
+            function,
+        );
+        current.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let retained = schema.reserve_gc_local(function).initialize(
+            current.load(schema, function).require_non_null(function),
+            function,
+        );
+        delegate_row
+            .field(GeneratorDelegateSchema::PENDING_KIND)
+            .read(&retained, schema, function)
+            .store_domain(&pending, function);
+        let stored = schema.reserve_gc_local(function).initialize(
             delegate_row
-                .field(GeneratorDelegateSchema::PENDING_KIND)
+                .field(GeneratorDelegateSchema::PENDING_VALUE)
                 .read(&retained, schema, function)
-                .store_domain(&pending, function);
-            let stored = schema.reserve_gc_local(function).initialize(
-                delegate_row
-                    .field(GeneratorDelegateSchema::PENDING_VALUE)
-                    .read(&retained, schema, function)
-                    .reference(),
-                function,
-            );
-            schema
-                .struct_type::<StoredValue>()
-                .read_into(&stored, &original, schema, function);
-            stored.clear(function);
-            self.completion().kind().load(function);
-            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::Throw,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            self.completion().set_throw(&original, function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            pending.load(function);
-            function.instruction(&Instruction::I32Const(GcI32Constant::encode(
-                GeneratorDelegatePending::YieldValue,
-            )));
-            function.instruction(&Instruction::I32Eq);
-            self.open_frame(ControlFrameKind::If, function);
-            incoming.copy_from(self.completion().value(), function);
-            pending.set_constant(GeneratorDelegatePending::Throw, function);
-            self.emit_store_async_generator_delegate_pending(
-                &retained, &pending, &incoming, function,
-            );
-            let retained_record =
-                self.emit_load_generator_delegate_record(&retained, &iterator, &next, function);
-            delegate_row
-                .field(GeneratorDelegateSchema::ASYNC_ITERATOR)
-                .read(&retained, schema, function)
-                .store(is_async, function);
-            self.emit_async_for_await_delegate_close(
-                &activation,
-                &retained_record,
-                &iterator,
-                &pending,
-                &incoming,
-                is_async,
-                resume_state,
-                function,
-            )?;
-            retained_record.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            retained.clear(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            current.clear(function);
-            self.finally_stack.pop();
-            self.throw_handler_stack.pop();
-            self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
+                .reference(),
+            function,
+        );
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, &original, schema, function);
+        stored.clear(function);
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::Throw,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.completion().set_throw(&original, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.load(function);
+        function.instruction(&Instruction::I32Const(GcI32Constant::encode(
+            GeneratorDelegatePending::YieldValue,
+        )));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        incoming.copy_from(self.completion().value(), function);
+        pending.set_constant(GeneratorDelegatePending::Throw, function);
+        self.emit_store_async_generator_delegate_pending(&retained, &pending, &incoming, function);
+        let retained_record =
+            self.emit_load_generator_delegate_record(&retained, &iterator, &next, function);
+        delegate_row
+            .field(GeneratorDelegateSchema::ASYNC_ITERATOR)
+            .read(&retained, schema, function)
+            .store(is_async, function);
+        self.emit_async_for_await_delegate_close(
+            &p.activation,
+            &retained_record,
+            &iterator,
+            &pending,
+            &incoming,
+            is_async,
+            p.resume_point,
+            action,
+            exit,
+            cleanup_exit,
+            function,
+        )?;
+        retained_record.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        retained.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        current.clear(function);
+        self.finally_stack.pop();
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        row.field(AsyncGeneratorActivationSchema::DELEGATE).write(
+            &p.activation,
+            GcOperand::null(schema),
+            schema,
+            function,
+        );
+        action.set_constant(2, function);
+
+        self.pop_control(ControlFrameKind::Block); // exit
+        function.instruction(&Instruction::End);
+
+        pending.clear(schema, function);
+        schema.release_i32_local(done, function);
+        schema.release_i32_local(is_async, function);
+        schema.release_i32_local(incoming_kind, function);
+        called.clear(function);
+        method.clear(function);
+        awaited.clear(function);
+        value.clear(function);
+        next.clear(function);
+        iterator.clear(function);
+        original.clear(function);
+        incoming.clear(function);
+        self.pop_scope();
+        self.clear_helper_function_context(function);
+        self.clear_entry_program(function);
+        self.current_environment().set_null(schema, function);
+        p.release(function);
+        self.completion().emit(function);
+        action.load(function);
+        schema.release_i32_local(action, function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
+    }
+
+    pub(crate) fn compile_async_generator_delegation(
+        &mut self,
+        expression: &TypedExpr,
+        suspend_state: u32,
+        resume_state: u32,
+        resume_mode: &GeneratorResumeModeIr,
+        delegation_kind: AsyncGeneratorDelegationKind,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let activation = self.control_flow_async_generator_activation(function)?;
+        let row = schema.struct_type::<AsyncGeneratorActivation>();
+        let point = self.emit_resumable_resume_point(function)?;
+        point.load(function);
+        function.instruction(&Instruction::I32Const(suspend_state as i32));
+        function.instruction(&Instruction::I32Eq);
+        point.load(function);
+        function.instruction(&Instruction::I32Const(resume_state as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::I32Or);
+        self.open_frame(ControlFrameKind::If, function);
+
+        let is_entry = schema.reserve_i32_local(function);
+        let initial_source = schema.reserve_value_local(function);
+        initial_source.set_undefined(function);
+        point.load(function);
+        function.instruction(&Instruction::I32Const(suspend_state as i32));
+        function.instruction(&Instruction::I32Eq);
+        is_entry.store(function);
+
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let abort = self.open_frame(ControlFrameKind::Block, function);
+
+        is_entry.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.throw_handler_stack.push(abort);
+        self.finally_stack.push(abort);
+        if let GeneratorResumeModeIr::AssignProperty(reference) = resume_mode {
+            self.prepare_suspended_property_reference(reference, function)?;
         }
+        self.compile_expr_to_value(expression, &initial_source, function)?;
+        self.emit_propagate_current_throw_if_needed(function);
+        self.finally_stack.pop();
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        let kind_code = match delegation_kind {
+            AsyncGeneratorDelegationKind::YieldStar => 0u32,
+            AsyncGeneratorDelegationKind::ForAwaitYield => 1u32,
+        };
+        let context = schema.reserve_gc_local(function).initialize(
+            self.body_entry_locals()
+                .and_then(|entry| entry.function_context())
+                .ok_or_else(|| {
+                    EmitError::unsupported(
+                        "compiler invariant: async generator delegation requires a function context",
+                    )
+                })?
+                .load(schema, function),
+            function,
+        );
+        let step_result = schema.reserve_completion(function);
+        let action = schema.reserve_i32_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::AsyncGeneratorYieldStarStepArguments::new(
+                    &activation,
+                    GcIndex::Constant(resume_state),
+                    is_entry,
+                    GcIndex::Constant(kind_code),
+                    &initial_source,
+                    &context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&step_result, action, function);
+        context.clear(function);
+        self.completion().copy_from(&step_result, function);
+        step_result.clear(function);
+
+        // 0 = SuspendReturn: return immediately without clearing DELEGATE or AssignProperty.
+        action.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_return_current_completion(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // 1 = FinishValue: apply resume_mode, advance P's cached resume_point, and continue.
+        action.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.throw_handler_stack.push(abort);
+        self.finally_stack.push(abort);
+        match delegation_kind {
+            AsyncGeneratorDelegationKind::YieldStar => {
+                let finished = schema.reserve_value_local(function);
+                finished.copy_from(self.completion().value(), function);
+                self.emit_finish_generator_delegation_value(
+                    &finished,
+                    resume_mode,
+                    true,
+                    function,
+                )?;
+                finished.clear(function);
+            }
+            AsyncGeneratorDelegationKind::ForAwaitYield => self.emit_statement_result(function),
+        }
+        self.emit_set_resumable_resume_point(resume_state, function)?;
+        self.finally_stack.pop();
+        self.throw_handler_stack.pop();
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // 2 = DispatchCompletion: fall through to abort cleanup and outer dispatch.
+        self.pop_control(ControlFrameKind::Block); // abort
+        function.instruction(&Instruction::End);
+
         row.field(AsyncGeneratorActivationSchema::DELEGATE).write(
             &activation,
             GcOperand::null(schema),
@@ -1500,20 +1775,12 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::End);
         }
         self.emit_dispatch_async_generator_completion(function);
-        record.clear(function);
-        delegate.clear(function);
-        pending.clear(schema, function);
-        schema.release_i32_local(done, function);
-        schema.release_i32_local(is_async, function);
-        schema.release_i32_local(incoming_kind, function);
-        called.clear(function);
-        method.clear(function);
-        awaited.clear(function);
-        value.clear(function);
-        next.clear(function);
-        iterator.clear(function);
-        original.clear(function);
-        incoming.clear(function);
+
+        self.pop_control(ControlFrameKind::Block); // done
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(action, function);
+        initial_source.clear(function);
+        schema.release_i32_local(is_entry, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         schema.release_i32_local(point, function);

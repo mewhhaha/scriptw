@@ -183,18 +183,12 @@ impl NumberProfiles {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(super) fn validate(&self) -> Result<(), InvalidNumberProfile> {
         self.validate_selection(None, None)
     }
 
-    pub(super) fn validate_projected(
-        &self,
-        catalogue: &crate::number_image::projection::NumberCatalogue<'_>,
-    ) -> Result<(), InvalidNumberProfile> {
-        self.validate_selection(catalogue.currency_codes(), catalogue.numbering_systems())
-    }
-
-    fn validate_selection(
+    pub(super) fn validate_selection(
         &self,
         currency_codes: Option<&[CurrencyCode]>,
         numbering_systems: Option<&[crate::number_format::NumberingSystemOption]>,

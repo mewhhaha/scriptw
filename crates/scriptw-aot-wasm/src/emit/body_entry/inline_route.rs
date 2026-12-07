@@ -204,6 +204,56 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::TemporalCalendarDaysInMonth
             | RuntimeHelperId::TemporalCalendarBalanceYearMonth
             | RuntimeHelperId::TemporalCalendarDifferenceDate
+            | RuntimeHelperId::TemporalCalendarCanonicalize
+            | RuntimeHelperId::TemporalCalendarAddDate
+            | RuntimeHelperId::TemporalDateFieldValue
+            | RuntimeHelperId::TemporalResolveZoneIdentifier
+            | RuntimeHelperId::TemporalParseTimeZoneValue
+            | RuntimeHelperId::TemporalZoneSnapshot
+            | RuntimeHelperId::TemporalZoneSnapshotIsoRecord
+            | RuntimeHelperId::TemporalCheckedPossibleEpochs
+            | RuntimeHelperId::TemporalGetEpochNanosecondsFor
+            | RuntimeHelperId::TemporalParsedZonedEpoch
+            | RuntimeHelperId::TemporalZonedCalendarWindowEndpoint
+            | RuntimeHelperId::TemporalZonedDateDifference
+            | RuntimeHelperId::TemporalAddZonedInternalDuration
+            | RuntimeHelperId::TemporalZonedNudgeToCalendarUnit
+            | RuntimeHelperId::TemporalRoundZonedRelativeDuration
+            | RuntimeHelperId::TemporalRelativeNudgeToCalendarUnit
+            | RuntimeHelperId::TemporalDurationRelativeToOption
+            | RuntimeHelperId::TemporalDurationRoundPlainRelative
+            | RuntimeHelperId::TemporalZonedDateTimeIsoField
+            | RuntimeHelperId::TemporalPlainDateIsoField
+            | RuntimeHelperId::TemporalPlainDateTimeIsoField
+            | RuntimeHelperId::TemporalPlainYearMonthIsoField
+            | RuntimeHelperId::TemporalNowPlainIso
+            | RuntimeHelperId::TemporalPlainDateTimeConvert
+            | RuntimeHelperId::TemporalPlainYearMonthConvert
+            | RuntimeHelperId::TemporalPlainMonthDayConvert
+            | RuntimeHelperId::TemporalPlainTimeConvert
+            | RuntimeHelperId::TemporalDurationConvert
+            | RuntimeHelperId::TemporalZonedDateTimeSinceUntil
+            | RuntimeHelperId::TemporalPlainDateTimeSinceUntil
+            | RuntimeHelperId::TemporalPlainYearMonthSinceUntil
+            | RuntimeHelperId::TemporalPlainDateSinceUntil
+            | RuntimeHelperId::TemporalPlainTimeSinceUntil
+            | RuntimeHelperId::TemporalInstantSinceUntil
+            | RuntimeHelperId::TemporalZonedDateTimeAddSubtract
+            | RuntimeHelperId::TemporalPlainYearMonthAddSubtract
+            | RuntimeHelperId::TemporalPlainDateTimeAddSubtract
+            | RuntimeHelperId::TemporalPlainDateAddSubtract
+            | RuntimeHelperId::TemporalDurationAddSubtract
+            | RuntimeHelperId::TemporalInstantAddSubtract
+            | RuntimeHelperId::TemporalPlainTimeAddSubtract
+            | RuntimeHelperId::TemporalInstantToString
+            | RuntimeHelperId::TemporalZonedDateTimeToString
+            | RuntimeHelperId::TemporalPlainDateTimeToString
+            | RuntimeHelperId::TemporalPlainTimeToString
+            | RuntimeHelperId::TemporalDurationToString
+            | RuntimeHelperId::TemporalPlainDateToString
+            | RuntimeHelperId::TemporalPlainYearMonthToString
+            | RuntimeHelperId::TemporalPlainMonthDayToString
+            | RuntimeHelperId::IntlCreateDateTimeFormat
             | RuntimeHelperId::ObjectHasProperty
             | RuntimeHelperId::WithEnvironmentHasBinding
             | RuntimeHelperId::WithEnvironmentGetBindingValueSloppy
@@ -266,6 +316,26 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::PackedEqPack
             | RuntimeHelperId::PackedEqPackNumber
             | RuntimeHelperId::PackedEqUnpack
+            | RuntimeHelperId::DateComponentsFromTime
+            | RuntimeHelperId::DateMakeDateFromComponents
+            | RuntimeHelperId::DateLocalOffset
+            | RuntimeHelperId::DateUtcTimeClipFromMakeDate
+            | RuntimeHelperId::DateParseString
+            | RuntimeHelperId::DateLocalString
+            | RuntimeHelperId::ObjectToPropertyDescriptor
+            | RuntimeHelperId::ObjectDefineOwnProperty
+            | RuntimeHelperId::ObjectDefineProperties
+            | RuntimeHelperId::RegExpExec
+            | RuntimeHelperId::RegExpNamedGroups
+            | RuntimeHelperId::ArrayFromAsyncCloseOrReject
+            | RuntimeHelperId::ArrayFromAsyncDrive
+            | RuntimeHelperId::ArrayFromAsyncAwait
+            | RuntimeHelperId::GlobalReadSiteMiss
+            | RuntimeHelperId::CountedNarrowUnpack
+            | RuntimeHelperId::LegacyActivationEnterMapped
+            | RuntimeHelperId::LegacyActivationLeaveMapped
+            | RuntimeHelperId::AsyncFromSyncIteratorMethod
+            | RuntimeHelperId::AsyncGeneratorYieldStarStep
             | RuntimeHelperId::CompactArrayLiteral
             | RuntimeHelperId::InitializeInstanceElements
             | RuntimeHelperId::NativeDirectEvalFactory => {}

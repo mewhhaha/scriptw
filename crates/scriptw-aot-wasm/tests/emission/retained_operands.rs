@@ -27,7 +27,8 @@ function reference(receiver,argument,extra) { 'use strict'; return (receiver.met
 function invoke(receiver,argument,extra) { 'use strict'; return receiver.method(argument); }
 function identity(receiver,argument,extra) { 'use strict'; return receiver; }
 function lexical(receiver,argument,extra) { 'use strict'; let saved=receiver; return saved; }
-[reference,invoke,identity,lexical];
+function uninitialized(flag) { 'use strict'; switch (flag) { case 0: let saved=1; case 1: return saved; } }
+[reference,invoke,identity,lexical,uninitialized];
 "#,
                     ParseOptions::script(),
                 )
@@ -87,11 +88,17 @@ function lexical(receiver,argument,extra) { 'use strict'; let saved=receiver; re
             );
             let (_, identity) = program.named("js::identity#");
             let (_, lexical) = program.named("js::lexical#");
+            let (_, uninitialized) = program.named("js::uninitialized#");
             assert_eq!(calls(identity, tdz), 0);
             assert_eq!(
                 calls(lexical, tdz),
+                0,
+                "a statically initialized source let omits its dead TDZ branch"
+            );
+            assert_eq!(
+                calls(uninitialized, tdz),
                 1,
-                "the initialized source let still owns its TDZ protocol"
+                "an uninitialized source let read retains its TDZ protocol"
             );
         })
         .unwrap()

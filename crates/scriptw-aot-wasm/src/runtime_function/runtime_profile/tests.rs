@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use wasm_encoder::{CustomSection, Module};
 
 fn image(selection: &IntlDataSelection, corrupt: bool, duplicate: bool) -> Vec<u8> {
-    let selected = selection.selected().unwrap();
+    let selected = selection.compilation_data().unwrap();
     let mut module = Module::new();
     for (name, bytes) in selected.component_sections() {
         module.section(&CustomSection {

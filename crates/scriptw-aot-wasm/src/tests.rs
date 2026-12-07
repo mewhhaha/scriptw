@@ -2685,13 +2685,20 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
     assert_eq!(actual.len(), expected.len());
     for (name, data) in expected {
         assert_eq!(actual.iter().filter(|(key, _)| key == name).count(), 1);
+        let wire = actual
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+            .as_slice();
+        assert!(wire.starts_with(scriptw_intl::INTL_CUSTOM_SECTION_ZSTD_MAGIC));
         assert_eq!(
-            actual
-                .iter()
-                .find(|(key, _)| key == name)
-                .unwrap()
-                .1
-                .as_slice(),
+            scriptw_intl::decode_intl_custom_section(
+                wire,
+                scriptw_intl::MAX_INTL_COMPONENT_IMAGE_BYTES
+            )
+            .unwrap()
+            .as_ref(),
             data.as_ref()
         );
     }
@@ -2727,13 +2734,20 @@ fn canonical_locale_list_alone_imports_the_typed_intl_host_call() {
                 .count(),
             1
         );
+        let wire = custom_sections
+            .iter()
+            .find(|(key, _)| key == name)
+            .unwrap()
+            .1
+            .as_slice();
+        assert!(wire.starts_with(scriptw_intl::INTL_CUSTOM_SECTION_ZSTD_MAGIC));
         assert_eq!(
-            custom_sections
-                .iter()
-                .find(|(key, _)| key == name)
-                .unwrap()
-                .1
-                .as_slice(),
+            scriptw_intl::decode_intl_custom_section(
+                wire,
+                scriptw_intl::MAX_INTL_COMPONENT_IMAGE_BYTES
+            )
+            .unwrap()
+            .as_ref(),
             bytes.as_ref(),
         );
     }

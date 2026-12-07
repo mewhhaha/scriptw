@@ -436,6 +436,112 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let pending = schema.reserve_completion(function);
+        let options = match overflow_options {
+            TemporalConversionOverflowOptions::Read(options) => Some(options),
+            TemporalConversionOverflowOptions::Omit => None,
+        };
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "PlainMonthDay conversion requires the actual called FunctionContext",
+            )
+        })?;
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainMonthDayConvertArguments::new(
+                    argument,
+                    options,
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, function);
+        pending.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let record = schema.reserve_gc_local(function).initialize(
+            pending
+                .value()
+                .cast_reference::<TemporalPlainMonthDayObject>(schema, function),
+            function,
+        );
+        self.emit_temporal_plain_month_day_load_record(&record, fields, calendar_out, function);
+        record.clear(function);
+        function.instruction(&Instruction::Else);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_month_day_convert_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalPlainMonthDayConvertParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainMonthDayConvert,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainMonthDayConvert);
+        let parameters =
+            self.helper_parameters::<TemporalPlainMonthDayConvertParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let fields: [I64Local; 3] =
+            std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let calendar_value = schema.reserve_value_local(&mut function);
+        self.emit_temporal_to_temporal_month_day_kernel(
+            &parameters.input,
+            &parameters.overflow_options,
+            &fields,
+            &calendar_value,
+            &mut function,
+        )?;
+        let calendar =
+            self.emit_temporal_month_day_calendar_slot(&calendar_value, &mut function)?;
+        let reference = self.emit_temporal_complete_partial_reference(
+            calendar.calendar_id(),
+            TemporalPartialDateType::PlainMonthDay,
+            fields,
+            &mut function,
+        )?;
+        self.emit_alloc_temporal_partial_reference(
+            &reference,
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        reference.release(self, &mut function);
+        calendar.release(self, &mut function);
+        calendar_value.clear(&mut function);
+        for field in fields.into_iter().rev() {
+            schema.release_i64_local(field, &mut function);
+        }
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_to_temporal_month_day_kernel(
+        &mut self,
+        argument: &ValueLocals,
+        overflow_options: &crate::runtime_helpers::RuntimeHelperOptionalValueParameter,
+        fields: &[I64Local; 3],
+        calendar_out: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let overflow = schema.reserve_i64_local(function);
         let present: [I64Local; 3] = std::array::from_fn(|_| schema.reserve_i64_local(function));
         let month_code = schema.reserve_value_local(function);
@@ -472,12 +578,9 @@ impl<'a> FunctionBuilder<'a> {
         );
         self.emit_temporal_plain_month_day_load_record(&record, fields, calendar_out, function);
         record.clear(function);
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_month_day_overflow_option(options, overflow, function)?
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_month_day_overflow_option(options, overflow, function)
+        })?;
         function.instruction(&Instruction::I64Const(1));
         handled.store(function);
         self.pop_control(ControlFrameKind::If);
@@ -505,12 +608,9 @@ impl<'a> FunctionBuilder<'a> {
             any_present,
             function,
         )?;
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_month_day_overflow_option(options, overflow, function)?
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_month_day_overflow_option(options, overflow, function)
+        })?;
         let resolved_year = self.emit_temporal_resolve_era_to_calendar_year(
             era,
             calendar.calendar_id(),
@@ -565,12 +665,9 @@ impl<'a> FunctionBuilder<'a> {
         string.clear(function);
         // GetTemporalOverflowOption follows parsing and precedes the source
         // year-empty and source-date range checks, including on equals' path.
-        match overflow_options {
-            TemporalConversionOverflowOptions::Read(options) => {
-                self.emit_temporal_month_day_overflow_option(options, overflow, function)?
-            }
-            TemporalConversionOverflowOptions::Omit => {}
-        }
+        overflow_options.emit_if_present(self, function, |options, builder, function| {
+            builder.emit_temporal_month_day_overflow_option(options, overflow, function)
+        })?;
         let calendar = self.emit_temporal_month_day_calendar_slot(calendar_out, function)?;
         self.emit_temporal_month_day_string_reference_year(
             parsed, &calendar, fields[1], fields[2], function,
@@ -1023,27 +1120,89 @@ impl<'a> FunctionBuilder<'a> {
         mode: TemporalPlainMonthDayStringMode,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainMonthDay toString/toJSON requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
-        let record = self.emit_temporal_plain_month_day_record_from_receiver(function)?;
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainMonthDay toString entry absent"))?
+                .this_value(),
+            function,
+        );
+        let options = schema.reserve_value_local(function);
+        let mode_code = match mode {
+            TemporalPlainMonthDayStringMode::ToString => {
+                self.emit_builtin_arg_to_value(0, &options, function);
+                0i32
+            }
+            TemporalPlainMonthDayStringMode::ToJson => {
+                options.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainMonthDayToStringArguments::new(
+                    &this_value,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_month_day_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainMonthDayToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainMonthDayToString,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainMonthDayToString);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainMonthDayToStringParameters>(function);
+        let schema = self.runtime_schema();
+        let record = self.emit_temporal_record_from_value::<TemporalPlainMonthDayObject>(
+            &parameters.this_value,
+            function,
+        )?;
         let fields: [I64Local; 3] = std::array::from_fn(|_| schema.reserve_i64_local(function));
         let calendar_value = schema.reserve_value_local(function);
-        let options = schema.reserve_value_local(function);
         let output = schema.reserve_value_local(function);
         let show_calendar = schema.reserve_i64_local(function);
         self.emit_temporal_plain_month_day_load_record(&record, &fields, &calendar_value, function);
         let calendar = self.emit_temporal_month_day_calendar_slot(&calendar_value, function)?;
         function.instruction(&Instruction::I64Const(ShowCalendarName::Auto.code()));
         show_calendar.store(function);
-        match mode {
-            TemporalPlainMonthDayStringMode::ToString => {
-                self.emit_builtin_arg_to_value(0, &options, function);
-                self.emit_temporal_string_valued_option::<ShowCalendarName>(
-                    &options, show_calendar,
-                    RuntimeErrorMessage::TEMPORAL_PLAINMONTHDAY_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
-                    RuntimeErrorMessage::INVALID_TEMPORAL_PLAINMONTHDAY_CALENDARNAME_OPTION, function)?;
-            }
-            TemporalPlainMonthDayStringMode::ToJson => {}
-        }
+        parameters.mode.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_string_valued_option::<ShowCalendarName>(
+            &parameters.first,
+            show_calendar,
+            RuntimeErrorMessage::TEMPORAL_PLAINMONTHDAY_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
+            RuntimeErrorMessage::INVALID_TEMPORAL_PLAINMONTHDAY_CALENDARNAME_OPTION,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_show_partial_reference_i32(
             show_calendar,
             calendar.calendar_id(),
@@ -1067,13 +1226,16 @@ impl<'a> FunctionBuilder<'a> {
         calendar.release(self, function);
         schema.release_i64_local(show_calendar, function);
         output.clear(function);
-        options.clear(function);
         calendar_value.clear(function);
         for local in fields.into_iter().rev() {
             schema.release_i64_local(local, function);
         }
         record.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// Temporal proposal 10.3.x `toPlainDate ( item )`: the receiver's month

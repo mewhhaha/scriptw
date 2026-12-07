@@ -454,47 +454,113 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let record =
-            self.emit_temporal_record_from_receiver::<TemporalPlainDateTimeObject>(function)?;
-        let fields: [I64Local; 9] = std::array::from_fn(|_| schema.reserve_i64_local(function));
-        let calendar_value = schema.reserve_value_local(function);
-        let output = schema.reserve_value_local(function);
-        self.emit_temporal_plain_date_time_load_record(&record, &fields, &calendar_value, function);
-        let identifier = schema.reserve_gc_local(function).initialize(
-            calendar_value.cast_reference::<StringValue>(schema, function),
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDateTime getter entry absent"))?
+                .this_value(),
             function,
         );
-        let calendar = self.emit_temporal_calendar_slot_from_identifier(&identifier, function)?;
-        match field {
-            TemporalPlainDateTimeField::Date(date_field) => self.emit_temporal_date_field_value(
-                date_field,
-                &calendar,
-                [fields[0], fields[1], fields[2]],
-                &output,
+        let code = match field {
+            TemporalPlainDateTimeField::Date(date_field) => date_field.code(),
+            TemporalPlainDateTimeField::Time(unit) => match unit {
+                TemporalTimeUnit::Hour => 16,
+                TemporalTimeUnit::Minute => 17,
+                TemporalTimeUnit::Second => 18,
+                TemporalTimeUnit::Millisecond => 19,
+                TemporalTimeUnit::Microsecond => 20,
+                TemporalTimeUnit::Nanosecond => 21,
+            },
+        };
+        let realm = self.emit_execution_realm(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateTimeIsoFieldArguments::new(
+                    &this_value,
+                    GcIndex::Constant(code as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
                 function,
-            )?,
-            TemporalPlainDateTimeField::Time(unit) => {
-                let index = match unit {
-                    TemporalTimeUnit::Hour => 3,
-                    TemporalTimeUnit::Minute => 4,
-                    TemporalTimeUnit::Second => 5,
-                    TemporalTimeUnit::Millisecond => 6,
-                    TemporalTimeUnit::Microsecond => 7,
-                    TemporalTimeUnit::Nanosecond => 8,
-                };
-                self.emit_temporal_integer_number(fields[index], &output, function);
-            }
-        }
-        self.completion().set_normal(&output, function);
-        calendar.release(self, function);
-        identifier.clear(function);
-        output.clear(function);
-        calendar_value.clear(function);
-        for local in fields.into_iter().rev() {
-            schema.release_i64_local(local, function);
-        }
-        record.clear(function);
+            )
+            .store(self.completion(), function);
+        realm.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_time_iso_field_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainDateTimeIsoFieldParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateTimeIsoField,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateTimeIsoField);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateTimeIsoFieldParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateTimeObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        let fields: [I64Local; 9] = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let output = schema.reserve_value_local(&mut function);
+        output.set_undefined(&mut function);
+        self.emit_temporal_plain_date_time_load_record(
+            &record,
+            &fields,
+            &calendar_value,
+            &mut function,
+        );
+        parameters.field.load(&mut function);
+        function.instruction(&Instruction::I32Const(16));
+        function.instruction(&Instruction::I32LtS);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let identifier = schema.reserve_gc_local(&mut function).initialize(
+            calendar_value.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
+        );
+        let calendar =
+            self.emit_temporal_calendar_slot_from_identifier(&identifier, &mut function)?;
+        self.emit_temporal_date_field_value_dynamic(
+            parameters.field,
+            &calendar,
+            [fields[0], fields[1], fields[2]],
+            &output,
+            &mut function,
+        )?;
+        calendar.release(self, &mut function);
+        identifier.clear(&mut function);
+        function.instruction(&Instruction::Else);
+        for (code, index) in [(16, 3), (17, 4), (18, 5), (19, 6), (20, 7), (21, 8)] {
+            parameters.field.load(&mut function);
+            function.instruction(&Instruction::I32Const(code));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, &mut function);
+            self.emit_temporal_integer_number(fields[index], &output, &mut function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.completion().set_normal(&output, &mut function);
+        output.clear(&mut function);
+        calendar_value.clear(&mut function);
+        for local in fields.into_iter().rev() {
+            schema.release_i64_local(local, &mut function);
+        }
+        record.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// The `Temporal.PlainDate` accessor that computes the same value from the

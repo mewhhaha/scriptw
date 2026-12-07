@@ -207,13 +207,14 @@ impl Locale {
 
 impl Profile {
     pub(super) fn from_json(source: &str) -> Result<Self, DateTimeFormatError> {
-        let raw: raw::Profile = serde_json::from_str(source)
+        let raw: raw::Profile = serde_json::from_slice(source.as_bytes())
             .map_err(|error| DateTimeFormatError::InvalidProfile(error.to_string()))?;
         let recipe =
             ProfileRecipe::from_raw(raw.schema_version, &raw.selector, &raw.era_supplement)?;
         Self::from_raw(raw, recipe)
     }
 
+    #[cfg(feature = "projection")]
     pub(super) fn from_projection(
         catalogue: &crate::datetime_image::projection::DateTimeCatalogue<'_>,
     ) -> Result<Self, DateTimeFormatError> {

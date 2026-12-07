@@ -90,6 +90,135 @@ impl<'a> FunctionBuilder<'a> {
         largest: TemporalZonedRelativeLargestUnit<'_>,
         function: &mut Function,
     ) -> Result<TemporalZonedInternalDurationLocals, EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let date: [I64Local; 4] = std::array::from_fn(|_| schema.reserve_i64_local(function));
+        let seconds = schema.reserve_i64_local(function);
+        let subsecond = schema.reserve_i64_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedDateDifferenceArguments::new(
+                    origin.floor_seconds(),
+                    origin.nanosecond(),
+                    dest.floor_seconds(),
+                    dest.nanosecond(),
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    calendar.calendar_id(),
+                    largest.local(),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, &date, seconds, subsecond, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(TemporalZonedInternalDurationLocals {
+            date,
+            seconds,
+            subsecond,
+        })
+    }
+
+    pub(crate) fn compile_temporal_zoned_date_difference_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalZonedDateDifferenceParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedDateDifference,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZonedDateDifference);
+        let parameters =
+            self.helper_parameters::<TemporalZonedDateDifferenceParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_date: [I64Local; 4] =
+            std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let out_seconds = schema.reserve_i64_local(&mut function);
+        let out_subsecond = schema.reserve_i64_local(&mut function);
+        for slot in out_date.into_iter().chain([out_seconds, out_subsecond]) {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let origin = NormalizedTemporalInstantLocals::from_helper_pair(
+            self,
+            parameters.origin_seconds,
+            parameters.origin_nano,
+            &mut function,
+        );
+        let dest = NormalizedTemporalInstantLocals::from_helper_pair(
+            self,
+            parameters.dest_seconds,
+            parameters.dest_nano,
+            &mut function,
+        );
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let calendar =
+            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let result = self.emit_temporal_zoned_date_difference_kernel(
+            &origin,
+            &dest,
+            &zone,
+            &calendar,
+            parameters.largest_unit,
+            &mut function,
+        )?;
+        for (src, dst) in result.date.into_iter().zip(out_date) {
+            src.load(&mut function);
+            dst.store(&mut function);
+        }
+        result.seconds.load(&mut function);
+        out_seconds.store(&mut function);
+        result.subsecond.load(&mut function);
+        out_subsecond.store(&mut function);
+        result.release(self, &mut function);
+        calendar.release(self, &mut function);
+        zone.release(self, &mut function);
+        dest.release(self, &mut function);
+        origin.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        for slot in out_date.into_iter().chain([out_seconds, out_subsecond]) {
+            slot.load(&mut function);
+        }
+        for slot in [out_subsecond, out_seconds]
+            .into_iter()
+            .chain(out_date.into_iter().rev())
+        {
+            schema.release_i64_local(slot, &mut function);
+        }
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_temporal_zoned_date_difference_kernel(
+        &mut self,
+        origin: &NormalizedTemporalInstantLocals,
+        dest: &NormalizedTemporalInstantLocals,
+        zone: &ResolvedTemporalZoneLocals,
+        calendar: &TemporalCalendarSlotLocals,
+        largest_local: I64Local,
+        function: &mut Function,
+    ) -> Result<TemporalZonedInternalDurationLocals, EmitError> {
         let date: [I64Local; 4] =
             std::array::from_fn(|_| self.runtime_schema().reserve_i64_local(function));
         let seconds = self.runtime_schema().reserve_i64_local(function);
@@ -238,11 +367,11 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::Unreachable);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        (largest.local()).load(function);
+        (largest_local).load(function);
         function.instruction(&Instruction::I64Const(TemporalUnit::Day.code()));
         function.instruction(&Instruction::I64LtS);
         function.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
-        (largest.local()).load(function);
+        (largest_local).load(function);
         function.instruction(&Instruction::Else);
         function.instruction(&Instruction::I64Const(TemporalUnit::Day.code()));
         function.instruction(&Instruction::End);
@@ -291,7 +420,7 @@ impl<'a> FunctionBuilder<'a> {
     pub(in crate::builtins) fn emit_temporal_difference_zoned_date_time(
         &mut self,
         receiver: &BrandedTemporalZonedRecordLocals,
-        operation: TemporalZonedDifferenceOperation,
+        is_since: I32Local,
         other_input: &ValueLocals,
         options: &ValueLocals,
         function: &mut Function,
@@ -305,15 +434,12 @@ impl<'a> FunctionBuilder<'a> {
             TemporalDifferenceGuard::ZonedDateTimeSameCalendar,
             function,
         )?;
-        let plan = match operation {
-            TemporalZonedDifferenceOperation::Until => {
-                TemporalDateTimeDifferenceSettingsPlan::ZonedUntil
-            }
-            TemporalZonedDifferenceOperation::Since => {
-                TemporalDateTimeDifferenceSettingsPlan::ZonedSince
-            }
-        };
-        let settings = self.emit_temporal_date_time_difference_settings(options, plan, function)?;
+        let settings = self.emit_temporal_date_time_difference_settings(
+            options,
+            TemporalDateTimeDifferenceSettingsPlan::Zoned,
+            is_since,
+            function,
+        )?;
         let origin = self.emit_temporal_normalized_instant_from_zoned_record(receiver, function)?;
         let dest = self.emit_temporal_normalized_instant_from_zoned_record(&other, function)?;
         (settings.largest_unit()).load(function);
@@ -332,17 +458,16 @@ impl<'a> FunctionBuilder<'a> {
             settings.rounding_mode(),
             function,
         );
-        match operation {
-            TemporalZonedDifferenceOperation::Until => {}
-            TemporalZonedDifferenceOperation::Since => {
-                for local in [seconds, subsecond] {
-                    function.instruction(&Instruction::I64Const(0));
-                    (local).load(function);
-                    function.instruction(&Instruction::I64Sub);
-                    (local).store(function);
-                }
-            }
+        is_since.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        for local in [seconds, subsecond] {
+            function.instruction(&Instruction::I64Const(0));
+            (local).load(function);
+            function.instruction(&Instruction::I64Sub);
+            (local).store(function);
         }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_duration_balance(
             seconds,
             subsecond,
@@ -419,12 +544,11 @@ impl<'a> FunctionBuilder<'a> {
             &fields,
             function,
         )?;
-        match operation {
-            TemporalZonedDifferenceOperation::Until => {}
-            TemporalZonedDifferenceOperation::Since => {
-                self.emit_temporal_duration_negate_fields(&fields, function);
-            }
-        }
+        is_since.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&fields, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_create_temporal_duration(&fields, function)?;
         self.release_temporal_duration_field_locals(fields, function);
         duration.release(self, function);

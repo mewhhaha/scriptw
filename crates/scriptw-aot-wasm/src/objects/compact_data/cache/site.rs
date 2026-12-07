@@ -103,11 +103,16 @@ impl FunctionBuilder<'_> {
                 made
             }
         };
-        let made = s.helper_reference_on_stack(made);
-        global.store(made, f);
-        let record = global.load(s, f).require_non_null(f);
+        let made = s
+            .reserve_non_null_gc_local(f)
+            .initialize(s.helper_reference_on_stack(made), f);
+        // `initialize` + `load` fuses to `local.tee`, avoiding a global reload
+        // and `ref.as_non_null`.
+        global.store(made.load(s, f), f);
+        let record = made.load(s, f);
+        made.clear(f);
         f.instruction(&Instruction::End);
-        Ok(s.reserve_gc_local(f).initialize(record, f))
+        Ok(s.reserve_non_null_gc_local(f).initialize(record, f))
     }
 
     /// Reads `base.<name>` into `value` through the site's record. Only a
@@ -126,16 +131,20 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let site = self.next_profiled_site(crate::profile::SiteKind::PropertyRead)?;
-        let cold = self.functions.suppress_static_read_probe(&site);
+        let shared_compact = self.compact_source_operations()
+            && !self.inline_static_property_probe()
+            && !self.functions.collects_profile();
+        let cold = self.functions.suppress_static_read_probe(&site) || shared_compact;
         let inline_ordinary = may_be_ordinary && self.inline_static_property_probe() && !cold;
         let specialisation = self.functions.read_specialisation(&site);
-        // Keep the wider probe at repeated loop sites and where the profile
-        // selects a closed tail. Other sites pay only for the first own slot.
-        let extended_probe = self.in_static_property_loop()
-            || matches!(
-                specialisation,
-                Some(crate::profile::ReadSpecialisation::AbsentClosedTail(_))
-            );
+        let inline_closed_tail = matches!(
+            specialisation,
+            Some(crate::profile::ReadSpecialisation::AbsentClosedTail(_))
+        );
+        // Keep the two-shape probe at repeated loop sites and where the profile
+        // selects a closed tail. Only PGO closed-tail sites inline the tail
+        // check; non-PGO loop misses delegate closed tails to R.
+        let extended_probe = self.in_static_property_loop() || inline_closed_tail;
         let specialisation = specialisation.filter(|kind| {
             !(inline_ordinary
                 && matches!(
@@ -179,7 +188,15 @@ impl FunctionBuilder<'_> {
         if let (true, Some(done)) = (inline_ordinary, done) {
             proof_step!(ProofStep::InlineCompactRead);
             let miss = self.open_frame(ControlFrameKind::Block, f);
-            self.emit_compact_record_hit(base, &record, value, miss, extended_probe, f);
+            self.emit_compact_record_hit(
+                base,
+                &record,
+                value,
+                miss,
+                extended_probe,
+                inline_closed_tail,
+                f,
+            );
             self.emit_branch_to_target(done, f);
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
@@ -412,9 +429,12 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    /// Re-prove the first record's compact own data slot. Loop sites and
-    /// profiled closed tails also probe two candidates and the live tail.
+    /// Re-prove the first record's inline compact own data slot via a single
+    /// sealed `InlineCompactDataStorage` cast. Loop sites also probe the second
+    /// record; only PGO closed-tail sites inline the closed-tail check. Larger
+    /// `ArrayCompactDataStorage` objects and non-PGO misses delegate to R.
     /// The receiver checks never run JavaScript, and `value` may alias `base`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_compact_record_hit(
         &mut self,
         base: &ValueLocals,
@@ -422,12 +442,13 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         miss: ControlTarget,
         extended_probe: bool,
+        inline_closed_tail: bool,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
         let receiver =
             base.sealed_reference_or_branch::<OrdinaryObject>(s, self.local_branch_label(miss), f);
-        let (properties, object) = if extended_probe {
+        let (properties, object) = if inline_closed_tail {
             let object = s.reserve_non_null_gc_local(f).initialize(receiver, f);
             let properties = s
                 .field(OrdinaryObjectSchema::PROPERTIES)
@@ -443,17 +464,29 @@ impl FunctionBuilder<'_> {
         };
         let properties = s.reserve_non_null_gc_local(f).initialize(properties, f);
         let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.emit_compact_storage_or_branch(&properties, self.local_branch_label(miss), f),
+            properties
+                .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
+                    s,
+                    self.local_branch_label(miss),
+                    f,
+                ),
             f,
         );
         properties.clear(f);
 
         let slot = s.reserve_i32_local(f);
-        if let Some(object) = object {
-            self.emit_extended_compact_read(&object, &storage, record, slot, value, miss, f);
-            object.clear(f);
+        if extended_probe {
+            self.emit_extended_compact_read(
+                object.as_ref(),
+                &storage,
+                record,
+                slot,
+                value,
+                miss,
+                f,
+            );
         } else {
-            s.field(CompactDataStorageSchema::SHAPE)
+            s.field(InlineCompactDataStorageSchema::SHAPE)
                 .read(&storage, s, f);
             s.field(OwnDataReadCacheSchema::SHAPE).read(record, s, f);
             f.instruction(&Instruction::RefEq);
@@ -466,7 +499,10 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const(0));
             f.instruction(&Instruction::I32LtS);
             self.emit_branch_if_to_target(miss, f);
-            s.emit_compact_recorded_value_at(&storage, slot, value, f);
+            s.emit_inline_compact_recorded_value_at(&storage, slot, value, f);
+        }
+        if let Some(object) = object {
+            object.clear(f);
         }
         s.release_i32_local(slot, f);
         storage.clear(f);
@@ -475,8 +511,8 @@ impl FunctionBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     fn emit_extended_compact_read(
         &mut self,
-        object: &GcLocal<OrdinaryObject>,
-        storage: &GcLocal<CompactDataStorage>,
+        object: Option<&GcLocal<OrdinaryObject>>,
+        storage: &GcLocal<InlineCompactDataStorage>,
         record: &GcLocal<OwnDataReadCache>,
         slot: I32Local,
         value: &ValueLocals,
@@ -485,7 +521,7 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let live_shape = s.reserve_non_null_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
+            s.field(InlineCompactDataStorageSchema::SHAPE)
                 .read(storage, s, f)
                 .reference(),
             f,
@@ -514,15 +550,23 @@ impl FunctionBuilder<'_> {
         slot.store(f);
         live_shape.clear(f);
 
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32GeS);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        s.emit_compact_recorded_value_at(storage, slot, value, f);
-        f.instruction(&Instruction::Else);
-        self.emit_inline_closed_tail_or_branch(object, slot, miss, f);
-        value.set_undefined(f);
-        f.instruction(&Instruction::End);
+        if let Some(object) = object {
+            slot.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32GeS);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            s.emit_inline_compact_recorded_value_at(storage, slot, value, f);
+            f.instruction(&Instruction::Else);
+            self.emit_inline_closed_tail_or_branch(object, slot, miss, f);
+            value.set_undefined(f);
+            f.instruction(&Instruction::End);
+        } else {
+            slot.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32LtS);
+            self.emit_branch_if_to_target(miss, f);
+            s.emit_inline_compact_recorded_value_at(storage, slot, value, f);
+        }
     }
 
     /// Stores `value` and falls through when the record proves that

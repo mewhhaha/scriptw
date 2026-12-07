@@ -156,6 +156,7 @@ impl DurationProfiles {
     ) -> Result<Self, DurationError> {
         Self::from_json_with(text, numbers, lists, &LOCALES)
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projected_image_data(
         catalogue: &crate::duration_image::DurationCatalogue<'_>,
         numbers: &Arc<NumberProfiles>,
@@ -182,7 +183,7 @@ impl DurationProfiles {
         expected_locales: &[&str],
     ) -> Result<Self, DurationError> {
         let raw: raw::Profile =
-            serde_json::from_str(text).map_err(|_| DurationError::InvalidProfile)?;
+            serde_json::from_slice(text.as_bytes()).map_err(|_| DurationError::InvalidProfile)?;
         if raw.schema != 1
             || raw.cldr_commit != "2ef784e3a4168bc2a43cd1b5b9839b6636f5899c"
             || raw.default_locale != "en-US"

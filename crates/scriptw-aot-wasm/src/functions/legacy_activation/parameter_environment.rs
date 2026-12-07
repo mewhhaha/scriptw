@@ -16,6 +16,12 @@ use LegacyActivationFrameSchema as Frame;
 #[derive(Clone, Copy)]
 pub(crate) struct ReusableParameterSlots(u32);
 
+impl ReusableParameterSlots {
+    pub(super) const fn count(self) -> u32 {
+        self.0
+    }
+}
+
 impl FunctionBuilder<'_> {
     pub(crate) fn reusable_mapped_parameter_slots(&self) -> Option<ReusableParameterSlots> {
         if self.has_eval_environment()
@@ -85,22 +91,14 @@ impl FunctionBuilder<'_> {
         environment
     }
 
-    pub(crate) fn emit_borrow_mapped_parameter_environment(
-        &mut self,
-        slots: ReusableParameterSlots,
+    pub(super) fn emit_borrow_mapped_parameter_environment_for_frame(
+        &self,
+        frame: &GcLocal<LegacyActivationFrame>,
+        parent: &GcLocal<Environment, Nullable>,
+        base: RuntimeHelperFunctionBase,
         f: &mut Function,
-    ) -> Result<(), EmitError> {
+    ) -> GcLocal<Environment> {
         let s = self.runtime_schema();
-        self.source_activation
-            .as_mut()
-            .expect("admitted source activation")
-            .reusable_parameters = Some(slots);
-        let frame = self
-            .source_activation
-            .as_ref()
-            .and_then(|owner| owner.reflection.as_ref())
-            .expect("mapped activation owns a legacy slot");
-        let base = self.runtime_helper_base()?;
         let spare = s.reserve_gc_local(f).initialize(
             s.field(Frame::REUSABLE_PARAMETER_ENVIRONMENT)
                 .read(frame, s, f)
@@ -118,7 +116,6 @@ impl FunctionBuilder<'_> {
             f,
         );
         spare.clear(f);
-        let parent = self.current_environment();
         s.field(EnvironmentSchema::PARENT).write(
             &environment,
             GcOperand::reference(parent, s),
@@ -143,8 +140,43 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
-        self.replace_current_environment(environment.load(s, f).nullable(), f);
         realm.clear(f);
+        environment
+    }
+
+    pub(crate) fn emit_borrow_mapped_parameter_environment(
+        &mut self,
+        slots: ReusableParameterSlots,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        // When `emit_enter_source_activation` already borrowed the mapped
+        // parameter environment through `LegacyActivationEnterMapped`, nothing
+        // further is needed here.
+        if self
+            .source_activation
+            .as_ref()
+            .is_some_and(|owner| owner.reusable_parameters.is_some())
+        {
+            return Ok(());
+        }
+        let s = self.runtime_schema();
+        self.source_activation
+            .as_mut()
+            .expect("admitted source activation")
+            .reusable_parameters = Some(slots);
+        let frame = self
+            .source_activation
+            .as_ref()
+            .and_then(|owner| owner.reflection.as_ref())
+            .expect("mapped activation owns a legacy slot");
+        let base = self.runtime_helper_base()?;
+        let environment = self.emit_borrow_mapped_parameter_environment_for_frame(
+            frame,
+            self.current_environment(),
+            base,
+            f,
+        );
+        self.replace_current_environment(environment.load(s, f).nullable(), f);
         environment.clear(f);
         Ok(())
     }

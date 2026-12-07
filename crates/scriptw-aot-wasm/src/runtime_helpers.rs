@@ -285,6 +285,14 @@ impl RuntimeHelperOptionalValueParameter {
         Ok(())
     }
 
+    pub(crate) fn present(&self) -> I32Local {
+        self.present
+    }
+
+    pub(crate) fn value(&self) -> &ValueLocals {
+        &self.value
+    }
+
     fn release(self, function: &mut Function) {
         self.value.clear(function);
     }
@@ -590,6 +598,47 @@ pub(crate) struct EastAsianYearCallResult {
 pub(crate) struct UmmAlQuraYearCallResult {
     private: (),
 }
+#[must_use = "all seven Date components must be consumed together"]
+pub(crate) struct DateComponentsCallResult {
+    private: (),
+}
+impl DateComponentsCallResult {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store(
+        self,
+        year: I64Local,
+        month: I64Local,
+        date: I64Local,
+        hour: I64Local,
+        minute: I64Local,
+        second: I64Local,
+        ms: I64Local,
+        function: &mut Function,
+    ) {
+        ms.store(function);
+        second.store(function);
+        minute.store(function);
+        hour.store(function);
+        date.store(function);
+        month.store(function);
+        year.store(function);
+    }
+}
+#[must_use = "the local time payload and offset seconds must be consumed together"]
+pub(crate) struct DateLocalOffsetCallResult {
+    private: (),
+}
+impl DateLocalOffsetCallResult {
+    pub(crate) fn store(
+        self,
+        local_payload: I64Local,
+        offset_seconds: I64Local,
+        function: &mut Function,
+    ) {
+        offset_seconds.store(function);
+        local_payload.store(function);
+    }
+}
 #[must_use = "the complete projection must initialize its owned calendar date"]
 pub(crate) struct CalendarDateCallResult {
     private: (),
@@ -605,6 +654,275 @@ pub(crate) struct CalendarYearMonthCallResult {
 #[must_use = "the calendar difference must retain all four date duration fields"]
 pub(crate) struct CalendarDifferenceCallResult {
     private: (),
+}
+#[must_use = "the checked possible-epochs response and fields must be consumed together"]
+pub(crate) struct TemporalPossibleEpochsCallResult {
+    private: (),
+}
+impl TemporalPossibleEpochsCallResult {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        completion: &CompletionLocals,
+        kind: I64Local,
+        count: I64Local,
+        transition: I64Local,
+        before: I64Local,
+        after: I64Local,
+        function: &mut Function,
+    ) -> GcLocal<ByteArray, Nullable> {
+        after.store(function);
+        before.store(function);
+        transition.store(function);
+        count.store(function);
+        kind.store(function);
+        let response = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+        response
+    }
+}
+#[must_use = "the checked epoch BigInt and floor pair must be consumed together"]
+pub(crate) struct TemporalEpochCallResult {
+    private: (),
+}
+impl TemporalEpochCallResult {
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        completion: &CompletionLocals,
+        seconds: I64Local,
+        nano: I64Local,
+        function: &mut Function,
+    ) -> GcLocal<BigIntValue, Nullable> {
+        nano.store(function);
+        seconds.store(function);
+        let epoch = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+        epoch
+    }
+}
+#[must_use = "the resolved zone identity must retain all four fields together"]
+pub(crate) struct TemporalZoneCallResult {
+    private: (),
+}
+impl TemporalZoneCallResult {
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        completion: &CompletionLocals,
+        kind: I64Local,
+        fixed_seconds: I64Local,
+        function: &mut Function,
+    ) -> (
+        GcLocal<StringValue, Nullable>,
+        GcLocal<StringValue, Nullable>,
+    ) {
+        fixed_seconds.store(function);
+        kind.store(function);
+        let primary = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        let identifier = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+        (identifier, primary)
+    }
+}
+#[must_use = "the canonical calendar slot must retain both identifier and id"]
+pub(crate) struct TemporalCalendarSlotCallResult {
+    private: (),
+}
+impl TemporalCalendarSlotCallResult {
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        completion: &CompletionLocals,
+        calendar_id: I64Local,
+        function: &mut Function,
+    ) -> GcLocal<StringValue, Nullable> {
+        calendar_id.store(function);
+        let identifier = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+        identifier
+    }
+}
+#[must_use = "all nine ISO date-time fields must be consumed together"]
+pub(crate) struct TemporalIsoDateTimeCallResult {
+    private: (),
+}
+impl TemporalIsoDateTimeCallResult {
+    pub(crate) fn store(self, fields: &[I64Local; 9], function: &mut Function) {
+        for field in fields.iter().rev() {
+            field.store(function);
+        }
+    }
+}
+#[must_use = "the completed calendar addition must retain all three date fields"]
+pub(crate) struct TemporalCompletionDateCallResult {
+    private: (),
+}
+impl TemporalCompletionDateCallResult {
+    pub(crate) fn store(
+        self,
+        completion: &CompletionLocals,
+        year: I64Local,
+        month: I64Local,
+        day: I64Local,
+        function: &mut Function,
+    ) {
+        day.store(function);
+        month.store(function);
+        year.store(function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+    }
+}
+#[must_use = "the zoned calendar window span must retain days and nanos together"]
+pub(crate) struct TemporalSpanCallResult {
+    private: (),
+}
+impl TemporalSpanCallResult {
+    pub(crate) fn store(
+        self,
+        completion: &CompletionLocals,
+        days: I64Local,
+        nanos: I64Local,
+        function: &mut Function,
+    ) {
+        nanos.store(function);
+        days.store(function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+    }
+}
+#[must_use = "the internal duration must retain all six components together"]
+pub(crate) struct TemporalInternalDurationCallResult {
+    private: (),
+}
+impl TemporalInternalDurationCallResult {
+    pub(crate) fn store(
+        self,
+        completion: &CompletionLocals,
+        date: &[I64Local; 4],
+        seconds: I64Local,
+        subsecond: I64Local,
+        function: &mut Function,
+    ) {
+        subsecond.store(function);
+        seconds.store(function);
+        for local in date.iter().rev() {
+            local.store(function);
+        }
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+    }
+}
+#[must_use = "the calendar nudge result must retain all eight words together"]
+pub(crate) struct TemporalNudgeCallResult {
+    private: (),
+}
+impl TemporalNudgeCallResult {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn store(
+        self,
+        completion: &CompletionLocals,
+        date: &[I64Local; 4],
+        nudged_days: I64Local,
+        nudged_nanos: I64Local,
+        did_expand: I64Local,
+        total_bits: I64Local,
+        function: &mut Function,
+    ) {
+        total_bits.store(function);
+        did_expand.store(function);
+        nudged_nanos.store(function);
+        nudged_days.store(function);
+        for local in date.iter().rev() {
+            local.store(function);
+        }
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+    }
+}
+#[must_use = "the relativeTo option result must retain all fields together"]
+pub(crate) struct TemporalRelativeToCallResult {
+    private: (),
+}
+impl TemporalRelativeToCallResult {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        completion: &CompletionLocals,
+        kind: I64Local,
+        seconds: I64Local,
+        nanosecond: I64Local,
+        zone_kind: I64Local,
+        fixed_seconds: I64Local,
+        calendar_id: I64Local,
+        date: &[I64Local; 3],
+        function: &mut Function,
+    ) -> (
+        GcLocal<BigIntValue, Nullable>,
+        GcLocal<StringValue, Nullable>,
+        GcLocal<StringValue, Nullable>,
+        GcLocal<StringValue, Nullable>,
+    ) {
+        for local in date.iter().rev() {
+            local.store(function);
+        }
+        calendar_id.store(function);
+        let calendar_identifier = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        fixed_seconds.store(function);
+        zone_kind.store(function);
+        let zone_primary = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        let zone_identifier = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        nanosecond.store(function);
+        seconds.store(function);
+        let epoch = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        kind.store(function);
+        completion
+            .value()
+            .store_call_result(completion.kind(), completion.target(), function);
+        (epoch, zone_identifier, zone_primary, calendar_identifier)
+    }
 }
 pub(crate) struct ReferenceHelperResult<T: GcHeapType, N: GcFieldNullability> {
     private: std::marker::PhantomData<fn() -> (T, N)>,
@@ -654,6 +972,68 @@ impl RegExpCompileCallResult {
         cursor.store(function);
         status.store(function);
         schema.bind_regexp_compiler_program(self, program, function)
+    }
+}
+/// Unpacked count and up to two narrow formal lanes from an argument vector.
+#[must_use = "the unpacked argument count and lanes must be consumed together"]
+pub(crate) struct CountedNarrowUnpackCallResult {
+    private: (),
+}
+impl CountedNarrowUnpackCallResult {
+    pub(crate) fn store(
+        self,
+        count: I32Local,
+        first: Option<&ValueLocals>,
+        second: Option<&ValueLocals>,
+        function: &mut Function,
+    ) {
+        match second {
+            Some(lane) => lane.store_value_result(function),
+            None => {
+                function.instruction(&Instruction::Drop);
+                function.instruction(&Instruction::Drop);
+                function.instruction(&Instruction::Drop);
+            }
+        }
+        match first {
+            Some(lane) => lane.store_value_result(function),
+            None => {
+                function.instruction(&Instruction::Drop);
+                function.instruction(&Instruction::Drop);
+                function.instruction(&Instruction::Drop);
+            }
+        }
+        count.store(function);
+    }
+}
+/// The legacy frame, previous active source function, and borrowed mapped parameter environment.
+#[must_use = "all three activation entry roots must be consumed together"]
+pub(crate) struct LegacyActivationEnterMappedCallResult {
+    private: (),
+}
+impl LegacyActivationEnterMappedCallResult {
+    pub(crate) fn bind(
+        self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> (
+        GcLocal<LegacyActivationFrame>,
+        GcLocal<FunctionObject, Nullable>,
+        GcLocal<Environment>,
+    ) {
+        let environment = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        let previous_function = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        let frame = ReferenceHelperResult {
+            private: std::marker::PhantomData,
+        }
+        .bind(schema, schema.reserve_gc_local(function), function);
+        (frame, previous_function, environment)
     }
 }
 /// A completion followed by one status word. The producer and consumer of each
@@ -963,13 +1343,27 @@ macro_rules! helper_field {
     (@result_type CollectionCursor) => { CollectionCursorCallResult };
     (@result_type EastAsianYear) => { EastAsianYearCallResult };
     (@result_type UmmAlQuraYear) => { UmmAlQuraYearCallResult };
+    (@result_type DateComponents) => { DateComponentsCallResult };
+    (@result_type DateLocalOffset) => { DateLocalOffsetCallResult };
     (@result_type CalendarDate) => { CalendarDateCallResult };
     (@result_type CalendarIsoDate) => { CalendarIsoDateCallResult };
     (@result_type CalendarYearMonth) => { CalendarYearMonthCallResult };
     (@result_type CalendarDifference) => { CalendarDifferenceCallResult };
+    (@result_type TemporalPossibleEpochs) => { TemporalPossibleEpochsCallResult };
+    (@result_type TemporalEpoch) => { TemporalEpochCallResult };
+    (@result_type TemporalZone) => { TemporalZoneCallResult };
+    (@result_type TemporalCalendarSlot) => { TemporalCalendarSlotCallResult };
+    (@result_type TemporalIsoDateTime) => { TemporalIsoDateTimeCallResult };
+    (@result_type TemporalCompletionDate) => { TemporalCompletionDateCallResult };
+    (@result_type TemporalSpan) => { TemporalSpanCallResult };
+    (@result_type TemporalInternalDuration) => { TemporalInternalDurationCallResult };
+    (@result_type TemporalNudge) => { TemporalNudgeCallResult };
+    (@result_type TemporalRelativeTo) => { TemporalRelativeToCallResult };
     (@result_type (Ref $ty:ident $null:ident)) => { ReferenceHelperResult<$ty, $null> };
     (@result_type RegExpMatch) => { RegExpMatchCallResult };
     (@result_type RegExpCompile) => { RegExpCompileCallResult };
+    (@result_type CountedNarrowUnpack) => { CountedNarrowUnpackCallResult };
+    (@result_type LegacyActivationEnterMapped) => { LegacyActivationEnterMappedCallResult };
     (@result_type StatusCompletion) => { StatusCompletionCallResult };
     (@result_type RealmImport) => { RealmImportCallResult };
     (@result_type SnapshotGlobalBuiltinRow) => { SnapshotGlobalBuiltinRowCallResult };
@@ -989,13 +1383,82 @@ macro_rules! helper_field {
     (@result_abi CollectionCursor) => { vec![AbiType::I64, AbiType::I64, AbiType::I64, AbiType::I32] };
     (@result_abi EastAsianYear) => { vec![AbiType::I64; 7] };
     (@result_abi UmmAlQuraYear) => { vec![AbiType::I64; 2] };
+    (@result_abi DateComponents) => { vec![AbiType::I64; 7] };
+    (@result_abi DateLocalOffset) => { vec![AbiType::I64; 2] };
     (@result_abi CalendarDate) => { vec![AbiType::I64; 8] };
     (@result_abi CalendarIsoDate) => { vec![AbiType::I64; 3] };
     (@result_abi CalendarYearMonth) => { vec![AbiType::I64; 2] };
     (@result_abi CalendarDifference) => { vec![AbiType::I64; 4] };
+    (@result_abi TemporalPossibleEpochs) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.push(AbiType::Gc(GcLayout::ByteArray, GcNullability::Nullable));
+        types.extend([AbiType::I64; 5]);
+        types
+    } };
+    (@result_abi TemporalEpoch) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.push(AbiType::Gc(GcLayout::BigIntValue, GcNullability::Nullable));
+        types.extend([AbiType::I64; 2]);
+        types
+    } };
+    (@result_abi TemporalZone) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.push(AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable));
+        types.push(AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable));
+        types.extend([AbiType::I64; 2]);
+        types
+    } };
+    (@result_abi TemporalCalendarSlot) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.push(AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable));
+        types.push(AbiType::I64);
+        types
+    } };
+    (@result_abi TemporalIsoDateTime) => { vec![AbiType::I64; 9] };
+    (@result_abi TemporalCompletionDate) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.extend([AbiType::I64; 3]);
+        types
+    } };
+    (@result_abi TemporalSpan) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.extend([AbiType::I64; 2]);
+        types
+    } };
+    (@result_abi TemporalInternalDuration) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.extend([AbiType::I64; 6]);
+        types
+    } };
+    (@result_abi TemporalNudge) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.extend([AbiType::I64; 8]);
+        types
+    } };
+    (@result_abi TemporalRelativeTo) => { {
+        let mut types = crate::module::COMPLETION_TYPES.to_vec();
+        types.extend([
+            AbiType::I64,
+            AbiType::Gc(GcLayout::BigIntValue, GcNullability::Nullable),
+            AbiType::I64,
+            AbiType::I64,
+            AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable),
+            AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable),
+            AbiType::I64,
+            AbiType::I64,
+            AbiType::Gc(GcLayout::StringValue, GcNullability::Nullable),
+            AbiType::I64,
+            AbiType::I64,
+            AbiType::I64,
+            AbiType::I64,
+        ]);
+        types
+    } };
     (@result_abi (Ref $ty:ident $null:ident)) => { vec![AbiType::Gc(GcLayout::$ty, GcNullability::$null)] };
     (@result_abi RegExpMatch) => { vec![AbiType::I32, AbiType::I64, AbiType::I64, AbiType::I32] };
     (@result_abi RegExpCompile) => { vec![AbiType::Gc(GcLayout::RegExpProgram, GcNullability::Nullable), AbiType::I32, AbiType::I64, AbiType::I64] };
+    (@result_abi CountedNarrowUnpack) => { vec![AbiType::I32, AbiType::I32, AbiType::I64, AbiType::EqRef, AbiType::I32, AbiType::I64, AbiType::EqRef] };
+    (@result_abi LegacyActivationEnterMapped) => { vec![AbiType::Gc(GcLayout::LegacyActivationFrame, GcNullability::NonNullable), AbiType::Gc(GcLayout::FunctionObject, GcNullability::Nullable), AbiType::Gc(GcLayout::Environment, GcNullability::NonNullable)] };
     (@result_abi StatusCompletion) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.push(AbiType::I32); types } };
     (@result_abi RealmImport) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.extend([AbiType::I32, AbiType::I64, AbiType::EqRef]); types } };
     (@result_abi SnapshotGlobalBuiltinRow) => { vec![AbiType::Gc(GcLayout::StringValue, GcNullability::NonNullable), AbiType::Gc(GcLayout::PropertyDescriptor, GcNullability::NonNullable)] };
@@ -1021,13 +1484,27 @@ macro_rules! helper_field {
     (@result CollectionCursor) => { CollectionCursorCallResult { private: () } };
     (@result EastAsianYear) => { EastAsianYearCallResult { private: () } };
     (@result UmmAlQuraYear) => { UmmAlQuraYearCallResult { private: () } };
+    (@result DateComponents) => { DateComponentsCallResult { private: () } };
+    (@result DateLocalOffset) => { DateLocalOffsetCallResult { private: () } };
     (@result CalendarDate) => { CalendarDateCallResult { private: () } };
     (@result CalendarIsoDate) => { CalendarIsoDateCallResult { private: () } };
     (@result CalendarYearMonth) => { CalendarYearMonthCallResult { private: () } };
     (@result CalendarDifference) => { CalendarDifferenceCallResult { private: () } };
+    (@result TemporalPossibleEpochs) => { TemporalPossibleEpochsCallResult { private: () } };
+    (@result TemporalEpoch) => { TemporalEpochCallResult { private: () } };
+    (@result TemporalZone) => { TemporalZoneCallResult { private: () } };
+    (@result TemporalCalendarSlot) => { TemporalCalendarSlotCallResult { private: () } };
+    (@result TemporalIsoDateTime) => { TemporalIsoDateTimeCallResult { private: () } };
+    (@result TemporalCompletionDate) => { TemporalCompletionDateCallResult { private: () } };
+    (@result TemporalSpan) => { TemporalSpanCallResult { private: () } };
+    (@result TemporalInternalDuration) => { TemporalInternalDurationCallResult { private: () } };
+    (@result TemporalNudge) => { TemporalNudgeCallResult { private: () } };
+    (@result TemporalRelativeTo) => { TemporalRelativeToCallResult { private: () } };
     (@result (Ref $ty:ident $null:ident)) => { ReferenceHelperResult { private: std::marker::PhantomData } };
     (@result RegExpMatch) => { RegExpMatchCallResult { private: () } };
     (@result RegExpCompile) => { RegExpCompileCallResult { private: () } };
+    (@result CountedNarrowUnpack) => { CountedNarrowUnpackCallResult { private: () } };
+    (@result LegacyActivationEnterMapped) => { LegacyActivationEnterMappedCallResult { private: () } };
     (@result StatusCompletion) => { StatusCompletionCallResult { private: () } };
     (@result RealmImport) => { RealmImportCallResult { private: () } };
     (@result SnapshotGlobalBuiltinRow) => { SnapshotGlobalBuiltinRowCallResult { private: () } };
@@ -1125,7 +1602,8 @@ macro_rules! runtime_helper_domain {
                     Self::ModuleExecute => Self::ModuleEvaluate,
                     Self::ModuleRejected => Self::ModuleFulfilled,
                     Self::LiteralAccessRuntime => Self::PooledStringResolve,
-                    Self::TemporalUmmAlQuraYear => Self::TransientByteAlloc,
+                    Self::TemporalUmmAlQuraYear
+                    | Self::DateUtcTimeClipFromMakeDate => Self::TransientByteAlloc,
                     Self::ComputedPropertyWrite
                     | Self::ObjectReadProxy
                     | Self::DynamicPropertyRead
@@ -1142,7 +1620,11 @@ macro_rules! runtime_helper_domain {
                     Self::ArrayIteratorElision
                     | Self::ArrayAccumulationStepValue
                     | Self::ForOfIteratorStep => Self::ArrayIteratorStepValue,
-                    Self::DecimalToBinary64 => Self::StringToNumber,
+                    Self::DecimalToBinary64
+                    | Self::DateParseString => Self::StringToNumber,
+                    Self::DateLocalString => Self::IntegerDecimalString,
+                    Self::DateLocalOffset => Self::TemporalUmmAlQuraEpoch,
+                    Self::ObjectDefineProperties => Self::TemporalZonedDateTimeConvert,
                     Self::ValueToNumber
                     | Self::ValueToNumeric
                     | Self::ObjectGetPrototypeOf
@@ -1159,7 +1641,34 @@ macro_rules! runtime_helper_domain {
                     | Self::StringGuardedTrim0
                     | Self::StringGuardedToLowerCase0
                     | Self::DecodeUriComponentPlusToSpace => Self::CoerciveAdd,
-                    Self::TemporalDangiYear => Self::TemporalChineseYear,
+                    Self::TemporalDangiYear
+                    | Self::DateComponentsFromTime => Self::TemporalChineseYear,
+                    Self::TemporalPlainDateTimeConvert
+                    | Self::TemporalPlainYearMonthConvert
+                    | Self::TemporalPlainMonthDayConvert
+                    | Self::TemporalPlainTimeConvert => Self::TemporalPlainDateConvert,
+                    Self::TemporalPlainDateIsoField
+                    | Self::TemporalPlainDateTimeIsoField
+                    | Self::TemporalPlainYearMonthIsoField => Self::TemporalZonedDateTimeIsoField,
+                    Self::TemporalPlainDateTimeSinceUntil
+                    | Self::TemporalPlainYearMonthSinceUntil
+                    | Self::TemporalPlainDateSinceUntil
+                    | Self::TemporalPlainTimeSinceUntil
+                    | Self::TemporalInstantSinceUntil
+                    | Self::TemporalZonedDateTimeAddSubtract
+                    | Self::TemporalPlainYearMonthAddSubtract
+                    | Self::TemporalPlainDateTimeAddSubtract
+                    | Self::TemporalPlainDateAddSubtract => Self::TemporalZonedDateTimeSinceUntil,
+                    Self::TemporalInstantAddSubtract
+                    | Self::TemporalPlainTimeAddSubtract
+                    | Self::TemporalInstantToString
+                    | Self::TemporalZonedDateTimeToString
+                    | Self::TemporalPlainDateTimeToString
+                    | Self::TemporalPlainTimeToString
+                    | Self::TemporalDurationToString
+                    | Self::TemporalPlainDateToString
+                    | Self::TemporalPlainYearMonthToString
+                    | Self::TemporalPlainMonthDayToString => Self::TemporalDurationAddSubtract,
                     Self::ObjectSetPrototypeOf
                     | Self::ObjectDelete => Self::ObjectHasProperty,
                     Self::AsyncAwaitFulfilled => Self::AsyncAwaitReactions,
@@ -1456,6 +1965,56 @@ runtime_helper_domain! {
     TemporalCalendarDaysInMonth / TemporalCalendarDaysInMonthArguments / TemporalCalendarDaysInMonthParameters / "temporal_calendar_days_in_month" { calendar:I64,year:I64,month:I64 } => I64;
     TemporalCalendarBalanceYearMonth / TemporalCalendarBalanceYearMonthArguments / TemporalCalendarBalanceYearMonthParameters / "temporal_calendar_balance_year_month" { calendar:I64,year:I64,month:I64 } => CalendarYearMonth;
     TemporalCalendarDifferenceDate / TemporalCalendarDifferenceDateArguments / TemporalCalendarDifferenceDateParameters / "temporal_calendar_difference_date" { calendar:I64,left_year:I64,left_month:I64,left_day:I64,right_year:I64,right_month:I64,right_day:I64,largest:I64 } => CalendarDifference;
+    TemporalCalendarCanonicalize / TemporalCalendarCanonicalizeArguments / TemporalCalendarCanonicalizeParameters / "temporal_calendar_canonicalize" { input:(Ref StringValue NonNullable),context:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalCalendarSlot;
+    TemporalCalendarAddDate / TemporalCalendarAddDateArguments / TemporalCalendarAddDateParameters / "temporal_calendar_add_date" { calendar_id:I64,year:I64,month:I64,day:I64,years:I64,months:I64,weeks:I64,days:I64,overflow:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalCompletionDate;
+    TemporalDateFieldValue / TemporalDateFieldValueArguments / TemporalDateFieldValueParameters / "temporal_date_field_value" { field:I32,calendar_identifier:(Ref StringValue NonNullable),calendar_id:I64,year:I64,month:I64,day:I64 } => Value;
+    TemporalResolveZoneIdentifier / TemporalResolveZoneIdentifierArguments / TemporalResolveZoneIdentifierParameters / "temporal_resolve_zone_identifier" { identifier:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalZone;
+    TemporalParseTimeZoneValue / TemporalParseTimeZoneValueArguments / TemporalParseTimeZoneValueParameters / "temporal_parse_time_zone_value" { input:Value,goal:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => TemporalZone;
+    TemporalZoneSnapshot / TemporalZoneSnapshotArguments / TemporalZoneSnapshotParameters / "temporal_zone_snapshot" { zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,epoch_seconds:I64,epoch_nano:I64 } => I64;
+    TemporalZoneSnapshotIsoRecord / TemporalZoneSnapshotIsoRecordArguments / TemporalZoneSnapshotIsoRecordParameters / "temporal_zone_snapshot_iso_record" { epoch_seconds:I64,epoch_nano:I64,offset_seconds:I64 } => TemporalIsoDateTime;
+    TemporalCheckedPossibleEpochs / TemporalCheckedPossibleEpochsArguments / TemporalCheckedPossibleEpochsParameters / "temporal_checked_possible_epochs" { zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,local_seconds:I64,local_nano:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalPossibleEpochs;
+    TemporalGetEpochNanosecondsFor / TemporalGetEpochNanosecondsForArguments / TemporalGetEpochNanosecondsForParameters / "temporal_get_epoch_nanoseconds_for" { zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,local_seconds:I64,local_nano:I64,disambiguation:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalEpoch;
+    TemporalParsedZonedEpoch / TemporalParsedZonedEpochArguments / TemporalParsedZonedEpochParameters / "temporal_parsed_zoned_epoch" { year:I64,month:I64,day:I64,hour:I64,minute:I64,second:I64,millisecond:I64,microsecond:I64,nanosecond:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,supplied_offset:I64,disambiguation:I64,offset_option:I64,flags:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalEpoch;
+    TemporalZonedCalendarWindowEndpoint / TemporalZonedCalendarWindowEndpointArguments / TemporalZonedCalendarWindowEndpointParameters / "temporal_zoned_calendar_window_endpoint" { year:I64,month:I64,day:I64,hour:I64,minute:I64,second:I64,millisecond:I64,microsecond:I64,nanosecond:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,calendar_id:I64,years:I64,months:I64,weeks:I64,days_delta:I64,day_shift:I64,has_day_shift:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalSpan;
+    TemporalZonedDateDifference / TemporalZonedDateDifferenceArguments / TemporalZonedDateDifferenceParameters / "temporal_zoned_date_difference" { origin_seconds:I64,origin_nano:I64,dest_seconds:I64,dest_nano:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,calendar_id:I64,largest_unit:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalInternalDuration;
+    TemporalAddZonedInternalDuration / TemporalAddZonedInternalDurationArguments / TemporalAddZonedInternalDurationParameters / "temporal_add_zoned_internal_duration" { origin_seconds:I64,origin_nano:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,calendar_id:I64,dur_years:I64,dur_months:I64,dur_weeks:I64,dur_days:I64,dur_seconds:I64,dur_subsecond:I64,overflow:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalEpoch;
+    TemporalZonedNudgeToCalendarUnit / TemporalZonedNudgeToCalendarUnitArguments / TemporalZonedNudgeToCalendarUnitParameters / "temporal_zoned_nudge_to_calendar_unit" { sign:I64,dur_years:I64,dur_months:I64,dur_weeks:I64,dur_days:I64,origin_days:I64,origin_nanos:I64,dest_days:I64,dest_nanos:I64,iso_year:I64,iso_month:I64,iso_day:I64,iso_hour:I64,iso_minute:I64,iso_second:I64,iso_ms:I64,iso_us:I64,iso_ns:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,calendar_id:I64,increment:I64,unit:I64,mode:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalNudge;
+    TemporalRoundZonedRelativeDuration / TemporalRoundZonedRelativeDurationArguments / TemporalRoundZonedRelativeDurationParameters / "temporal_round_zoned_relative_duration" { origin_seconds:I64,origin_nano:I64,dest_seconds:I64,dest_nano:I64,zone_identifier:(Ref StringValue NonNullable),zone_kind:I64,zone_fixed_seconds:I64,calendar_id:I64,dur_years:I64,dur_months:I64,dur_weeks:I64,dur_days:I64,dur_seconds:I64,dur_subsecond:I64,smallest_unit:I64,largest_unit:I64,rounding_increment:I64,rounding_mode:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalInternalDuration;
+    TemporalRelativeNudgeToCalendarUnit / TemporalRelativeNudgeToCalendarUnitArguments / TemporalRelativeNudgeToCalendarUnitParameters / "temporal_relative_nudge_to_calendar_unit" { calendar_id:I64,sign:I64,dur_years:I64,dur_months:I64,dur_weeks:I64,dur_days:I64,origin_days:I64,origin_nanos:I64,dest_days:I64,dest_nanos:I64,iso_year:I64,iso_month:I64,iso_day:I64,iso_seconds:I64,iso_subsecond:I64,increment:I64,unit:I64,mode:I64,caller_execution_realm:(Ref RealmRecord NonNullable) } => TemporalNudge;
+    TemporalDurationRelativeToOption / TemporalDurationRelativeToOptionArguments / TemporalDurationRelativeToOptionParameters / "temporal_duration_relative_to_option" { input:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => TemporalRelativeTo;
+    TemporalDurationRoundPlainRelative / TemporalDurationRoundPlainRelativeArguments / TemporalDurationRoundPlainRelativeParameters / "temporal_duration_round_plain_relative" { years:I64,months:I64,weeks:I64,days:I64,hours:I64,minutes:I64,seconds:I64,milliseconds:I64,microseconds:I64,nanoseconds:I64,calendar_id:I64,rel_year:I64,rel_month:I64,rel_day:I64,smallest_unit:I64,largest_unit:I64,rounding_increment:I64,rounding_mode:I64,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalZonedDateTimeIsoField / TemporalZonedDateTimeIsoFieldArguments / TemporalZonedDateTimeIsoFieldParameters / "temporal_zoned_date_time_iso_field" { this_value:Value,field:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    TemporalPlainDateIsoField / TemporalPlainDateIsoFieldArguments / TemporalPlainDateIsoFieldParameters / "temporal_plain_date_iso_field" { this_value:Value,field:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    TemporalPlainDateTimeIsoField / TemporalPlainDateTimeIsoFieldArguments / TemporalPlainDateTimeIsoFieldParameters / "temporal_plain_date_time_iso_field" { this_value:Value,field:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    TemporalPlainYearMonthIsoField / TemporalPlainYearMonthIsoFieldArguments / TemporalPlainYearMonthIsoFieldParameters / "temporal_plain_year_month_iso_field" { this_value:Value,field:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    TemporalNowPlainIso / TemporalNowPlainIsoArguments / TemporalNowPlainIsoParameters / "temporal_now_plain_iso" { input:Value,kind:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateTimeConvert / TemporalPlainDateTimeConvertArguments / TemporalPlainDateTimeConvertParameters / "temporal_plain_date_time_convert" { input:Value,overflow_options:OptionalValue,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainYearMonthConvert / TemporalPlainYearMonthConvertArguments / TemporalPlainYearMonthConvertParameters / "temporal_plain_year_month_convert" { input:Value,overflow_options:OptionalValue,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainMonthDayConvert / TemporalPlainMonthDayConvertArguments / TemporalPlainMonthDayConvertParameters / "temporal_plain_month_day_convert" { input:Value,overflow_options:OptionalValue,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainTimeConvert / TemporalPlainTimeConvertArguments / TemporalPlainTimeConvertParameters / "temporal_plain_time_convert" { input:Value,overflow_options:OptionalValue,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalDurationConvert / TemporalDurationConvertArguments / TemporalDurationConvertParameters / "temporal_duration_convert" { input:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalZonedDateTimeSinceUntil / TemporalZonedDateTimeSinceUntilArguments / TemporalZonedDateTimeSinceUntilParameters / "temporal_zoned_date_time_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateTimeSinceUntil / TemporalPlainDateTimeSinceUntilArguments / TemporalPlainDateTimeSinceUntilParameters / "temporal_plain_date_time_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainYearMonthSinceUntil / TemporalPlainYearMonthSinceUntilArguments / TemporalPlainYearMonthSinceUntilParameters / "temporal_plain_year_month_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateSinceUntil / TemporalPlainDateSinceUntilArguments / TemporalPlainDateSinceUntilParameters / "temporal_plain_date_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainTimeSinceUntil / TemporalPlainTimeSinceUntilArguments / TemporalPlainTimeSinceUntilParameters / "temporal_plain_time_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalInstantSinceUntil / TemporalInstantSinceUntilArguments / TemporalInstantSinceUntilParameters / "temporal_instant_since_until" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalZonedDateTimeAddSubtract / TemporalZonedDateTimeAddSubtractArguments / TemporalZonedDateTimeAddSubtractParameters / "temporal_zoned_date_time_add_subtract" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainYearMonthAddSubtract / TemporalPlainYearMonthAddSubtractArguments / TemporalPlainYearMonthAddSubtractParameters / "temporal_plain_year_month_add_subtract" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateTimeAddSubtract / TemporalPlainDateTimeAddSubtractArguments / TemporalPlainDateTimeAddSubtractParameters / "temporal_plain_date_time_add_subtract" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateAddSubtract / TemporalPlainDateAddSubtractArguments / TemporalPlainDateAddSubtractParameters / "temporal_plain_date_add_subtract" { this_value:Value,first:Value,second:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalDurationAddSubtract / TemporalDurationAddSubtractArguments / TemporalDurationAddSubtractParameters / "temporal_duration_add_subtract" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalInstantAddSubtract / TemporalInstantAddSubtractArguments / TemporalInstantAddSubtractParameters / "temporal_instant_add_subtract" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainTimeAddSubtract / TemporalPlainTimeAddSubtractArguments / TemporalPlainTimeAddSubtractParameters / "temporal_plain_time_add_subtract" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalInstantToString / TemporalInstantToStringArguments / TemporalInstantToStringParameters / "temporal_instant_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalZonedDateTimeToString / TemporalZonedDateTimeToStringArguments / TemporalZonedDateTimeToStringParameters / "temporal_zoned_date_time_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateTimeToString / TemporalPlainDateTimeToStringArguments / TemporalPlainDateTimeToStringParameters / "temporal_plain_date_time_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainTimeToString / TemporalPlainTimeToStringArguments / TemporalPlainTimeToStringParameters / "temporal_plain_time_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalDurationToString / TemporalDurationToStringArguments / TemporalDurationToStringParameters / "temporal_duration_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainDateToString / TemporalPlainDateToStringArguments / TemporalPlainDateToStringParameters / "temporal_plain_date_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainYearMonthToString / TemporalPlainYearMonthToStringArguments / TemporalPlainYearMonthToStringParameters / "temporal_plain_year_month_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    TemporalPlainMonthDayToString / TemporalPlainMonthDayToStringArguments / TemporalPlainMonthDayToStringParameters / "temporal_plain_month_day_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    IntlCreateDateTimeFormat / IntlCreateDateTimeFormatArguments / IntlCreateDateTimeFormatParameters / "intl_create_date_time_format" { header:(Ref OrdinaryObject NonNullable),purpose:I32,locales:Value,options:Value,forced_zone_identifier:(Ref StringValue Nullable),forced_zone_kind:I32,forced_zone_fixed_seconds:I64,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     IndexedElementRead / IndexedElementReadArguments / IndexedElementReadParameters / "indexed_element_read" { target:Value,index:I64,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToPrimitiveDefault / ValueToPrimitiveDefaultArguments / ValueToPrimitiveDefaultParameters / "value_to_primitive_default" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ValueToPrimitiveNumber / ValueToPrimitiveNumberArguments / ValueToPrimitiveNumberParameters / "value_to_primitive_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -1587,6 +2146,26 @@ runtime_helper_domain! {
     NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringGuardedSplit1 / StringGuardedSplit1Arguments / StringGuardedSplit1Parameters / "string_guarded_split1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    DateComponentsFromTime / DateComponentsFromTimeArguments / DateComponentsFromTimeParameters / "date_components_from_time" { time:I64 } => DateComponents;
+    DateMakeDateFromComponents / DateMakeDateFromComponentsArguments / DateMakeDateFromComponentsParameters / "date_make_date_from_components" { year:I64,month:I64,date:I64,hour:I64,minute:I64,second:I64,ms:I64 } => I64;
+    DateLocalOffset / DateLocalOffsetArguments / DateLocalOffsetParameters / "date_local_offset" { payload:I64 } => DateLocalOffset;
+    DateUtcTimeClipFromMakeDate / DateUtcTimeClipFromMakeDateArguments / DateUtcTimeClipFromMakeDateParameters / "date_utc_time_clip_from_make_date" { local_payload:I64 } => I64;
+    DateParseString / DateParseStringArguments / DateParseStringParameters / "date_parse_string" { input:(Ref StringValue NonNullable) } => I64;
+    DateLocalString / DateLocalStringArguments / DateLocalStringParameters / "date_local_string" { bits:I64,format:I32 } => (Ref StringValue NonNullable);
+    ObjectToPropertyDescriptor / ObjectToPropertyDescriptorArguments / ObjectToPropertyDescriptorParameters / "object_to_property_descriptor" { source:Value,error_message_ordinal:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef PartialPropertyDescriptor);
+    ObjectDefineOwnProperty / ObjectDefineOwnPropertyArguments / ObjectDefineOwnPropertyParameters / "object_define_own_property" { target:Value,key:Key,descriptor:(Ref PartialPropertyDescriptor NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ObjectDefineProperties / ObjectDefinePropertiesArguments / ObjectDefinePropertiesParameters / "object_define_properties" { target:Value,properties:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    RegExpExec / RegExpExecArguments / RegExpExecParameters / "regexp_exec" { regexp:Value,input:(Ref StringValue NonNullable),acquired_exec:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    RegExpNamedGroups / RegExpNamedGroupsArguments / RegExpNamedGroupsParameters / "regexp_named_groups" { program:(Ref RegExpProgram NonNullable),scratch:I64,header:(Ref OrdinaryObject NonNullable),matches:(Ref ArrayObject NonNullable),indices:(Ref ArrayObject NonNullable),has_indices:I32,caller_function_context:(Ref FunctionContext NonNullable) } => Completion;
+    ArrayFromAsyncCloseOrReject / ArrayFromAsyncCloseOrRejectArguments / ArrayFromAsyncCloseOrRejectParameters / "array_from_async_close_or_reject" { state:(Ref ArrayFromAsyncState NonNullable),error:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
+    ArrayFromAsyncDrive / ArrayFromAsyncDriveArguments / ArrayFromAsyncDriveParameters / "array_from_async_drive" { state:(Ref ArrayFromAsyncState NonNullable),too_many:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
+    ArrayFromAsyncAwait / ArrayFromAsyncAwaitArguments / ArrayFromAsyncAwaitParameters / "array_from_async_await" { state:(Ref ArrayFromAsyncState NonNullable),stage:I32,value:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    GlobalReadSiteMiss / GlobalReadSiteMissArguments / GlobalReadSiteMissParameters / "global_read_site_miss" { record:(Ref GlobalReadSiteRecord Nullable),name:(Ref StringValue NonNullable),global_environment:(Ref Environment NonNullable),mode:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef GlobalReadSiteRecord);
+    CountedNarrowUnpack / CountedNarrowUnpackArguments / CountedNarrowUnpackParameters / "counted_narrow_unpack" { vector:(Ref ValueArray Nullable),declared_count:I64 } => CountedNarrowUnpack;
+    LegacyActivationEnterMapped / LegacyActivationEnterMappedArguments / LegacyActivationEnterMappedParameters / "legacy_activation_enter_mapped" { callable:(Ref FunctionObject NonNullable),parent_environment:(Ref Environment Nullable) } => LegacyActivationEnterMapped;
+    LegacyActivationLeaveMapped / LegacyActivationLeaveMappedArguments / LegacyActivationLeaveMappedParameters / "legacy_activation_leave_mapped" { frame:(Ref LegacyActivationFrame NonNullable),previous_function:(Ref FunctionObject Nullable),spec:I32 } => Void;
+    AsyncFromSyncIteratorMethod / AsyncFromSyncIteratorMethodArguments / AsyncFromSyncIteratorMethodParameters / "async_from_sync_iterator_method" { record:(Ref IteratorRecord NonNullable),method_kind:I32,argument:OptionalValue,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref PromiseObject NonNullable);
+    AsyncGeneratorYieldStarStep / AsyncGeneratorYieldStarStepArguments / AsyncGeneratorYieldStarStepParameters / "async_generator_yield_star_step" { activation:(Ref AsyncGeneratorActivation NonNullable),resume_point:I32,is_entry:I32,delegation_kind:I32,initial_source:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
 }
@@ -1773,7 +2352,57 @@ impl RuntimeHelperId {
             Self::TemporalCalendarFieldsToIso => HelperOwner::Runtime,
             Self::TemporalCalendarDaysInMonth => HelperOwner::Runtime,
             Self::TemporalCalendarBalanceYearMonth => HelperOwner::Runtime,
-            Self::TemporalCalendarDifferenceDate => HelperOwner::Runtime,
+            Self::TemporalCalendarDifferenceDate
+            | Self::TemporalCalendarCanonicalize
+            | Self::TemporalCalendarAddDate
+            | Self::TemporalDateFieldValue
+            | Self::TemporalResolveZoneIdentifier
+            | Self::TemporalParseTimeZoneValue
+            | Self::TemporalZoneSnapshot
+            | Self::TemporalZoneSnapshotIsoRecord
+            | Self::TemporalCheckedPossibleEpochs
+            | Self::TemporalGetEpochNanosecondsFor
+            | Self::TemporalParsedZonedEpoch
+            | Self::TemporalZonedCalendarWindowEndpoint
+            | Self::TemporalZonedDateDifference
+            | Self::TemporalAddZonedInternalDuration
+            | Self::TemporalZonedNudgeToCalendarUnit
+            | Self::TemporalRoundZonedRelativeDuration
+            | Self::TemporalRelativeNudgeToCalendarUnit
+            | Self::TemporalDurationRelativeToOption
+            | Self::TemporalDurationRoundPlainRelative
+            | Self::TemporalZonedDateTimeIsoField
+            | Self::TemporalPlainDateIsoField
+            | Self::TemporalPlainDateTimeIsoField
+            | Self::TemporalPlainYearMonthIsoField
+            | Self::TemporalNowPlainIso
+            | Self::TemporalPlainDateTimeConvert
+            | Self::TemporalPlainYearMonthConvert
+            | Self::TemporalPlainMonthDayConvert
+            | Self::TemporalPlainTimeConvert
+            | Self::TemporalDurationConvert
+            | Self::TemporalZonedDateTimeSinceUntil
+            | Self::TemporalPlainDateTimeSinceUntil
+            | Self::TemporalPlainYearMonthSinceUntil
+            | Self::TemporalPlainDateSinceUntil
+            | Self::TemporalPlainTimeSinceUntil
+            | Self::TemporalInstantSinceUntil
+            | Self::TemporalZonedDateTimeAddSubtract
+            | Self::TemporalPlainYearMonthAddSubtract
+            | Self::TemporalPlainDateTimeAddSubtract
+            | Self::TemporalPlainDateAddSubtract
+            | Self::TemporalDurationAddSubtract
+            | Self::TemporalInstantAddSubtract
+            | Self::TemporalPlainTimeAddSubtract
+            | Self::TemporalInstantToString
+            | Self::TemporalZonedDateTimeToString
+            | Self::TemporalPlainDateTimeToString
+            | Self::TemporalPlainTimeToString
+            | Self::TemporalDurationToString
+            | Self::TemporalPlainDateToString
+            | Self::TemporalPlainYearMonthToString
+            | Self::TemporalPlainMonthDayToString
+            | Self::IntlCreateDateTimeFormat => HelperOwner::Runtime,
             Self::IndexedElementRead => HelperOwner::Runtime,
             Self::ValueToPrimitiveDefault => HelperOwner::Runtime,
             Self::ValueToPrimitiveNumber => HelperOwner::Runtime,
@@ -1862,7 +2491,27 @@ impl RuntimeHelperId {
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0
             | Self::StringGuardedToLowerCase0
-            | Self::DecodeUriComponentPlusToSpace => HelperOwner::Runtime,
+            | Self::DecodeUriComponentPlusToSpace
+            | Self::DateComponentsFromTime
+            | Self::DateMakeDateFromComponents
+            | Self::DateLocalOffset
+            | Self::DateUtcTimeClipFromMakeDate
+            | Self::DateParseString
+            | Self::DateLocalString
+            | Self::ObjectToPropertyDescriptor
+            | Self::ObjectDefineOwnProperty
+            | Self::ObjectDefineProperties
+            | Self::RegExpExec
+            | Self::RegExpNamedGroups
+            | Self::ArrayFromAsyncCloseOrReject
+            | Self::ArrayFromAsyncDrive
+            | Self::ArrayFromAsyncAwait
+            | Self::GlobalReadSiteMiss
+            | Self::CountedNarrowUnpack
+            | Self::LegacyActivationEnterMapped
+            | Self::LegacyActivationLeaveMapped
+            | Self::AsyncFromSyncIteratorMethod
+            | Self::AsyncGeneratorYieldStarStep => HelperOwner::Runtime,
             Self::JsonStringifyValue | Self::JsonStringifyPlainValue => HelperOwner::Runtime,
             Self::CompactArrayLiteral => HelperOwner::Program,
             Self::InitializeInstanceElements => HelperOwner::ContextHook,
@@ -2025,7 +2674,57 @@ impl RuntimeHelperId {
             Self::TemporalCalendarFieldsToIso => true,
             Self::TemporalCalendarDaysInMonth => true,
             Self::TemporalCalendarBalanceYearMonth => true,
-            Self::TemporalCalendarDifferenceDate => true,
+            Self::TemporalCalendarDifferenceDate
+            | Self::TemporalCalendarCanonicalize
+            | Self::TemporalCalendarAddDate
+            | Self::TemporalDateFieldValue
+            | Self::TemporalResolveZoneIdentifier
+            | Self::TemporalParseTimeZoneValue
+            | Self::TemporalZoneSnapshot
+            | Self::TemporalZoneSnapshotIsoRecord
+            | Self::TemporalCheckedPossibleEpochs
+            | Self::TemporalGetEpochNanosecondsFor
+            | Self::TemporalParsedZonedEpoch
+            | Self::TemporalZonedCalendarWindowEndpoint
+            | Self::TemporalZonedDateDifference
+            | Self::TemporalAddZonedInternalDuration
+            | Self::TemporalZonedNudgeToCalendarUnit
+            | Self::TemporalRoundZonedRelativeDuration
+            | Self::TemporalRelativeNudgeToCalendarUnit
+            | Self::TemporalDurationRelativeToOption
+            | Self::TemporalDurationRoundPlainRelative
+            | Self::TemporalZonedDateTimeIsoField
+            | Self::TemporalPlainDateIsoField
+            | Self::TemporalPlainDateTimeIsoField
+            | Self::TemporalPlainYearMonthIsoField
+            | Self::TemporalNowPlainIso
+            | Self::TemporalPlainDateTimeConvert
+            | Self::TemporalPlainYearMonthConvert
+            | Self::TemporalPlainMonthDayConvert
+            | Self::TemporalPlainTimeConvert
+            | Self::TemporalDurationConvert
+            | Self::TemporalZonedDateTimeSinceUntil
+            | Self::TemporalPlainDateTimeSinceUntil
+            | Self::TemporalPlainYearMonthSinceUntil
+            | Self::TemporalPlainDateSinceUntil
+            | Self::TemporalPlainTimeSinceUntil
+            | Self::TemporalInstantSinceUntil
+            | Self::TemporalZonedDateTimeAddSubtract
+            | Self::TemporalPlainYearMonthAddSubtract
+            | Self::TemporalPlainDateTimeAddSubtract
+            | Self::TemporalPlainDateAddSubtract
+            | Self::TemporalDurationAddSubtract
+            | Self::TemporalInstantAddSubtract
+            | Self::TemporalPlainTimeAddSubtract
+            | Self::TemporalInstantToString
+            | Self::TemporalZonedDateTimeToString
+            | Self::TemporalPlainDateTimeToString
+            | Self::TemporalPlainTimeToString
+            | Self::TemporalDurationToString
+            | Self::TemporalPlainDateToString
+            | Self::TemporalPlainYearMonthToString
+            | Self::TemporalPlainMonthDayToString
+            | Self::IntlCreateDateTimeFormat => true,
             Self::IndexedElementRead => true,
             Self::ValueToPrimitiveDefault => true,
             Self::ValueToPrimitiveNumber => true,
@@ -2113,7 +2812,27 @@ impl RuntimeHelperId {
             | Self::StringGuardedSlice2
             | Self::StringGuardedTrim0
             | Self::StringGuardedToLowerCase0
-            | Self::DecodeUriComponentPlusToSpace => true,
+            | Self::DecodeUriComponentPlusToSpace
+            | Self::DateComponentsFromTime
+            | Self::DateMakeDateFromComponents
+            | Self::DateLocalOffset
+            | Self::DateUtcTimeClipFromMakeDate
+            | Self::DateParseString
+            | Self::DateLocalString
+            | Self::ObjectToPropertyDescriptor
+            | Self::ObjectDefineOwnProperty
+            | Self::ObjectDefineProperties
+            | Self::RegExpExec
+            | Self::RegExpNamedGroups
+            | Self::ArrayFromAsyncCloseOrReject
+            | Self::ArrayFromAsyncDrive
+            | Self::ArrayFromAsyncAwait
+            | Self::GlobalReadSiteMiss
+            | Self::CountedNarrowUnpack
+            | Self::LegacyActivationEnterMapped
+            | Self::LegacyActivationLeaveMapped
+            | Self::AsyncFromSyncIteratorMethod
+            | Self::AsyncGeneratorYieldStarStep => true,
             Self::JsonStringifyValue | Self::JsonStringifyPlainValue => {
                 emission.holds(RuntimeHelperFact::UsesJsonStringify)
             }

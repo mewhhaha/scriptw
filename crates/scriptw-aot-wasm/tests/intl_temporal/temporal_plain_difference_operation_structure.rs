@@ -23,7 +23,7 @@ fn temporal_plain_difference_operation_is_a_private_two_variant_domain() {
     let declaration = bounded(
         DATE_TIME_SOURCE,
         "pub(super) enum TemporalPlainDifferenceOperation {",
-        "\n}\n\n/// Receiver kind and direction jointly select the default unit and rounding",
+        "\n}\n\n/// Receiver kind selects the default unit and allowed unit range.",
     );
     let variants = declaration
         .lines()
@@ -39,71 +39,120 @@ fn temporal_plain_difference_operation_is_a_private_two_variant_domain() {
 
 #[test]
 fn all_four_plain_difference_emitters_choose_rounding_and_result_exhaustively() {
+    let rounding_negator = bounded(
+        DATE_TIME_SOURCE,
+        "    pub(super) fn emit_temporal_negate_rounding_mode_if_since(",
+        "    pub(super) fn emit_temporal_date_time_difference_settings(",
+    );
+    assert!(rounding_negator.contains("is_since.load(function);"));
+    assert!(rounding_negator.contains("for mode in TemporalRoundingMode::ALL"));
+    assert!(rounding_negator.contains("mode.negated().code()"));
+
     let emitters = [
         (
             DATE_SOURCE,
             "    pub(in crate::builtins) fn emit_temporal_plain_date_until_or_since(",
+            "    pub(crate) fn compile_temporal_plain_date_since_until_helper(",
             "\n}",
+            "TemporalPlainDateSinceUntilArguments::new(",
+            "self.emit_temporal_negate_rounding_mode_if_since(mode_local, parameters.mode, function);",
+            "parameters.mode.load(function);",
         ),
         (
             YEAR_MONTH_SOURCE,
             "    pub(in crate::builtins) fn emit_temporal_plain_year_month_until_or_since(",
+            "    pub(crate) fn compile_temporal_plain_year_month_since_until_helper(",
             "\n}",
+            "TemporalPlainYearMonthSinceUntilArguments::new(",
+            "self.emit_temporal_negate_rounding_mode_if_since(mode_local, parameters.mode, function);",
+            "parameters.mode.load(function);",
         ),
         (
             TIME_SOURCE,
             "    pub(super) fn emit_temporal_plain_time_until_or_since(",
-            "    pub(crate) fn emit_temporal_plain_time_record_to_string(",
+            "    pub(crate) fn compile_temporal_plain_time_since_until_helper(",
+            "    pub(crate) fn emit_temporal_plain_time_fractional_digits_option(",
+            "TemporalPlainTimeSinceUntilArguments::new(",
+            "self.emit_temporal_negate_rounding_mode_if_since(mode_local, parameters.mode, function);",
+            "parameters.mode.load(function);",
         ),
         (
             DATE_TIME_SOURCE,
             "    pub(super) fn emit_temporal_plain_date_time_until_or_since(",
+            "    pub(crate) fn compile_temporal_plain_date_time_since_until_helper(",
             "    pub(crate) fn emit_temporal_plain_date_time_to_locale_string(",
+            "TemporalPlainDateTimeSinceUntilArguments::new(",
+            "TemporalDateTimeDifferenceSettingsPlan::Plain,",
+            "is_since.load(function);",
         ),
     ];
 
-    for (source, start, end) in emitters {
-        let emitter = bounded(source, start, end);
+    for (source, facade_start, helper_start, helper_end, helper_args, rounding_step, result_step) in
+        emitters
+    {
+        let facade = bounded(source, facade_start, helper_start);
         assert_eq!(
-            emitter
+            facade
                 .matches("operation: TemporalPlainDifferenceOperation,")
                 .count(),
             1,
-            "typed operation missing from `{start}`"
+            "typed operation missing from `{facade_start}`"
         );
-        let arithmetic = if start.contains("plain_date_time_until_or_since") {
+        assert_eq!(
+            facade.matches("match operation {").count(),
+            1,
+            "facade must exhaustively encode operation once in `{facade_start}`"
+        );
+        assert_eq!(
+            facade
+                .matches("TemporalPlainDifferenceOperation::Until => 0i32,")
+                .count(),
+            1
+        );
+        assert_eq!(
+            facade
+                .matches("TemporalPlainDifferenceOperation::Since => 1i32,")
+                .count(),
+            1
+        );
+        assert!(facade.contains(helper_args));
+        assert!(facade.contains("GcIndex::Constant(mode as u32)"));
+        assert!(facade.contains("self.emit_propagate_current_throw_if_needed(function);"));
+
+        let helper = bounded(source, helper_start, helper_end);
+        let arithmetic = if facade_start.contains("plain_date_time_until_or_since") {
+            assert_eq!(
+                helper.matches("parameters.mode,").count(),
+                2,
+                "PlainDateTime helper must forward parameters.mode to both settings and arithmetic"
+            );
             bounded(
                 DIFFERENCE_SOURCE,
                 "pub(super) fn emit_temporal_difference_date_time(",
-                "\n}",
+                "    fn emit_temporal_nudge_difference_calendar(",
             )
         } else {
             ""
         };
-        let emitter = format!("{emitter}\n{arithmetic}");
-        assert_eq!(
-            emitter.matches("match operation {").count(),
-            2,
-            "rounding and result choices must both be exhaustive in `{start}`"
+        let body = format!("{helper}\n{arithmetic}");
+        let rounding = body
+            .find(rounding_step)
+            .unwrap_or_else(|| panic!("missing rounding-mode step in `{helper_start}`"));
+        let result = body
+            .find(result_step)
+            .unwrap_or_else(|| panic!("missing result-negation step in `{helper_start}`"));
+        assert!(
+            rounding < result,
+            "rounding-mode negation must precede result negation in `{helper_start}`"
         );
-        assert_eq!(
-            emitter
-                .matches("TemporalPlainDifferenceOperation::Until =>")
-                .count(),
-            2
-        );
-        assert_eq!(
-            emitter
-                .matches("TemporalPlainDifferenceOperation::Since =>")
-                .count(),
-            2
-        );
-        assert!(!emitter.contains("since: bool"));
-        assert!(!emitter.contains("if since"));
-        assert!(!emitter.contains("negates_result"));
-        assert!(!emitter.contains("matches!(operation"));
-        assert!(!emitter.contains("_ =>"));
-        assert!(!emitter.contains("unreachable!"));
+
+        let combined = format!("{facade}\n{body}");
+        assert!(!combined.contains("since: bool"));
+        assert!(!combined.contains("if since"));
+        assert!(!combined.contains("negates_result"));
+        assert!(!combined.contains("matches!(operation"));
+        assert!(!combined.contains("_ =>"));
+        assert!(!combined.contains("unreachable!"));
     }
 }
 

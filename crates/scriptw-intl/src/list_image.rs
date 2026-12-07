@@ -3,16 +3,20 @@
 use crate::data_pack::Asset;
 use crate::image::DataImageEnvelope;
 use crate::locale_image::{embedded_locale_data_image, LocaleDataImage};
-use crate::{
-    CustomListProfile, DataImageComponent, IntlDataDigest, IntlDataImageError, IntlDataProfile,
-    ListProfiles,
-};
+#[cfg(feature = "projection")]
+use crate::CustomListProfile;
+use crate::{DataImageComponent, IntlDataDigest, IntlDataImageError, IntlDataProfile, ListProfiles};
 use core::fmt;
+#[cfg(feature = "projection")]
 use icu_provider::prelude::*;
+#[cfg(feature = "projection")]
 use icu_provider_adapters::fallback::LocaleFallbackProvider;
 use icu_provider_blob::BlobDataProvider;
 use std::sync::{Arc, OnceLock};
 
+mod catalogue;
+pub(crate) use catalogue::ListCatalogue;
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 pub(crate) const LIST_IMAGE_MARKERS: &[&str] = &["list/and/v1", "list/or/v1", "list/unit/v1"];
@@ -92,12 +96,21 @@ impl ListDataImage {
             ListProfiles::from_image_data(&provider, locale)
                 .map_err(IntlDataImageError::consumer)?
         } else {
-            let (provider, catalogue) =
-                projection::admit(envelope.blob(), envelope.profile(), locale)?;
-            let typed =
-                LocaleFallbackProvider::new(provider.as_deserializing(), locale.fallbacker());
-            ListProfiles::from_data_provider(&typed, &catalogue)
-                .map_err(IntlDataImageError::consumer)?
+            #[cfg(feature = "projection")]
+            {
+                let (provider, catalogue) =
+                    projection::admit(envelope.blob(), envelope.profile(), locale)?;
+                let typed =
+                    LocaleFallbackProvider::new(provider.as_deserializing(), locale.fallbacker());
+                ListProfiles::from_data_provider(&typed, &catalogue)
+                    .map_err(IntlDataImageError::consumer)?
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected List image requires the projection feature",
+                ));
+            }
         };
         Ok(Self {
             inner: Arc::new(ListImageInner {
@@ -111,6 +124,7 @@ impl ListDataImage {
     /// Projects the pinned physical loads for the selected public List locales
     /// and all retained native Duration associations. Other service payloads
     /// remain complete; this does not promise a general filtered Intl profile.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         selection: &CustomListProfile,
         locale: &LocaleDataImage,

@@ -103,8 +103,65 @@ impl FunctionBuilder<'_> {
         options: ZonedDateTimeStringOptions,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.ZonedDateTime toString/toJSON requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("ZonedDateTime toString entry absent"))?
+                .this_value(),
+            function,
+        );
         let options_value = schema.reserve_value_local(function);
+        let mode = match options {
+            ZonedDateTimeStringOptions::FromArgument => {
+                self.emit_builtin_arg_to_value(0, &options_value, function);
+                0i32
+            }
+            ZonedDateTimeStringOptions::Undefined => {
+                options_value.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedDateTimeToStringArguments::new(
+                    &this_value,
+                    &options_value,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options_value.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_date_time_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalZonedDateTimeToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedDateTimeToString,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeToString);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalZonedDateTimeToStringParameters>(function);
+        let schema = self.runtime_schema();
         let output = schema.reserve_value_local(function);
         let piece = schema.reserve_value_local(function);
         let show_calendar_local = schema.reserve_i64_local(function);
@@ -116,47 +173,42 @@ impl FunctionBuilder<'_> {
         let precision_local = schema.reserve_i64_local(function);
         let increment_local = schema.reserve_i64_local(function);
         let quantum_local = schema.reserve_i64_local(function);
-        let branded = self.emit_temporal_branded_zoned_receiver(function)?;
-        match options {
-            ZonedDateTimeStringOptions::FromArgument => {
-                self.emit_builtin_arg_to_value(0, &options_value, function)
-            }
-            ZonedDateTimeStringOptions::Undefined => options_value.set_undefined(function),
-        }
-        self.emit_temporal_duration_options_object(&options_value, function)?;
+        let branded =
+            self.emit_temporal_branded_zoned_record_from_value(&parameters.this_value, function)?;
+        self.emit_temporal_duration_options_object(&parameters.first, function)?;
         self.emit_temporal_string_valued_option::<ShowCalendarName>(
-            &options_value,
+            &parameters.first,
             show_calendar_local,
             RuntimeErrorMessage::TEMPORAL_ZONEDDATETIME_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
             RuntimeErrorMessage::INVALID_TEMPORAL_ZONEDDATETIME_CALENDARNAME_OPTION,
             function,
         )?;
         self.emit_temporal_plain_time_fractional_digits_option(
-            &options_value,
+            &parameters.first,
             digits_local,
             function,
         )?;
         self.emit_temporal_string_valued_option::<ShowOffset>(
-            &options_value,
+            &parameters.first,
             show_offset_local,
             RuntimeErrorMessage::TEMPORAL_ZONEDDATETIME_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
             RuntimeErrorMessage::INVALID_TEMPORAL_ZONEDDATETIME_OFFSET_OPTION,
             function,
         )?;
         self.emit_temporal_duration_rounding_mode_option(
-            &options_value,
+            &parameters.first,
             TemporalRoundingMode::Trunc,
             mode_local,
             function,
         )?;
         self.emit_temporal_duration_unit_option(
-            &options_value,
+            &parameters.first,
             TemporalUnitOptionProperty::SmallestUnit,
             unit_local,
             function,
         )?;
         self.emit_temporal_string_valued_option::<ShowTimeZone>(
-            &options_value,
+            &parameters.first,
             show_time_zone_local,
             RuntimeErrorMessage::TEMPORAL_ZONEDDATETIME_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
             RuntimeErrorMessage::INVALID_TEMPORAL_ZONEDDATETIME_TIMEZONENAME_OPTION,
@@ -280,8 +332,11 @@ impl FunctionBuilder<'_> {
         }
         piece.clear(function);
         output.clear(function);
-        options_value.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     pub(super) fn emit_temporal_zoned_date_time_value_of(

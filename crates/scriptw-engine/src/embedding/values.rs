@@ -12,7 +12,7 @@ pub struct JsValue {
     pub(super) tag: JsValueKind,
     pub(super) scalar: i64,
     pub(super) reference: Option<OwnedRooted<EqRef>>,
-    pub(super) store: Arc<()>,
+    pub(super) store: StoreAuthorityId,
 }
 
 /// JavaScript exceptions remain values; Wasmtime traps are `EngineError`s.
@@ -73,7 +73,7 @@ impl JsValue {
             .embedding
             .as_ref()
             .ok_or_else(|| EngineError::new("value used outside its embedding Store"))?;
-        if !Arc::ptr_eq(&self.store, &state.store) {
+        if self.store != state.store {
             return Err(EngineError::new(
                 "JavaScript value belongs to a different Store",
             ));
@@ -153,15 +153,13 @@ pub(super) fn retained_value(
     reference: Option<Rooted<EqRef>>,
 ) -> Result<JsValue, EngineError> {
     let checked = GcHostValue::check(tag, scalar, reference.is_some()).map_err(EngineError::new)?;
-    let authority = Arc::clone(
-        &store
-            .as_context()
-            .data()
-            .embedding
-            .as_ref()
-            .ok_or_else(|| EngineError::new("value has no Store authority"))?
-            .store,
-    );
+    let authority = store
+        .as_context()
+        .data()
+        .embedding
+        .as_ref()
+        .ok_or_else(|| EngineError::new("value has no Store authority"))?
+        .store;
     let reference = reference
         .map(|r| r.to_owned_rooted(&mut *store))
         .transpose()

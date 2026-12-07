@@ -128,11 +128,13 @@ pub(crate) struct LocalBindingLocals {
     initialization: LocalBindingInitialization,
     role: LocalBindingRole,
 }
-/// Only initialized-value constructors or the completed parameter producer can
+/// Only initialized-value constructors, completed parameter producers, or a
+/// statically verified never-referenced-before-declaration local binding can
 /// omit a TDZ flag. Declaration spelling cannot prove a captured snapshot ready.
 #[derive(Clone, Copy)]
 enum LocalBindingInitialization {
     Checked(I32Local),
+    GuaranteedBeforeUse,
     HoistedVar,
     InitializedParameter,
     CompilerTemporary,
@@ -147,10 +149,17 @@ impl LocalBindingLocals {
     pub(crate) fn value(&self) -> &ValueLocals {
         &self.value
     }
+    pub(crate) fn is_unchecked_lexical(&self) -> bool {
+        matches!(
+            self.initialization,
+            LocalBindingInitialization::GuaranteedBeforeUse
+        )
+    }
     pub(crate) fn initialization_check(&self) -> Option<I32Local> {
         match self.initialization {
             LocalBindingInitialization::Checked(initialized) => Some(initialized),
-            LocalBindingInitialization::HoistedVar
+            LocalBindingInitialization::GuaranteedBeforeUse
+            | LocalBindingInitialization::HoistedVar
             | LocalBindingInitialization::InitializedParameter
             | LocalBindingInitialization::CompilerTemporary => None,
         }
@@ -1207,7 +1216,8 @@ impl<'a> FunctionBuilder<'a> {
             }
             // Sloppy duplicate parameters resolve to the same binding.
             LocalBindingInitialization::InitializedParameter => {}
-            LocalBindingInitialization::HoistedVar
+            LocalBindingInitialization::GuaranteedBeforeUse
+            | LocalBindingInitialization::HoistedVar
             | LocalBindingInitialization::CompilerTemporary => {
                 unreachable!("parameter allocation owns checked source storage")
             }
@@ -1230,6 +1240,27 @@ impl<'a> FunctionBuilder<'a> {
         self.local_bindings.push(Some(LocalBindingLocals {
             value,
             initialization: LocalBindingInitialization::Checked(initialized),
+            role: LocalBindingRole::Source {
+                private_argument_list: None,
+            },
+        }));
+        BindingStorage::Local(id)
+    }
+    /// Allocates a non-captured lexical local whose TDZ flag can never be read
+    /// before initialization (e.g., proven unused prior to its straight-line
+    /// declaration or initialized immediately upon scope entry).
+    pub(crate) fn allocate_unchecked_lexical_binding(
+        &mut self,
+        function: &mut Function,
+    ) -> BindingStorage {
+        let value = self.schema.reserve_value_local(function);
+        value.set_undefined(function);
+        let id = LocalBindingId {
+            ordinal: self.local_bindings.len(),
+        };
+        self.local_bindings.push(Some(LocalBindingLocals {
+            value,
+            initialization: LocalBindingInitialization::GuaranteedBeforeUse,
             role: LocalBindingRole::Source {
                 private_argument_list: None,
             },
@@ -1738,6 +1769,9 @@ impl<'a> FunctionBuilder<'a> {
     }
     pub(crate) fn body_entry_locals(&self) -> Option<&crate::function_entry::BodyEntryLocals> {
         self.body_entry_locals.as_ref()
+    }
+    pub(crate) fn has_body_chunk_plan(&self) -> bool {
+        self.body_chunk_plan.is_some()
     }
     pub(crate) fn current_program(&self) -> &crate::gc_types::ProgramInstanceLocals {
         self.body_entry_locals()
@@ -2257,7 +2291,12 @@ impl<'a> FunctionBuilder<'a> {
         let body_entry_locals = module_state.planned_body_entry().map(|entry| {
             if let FunctionModuleState::Internal(source) = &module_state {
                 if let Some(local) = source.local_arguments() {
-                    return entry.materialize_local_arguments(local, schema, &mut owned_body);
+                    return entry.materialize_local_arguments(
+                        local,
+                        schema,
+                        runtime_helper_base,
+                        &mut owned_body,
+                    );
                 }
             }
             entry.materialize(schema, &mut owned_body)
@@ -2422,6 +2461,35 @@ impl<'a> FunctionBuilder<'a> {
         self.require_genuine_source_site()?;
         let position = self.functions.next_site_record(T::KIND)?;
         self.runtime_schema().site_record_global(position)
+    }
+
+    /// The per-P global holding the shared `GlobalReadSiteRecord` for `name`,
+    /// deduplicated across sites in this compiled program.
+    pub(crate) fn cached_global_read_site(
+        &mut self,
+        name: &str,
+    ) -> Result<crate::gc_types::SiteRecordGlobal<crate::gc_types::GlobalReadSiteRecord>, EmitError>
+    {
+        self.require_genuine_source_site()?;
+        let position = self.functions.cached_global_read_site(name)?;
+        self.runtime_schema().site_record_global(position)
+    }
+
+    /// The per-P global caching the `FunctionObject` of an audited closed-script
+    /// stable global function declaration, or `None` when P globals are disabled.
+    pub(crate) fn cached_stable_global_function_global(
+        &mut self,
+        name: &str,
+    ) -> Result<Option<crate::gc_types::SiteRecordGlobal<crate::gc_types::FunctionObject>>, EmitError>
+    {
+        if !self.functions.allows_cached_executable_code_globals()
+            || self.require_genuine_source_site().is_err()
+            || self.functions.stable_global_entry(name).is_none()
+        {
+            return Ok(None);
+        }
+        let position = self.functions.cached_stable_global_function_site(name)?;
+        Ok(Some(self.runtime_schema().site_record_global(position)?))
     }
 
     /// The per-P global holding the shared immutable `ExecutableCode` for a

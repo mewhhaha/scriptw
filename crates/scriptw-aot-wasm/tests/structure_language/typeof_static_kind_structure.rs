@@ -73,9 +73,10 @@ fn runtime_typeof_preserves_exact_primitive_spellings_and_the_object_default() {
     let body = bounded(
         OPERATIONS_SOURCE,
         "pub(crate) fn emit_typeof_value(",
-        "pub(crate) fn emit_is_callable_i32(",
+        "\n    }\n",
     );
-    let compact = normalized(body);
+    let table = bounded(body, "for (tag, spelling) in [", "] {");
+    let compact_table = normalized(table);
     for (tag, spelling) in [
         ("Undefined", "undefined"),
         ("Boolean", "boolean"),
@@ -85,11 +86,18 @@ fn runtime_typeof_preserves_exact_primitive_spellings_and_the_object_default() {
         ("String", "string"),
     ] {
         assert_eq!(
-            body.matches(&format!("WasmRuntimeValueTag::{tag}")).count(),
+            table.matches(&format!("WasmRuntimeValueTag::{tag}")).count(),
             1
         );
-        assert!(compact.contains(&format!("(WasmRuntimeValueTag::{tag},\"{spelling}\")")));
+        assert!(compact_table.contains(&format!("(WasmRuntimeValueTag::{tag},\"{spelling}\")")));
+        // BigInt appears once in the spelling table and once in the `!self.has_bigint()` guard.
+        let expected_in_body = if tag == "BigInt" { 2 } else { 1 };
+        assert_eq!(
+            body.matches(&format!("WasmRuntimeValueTag::{tag}")).count(),
+            expected_in_body
+        );
     }
+    assert!(body.contains("if tag == WasmRuntimeValueTag::BigInt && !self.has_bigint()"));
     positions_in_order(
         body,
         &[
@@ -110,7 +118,7 @@ fn callable_objects_and_htmldda_override_the_default_in_spec_order() {
     let body = bounded(
         OPERATIONS_SOURCE,
         "pub(crate) fn emit_typeof_value(",
-        "pub(crate) fn emit_is_callable_i32(",
+        "\n    }\n",
     );
     positions_in_order(
         body,

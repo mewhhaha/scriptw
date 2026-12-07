@@ -1521,10 +1521,261 @@ impl<'a> FunctionBuilder<'a> {
 
     /// ToPropertyDescriptor performs HasProperty then Get exactly once per
     /// field, in the normative order, retaining original abrupt completions.
+    pub(crate) fn emit_to_partial_property_descriptor(
+        &mut self,
+        source: &ValueLocals,
+        type_error_message: RuntimeErrorMessage,
+        function: &mut Function,
+    ) -> Result<GcLocal<crate::gc_types::PartialPropertyDescriptor>, EmitError> {
+        let schema = self.runtime_schema();
+        let ordinal = self.strings.runtime_error_string_index(type_error_message)?;
+        let crate::data::PooledLiteralDomain::Runtime(index) =
+            self.strings.pooled_string_domain(ordinal)?
+        else {
+            return Err(EmitError::unsupported(
+                "ToPropertyDescriptor error message must be a runtime pooled string",
+            ));
+        };
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let descriptor = schema
+            .call_helper(
+                crate::runtime_helpers::ObjectToPropertyDescriptorArguments::new(
+                    source,
+                    crate::gc_types::GcIndex::Constant(index.ordinal()),
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, &pending, function);
+        realm.clear(function);
+        pending.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.clear(function);
+        let retained = schema.reserve_gc_local(function).initialize(
+            descriptor.load(schema, function).require_non_null(function),
+            function,
+        );
+        descriptor.clear(function);
+        Ok(retained)
+    }
+
+    /// ToPropertyDescriptor performs HasProperty then Get exactly once per
+    /// field, in the normative order, retaining original abrupt completions.
     pub(crate) fn emit_to_property_descriptor(
         &mut self,
         source: &ValueLocals,
         type_error_message: RuntimeErrorMessage,
+        function: &mut Function,
+    ) -> Result<ReservedPropertyDescriptorLocals, EmitError> {
+        use crate::gc_types::{
+            PartialPropertyDescriptor, PartialPropertyDescriptorSchema, StoredValue,
+        };
+        let partial = self.emit_to_partial_property_descriptor(source, type_error_message, function)?;
+        let schema = self.runtime_schema();
+        let fields = core::array::from_fn(|_| {
+            let present = schema.reserve_i32_local(function);
+            let value = schema.reserve_value_local(function);
+            value.set_undefined(function);
+            DescriptorFieldLocals { present, value }
+        });
+        let writable = schema.reserve_i32_local(function);
+        let enumerable = schema.reserve_i32_local(function);
+        let configurable = schema.reserve_i32_local(function);
+        let converted = ReservedPropertyDescriptorLocals {
+            fields,
+            writable,
+            enumerable,
+            configurable,
+        };
+        for (descriptor_field, schema_field) in [
+            (
+                DescriptorField::Value,
+                PartialPropertyDescriptorSchema::VALUE_PRESENT,
+            ),
+            (
+                DescriptorField::Writable,
+                PartialPropertyDescriptorSchema::WRITABLE_PRESENT,
+            ),
+            (
+                DescriptorField::Get,
+                PartialPropertyDescriptorSchema::GETTER_PRESENT,
+            ),
+            (
+                DescriptorField::Set,
+                PartialPropertyDescriptorSchema::SETTER_PRESENT,
+            ),
+            (
+                DescriptorField::Enumerable,
+                PartialPropertyDescriptorSchema::ENUMERABLE_PRESENT,
+            ),
+            (
+                DescriptorField::Configurable,
+                PartialPropertyDescriptorSchema::CONFIGURABLE_PRESENT,
+            ),
+        ] {
+            schema
+                .struct_type::<PartialPropertyDescriptor>()
+                .field(schema_field)
+                .read(&partial, schema, function)
+                .store(converted.field(descriptor_field).present, function);
+        }
+        for (schema_field, flag_local, descriptor_field) in [
+            (
+                PartialPropertyDescriptorSchema::WRITABLE,
+                writable,
+                DescriptorField::Writable,
+            ),
+            (
+                PartialPropertyDescriptorSchema::ENUMERABLE,
+                enumerable,
+                DescriptorField::Enumerable,
+            ),
+            (
+                PartialPropertyDescriptorSchema::CONFIGURABLE,
+                configurable,
+                DescriptorField::Configurable,
+            ),
+        ] {
+            schema
+                .struct_type::<PartialPropertyDescriptor>()
+                .field(schema_field)
+                .read(&partial, schema, function)
+                .store(flag_local, function);
+            let field = converted.field(descriptor_field);
+            field.present.load(function);
+            self.open_frame(ControlFrameKind::If, function);
+            field.value.set_boolean(flag_local, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        for (schema_field, descriptor_field) in [
+            (
+                PartialPropertyDescriptorSchema::VALUE,
+                DescriptorField::Value,
+            ),
+            (
+                PartialPropertyDescriptorSchema::GETTER,
+                DescriptorField::Get,
+            ),
+            (
+                PartialPropertyDescriptorSchema::SETTER,
+                DescriptorField::Set,
+            ),
+        ] {
+            let stored = schema.reserve_gc_local(function).initialize(
+                schema
+                    .struct_type::<PartialPropertyDescriptor>()
+                    .field(schema_field)
+                    .read(&partial, schema, function)
+                    .reference(),
+                function,
+            );
+            schema.struct_type::<StoredValue>().read_into(
+                &stored,
+                &converted.field(descriptor_field).value,
+                schema,
+                function,
+            );
+            stored.clear(function);
+        }
+        partial.clear(function);
+        Ok(converted)
+    }
+
+    pub(crate) fn compile_object_to_property_descriptor_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::gc_types::{GcOperand, PartialPropertyDescriptor, StoredValue};
+        use crate::runtime_helpers::{
+            HelperParameters, ObjectToPropertyDescriptorParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::ObjectToPropertyDescriptor);
+        let parameters = self.helper_parameters::<ObjectToPropertyDescriptorParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let descriptor = schema
+            .reserve_gc_local::<PartialPropertyDescriptor, crate::gc_types::Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let converted = self.emit_to_property_descriptor_kernel(
+            &parameters.source,
+            parameters.error_message_ordinal,
+            &mut function,
+        )?;
+        let value = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .struct_type::<StoredValue>()
+                .from_value(converted.field_locals(DescriptorField::Value).1, &mut function),
+            &mut function,
+        );
+        let getter = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .struct_type::<StoredValue>()
+                .from_value(converted.field_locals(DescriptorField::Get).1, &mut function),
+            &mut function,
+        );
+        let setter = schema.reserve_gc_local(&mut function).initialize(
+            schema
+                .struct_type::<StoredValue>()
+                .from_value(converted.field_locals(DescriptorField::Set).1, &mut function),
+            &mut function,
+        );
+        let record = schema.reserve_gc_local(&mut function).initialize(
+            schema.struct_type::<PartialPropertyDescriptor>().construct(
+                (
+                    GcOperand::boolean_local(converted.field_locals(DescriptorField::Value).0),
+                    GcOperand::boolean_local(converted.field_locals(DescriptorField::Writable).0),
+                    GcOperand::boolean_local(converted.field_locals(DescriptorField::Get).0),
+                    GcOperand::boolean_local(converted.field_locals(DescriptorField::Set).0),
+                    GcOperand::boolean_local(converted.field_locals(DescriptorField::Enumerable).0),
+                    GcOperand::boolean_local(
+                        converted.field_locals(DescriptorField::Configurable).0,
+                    ),
+                    GcOperand::reference(&value, schema),
+                    GcOperand::reference(&getter, schema),
+                    GcOperand::reference(&setter, schema),
+                    GcOperand::boolean_local(converted.writable_flag()),
+                    GcOperand::boolean_local(converted.enumerable_flag()),
+                    GcOperand::boolean_local(converted.configurable_flag()),
+                ),
+                &mut function,
+            ),
+            &mut function,
+        );
+        descriptor.replace(record.load(schema, &mut function).nullable(), &mut function);
+        record.clear(&mut function);
+        setter.clear(&mut function);
+        getter.clear(&mut function);
+        value.clear(&mut function);
+        converted.clear(schema, &mut function);
+        self.completion().initialize(&mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        descriptor.load(schema, &mut function);
+        descriptor.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_to_property_descriptor_kernel(
+        &mut self,
+        source: &ValueLocals,
+        error_message_ordinal: I32Local,
         function: &mut Function,
     ) -> Result<ReservedPropertyDescriptorLocals, EmitError> {
         let schema = self.runtime_schema();
@@ -1553,12 +1804,29 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_is_heap_object_like_tag_i32(source.tag(), function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_throw_runtime_error(
-            scriptw_ir::NativeErrorKind::TypeError,
-            type_error_message,
-            &pending,
-            function,
-        )?;
+        function.rarely_reached();
+        let realm = self.emit_execution_realm(function);
+        let error = schema
+            .call_helper(
+                crate::runtime_helpers::RuntimeErrorInRealmArguments::new(
+                    scriptw_ir::NativeErrorKind::TypeError,
+                    &realm,
+                    error_message_ordinal,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(
+                schema,
+                schema.reserve_gc_local::<crate::gc_types::NativeErrorObject, _>(function),
+                function,
+            );
+        let err_value = schema.reserve_value_local(function);
+        err_value.set_reference(&error, schema, function);
+        pending.set_throw(&err_value, function);
+        err_value.clear(function);
+        error.clear(function);
+        realm.clear(function);
         self.completion().copy_from(&pending, function);
         self.emit_propagate_current_throw(function);
         self.pop_control(ControlFrameKind::If);

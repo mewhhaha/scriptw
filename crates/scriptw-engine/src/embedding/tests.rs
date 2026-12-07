@@ -687,3 +687,223 @@ fn standalone_main_excludes_retained_embedding_and_snapshot_access() {
         .contains("one-shot evaluate"));
     assert_output(instance.evaluate(&mut store).unwrap(), "42");
 }
+
+#[test]
+fn prepared_fresh_tenants_recycle_untouched_shared_memory_and_isolate_sab_and_snapshots() {
+    let source = r#"
+        export function runPlain() {
+            return Promise.resolve(42);
+        }
+        export function writeSab(value) {
+            const sab = new SharedArrayBuffer(16);
+            const view = new Int32Array(sab);
+            Atomics.store(view, 0, value);
+            return Atomics.load(view, 0);
+        }
+    "#;
+    let artifact = artifact(source, ForeignModuleRegistry::default());
+    let engine = shared_wasm_engine().unwrap();
+    let runtime = EmbeddedRuntime::compile(&engine, &artifact).unwrap();
+    let pool = runtime
+        .shared_memory_pool
+        .as_ref()
+        .expect("on-demand R+P runtime enables 0-page shared memory recycling");
+    assert_eq!(pool.idle_len(), 0);
+
+    // 1. Fresh prepared tenant that never allocates a SharedArrayBuffer recycles
+    //    its pristine 0-page reservation and defers lazy promise/realm roots on instantiate.
+    let prepared = runtime.prepare_standard().unwrap();
+    let mut store1 = store(&runtime, 0.0);
+    let ptr1 = store1
+        .data()
+        .shared_memory_backing
+        .as_ref()
+        .unwrap()
+        .memory
+        .data_ptr() as usize;
+    let instance1 = prepared.instantiate(&mut store1).unwrap();
+    assert!(
+        !instance1.bridges.has_resolved_lazy_roots(),
+        "instantiate must defer promise and realm root export lookups"
+    );
+    let initial_pages = store1
+        .data()
+        .shared_memory_backing
+        .as_ref()
+        .unwrap()
+        .memory
+        .size();
+    assert!(initial_pages <= 1);
+    assert!(matches!(
+        instance1.evaluate(&mut store1).unwrap().completion,
+        ObservedCompletion::Normal(_)
+    ));
+    drop(store1);
+    assert_eq!(pool.idle_len(), 1);
+
+    // 2. Next prepared tenant pops the exact recycled 0-page memory, resolves
+    //    promise/realm lazily on retained use, and captures a 0-page snapshot.
+    let mut store2 = store(&runtime, 0.0);
+    {
+        let mem2 = &store2.data().shared_memory_backing.as_ref().unwrap().memory;
+        assert_eq!(mem2.data_ptr() as usize, ptr1);
+        assert_eq!(mem2.size(), initial_pages);
+        assert_eq!(mem2.growth_generation(), 0);
+    }
+    assert_eq!(pool.idle_len(), 0);
+    let mut instance2 = prepared.instantiate(&mut store2).unwrap();
+    assert!(matches!(
+        instance2.initialize(&mut store2).unwrap(),
+        EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+    ));
+    let run_plain = instance2
+        .get_export(&mut store2, "runPlain")
+        .unwrap()
+        .into_value();
+    let write_sab = instance2
+        .get_export(&mut store2, "writeSab")
+        .unwrap()
+        .into_value();
+    let promise = instance2
+        .call(&mut store2, &run_plain, None, &[])
+        .unwrap()
+        .into_value();
+    match instance2.promise_state(&mut store2, &promise).unwrap() {
+        JsPromiseState::Fulfilled(v) => assert_eq!(v.as_number(), Some(42.0)),
+        other => panic!("expected fulfilled promise, got {other:?}"),
+    }
+    assert!(instance2.bridges.has_resolved_lazy_roots());
+    let zero_page_snapshot = instance2
+        .capture_snapshot(&mut store2, &[&run_plain, &write_sab])
+        .unwrap();
+
+    // 3. Allocating a SharedArrayBuffer grows the shared memory; dropping the
+    //    Store must NEVER recycle a grown memory back into the pool.
+    let written = instance2
+        .call_with_host_arguments(
+            &mut store2,
+            &write_sab,
+            None,
+            &[HostArgument::Number(777.0)],
+        )
+        .unwrap()
+        .into_value();
+    assert_eq!(written.as_number(), Some(777.0));
+    assert!(
+        store2
+            .data()
+            .shared_memory_backing
+            .as_ref()
+            .unwrap()
+            .memory
+            .size()
+            > 0
+    );
+    // The local SAB is unreachable so Major GC sweeps its ExternRef, while the
+    // linear shared memory remains grown (`size() > 0`) inside the snapshot.
+    let grown_shared_snapshot = instance2
+        .capture_snapshot(&mut store2, &[&write_sab])
+        .unwrap();
+    drop(store2);
+    assert_eq!(
+        pool.idle_len(),
+        0,
+        "grown shared memory must not return to the 0-page pool"
+    );
+
+    // 4. Direct snapshot restore of a 0-page snapshot recycles cleanly, while a
+    //    snapshot with grown shared memory grows the target memory and never recycles it.
+    let (mut snap_zero_store, snap_zero_inst, snap_zero_vals) = runtime
+        .instantiate_from_snapshot(RealmBuilder::new().build(), (), &zero_page_snapshot)
+        .unwrap();
+    assert_eq!(
+        snap_zero_store
+            .data()
+            .shared_memory_backing
+            .as_ref()
+            .unwrap()
+            .memory
+            .size(),
+        initial_pages
+    );
+    let snap_promise = snap_zero_inst
+        .call(&mut snap_zero_store, &snap_zero_vals[0], None, &[])
+        .unwrap()
+        .into_value();
+    match snap_zero_inst
+        .promise_state(&mut snap_zero_store, &snap_promise)
+        .unwrap()
+    {
+        JsPromiseState::Fulfilled(v) => assert_eq!(v.as_number(), Some(42.0)),
+        other => panic!("expected fulfilled promise from 0-page snapshot, got {other:?}"),
+    }
+    drop(snap_zero_store);
+    assert_eq!(pool.idle_len(), 1);
+
+    let (mut snap_grown_store, snap_grown_inst, snap_grown_vals) = runtime
+        .instantiate_from_snapshot(RealmBuilder::new().build(), (), &grown_shared_snapshot)
+        .unwrap();
+    assert_eq!(pool.idle_len(), 0);
+    assert!(
+        snap_grown_store
+            .data()
+            .shared_memory_backing
+            .as_ref()
+            .unwrap()
+            .memory
+            .size()
+            > 0
+    );
+    let grown_out = snap_grown_inst
+        .call_with_host_arguments(
+            &mut snap_grown_store,
+            &snap_grown_vals[0],
+            None,
+            &[HostArgument::Number(999.0)],
+        )
+        .unwrap()
+        .into_value();
+    assert_eq!(grown_out.as_number(), Some(999.0));
+    drop(snap_grown_store);
+    assert_eq!(
+        pool.idle_len(),
+        0,
+        "snapshot restore that grew shared memory must not recycle"
+    );
+
+    // 5. Exposing shared memory to a caller-owned Linker via `register` disables
+    //    recycling even when the memory remains 0 pages.
+    let mut linked_store = store(&runtime, 0.0);
+    let mut linked_linker = WasmtimeLinker::new(&engine);
+    runtime
+        .register(&mut linked_store, &mut linked_linker)
+        .unwrap();
+    let linked_inst = runtime
+        .instantiate(&mut linked_store, &mut linked_linker)
+        .unwrap();
+    assert!(matches!(
+        linked_inst.evaluate(&mut linked_store).unwrap().completion,
+        ObservedCompletion::Normal(_)
+    ));
+    drop(linked_store);
+    assert_eq!(
+        pool.idle_len(),
+        0,
+        "caller-owned Linker registration must opt out of 0-page recycling"
+    );
+    drop(linked_linker);
+
+    // 6. Pooled Engines never attach a 0-page shared memory pool so idle slots
+    //    never retain Wasmtime PoolMemoryPermits past Store drop.
+    let mut pooled_config = WasmtimeConfig::new();
+    configure_wasm_runtime(
+        &mut pooled_config,
+        NativeCompilationPolicy::Fast,
+        crate::CompilationJobs::current(),
+    );
+    let (pooled_engine, _) = crate::PooledStores::sequential()
+        .engine(&pooled_config)
+        .unwrap();
+    let pooled_runtime = EmbeddedRuntime::compile(&pooled_engine, &artifact).unwrap();
+    assert!(pooled_runtime.shared_memory_pool.is_none());
+}

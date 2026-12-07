@@ -91,11 +91,102 @@ pub(crate) struct InstantiatedActivationSlots(std::collections::BTreeSet<u32>);
 /// `lexical_mutable_slots` tracks, for each nested lexical environment pushed
 /// inside the body (`environment_depth`), which slot indices have static
 /// `EnvironmentBindingMutabilityIr::Mutable`.
+/// Identity of an environment slot invariant across pushing/popping nested
+/// lexical environments within a single function body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum DefiniteEnvSlotKey {
+    /// A slot in this body's root activation (`depth == 0`) or a nested
+    /// lexical environment pushed inside this body (`depth >= 1`).
+    /// For `hops <= environment_depth`: `depth = environment_depth - hops`.
+    LocalEnv { depth: u32, slot: u32 },
+    /// A slot in a captured enclosing environment (`hops > environment_depth`).
+    /// `hops_above_root = hops - environment_depth` (`>= 1`).
+    OuterEnv { hops_above_root: u32, slot: u32 },
+}
+
+/// Flow-sensitive set of non-captured locals and environment slots whose
+/// initialization latch is guaranteed set on every CFG path reaching the
+/// current Wasm instruction.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DefiniteInitState {
+    locals: Vec<crate::emit::LocalBindingId>,
+    env_slots: std::collections::BTreeSet<DefiniteEnvSlotKey>,
+}
+
+impl DefiniteInitState {
+    fn contains_local(&self, id: crate::emit::LocalBindingId) -> bool {
+        self.locals.contains(&id)
+    }
+
+    fn insert_local(&mut self, id: crate::emit::LocalBindingId) {
+        if !self.locals.contains(&id) {
+            self.locals.push(id);
+        }
+    }
+
+    fn remove_local(&mut self, id: crate::emit::LocalBindingId) {
+        self.locals.retain(|&existing| existing != id);
+    }
+
+    fn contains_env_slot(&self, key: DefiniteEnvSlotKey) -> bool {
+        self.env_slots.contains(&key)
+    }
+
+    fn insert_env_slot(&mut self, key: DefiniteEnvSlotKey) {
+        self.env_slots.insert(key);
+    }
+
+    fn remove_env_slot(&mut self, key: DefiniteEnvSlotKey) {
+        self.env_slots.remove(&key);
+    }
+
+    fn clear_env_depth_from(&mut self, min_depth: u32) {
+        self.env_slots.retain(|key| {
+            !matches!(
+                key,
+                DefiniteEnvSlotKey::LocalEnv { depth, .. } if *depth >= min_depth
+            )
+        });
+    }
+
+    fn retain_env_depth_slots(&mut self, target_depth: u32, keep_slots: &[u32]) {
+        self.env_slots.retain(|key| match key {
+            DefiniteEnvSlotKey::LocalEnv { depth, slot } if *depth == target_depth => {
+                keep_slots.contains(slot)
+            }
+            DefiniteEnvSlotKey::LocalEnv { depth, .. } if *depth > target_depth => false,
+            _ => true,
+        });
+    }
+
+    pub(crate) fn intersect_with(&mut self, other: &Self) {
+        self.locals.retain(|id| other.locals.contains(id));
+        self.env_slots.retain(|key| other.env_slots.contains(key));
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FrameInitEntry {
+    pre_state: DefiniteInitState,
+    untracked_if: bool,
+    then_exit_state: Option<DefiniteInitState>,
+}
+
+/// Tracks flow-sensitive definite initialization in lockstep with
+/// `FunctionBuilder::control_stack`.
+#[derive(Debug, Default)]
+pub(crate) struct DefiniteInitTracker {
+    current: DefiniteInitState,
+    frames: Vec<FrameInitEntry>,
+    untracked_if_depth: u32,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct RootCellTables {
     own_table: Option<GcLocal<BindingCellTable, NonNullable>>,
     lazy_tables: Vec<(u32, GcLocal<BindingCellTable, Nullable>)>,
     lexical_mutable_slots: Vec<Vec<u32>>,
+    pub(crate) definite_init: DefiniteInitTracker,
 }
 
 impl RootCellTables {
@@ -279,6 +370,10 @@ impl<'a> FunctionBuilder<'a> {
             .lexical_mutable_slots
             .push(mutable_slots);
         self.environment_depth += 1;
+        self.root_cell_tables
+            .definite_init
+            .current
+            .clear_env_depth_from(self.environment_depth);
     }
 
     pub(crate) fn emit_leave_lexical_environment(&mut self, function: &mut Function) {
@@ -300,6 +395,10 @@ impl<'a> FunctionBuilder<'a> {
         self.root_cell_tables
             .lexical_mutable_slots
             .truncate(self.environment_depth as usize);
+        self.root_cell_tables
+            .definite_init
+            .current
+            .clear_env_depth_from(self.environment_depth + 1);
         let outer_scope_count = self.binding_scopes.len().saturating_sub(1);
         for scope in &mut self.binding_scopes[..outer_scope_count] {
             for storage in scope.values_mut() {
@@ -376,6 +475,19 @@ impl<'a> FunctionBuilder<'a> {
         }
         value.clear(function);
         self.replace_current_environment(record.load(schema, function).nullable(), function);
+        let depth = self.environment_depth;
+        let tracker = &mut self.root_cell_tables.definite_init;
+        tracker
+            .current
+            .retain_env_depth_slots(depth, &environment.per_iteration_slots);
+        for frame in &mut tracker.frames {
+            frame
+                .pre_state
+                .retain_env_depth_slots(depth, &environment.per_iteration_slots);
+            if let Some(then_exit) = &mut frame.then_exit_state {
+                then_exit.retain_env_depth_slots(depth, &environment.per_iteration_slots);
+            }
+        }
         record.clear(function);
         parent.clear(function);
         previous.clear(function);
@@ -808,6 +920,194 @@ impl<'a> FunctionBuilder<'a> {
         source.clear(function);
     }
 
+    pub(crate) fn is_resumable_function(&self) -> bool {
+        self.current_function_meta().is_some_and(|meta| {
+            matches!(
+                meta.protocol().execution_kind(),
+                scriptw_ir::FunctionExecutionKind::Generator
+                    | scriptw_ir::FunctionExecutionKind::Async
+                    | scriptw_ir::FunctionExecutionKind::AsyncGenerator
+            )
+        })
+    }
+
+    pub(crate) fn definite_init_recording_enabled(&self) -> bool {
+        self.root_cell_tables.definite_init.untracked_if_depth == 0
+            && !self.is_resumable_function()
+    }
+
+    pub(crate) fn is_unchecked_lexical_storage(&self, storage: BindingStorage) -> bool {
+        matches!(
+            storage,
+            BindingStorage::Local(id) if self.local_binding(id).is_unchecked_lexical()
+        )
+    }
+
+    fn definite_env_slot_key(&self, slot: u32, hops: u32) -> DefiniteEnvSlotKey {
+        if let Some(hops_above_root) = hops.checked_sub(self.environment_depth) {
+            if hops_above_root == 0 {
+                DefiniteEnvSlotKey::LocalEnv { depth: 0, slot }
+            } else {
+                DefiniteEnvSlotKey::OuterEnv {
+                    hops_above_root,
+                    slot,
+                }
+            }
+        } else {
+            DefiniteEnvSlotKey::LocalEnv {
+                depth: self.environment_depth - hops,
+                slot,
+            }
+        }
+    }
+
+    pub(crate) fn is_local_definitely_initialized(&self, id: crate::emit::LocalBindingId) -> bool {
+        !self.is_resumable_function()
+            && self
+                .root_cell_tables
+                .definite_init
+                .current
+                .contains_local(id)
+    }
+
+    pub(crate) fn is_env_slot_definitely_initialized(&self, slot: u32, hops: u32) -> bool {
+        if self.is_resumable_function() {
+            return false;
+        }
+        let key = self.definite_env_slot_key(slot, hops);
+        self.root_cell_tables
+            .definite_init
+            .current
+            .contains_env_slot(key)
+    }
+
+    pub(crate) fn mark_local_definitely_initialized(&mut self, id: crate::emit::LocalBindingId) {
+        if self.definite_init_recording_enabled() {
+            self.root_cell_tables
+                .definite_init
+                .current
+                .insert_local(id);
+        }
+    }
+
+    pub(crate) fn mark_env_slot_definitely_initialized(&mut self, slot: u32, hops: u32) {
+        if self.definite_init_recording_enabled() {
+            let key = self.definite_env_slot_key(slot, hops);
+            self.root_cell_tables
+                .definite_init
+                .current
+                .insert_env_slot(key);
+        }
+    }
+
+    pub(crate) fn clear_definitely_initialized_local(&mut self, id: crate::emit::LocalBindingId) {
+        let tracker = &mut self.root_cell_tables.definite_init;
+        tracker.current.remove_local(id);
+        for frame in &mut tracker.frames {
+            frame.pre_state.remove_local(id);
+            if let Some(then_exit) = &mut frame.then_exit_state {
+                then_exit.remove_local(id);
+            }
+        }
+    }
+
+    pub(crate) fn clear_definitely_initialized_env_slot(&mut self, slot: u32, hops: u32) {
+        let key = self.definite_env_slot_key(slot, hops);
+        let tracker = &mut self.root_cell_tables.definite_init;
+        tracker.current.remove_env_slot(key);
+        for frame in &mut tracker.frames {
+            frame.pre_state.remove_env_slot(key);
+            if let Some(then_exit) = &mut frame.then_exit_state {
+                then_exit.remove_env_slot(key);
+            }
+        }
+    }
+
+    pub(crate) fn push_definite_init_frame(&mut self, untracked_if: bool) {
+        let tracker = &mut self.root_cell_tables.definite_init;
+        let pre_state = tracker.current.clone();
+        if untracked_if {
+            tracker.untracked_if_depth += 1;
+        }
+        tracker.frames.push(FrameInitEntry {
+            pre_state,
+            untracked_if,
+            then_exit_state: None,
+        });
+    }
+
+    pub(crate) fn pop_definite_init_frame_restore(&mut self) {
+        let tracker = &mut self.root_cell_tables.definite_init;
+        let entry = tracker
+            .frames
+            .pop()
+            .expect("definite-init frame stack must match control_stack");
+        if entry.untracked_if {
+            tracker.untracked_if_depth = tracker
+                .untracked_if_depth
+                .checked_sub(1)
+                .expect("untracked_if_depth must not underflow");
+        }
+        tracker.current = entry.pre_state;
+    }
+
+    pub(crate) fn enter_definite_init_tracked_if_else(&mut self) {
+        let tracker = &mut self.root_cell_tables.definite_init;
+        let entry = tracker
+            .frames
+            .last_mut()
+            .expect("tracked if frame must be open before else");
+        debug_assert!(!entry.untracked_if);
+        let pre_state = entry.pre_state.clone();
+        let then_exit = std::mem::replace(&mut tracker.current, pre_state);
+        entry.then_exit_state = Some(then_exit);
+    }
+
+    pub(crate) fn pop_definite_init_tracked_if_with_else(
+        &mut self,
+        then_exits: bool,
+        else_exits: bool,
+    ) {
+        let recording = self.definite_init_recording_enabled();
+        let tracker = &mut self.root_cell_tables.definite_init;
+        let entry = tracker
+            .frames
+            .pop()
+            .expect("tracked if frame stack must match control_stack");
+        debug_assert!(!entry.untracked_if);
+        let then_exit = entry
+            .then_exit_state
+            .expect("tracked else must precede tracked if close");
+        let else_exit = std::mem::replace(&mut tracker.current, entry.pre_state);
+        if !recording {
+            return;
+        }
+        match (then_exits, else_exits) {
+            (false, false) => {
+                let mut joined = then_exit;
+                joined.intersect_with(&else_exit);
+                tracker.current = joined;
+            }
+            (false, true) => {
+                tracker.current = then_exit;
+            }
+            (true, false) => {
+                tracker.current = else_exit;
+            }
+            (true, true) => {}
+        }
+    }
+
+    pub(crate) fn snapshot_definite_init(&self) -> DefiniteInitState {
+        self.root_cell_tables.definite_init.current.clone()
+    }
+
+    pub(crate) fn restore_definite_init(&mut self, state: DefiniteInitState) {
+        if self.definite_init_recording_enabled() {
+            self.root_cell_tables.definite_init.current = state;
+        }
+    }
+
     /// Whether a use of the slot `hops` records above the current environment
     /// must test the cell's initialized flag.
     ///
@@ -815,10 +1115,13 @@ impl<'a> FunctionBuilder<'a> {
     /// a root-relative cell: `root_hops == 0` is the body's own activation
     /// record (or, for a body without one, the captured record at hop 0), and
     /// every other root distance is the analyzed captured chain whose
-    /// `CapturedBindingIr` records the same slot and hops. Only those two
-    /// proofs omit the test; block, body and head records inside the body
-    /// (`hops < environment_depth`) are always checked.
+    /// `CapturedBindingIr` records the same slot and hops. Flow-sensitive
+    /// definite initialization also proves slots already initialized or checked
+    /// along all paths reaching the current program point.
     pub(crate) fn env_slot_initialization(&self, slot: u32, hops: u32) -> EnvSlotInitialization {
+        if self.is_env_slot_definitely_initialized(slot, hops) {
+            return EnvSlotInitialization::BeforeAnyReference;
+        }
         let Some(root_hops) = hops.checked_sub(self.environment_depth) else {
             return EnvSlotInitialization::Checked;
         };
@@ -1068,6 +1371,7 @@ impl<'a> FunctionBuilder<'a> {
         let cell = self.emit_binding_cell_local(slot, hops, function);
         self.emit_initialize_environment_cell(&cell, value, function);
         cell.clear(function);
+        self.mark_env_slot_definitely_initialized(slot, hops);
     }
 
     /// FunctionDeclarationInstantiation reuses the initialized arguments value
@@ -1103,6 +1407,7 @@ impl<'a> FunctionBuilder<'a> {
                 let binding = self.local_binding(id);
                 binding.value().set_undefined(function);
                 binding.mark_initialized(function);
+                self.mark_local_definitely_initialized(id);
             }
             BindingStorage::EnvSlot { slot, hops } => {
                 let schema = self.runtime_schema();
@@ -1122,6 +1427,7 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         match storage {
             BindingStorage::Local(id) => {
+                self.clear_definitely_initialized_local(id);
                 let binding = self.local_binding(id);
                 binding.value().set_undefined(function);
                 function.instruction(&Instruction::I32Const(0));
@@ -1131,6 +1437,7 @@ impl<'a> FunctionBuilder<'a> {
                     .store(function);
             }
             BindingStorage::EnvSlot { slot, hops } => {
+                self.clear_definitely_initialized_env_slot(slot, hops);
                 let cell = self.emit_binding_cell_local(slot, hops, function);
                 let value = schema.reserve_value_local(function);
                 value.set_undefined(function);
@@ -1156,6 +1463,7 @@ impl<'a> FunctionBuilder<'a> {
                 let binding = self.local_binding(id);
                 binding.value().copy_from(value, function);
                 binding.mark_initialized(function);
+                self.mark_local_definitely_initialized(id);
             }
             BindingStorage::EnvSlot { slot, hops } => {
                 self.write_env_slot_from_locals(slot, hops, value, function);
@@ -1226,6 +1534,9 @@ impl<'a> FunctionBuilder<'a> {
                 self.emit_propagate_current_throw(function);
                 self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
+                // Normal fallthrough proves BindingCell.INITIALIZED (following
+                // any import TARGET) is true, and it is a monotonic latch.
+                self.mark_env_slot_definitely_initialized(slot, hops);
             }
         }
         Ok(())
@@ -1259,6 +1570,12 @@ impl<'a> FunctionBuilder<'a> {
             self.emit_propagate_current_throw(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
+            // A linked module import cell checks its own INITIALIZED flag on
+            // write rather than TARGET.INITIALIZED; record only cells that
+            // cannot be indirect imports.
+            if !self.cells_may_be_linked() || hops < self.environment_depth {
+                self.mark_env_slot_definitely_initialized(slot, hops);
+            }
         }
         if self.env_slot_is_statically_mutable(slot, hops) {
             self.emit_write_environment_cell(cell, value, function);
@@ -1334,6 +1651,7 @@ impl<'a> FunctionBuilder<'a> {
                         .initialization_check()
                         .expect("captured arguments preserve their source initialization state")
                         .store(function);
+                    self.clear_definitely_initialized_local(id);
                 }
                 schema.release_i32_local(initialized, function);
                 value.clear(function);
@@ -1543,6 +1861,8 @@ impl<'a> FunctionBuilder<'a> {
         };
         let storage = if let Some(slot) = self.owned_env_slot(&name) {
             BindingStorage::EnvSlot { slot, hops: 0 }
+        } else if !self.is_resumable_function() {
+            self.allocate_unchecked_lexical_binding(function)
         } else {
             self.allocate_local_binding(BindingMode::Const, function)
         };
@@ -1788,6 +2108,9 @@ impl<'a> FunctionBuilder<'a> {
         id: crate::emit::LocalBindingId,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        if self.is_local_definitely_initialized(id) {
+            return Ok(());
+        }
         if let Some(initialized) = self.local_binding(id).initialization_check() {
             initialized.load(function);
             function.instruction(&Instruction::I32Eqz);
@@ -1796,8 +2119,32 @@ impl<'a> FunctionBuilder<'a> {
             self.emit_propagate_current_throw(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
+            self.mark_local_definitely_initialized(id);
         }
         Ok(())
+    }
+
+    pub(crate) fn allocate_unchecked_binding(
+        &mut self,
+        name: String,
+        mode: BindingMode,
+        _kind: ValueKind,
+        function: &mut Function,
+    ) -> BindingStorage {
+        let storage = match mode {
+            BindingMode::Let | BindingMode::Const if self.owned_env_slot(&name).is_some() => self
+                .activation_owned_binding_storage(&name)
+                .expect("owned env slot must exist"),
+            BindingMode::Let | BindingMode::Const => {
+                self.allocate_unchecked_lexical_binding(function)
+            }
+            BindingMode::Var => panic!("var bindings are hoisted"),
+        };
+        self.binding_scopes
+            .last_mut()
+            .expect("binding scope stack must exist")
+            .insert(name, storage);
+        storage
     }
 
     pub(crate) fn allocate_binding(

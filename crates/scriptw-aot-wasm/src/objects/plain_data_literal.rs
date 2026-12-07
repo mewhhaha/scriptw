@@ -40,20 +40,55 @@ impl PlainDataPrototype {
         match self {
             Self::Null => slot.initialize_null(schema, f),
             Self::Object => {
-                let realm = builder.emit_execution_realm_to_local(f);
-                let stored = builder.emit_load_non_array_realm_intrinsic_stored(
-                    &realm,
-                    NonArrayRealmIntrinsicSlot::ObjectPrototype,
-                    f,
-                );
+                // ObjectPrototype is eagerly initialized at Realm birth, so
+                // stack-chain context/environment -> Realm -> intrinsics ->
+                // ObjectPrototype -> OrdinaryObject without intermediate locals.
+                let realm = if let Some(context) = builder
+                    .body_entry_locals()
+                    .and_then(|entry| entry.function_context())
+                {
+                    schema
+                        .field(FunctionContextSchema::REALM)
+                        .read(context, schema, f)
+                        .reference()
+                } else {
+                    f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                        schema.reference_type::<RealmRecord>(GcNullability::NonNullable),
+                    ))));
+                    let defining_realm = schema
+                        .struct_type::<Environment>()
+                        .field(EnvironmentSchema::DEFINING_REALM);
+                    let _ = defining_realm
+                        .read(builder.current_environment(), schema, f)
+                        .reference();
+                    f.instruction(&Instruction::BrOnNonNull(0));
+                    let environment = builder.emit_source_global_environment_to_local(f);
+                    let realm = defining_realm
+                        .read(&environment, schema, f)
+                        .reference()
+                        .require_non_null(f);
+                    environment.clear(f);
+                    f.instruction(&Instruction::End);
+                    realm
+                };
+                let intrinsics = schema
+                    .field(RealmRecordSchema::INTRINSICS)
+                    .read_top(realm, f)
+                    .reference();
+                let stored = schema
+                    .array_type::<IntrinsicTable>()
+                    .read_top(
+                        intrinsics,
+                        GcIndex::Constant(NonArrayRealmIntrinsicSlot::ObjectPrototype.gc_index()),
+                        f,
+                    )
+                    .reference();
                 let reference = schema
                     .field(StoredValueSchema::REFERENCE)
-                    .read(&stored, schema, f)
+                    .read_top(stored, f)
                     .cast_reference::<OrdinaryObject>(schema, f)
                     .upcast()
                     .nullable();
-                stored.clear(f);
-                realm.clear(f);
                 slot.initialize(reference, f)
             }
         }
@@ -129,24 +164,24 @@ impl<'ir> PlainDataLiteral<'ir> {
             && !builder.in_builtin_fallback_region()
         {
             let prototype = self.prototype.reference(builder, function);
-            let storage = schema.reserve_gc_local(function).initialize(
+            let storage = schema.reserve_non_null_gc_local(function).initialize(
                 schema
                     .empty_compact_storage(function)
                     .upcast::<CompactDataStorage>()
                     .upcast(),
                 function,
             );
-            let object = schema.reserve_gc_local(function).initialize(
-                builder.emit_alloc_object_header_with_prototype_reference(
-                    &prototype,
-                    GcOperand::boolean(false),
-                    &storage,
-                    function,
-                ),
+            output
+                .tag()
+                .set_constant(WasmRuntimeValueTag::Object as i32, function);
+            output.scalar().set_constant(0, function);
+            let _ = builder.emit_alloc_object_header_with_prototype_reference(
+                &prototype,
+                GcOperand::boolean(false),
+                &storage,
                 function,
             );
-            output.set_reference(&object, schema, function);
-            object.clear(function);
+            output.reference().store(function);
             storage.clear(function);
             prototype.clear(function);
             return Ok(());
@@ -242,18 +277,30 @@ impl<'ir> PlainDataLiteral<'ir> {
                 for slot in values.len()..super::compact_data::INLINE_COMPACT_FIELDS {
                     packed_tags |= WasmRuntimeValueTag::Undefined.tag() << (slot * 8);
                 }
-                let tags = schema.reserve_i32_local(f);
-                f.instruction(&Instruction::I32Const(packed_tags));
-                // Each runtime tag is already a byte-sized discriminant.
-                for (slot, tag) in dynamic_tags {
-                    tag.load(f);
-                    if slot > 0 {
-                        f.instruction(&Instruction::I32Const((slot * 8) as i32));
-                        f.instruction(&Instruction::I32Shl);
+                let tags = (!dynamic_tags.is_empty()).then(|| {
+                    let tags = schema.reserve_i32_local(f);
+                    let mut first = true;
+                    if packed_tags != 0 {
+                        f.instruction(&Instruction::I32Const(packed_tags));
+                        first = false;
                     }
-                    f.instruction(&Instruction::I32Or);
-                }
-                tags.store(f);
+                    // Each runtime tag is already a byte-sized discriminant.
+                    for (slot, tag) in dynamic_tags {
+                        tag.load(f);
+                        if slot > 0 {
+                            f.instruction(&Instruction::I32Const((slot * 8) as i32));
+                            f.instruction(&Instruction::I32Shl);
+                        }
+                        if !first {
+                            f.instruction(&Instruction::I32Or);
+                        }
+                        first = false;
+                    }
+                    tags.store(f);
+                    tags
+                });
+                let tags_operand =
+                    tags.map_or(GcOperand::i32(packed_tags), GcOperand::i32_local);
                 let scalar_operand = |index: usize| {
                     values
                         .get(index)
@@ -267,7 +314,7 @@ impl<'ir> PlainDataLiteral<'ir> {
                 let inline = schema.struct_type::<InlineCompactDataStorage>().construct(
                     (
                         GcOperand::reference(&shape, schema),
-                        GcOperand::i32_local(tags),
+                        tags_operand,
                         scalar_operand(0),
                         scalar_operand(1),
                         scalar_operand(2),
@@ -279,21 +326,23 @@ impl<'ir> PlainDataLiteral<'ir> {
                     ),
                     f,
                 );
-                schema.release_i32_local(tags, f);
+                if let Some(tags) = tags {
+                    schema.release_i32_local(tags, f);
+                }
                 inline.upcast::<CompactDataStorage>().upcast()
             };
-            let base = schema.reserve_gc_local(f).initialize(storage, f);
-            let object = schema.reserve_gc_local(f).initialize(
-                builder.emit_alloc_object_header_with_prototype_reference(
-                    &prototype,
-                    GcOperand::boolean(false),
-                    &base,
-                    f,
-                ),
+            let base = schema.reserve_non_null_gc_local(f).initialize(storage, f);
+            output
+                .tag()
+                .set_constant(WasmRuntimeValueTag::Object as i32, f);
+            output.scalar().set_constant(0, f);
+            let _ = builder.emit_alloc_object_header_with_prototype_reference(
+                &prototype,
+                GcOperand::boolean(false),
+                &base,
                 f,
             );
-            output.set_reference(&object, schema, f);
-            object.clear(f);
+            output.reference().store(f);
             base.clear(f);
             prototype.clear(f);
             for value in values.into_iter().rev() {
@@ -312,15 +361,17 @@ impl<'ir> PlainDataLiteral<'ir> {
             builder.runtime_helper_base()?,
             f,
         ));
-        let object = schema.reserve_gc_local(f).initialize(object_reference, f);
-        let base = schema.reserve_gc_local(f).initialize(
+        let object = schema
+            .reserve_non_null_gc_local(f)
+            .initialize(object_reference, f);
+        let base = schema.reserve_non_null_gc_local(f).initialize(
             schema
                 .field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&object, schema, f)
                 .reference(),
             f,
         );
-        let storage = schema.reserve_gc_local(f).initialize(
+        let storage = schema.reserve_non_null_gc_local(f).initialize(
             base.load(schema, f)
                 .cast_subtype::<CompactDataStorage>(schema, f),
             f,
@@ -331,7 +382,7 @@ impl<'ir> PlainDataLiteral<'ir> {
         // specializes reference writes. The shared store handles both layouts.
         let array = (!cold).then(|| {
             schema
-                .reserve_gc_local::<ArrayCompactDataStorage, NonNullable>(f)
+                .reserve_non_null_gc_local::<ArrayCompactDataStorage>(f)
                 .initialize(storage.load(schema, f).cast_subtype(schema, f), f)
         });
         for (index, field) in self.fields.into_iter().enumerate() {
@@ -377,7 +428,7 @@ pub(super) fn emit_fixed_array_compact_storage(
     values: &[ValueLocals],
     f: &mut Function,
 ) -> GcStackReference<ObjectPropertyStorage> {
-    let tags = s.reserve_gc_local(f).initialize(
+    let tags = s.reserve_non_null_gc_local(f).initialize(
         s.array_type::<CompactTagArray>().fixed(
             values.iter().map(|value| GcOperand::i32_local(value.tag())),
             f,

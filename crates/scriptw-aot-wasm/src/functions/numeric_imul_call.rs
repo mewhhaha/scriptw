@@ -1,7 +1,7 @@
 //! Numeric Math (`imul`, unary, `min`/`max`) and 1-arg `String`/`Number`
 //! inline fast paths avoid argument storage after actual callee proof.
 use super::*;
-use crate::gc_types::{ScalarValue, StringValue, ValueLocals};
+use crate::gc_types::{I32Local, ScalarValue, StringValue, ValueLocals};
 
 impl FunctionBuilder<'_> {
     /// Static target knowledge selects a candidate; immutable code and current Realm
@@ -82,6 +82,7 @@ impl FunctionBuilder<'_> {
         handled.load(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
         // Non-Numbers, wrappers, foreign Realms and patched methods use the
         // original dispatch with these exact once-evaluated, rooted operands.
         let list = self.emit_pre_evaluated_arg_vector(&[&lhs, &rhs], function);
@@ -105,12 +106,14 @@ impl FunctionBuilder<'_> {
     /// Numeric-only unary Math builtins (`floor`, `ceil`, `trunc`, `abs`,
     /// `sqrt`) lower directly to a single Wasm f64 instruction after proving
     /// the current Realm's canonical builtin and a Number operand.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_numeric_math_unary_call(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[TypedExpr],
         builtin: StandardBuiltinId,
+        proven_builtin: Option<I32Local>,
         continuation: &CallContinuation,
         output: &ValueLocals,
         function: &mut Function,
@@ -133,37 +136,64 @@ impl FunctionBuilder<'_> {
             _ => return Ok(false),
         };
         let schema = self.runtime_schema();
-        let arg = schema.reserve_value_local(function);
-        self.compile_expr_to_value(arg_expr, &arg, function)?;
-        self.emit_propagate_current_throw_if_needed(function);
-        let handled = schema.reserve_i32_local(function);
-        function.instruction(&Instruction::I32Const(0));
-        handled.store(function);
-
-        self.emit_with_current_native_builtin(callee, builtin, function, |builder, function| {
+        let literal_bits = match arg_expr.expr {
+            ExprIr::Number(bits) => Some(bits),
+            _ => None,
+        };
+        let arg = if literal_bits.is_none() {
+            let arg = schema.reserve_value_local(function);
+            self.compile_expr_to_value(arg_expr, &arg, function)?;
+            self.emit_propagate_current_throw_if_needed(function);
+            Some(arg)
+        } else {
+            None
+        };
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(fallback, function);
+        if let Some(proven) = proven_builtin {
+            let proved = self.open_frame(ControlFrameKind::Block, function);
+            proven.load(function);
+            self.emit_branch_if_to_target(proved, function);
+            self.emit_current_native_builtin_or_branch(callee, builtin, fallback, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_current_native_builtin_or_branch(callee, builtin, fallback, function);
+        }
+        let bits = schema.reserve_i64_local(function);
+        if let Some(constant_bits) = literal_bits {
+            function.instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(
+                constant_bits,
+            ))));
+        } else {
+            let arg = arg.as_ref().expect("non-literal operand evaluated");
             arg.tag().load(function);
             function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-            function.instruction(&Instruction::I32Eq);
-            builder.open_frame(ControlFrameKind::If, function);
-            let bits = schema.reserve_i64_local(function);
+            function.instruction(&Instruction::I32Ne);
+            self.emit_branch_if_to_target(fallback, function);
             arg.scalar().load(function);
             function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&op);
-            function.instruction(&Instruction::I64ReinterpretF64);
-            bits.store(function);
-            output.set_number(bits, function);
-            schema.release_i64_local(bits, function);
-            function.instruction(&Instruction::I32Const(1));
-            handled.store(function);
-            builder.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            Ok(())
-        })?;
-
-        handled.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
-        let list = self.emit_pre_evaluated_arg_vector(&[&arg], function);
+        }
+        function.instruction(&op);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        bits.store(function);
+        output.set_number(bits, function);
+        schema.release_i64_local(bits, function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        let list = if let Some(constant_bits) = literal_bits {
+            let fallback_arg = schema.reserve_value_local(function);
+            fallback_arg.set_scalar(ScalarValue::NumberBits(constant_bits as i64), function);
+            let list = self.emit_pre_evaluated_arg_vector(&[&fallback_arg], function);
+            fallback_arg.clear(function);
+            list
+        } else {
+            let arg = arg.as_ref().expect("non-literal operand evaluated");
+            self.emit_pre_evaluated_arg_vector(&[arg], function)
+        };
         self.emit_indirect_call_with_argv_to_value(
             callee,
             receiver,
@@ -173,10 +203,11 @@ impl FunctionBuilder<'_> {
             function,
         )?;
         list.clear(function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(handled, function);
-        arg.clear(function);
+        if let Some(arg) = arg {
+            arg.clear(function);
+        }
         Ok(true)
     }
 
@@ -185,12 +216,14 @@ impl FunctionBuilder<'_> {
     /// Realm's canonical builtin and two Number operands. Wasm `f64.min` and
     /// `f64.max` match ECMAScript on NaN, signed zero (`-0` vs `+0`), and
     /// infinities.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit_numeric_math_binary_call(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[TypedExpr],
         builtin: StandardBuiltinId,
+        proven_builtin: Option<I32Local>,
         continuation: &CallContinuation,
         output: &ValueLocals,
         function: &mut Function,
@@ -218,39 +251,47 @@ impl FunctionBuilder<'_> {
         self.emit_propagate_current_throw_if_needed(function);
         self.compile_expr_to_value(right, &rhs, function)?;
         self.emit_propagate_current_throw_if_needed(function);
-        let handled = schema.reserve_i32_local(function);
-        function.instruction(&Instruction::I32Const(0));
-        handled.store(function);
-
-        self.emit_with_current_native_builtin(callee, builtin, function, |builder, function| {
+        let lhs_is_literal_number = matches!(left.expr, ExprIr::Number(_));
+        let rhs_is_literal_number = matches!(right.expr, ExprIr::Number(_));
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(fallback, function);
+        if let Some(proven) = proven_builtin {
+            let proved = self.open_frame(ControlFrameKind::Block, function);
+            proven.load(function);
+            self.emit_branch_if_to_target(proved, function);
+            self.emit_current_native_builtin_or_branch(callee, builtin, fallback, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+        } else {
+            self.emit_current_native_builtin_or_branch(callee, builtin, fallback, function);
+        }
+        if !lhs_is_literal_number {
             lhs.tag().load(function);
             function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::I32Ne);
+            self.emit_branch_if_to_target(fallback, function);
+        }
+        if !rhs_is_literal_number {
             rhs.tag().load(function);
             function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-            function.instruction(&Instruction::I32Eq);
-            function.instruction(&Instruction::I32And);
-            builder.open_frame(ControlFrameKind::If, function);
-            let bits = schema.reserve_i64_local(function);
-            lhs.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            rhs.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&op);
-            function.instruction(&Instruction::I64ReinterpretF64);
-            bits.store(function);
-            output.set_number(bits, function);
-            schema.release_i64_local(bits, function);
-            function.instruction(&Instruction::I32Const(1));
-            handled.store(function);
-            builder.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            Ok(())
-        })?;
-
-        handled.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        self.open_frame(ControlFrameKind::If, function);
+            function.instruction(&Instruction::I32Ne);
+            self.emit_branch_if_to_target(fallback, function);
+        }
+        let bits = schema.reserve_i64_local(function);
+        lhs.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        rhs.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&op);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        bits.store(function);
+        output.set_number(bits, function);
+        schema.release_i64_local(bits, function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
         let list = self.emit_pre_evaluated_arg_vector(&[&lhs, &rhs], function);
         self.emit_indirect_call_with_argv_to_value(
             callee,
@@ -261,9 +302,8 @@ impl FunctionBuilder<'_> {
             function,
         )?;
         list.clear(function);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(handled, function);
         rhs.clear(function);
         lhs.clear(function);
         Ok(true)
@@ -335,6 +375,7 @@ impl FunctionBuilder<'_> {
         handled.load(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
         let list = self.emit_pre_evaluated_arg_vector(&[&arg], function);
         self.emit_indirect_call_with_argv_to_value(
             callee,
@@ -461,6 +502,7 @@ impl FunctionBuilder<'_> {
         handled.load(function);
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
         let list = self.emit_pre_evaluated_arg_vector(&[&arg], function);
         self.emit_indirect_call_with_argv_to_value(
             callee,

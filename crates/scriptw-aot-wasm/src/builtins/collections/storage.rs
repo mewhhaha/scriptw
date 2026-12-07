@@ -207,7 +207,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::Else);
         let candidate = s.reserve_value_local(f);
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let unpacked = f.label_depth();
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let slow = f.label_depth();
+        f.rarely_taken(slow);
+        crate::gc_types::unpack_eqref_inline_fast_or_branch(stored, &candidate, slow, s, f);
+        f.branch_to_label(unpacked);
+        f.instruction(&Instruction::End);
         self.emit_unpack_eqref_into_value(stored, &candidate, f);
+        f.instruction(&Instruction::End);
         self.emit_tagged_payload_same_value_zero_i32(&candidate, needle, f)?;
         found.store(f);
         candidate.clear(f);
@@ -252,11 +261,10 @@ impl FunctionBuilder<'_> {
             },
             f,
         );
-        let helper_base = self.runtime_helper_base;
         self.emit_probe_prepared_map(
             record,
             &prepared,
-            |entry, _, f| Self::emit_map_entry_value(entry, value, s, helper_base, f),
+            |entry, _, f| Self::emit_map_entry_value(entry, value, s, f),
             |f| value.set_undefined(f),
             f,
         )?;
@@ -270,7 +278,6 @@ impl FunctionBuilder<'_> {
         entry: &GcLocal<MapEntry>,
         value: &ValueLocals,
         schema: &RuntimeSchema,
-        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
         let packed = schema.reserve_eqref_local(f);
@@ -278,17 +285,7 @@ impl FunctionBuilder<'_> {
             .field(MapEntrySchema::VALUE)
             .read(entry, schema, f)
             .store_eq(&packed, f);
-        if let Some(base) = helper_base {
-            schema
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
-                    base,
-                    f,
-                )
-                .store(value, f);
-        } else {
-            unpack_eqref_into_value(&packed, value, schema, f);
-        }
+        unpack_eqref_into_value(&packed, value, schema, f);
         packed.release(f);
     }
 
@@ -333,14 +330,13 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(hashed, f);
 
-        let helper_base = self.runtime_helper_base;
         self.emit_small_string_map_scan_entries(
             record,
             &needle_units,
             length,
             history,
             done,
-            |entry, s, f| Self::emit_map_entry_value(entry, value, s, helper_base, f),
+            |entry, s, f| Self::emit_map_entry_value(entry, value, s, f),
             f,
         );
         s.release_i32_local(length, f);
@@ -390,14 +386,13 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::I32LeU);
         self.open_frame(ControlFrameKind::If, f);
-        let helper_base = self.runtime_helper_base;
         self.emit_small_string_map_scan_entries(
             record,
             &needle_units,
             length,
             history,
             done,
-            |entry, s, f| Self::emit_update_map_entry(entry, value, s, helper_base, f),
+            |entry, s, f| Self::emit_update_map_entry(entry, value, s, f),
             f,
         );
         self.pop_control(ControlFrameKind::If);
@@ -970,22 +965,12 @@ impl FunctionBuilder<'_> {
         entry: &GcLocal<MapEntry>,
         value: &ValueLocals,
         s: &RuntimeSchema,
-        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         f: &mut Function,
     ) {
         // Pack directly into the MapEntry slot; Map values retain the sign of
         // zero, which `pack_value_to_eqref` preserves in `BoxedNumber`.
         let packed = s.reserve_eqref_local(f);
-        if let Some(base) = helper_base {
-            s.call_helper(
-                crate::runtime_helpers::PackedEqPackArguments::new(value),
-                base,
-                f,
-            )
-            .store(&packed, f);
-        } else {
-            pack_value_to_eqref(value, &packed, s, f);
-        }
+        pack_value_to_eqref(value, &packed, s, f);
         s.field(MapEntrySchema::VALUE).write(
             entry,
             GcOperand::<'_, AnyGcRef, NonNullable>::eq_reference(&packed),
@@ -1008,12 +993,11 @@ impl FunctionBuilder<'_> {
         let found = s.reserve_i32_local(f);
         let cursor = s.reserve_i32_local(f);
         let live = s.reserve_i64_local(f);
-        let helper_base = self.runtime_helper_base;
         self.emit_probe_prepared_map(
             record,
             prepared,
             |entry, _, f| {
-                Self::emit_update_map_entry(entry, value, s, helper_base, f);
+                Self::emit_update_map_entry(entry, value, s, f);
                 found.set_constant(1, f);
             },
             |f| {
@@ -1051,9 +1035,9 @@ impl FunctionBuilder<'_> {
             .read(&buckets, bucket, s, f)
             .store_i64(head, f);
         let key_eq = s.reserve_eqref_local(f);
-        self.emit_pack_value_to_eqref(key, &key_eq, f);
+        pack_value_to_eqref(key, &key_eq, s, f);
         let val_eq = s.reserve_eqref_local(f);
-        self.emit_pack_value_to_eqref(value, &val_eq, f);
+        pack_value_to_eqref(value, &val_eq, s, f);
         let entry = s.reserve_gc_local(f).initialize(
             s.struct_type::<MapEntry>().construct(
                 (
@@ -1844,7 +1828,7 @@ impl FunctionBuilder<'_> {
             .read(&buckets, bucket, s, f)
             .store_i64(head, f);
         let val_eq = s.reserve_eqref_local(f);
-        self.emit_pack_value_to_eqref(value, &val_eq, f);
+        pack_value_to_eqref(value, &val_eq, s, f);
         let entry = s.reserve_gc_local(f).initialize(
             s.struct_type::<SetEntry>().construct(
                 (

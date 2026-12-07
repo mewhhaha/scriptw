@@ -51,8 +51,10 @@ use crate::gc_types::{
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
 use crate::runtime_helpers::{
-    GlobalGetterOrMissArguments, GlobalGetterOrMissParameters, GlobalReadRecordArguments,
-    GlobalReadRecordParameters, HelperParameters,
+    GlobalGetterOrMissArguments, GlobalGetterOrMissParameters, GlobalIdentifierReadSloppyArguments,
+    GlobalIdentifierReadStrictArguments, GlobalIdentifierTypeofSloppyArguments,
+    GlobalIdentifierTypeofStrictArguments, GlobalReadRecordArguments, GlobalReadRecordParameters,
+    GlobalReadSiteMissParameters, HelperParameters,
 };
 
 /// How many records a site asks for after its first.
@@ -91,7 +93,11 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
-        let site = self.next_site_record::<GlobalReadSiteRecord>()?;
+        let site = if self.functions.allows_cached_executable_code_globals() {
+            self.cached_global_read_site(name)?
+        } else {
+            self.next_site_record::<GlobalReadSiteRecord>()?
+        };
         self.emit_global_read_site_with_i32(
             site,
             global,
@@ -273,10 +279,222 @@ impl FunctionBuilder<'_> {
         data
     }
 
-    fn emit_global_read_descriptor_or_branch(
+    /// Pure inline own-data-descriptor fast path: checks non-null record,
+    /// matching `(global, global.named_bindings)`, non-accessor flags, and a
+    /// `StoredValue` payload, unpacking into `value` or branching to `miss`.
+    pub(crate) fn emit_global_data_fast_path_or_branch<N: GcFieldNullability>(
         &mut self,
         record: &GcLocal<GlobalReadSiteRecord, Nullable>,
-        global: &GcLocal<Environment, Nullable>,
+        global: &GcLocal<Environment, N>,
+        names: GlobalDeclarativeNames,
+        value: &ValueLocals,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let label = self.local_branch_label(miss);
+        record.load(schema, function).is_null(function);
+        self.emit_branch_if_to_target(miss, function);
+        let descriptor =
+            self.emit_global_read_descriptor_or_branch(record, global, names, miss, function);
+        self.emit_global_entry_accessor_flag(&descriptor, function);
+        self.emit_branch_if_to_target(miss, function);
+        let data = self.emit_global_entry_data(&descriptor, function);
+        descriptor.clear(function);
+        let stored = schema
+            .reserve_gc_local::<StoredValue, Nullable>(function)
+            .initialize(
+                data.sealed_subtype_or_branch::<StoredValue>(schema, label, function)
+                    .nullable(),
+                function,
+            );
+        data.clear(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, value, schema, function);
+        stored.clear(function);
+    }
+
+    /// Cold path for a global identifier read site miss: attempts a live
+    /// accessor hit, checks an absence witness for `typeof`, remakes the cached
+    /// site record up to the bounded budget, and falls back to the complete
+    /// global identifier read helper for `mode` (bit 0 = strict, bit 1 = typeof).
+    /// Returns `(completion, updated_record)` where `updated_record` is non-null
+    /// only when a new record was constructed for P to store in its site global.
+    pub(crate) fn compile_global_read_site_miss_helper(&mut self) -> Result<Function, EmitError> {
+        let mut body = self.begin_helper_body(RuntimeHelperId::GlobalReadSiteMiss);
+        let p = self.helper_parameters::<GlobalReadSiteMissParameters>(&mut body);
+        let f = &mut body;
+        let s = self.runtime_schema();
+        self.push_scope();
+        self.completion().initialize(f);
+        let updated = s
+            .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(f)
+            .initialize_null(s, f);
+        let global_nullable = s
+            .reserve_gc_local::<Environment, Nullable>(f)
+            .initialize(p.global_environment.load(s, f).nullable(), f);
+        let base = self.runtime_helper_base()?;
+        let done = self.open_frame(ControlFrameKind::Block, f);
+
+        // 1. Live ordinary JavaScript getter on a matching cached record.
+        let getter_result = s.reserve_completion(f);
+        getter_result.initialize(f);
+        let hit = s.reserve_i32_local(f);
+        let getter_miss = self.open_frame(ControlFrameKind::Block, f);
+        p.record.load(s, f).is_null(f);
+        self.emit_branch_if_to_target(getter_miss, f);
+        let descriptor = self.emit_global_read_descriptor_or_branch(
+            &p.record,
+            &global_nullable,
+            GlobalDeclarativeNames::Unknown,
+            getter_miss,
+            f,
+        );
+        self.emit_global_entry_accessor_flag(&descriptor, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(getter_miss, f);
+        s.call_helper(
+            GlobalGetterOrMissArguments::new(
+                &descriptor,
+                &global_nullable,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            base,
+            f,
+        )
+        .store(&getter_result, hit, f);
+        descriptor.clear(f);
+        hit.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(getter_miss, f);
+        self.completion().copy_from(&getter_result, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(hit, f);
+        getter_result.clear(f);
+
+        // 2. For `typeof` (mode & 2 != 0), answer undefined if the absence witness holds.
+        p.mode.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        let absence_value = s.reserve_value_local(f);
+        let found = s.reserve_i32_local(f);
+        found.set_constant(0, f);
+        let absence_done = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_global_absence_site(
+            &p.record,
+            &global_nullable,
+            &absence_value,
+            found,
+            absence_done,
+            f,
+        );
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        found.load(f);
+        s.release_i32_local(found, f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.completion().set_normal(&absence_value, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        absence_value.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        // 3. Bounded record remake for first use and redefinitions.
+        let remakes = s.reserve_i32_local(f);
+        remakes.set_constant(0, f);
+        p.record.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        s.field(GlobalReadSiteRecordSchema::REMAKES)
+            .read(&p.record, s, f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        remakes.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        remakes.load(f);
+        f.instruction(&Instruction::I32Const(GLOBAL_READ_RECORD_REMAKES));
+        f.instruction(&Instruction::I32LeU);
+        self.open_frame(ControlFrameKind::If, f);
+        let made = s.helper_reference_on_stack(s.call_helper(
+            GlobalReadRecordArguments::new(&p.name, &global_nullable, remakes),
+            base,
+            f,
+        ));
+        updated.replace(made.nullable(), f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(remakes, f);
+
+        // 4. Complete global identifier read fallback.
+        macro_rules! call_read {
+            ($arguments:ident) => {
+                s.call_helper(
+                    $arguments::new(
+                        &p.name,
+                        &p.global_environment,
+                        &p.caller_execution_realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    base,
+                    f,
+                )
+                .store(self.completion(), f)
+            };
+        }
+        p.mode.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        p.mode.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        call_read!(GlobalIdentifierTypeofStrictArguments);
+        f.instruction(&Instruction::Else);
+        call_read!(GlobalIdentifierTypeofSloppyArguments);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Else);
+        p.mode.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, f);
+        call_read!(GlobalIdentifierReadStrictArguments);
+        f.instruction(&Instruction::Else);
+        call_read!(GlobalIdentifierReadSloppyArguments);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        global_nullable.clear(f);
+        self.pop_scope();
+        self.clear_helper_execution_realm(f);
+        self.clear_entry_program(f);
+        self.current_environment().set_null(s, f);
+        p.release(f);
+        self.completion().emit(f);
+        let _ = updated.load(s, f);
+        updated.clear(f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
+    }
+
+    fn emit_global_read_descriptor_or_branch<N: GcFieldNullability>(
+        &mut self,
+        record: &GcLocal<GlobalReadSiteRecord, Nullable>,
+        global: &GcLocal<Environment, N>,
         names: GlobalDeclarativeNames,
         miss: ControlTarget,
         function: &mut Function,

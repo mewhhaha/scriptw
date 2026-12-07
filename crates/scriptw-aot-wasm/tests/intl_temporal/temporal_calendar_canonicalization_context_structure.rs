@@ -60,14 +60,43 @@ fn canonicalization_helper_has_exactly_two_typed_producers() {
     assert!(helper.contains("context: TemporalCalendarCanonicalizationContext"));
     assert!(helper.contains("context.type_error_message()"));
     assert!(helper.contains("self.emit_temporal_calendar_canonical_string(&string, context, f)?"));
-    let spelling = bounded(
+    let spelling_facade = bounded(
         ZONE_EXACT_SOURCE,
         "    fn emit_temporal_calendar_canonical_string(",
+        "    pub(crate) fn compile_temporal_calendar_canonicalize_helper(",
+    );
+    assert!(spelling_facade.contains("context: TemporalCalendarCanonicalizationContext,"));
+    assert!(spelling_facade.contains("match context {"));
+    assert!(
+        spelling_facade.contains("TemporalCalendarCanonicalizationContext::PlainDateFamily => 0i32,")
+    );
+    assert!(
+        spelling_facade.contains("TemporalCalendarCanonicalizationContext::ZonedDateTime => 1i32,")
+    );
+    assert!(spelling_facade.contains("TemporalCalendarCanonicalizeArguments::new("));
+    assert!(!spelling_facade.contains("_ =>"));
+    assert!(!spelling_facade.contains("range_error_message: &str"));
+
+    let spelling_kernel = bounded(
+        ZONE_EXACT_SOURCE,
+        "    fn emit_temporal_calendar_canonical_string_kernel(",
         "    pub(in crate::builtins) fn emit_temporal_canonicalize_calendar(",
     );
-    assert!(spelling.contains("context: TemporalCalendarCanonicalizationContext,"));
-    assert!(spelling.contains("context.range_error_message()"));
-    assert!(!spelling.contains("range_error_message: &str"));
+    let zoned_error = spelling_kernel
+        .find("TemporalCalendarCanonicalizationContext::ZonedDateTime.range_error_message()")
+        .expect("ZonedDateTime range error projection");
+    let else_branch = spelling_kernel[zoned_error..]
+        .find("Instruction::Else")
+        .expect("context code else branch")
+        + zoned_error;
+    let plain_error = spelling_kernel
+        .find("TemporalCalendarCanonicalizationContext::PlainDateFamily.range_error_message()")
+        .expect("PlainDateFamily range error projection");
+    assert!(
+        zoned_error < else_branch && else_branch < plain_error,
+        "context code 1 must project ZonedDateTime and 0 must project PlainDateFamily"
+    );
+    assert!(!spelling_kernel.contains("range_error_message: &str"));
     assert!(!helper.contains("type_error_message: RuntimeErrorMessage"));
     assert!(!helper.contains("range_error_message: &str"));
 

@@ -95,6 +95,7 @@ fn date(year: i32, month: u8, day: u8) -> DateTimeInput {
     )
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn selected_iana_closure_prunes_localized_names_and_binds_dst_plans_to_available_transitions() {
     let (locale, full_named, full) = selected("selected-date-zone-closure");
@@ -253,6 +254,7 @@ fn selected_iana_closure_prunes_localized_names_and_binds_dst_plans_to_available
     );
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn selected_calendar_associations_compact_real_service_pools_and_keep_original_defaults() {
     let (locale, named, full) = selected("localized-calendar-subset");
@@ -378,6 +380,7 @@ fn selected_calendar_associations_compact_real_service_pools_and_keep_original_d
     }
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn localized_calendar_fallback_is_separate_from_full_kernel_and_locale_information_availability() {
     let (locale, named, full) = selected("calendar-kernel-service-separation");
@@ -497,6 +500,7 @@ fn localized_calendar_fallback_is_separate_from_full_kernel_and_locale_informati
     );
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn selected_numbering_symbols_preserve_actual_locale_defaults_and_calendar_override_kernels() {
     let (locale, named, full) = selected("date-numbering-service-closure");
@@ -844,6 +848,7 @@ fn framed_altered_native_calendar_payloads_and_mixed_profiles_cannot_claim_locke
     ));
 }
 
+#[cfg(feature = "projection")]
 fn projected(
     name: &str,
 ) -> (
@@ -867,6 +872,7 @@ fn projected(
     (locale, named, full, image)
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn projected_native_rows_compact_both_pools_and_keep_all_global_data_and_calendar_associations() {
     let (locale, named, full, image) = projected("date-pool-projection");
@@ -949,6 +955,7 @@ fn projected_native_rows_compact_both_pools_and_keep_all_global_data_and_calenda
     );
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn projected_calendars_numbering_and_lunar_fields_match_the_retained_complete_source() {
     let (_, _, full, image) = projected("date-kernel-projection");
@@ -1016,6 +1023,7 @@ fn projected_calendars_numbering_and_lunar_fields_match_the_retained_complete_so
     );
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn projected_range_parts_and_portable_plans_retain_actual_foundations_after_input_drop() {
     let (locale, named, full, original) = projected("date-range-projection");
@@ -1074,6 +1082,7 @@ fn projected_range_parts_and_portable_plans_retain_actual_foundations_after_inpu
     );
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn projected_admission_rederives_exact_rows_pools_and_foundation_identity_before_publication() {
     let (locale, named, full, image) = projected("date-admission-projection");

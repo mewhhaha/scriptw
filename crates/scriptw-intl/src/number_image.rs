@@ -3,9 +3,10 @@
 use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::{NumberProfiles, NUMBER_FORMAT_DATA_SHA256};
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use crate::{
-    CustomProfileId, IntlDataDigest, IntlDataImageError, IntlDataProfile, ListDataImage,
-    LocaleDataImage, LocaleId,
+    IntlDataDigest, IntlDataImageError, IntlDataProfile, ListDataImage, LocaleDataImage,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -16,18 +17,22 @@ pub const INTL_NUMBER_DATA_CUSTOM_SECTION: &str = "scriptw.intl-number-profiles.
 pub(crate) const NUMBER_IMAGE_MARKERS: &[&str] = &["scriptw/number/profiles/v2"];
 const MAGIC: &[u8; 8] = b"LNPI0001";
 
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 /// Source validation and physical serialization borrow the actual exact pinned
 /// source owner. This authority cannot be minted from a selected image or cache.
+#[cfg(feature = "projection")]
 pub(crate) struct PinnedNumberSource {
     profiles: Arc<NumberProfiles>,
 }
+#[cfg(feature = "projection")]
 impl PinnedNumberSource {
     pub(crate) fn profiles(&self) -> &Arc<NumberProfiles> {
         &self.profiles
     }
 }
+#[cfg(feature = "projection")]
 pub(crate) fn pinned_number_source() -> Result<PinnedNumberSource, IntlDataImageError> {
     let locale = crate::embedded_locale_data_image()?;
     let source = PinnedNumberSource {
@@ -267,12 +272,22 @@ impl NumberProfilesDataImage {
         let (profiles, list_digest) = if envelope.blob().starts_with(MAGIC) {
             (admit_native_payload(envelope.blob(), locale)?, None)
         } else {
-            let catalogue = projection::admit(envelope.blob(), envelope.profile(), locale, lists)?;
-            (
-                NumberProfiles::from_projected_bytes(&catalogue, locale)
-                    .map_err(IntlDataImageError::consumer)?,
-                Some(lists.digest()),
-            )
+            #[cfg(feature = "projection")]
+            {
+                let catalogue =
+                    projection::admit(envelope.blob(), envelope.profile(), locale, lists)?;
+                (
+                    NumberProfiles::from_projected_bytes(&catalogue, locale)
+                        .map_err(IntlDataImageError::consumer)?,
+                    Some(lists.digest()),
+                )
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected Number image requires the projection feature",
+                ));
+            }
         };
         Ok(Self(Arc::new(AdmittedNumberData {
             envelope,
@@ -283,6 +298,7 @@ impl NumberProfilesDataImage {
     }
     /// Publish one NumberFormat/PluralRules domain and retain the exact private
     /// rows needed by the supplied RelativeTime and Duration selectors.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         public_locales: &[LocaleId],
@@ -313,6 +329,7 @@ impl NumberProfilesDataImage {
     }
     /// Project actual localized currency data alongside the public locale
     /// domain. An absent locale selector retains every original public row.
+    #[cfg(feature = "projection")]
     pub fn for_custom_data_projection(
         id: &CustomProfileId,
         public_locales: Option<&[LocaleId]>,
@@ -346,6 +363,7 @@ impl NumberProfilesDataImage {
     pub fn bytes(&self) -> Arc<[u8]> {
         self.0.envelope.bytes()
     }
+    #[cfg(feature = "projection")]
     pub fn for_custom_numbering_projection(
         id: &CustomProfileId,
         public_locales: Option<&[LocaleId]>,

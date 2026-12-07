@@ -766,6 +766,48 @@ pub(crate) enum TemporalPlainDateField {
     InLeapYear,
 }
 
+impl TemporalPlainDateField {
+    pub(in crate::builtins) const ALL: [Self; 16] = [
+        Self::CalendarId,
+        Self::Era,
+        Self::EraYear,
+        Self::Year,
+        Self::Month,
+        Self::MonthCode,
+        Self::Day,
+        Self::DayOfWeek,
+        Self::DayOfYear,
+        Self::WeekOfYear,
+        Self::YearOfWeek,
+        Self::DaysInWeek,
+        Self::DaysInMonth,
+        Self::DaysInYear,
+        Self::MonthsInYear,
+        Self::InLeapYear,
+    ];
+
+    pub(in crate::builtins) const fn code(self) -> i32 {
+        match self {
+            Self::CalendarId => 0,
+            Self::Era => 1,
+            Self::EraYear => 2,
+            Self::Year => 3,
+            Self::Month => 4,
+            Self::MonthCode => 5,
+            Self::Day => 6,
+            Self::DayOfWeek => 7,
+            Self::DayOfYear => 8,
+            Self::WeekOfYear => 9,
+            Self::YearOfWeek => 10,
+            Self::DaysInWeek => 11,
+            Self::DaysInMonth => 12,
+            Self::DaysInYear => 13,
+            Self::MonthsInYear => 14,
+            Self::InLeapYear => 15,
+        }
+    }
+}
+
 /// Which half of the `era`/`eraYear` accessor pair an emitter is producing.
 ///
 /// One emitter serves both, so the pair cannot disagree about where the year-0
@@ -2760,32 +2802,154 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let record = self.emit_temporal_plain_date_record_from_receiver(function)?;
-        let fields = std::array::from_fn(|_| schema.reserve_i64_local(function));
-        let calendar_value = schema.reserve_value_local(function);
-        let output = schema.reserve_value_local(function);
-        self.emit_temporal_plain_date_load_record(&record, &fields, &calendar_value, function);
-        let identifier = schema.reserve_gc_local(function).initialize(
-            calendar_value.cast_reference::<StringValue>(schema, function),
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDate getter entry absent"))?
+                .this_value(),
             function,
         );
-        let calendar = self.emit_temporal_calendar_slot_from_identifier(&identifier, function)?;
-        self.emit_temporal_date_field_value(field, &calendar, fields, &output, function)?;
-        self.completion().set_normal(&output, function);
-        calendar.release(self, function);
-        identifier.clear(function);
-        output.clear(function);
-        calendar_value.clear(function);
-        for local in fields.into_iter().rev() {
-            schema.release_i64_local(local, function);
-        }
-        record.clear(function);
+        let realm = self.emit_execution_realm(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateIsoFieldArguments::new(
+                    &this_value,
+                    GcIndex::Constant(field.code() as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        realm.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
         Ok(())
     }
 
-    /// The purely-numeric accessors. Split out of `emit_temporal_plain_date_field`
-    /// so the calendar-arithmetic locals are only reserved when a caller needs
-    /// them.
+    pub(crate) fn compile_temporal_plain_date_iso_field_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainDateIsoFieldParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateIsoField,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateIsoField);
+        let parameters =
+            self.helper_parameters::<TemporalPlainDateIsoFieldParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        let fields = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let output = schema.reserve_value_local(&mut function);
+        self.emit_temporal_plain_date_load_record(&record, &fields, &calendar_value, &mut function);
+        let identifier = schema.reserve_gc_local(&mut function).initialize(
+            calendar_value.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
+        );
+        let calendar =
+            self.emit_temporal_calendar_slot_from_identifier(&identifier, &mut function)?;
+        self.emit_temporal_date_field_value_dynamic(
+            parameters.field,
+            &calendar,
+            fields,
+            &output,
+            &mut function,
+        )?;
+        self.completion().set_normal(&output, &mut function);
+        calendar.release(self, &mut function);
+        identifier.clear(&mut function);
+        output.clear(&mut function);
+        calendar_value.clear(&mut function);
+        for local in fields.into_iter().rev() {
+            schema.release_i64_local(local, &mut function);
+        }
+        record.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(in crate::builtins) fn emit_temporal_date_field_value_dynamic(
+        &mut self,
+        field: I32Local,
+        calendar: &TemporalCalendarSlotLocals,
+        iso: [I64Local; 3],
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::TemporalDateFieldValueArguments::new(
+                    field,
+                    calendar.identifier(),
+                    calendar.calendar_id(),
+                    iso[0],
+                    iso[1],
+                    iso[2],
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(output, function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_date_field_value_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalDateFieldValueParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDateFieldValue)
+            );
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalDateFieldValue);
+        let parameters =
+            self.helper_parameters::<TemporalDateFieldValueParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let output = schema.reserve_value_local(&mut function);
+        output.set_undefined(&mut function);
+        let iso = [parameters.year, parameters.month, parameters.day];
+        let date = self.emit_temporal_project_calendar_date(
+            parameters.calendar_id,
+            iso,
+            &mut function,
+        );
+        for field in TemporalPlainDateField::ALL {
+            parameters.field.load(&mut function);
+            function.instruction(&Instruction::I32Const(field.code()));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, &mut function);
+            self.emit_temporal_date_field_value_projected(
+                field,
+                &parameters.calendar_identifier,
+                parameters.calendar_id,
+                &date,
+                iso,
+                &output,
+                &mut function,
+            )?;
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        date.release(self, &mut function);
+        output.emit(&mut function);
+        output.clear(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     /// Pure ISO/calendar projection shared by Date, DateTime and partial getters.
     pub(crate) fn emit_temporal_date_field_value(
         &mut self,
@@ -2795,13 +2959,40 @@ impl<'a> FunctionBuilder<'a> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let date = self.emit_temporal_project_calendar_date(calendar.calendar_id(), iso, function);
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::TemporalDateFieldValueArguments::new(
+                    GcIndex::Constant(field.code() as u32),
+                    calendar.identifier(),
+                    calendar.calendar_id(),
+                    iso[0],
+                    iso[1],
+                    iso[2],
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(output, function);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_date_field_value_projected(
+        &mut self,
+        field: TemporalPlainDateField,
+        calendar_identifier: &GcLocal<StringValue>,
+        calendar_id: I64Local,
+        date: &super::temporal_calendar_arithmetic::TemporalCalendarDateLocals,
+        iso: [I64Local; 3],
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         match field {
             TemporalPlainDateField::CalendarId => {
-                output.set_reference(calendar.identifier(), self.runtime_schema(), function)
+                output.set_reference(calendar_identifier, self.runtime_schema(), function)
             }
             TemporalPlainDateField::Era => self.emit_temporal_projected_era_field(
-                calendar.calendar_id(),
+                calendar_id,
                 date.year(),
                 iso,
                 TemporalEraField::Era,
@@ -2809,7 +3000,7 @@ impl<'a> FunctionBuilder<'a> {
                 function,
             )?,
             TemporalPlainDateField::EraYear => self.emit_temporal_projected_era_field(
-                calendar.calendar_id(),
+                calendar_id,
                 date.year(),
                 iso,
                 TemporalEraField::EraYear,
@@ -2876,12 +3067,11 @@ impl<'a> FunctionBuilder<'a> {
                     output,
                     function,
                 );
-                self.emit_temporal_calendar_week_result(calendar.calendar_id(), output, function);
+                self.emit_temporal_calendar_week_result(calendar_id, output, function);
                 self.runtime_schema().release_i64_local(year, function);
                 self.runtime_schema().release_i64_local(week, function);
             }
         }
-        date.release(self, function);
         Ok(())
     }
 

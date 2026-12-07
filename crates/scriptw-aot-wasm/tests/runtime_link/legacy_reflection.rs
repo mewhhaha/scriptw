@@ -218,54 +218,99 @@ fn legacy_depth_and_parameter_pool_allocate_only_on_their_first_use() {
         }),
         "strict traversal leaves untouched depths unallocated"
     );
-    for name in ["ordinaryAtDepth", "mappedAtDepth"] {
-        let ops = source_body(name).operators();
-        assert!(
-            ops.windows(3).any(|ops| matches!(ops, [
+    let enter_mapped = bodies.unique("helper::legacy_activation_enter_mapped");
+    let call_enters_mapped = |op: &Operator<'_>| {
+        matches!(
+            op, Operator::Call { function_index }
+                if imports.get(function_index) == Some(&enter_mapped.index)
+        )
+    };
+    let ordinary_ops = source_body("ordinaryAtDepth").operators();
+    assert!(
+        ordinary_ops.windows(3).any(|ops| matches!(ops, [
             Operator::ArrayGet { array_type_index },
             Operator::BrOnNonNull { relative_depth: 0 },
             Operator::StructNewDefault { struct_type_index },
         ] if array_type_index == stack && *struct_type_index == frame)),
-            "{name} bypasses frame allocation when the slot already exists"
-        );
-        assert!(
-            ops.iter().any(|op| matches!(
-                op, Operator::ArraySet { array_type_index } if array_type_index == stack
-            )),
-            "{name} publishes the frame into the same depth array"
-        );
-        assert_eq!(
-            ops.iter().filter(|op| call_allocates_pool(op)).count(),
-            usize::from(name == "mappedAtDepth"),
-            "only a borrower installs a pool"
-        );
-        if name == "mappedAtDepth" {
-            let guard = ops
-                .windows(2)
-                .position(|window| {
-                    matches!(window, [Operator::BrOnNonNull { relative_depth: 0 }, call] if call_allocates_pool(call))
-                })
-                .expect("an existing pool bypasses the allocation call");
-            let allocation = ops[..guard]
-                .iter()
-                .rev()
-                .find_map(|op| match op {
-                    Operator::StructGet {
-                        struct_type_index,
-                        field_index,
-                    } if *struct_type_index == frame => Some(*field_index),
-                    _ => None,
-                })
-                .expect("the guard reads the frame's pool");
-            assert!(
-                ops.iter().any(|op| matches!(
-                    op, Operator::StructSet { struct_type_index, field_index }
-                        if *struct_type_index == frame && *field_index == allocation
-                )),
-                "first borrow publishes the pool to the field that guards allocation"
-            );
-        }
-    }
+        "ordinaryAtDepth bypasses frame allocation when the slot already exists"
+    );
+    assert!(
+        ordinary_ops.iter().any(|op| matches!(
+            op, Operator::ArraySet { array_type_index } if array_type_index == stack
+        )),
+        "ordinaryAtDepth publishes the frame into the same depth array"
+    );
+    assert_eq!(
+        ordinary_ops
+            .iter()
+            .filter(|op| call_allocates_pool(op) || call_enters_mapped(op))
+            .count(),
+        0,
+        "ordinaryAtDepth never installs a mapped parameter pool"
+    );
+
+    let mapped_ops = source_body("mappedAtDepth").operators();
+    assert_eq!(
+        mapped_ops.iter().filter(|op| call_enters_mapped(op)).count(),
+        1,
+        "mappedAtDepth enters mapped legacy activation via helper::legacy_activation_enter_mapped"
+    );
+    assert_eq!(
+        mapped_ops.iter().filter(|op| call_allocates_pool(op)).count(),
+        0,
+        "mappedAtDepth delegates mapped pool allocation to helper::legacy_activation_enter_mapped"
+    );
+
+    let enter_mapped_ops = enter_mapped.operators();
+    assert!(
+        enter_mapped_ops.windows(3).any(|ops| matches!(ops, [
+            Operator::ArrayGet { array_type_index },
+            Operator::BrOnNonNull { relative_depth: 0 },
+            Operator::StructNewDefault { struct_type_index },
+        ] if array_type_index == stack && *struct_type_index == frame)),
+        "legacy_activation_enter_mapped bypasses frame allocation when the slot already exists"
+    );
+    assert!(
+        enter_mapped_ops.iter().any(|op| matches!(
+            op, Operator::ArraySet { array_type_index } if array_type_index == stack
+        )),
+        "legacy_activation_enter_mapped publishes the frame into the same depth array"
+    );
+    let runtime_allocates_pool = |op: &Operator<'_>| {
+        matches!(op, Operator::Call { function_index } if *function_index == allocate_pool.index)
+    };
+    assert_eq!(
+        enter_mapped_ops
+            .iter()
+            .filter(|op| runtime_allocates_pool(op))
+            .count(),
+        1,
+        "legacy_activation_enter_mapped installs a single mapped pool allocation path"
+    );
+    let guard = enter_mapped_ops
+        .windows(2)
+        .position(|window| {
+            matches!(window, [Operator::BrOnNonNull { relative_depth: 0 }, call] if runtime_allocates_pool(call))
+        })
+        .expect("an existing pool bypasses the allocation call");
+    let allocation = enter_mapped_ops[..guard]
+        .iter()
+        .rev()
+        .find_map(|op| match op {
+            Operator::StructGet {
+                struct_type_index,
+                field_index,
+            } if *struct_type_index == frame => Some(*field_index),
+            _ => None,
+        })
+        .expect("the guard reads the frame's pool");
+    assert!(
+        enter_mapped_ops.iter().any(|op| matches!(
+            op, Operator::StructSet { struct_type_index, field_index }
+                if *struct_type_index == frame && *field_index == allocation
+        )),
+        "first borrow publishes the pool to the field that guards allocation"
+    );
 
     let resolver = bodies.unique("helper::legacy_reflection_resolve");
     assert!(

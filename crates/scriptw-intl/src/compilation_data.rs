@@ -83,15 +83,28 @@ impl IntlCompilationData {
                 }
             };
         }
+        let is_canonical_minimal = selected.identity().profile().profile()
+            == &IntlDataProfile::Minimal
+            && selected.service_selection().is_none()
+            && selected.identity().profile().services() == IntlServiceSet::ALL;
+        let frames = selected
+            .component_images()
+            .into_iter()
+            .map(|(component, bytes)| {
+                let wire = if is_canonical_minimal {
+                    crate::image::encode_minimal_custom_section(component, &bytes)
+                } else {
+                    crate::encode_intl_custom_section(&bytes).map(Arc::<[u8]>::from)
+                }
+                .map_err(EmbeddedIntlProviderSetupError::DataImage)?;
+                Ok((component, IntlCompilationBytes::Shared(wire)))
+            })
+            .collect::<Result<Vec<_>, EmbeddedIntlProviderSetupError>>()?;
         Ok(Self {
             minimal_consumers: Default::default(),
             identity: selected.identity().clone(),
             services: selected.service_selection().cloned(),
-            frames: selected
-                .component_images()
-                .into_iter()
-                .map(|(component, bytes)| (component, IntlCompilationBytes::Shared(bytes)))
-                .collect(),
+            frames,
             values: SupportedValuesStore::Eager(values),
         })
     }
@@ -178,9 +191,11 @@ impl SelectedIntlDataBundle {
             if component != expected {
                 return Err(IntlBundleExportError::Identity);
             }
+            let wire = crate::image::encode_minimal_custom_section(component, &bytes)
+                .map_err(IntlBundleExportError::Image)?;
             out.extend_from_slice(&component.code().to_le_bytes());
-            out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-            out.extend_from_slice(&Sha256::digest(&bytes));
+            out.extend_from_slice(&(wire.len() as u32).to_le_bytes());
+            out.extend_from_slice(&Sha256::digest(&wire));
         }
         for key in SupportedValuesKey::ALL {
             let list = self
@@ -354,7 +369,9 @@ mod tests {
                     .component_images()
                     .into_iter()
                     .map(|(component, bytes)| {
-                        let owner: &'static Arc<[u8]> = Box::leak(Box::new(bytes));
+                        let wire =
+                            crate::image::encode_minimal_custom_section(component, &bytes).unwrap();
+                        let owner: &'static Arc<[u8]> = Box::leak(Box::new(wire));
                         (component, owner.as_ref())
                     })
                     .collect(),
@@ -372,15 +389,30 @@ mod tests {
         let parsed = decode_build_metadata(&f.metadata, &SOURCE, f.frames.clone()).unwrap();
         let owner = IntlDataSelection::new(crate::IntlCompilationProfile::Minimal);
         let full = owner.selected().unwrap();
+        let expected_compilation = owner.compilation_data().unwrap();
         assert_eq!(parsed.identity(), full.identity());
         assert!(parsed.service_selection().is_none());
-        for ((name, actual), (expected_name, expected)) in parsed
+        for (((name, actual), (wire_name, expected_wire)), (raw_name, expected_raw)) in parsed
             .component_sections()
             .into_iter()
+            .zip(expected_compilation.component_sections())
             .zip(full.component_sections())
         {
-            assert_eq!(name, expected_name);
-            assert_eq!(actual.as_ref(), expected.as_ref());
+            assert_eq!(name, wire_name);
+            assert_eq!(name, raw_name);
+            assert_eq!(actual.as_ref(), expected_wire.as_ref());
+            assert!(actual
+                .as_ref()
+                .starts_with(crate::INTL_CUSTOM_SECTION_ZSTD_MAGIC));
+            assert_eq!(
+                crate::decode_intl_custom_section(
+                    actual.as_ref(),
+                    crate::MAX_INTL_COMPONENT_IMAGE_BYTES
+                )
+                .unwrap()
+                .as_ref(),
+                expected_raw.as_ref()
+            );
             assert!(matches!(actual, IntlCompilationBytes::Build(_)));
             assert!(std::ptr::eq(
                 actual.as_ref(),

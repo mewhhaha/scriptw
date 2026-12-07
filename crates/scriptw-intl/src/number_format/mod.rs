@@ -31,10 +31,13 @@ pub use profiles::{
     CurrencyFractions, InvalidNumberProfile, NumberProfileError, NumberProfileTable,
     NumberProfiles, NUMBER_FORMAT_DATA_SHA256,
 };
+#[cfg(feature = "projection")]
 pub(crate) use profiles::{
     encode_full, encode_selected, encode_selected_currencies, encode_selected_numbering,
 };
-pub(crate) use profiles::{NumberLocaleDomains, NumberLocaleView};
+#[cfg(feature = "projection")]
+pub(crate) use profiles::NumberLocaleDomains;
+pub(crate) use profiles::NumberLocaleView;
 
 #[cfg(test)]
 mod tests;

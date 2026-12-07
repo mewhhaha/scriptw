@@ -353,44 +353,99 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let row = s.struct_type::<ArrayFromAsyncState>();
-        row.field(ArrayFromAsyncStateSchema::STAGE).write(
-            state,
-            GcOperand::constant(phase.stage()),
-            s,
+        let context = self
+            .current_function_context()
+            .expect("ArrayFromAsyncAwait requires a callable context");
+        let completion = self.completion();
+        s.call_helper(
+            crate::runtime_helpers::ArrayFromAsyncAwaitArguments::new(
+                state,
+                crate::gc_types::GcIndex::Constant(GcI32Constant::encode(phase.stage()) as u32),
+                value,
+                context,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.runtime_helper_base()?,
             f,
-        );
-        let capability = s.reserve_gc_local(f).initialize(
-            row.field(ArrayFromAsyncStateSchema::THROWAWAY_CAPABILITY)
-                .read(state, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
-        let fulfilled_callback = s.reserve_gc_local(f).initialize(
-            row.field(ArrayFromAsyncStateSchema::FULFILLED_CALLBACK)
-                .read(state, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
-        let rejected_callback = s.reserve_gc_local(f).initialize(
-            row.field(ArrayFromAsyncStateSchema::REJECTED_CALLBACK)
-                .read(state, s, f)
-                .reference()
-                .require_non_null(f),
-            f,
-        );
-        let fulfilled = s.reserve_value_local(f);
-        fulfilled.set_reference(&fulfilled_callback, s, f);
-        let rejected = s.reserve_value_local(f);
-        rejected.set_reference(&rejected_callback, s, f);
-        self.emit_intrinsic_await_with_handlers(value, &fulfilled, &rejected, &capability, f)?;
-        rejected.clear(f);
-        fulfilled.clear(f);
-        rejected_callback.clear(f);
-        fulfilled_callback.clear(f);
-        capability.clear(f);
+        )
+        .store(completion, f);
         Ok(())
+    }
+
+    pub(crate) fn compile_array_from_async_await_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            ArrayFromAsyncAwaitParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::ArrayFromAsyncAwait);
+        let parameters = self.helper_parameters::<ArrayFromAsyncAwaitParameters>(&mut f);
+        let s = self.runtime_schema();
+        self.completion().initialize(&mut f);
+        let stage = GcI32DomainLocal::new(s, ArrayFromAsyncStage::InputValue, &mut f);
+        let matched = self.open_frame(ControlFrameKind::Block, &mut f);
+        for candidate in [
+            ArrayFromAsyncStage::InputValue,
+            ArrayFromAsyncStage::MappedValue,
+            ArrayFromAsyncStage::AsyncIteratorResult,
+            ArrayFromAsyncStage::AsyncCloseResult,
+        ] {
+            parameters.stage.load(&mut f);
+            f.instruction(&Instruction::I32Const(GcI32Constant::encode(candidate)));
+            f.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            stage.set_constant(candidate, &mut f);
+            self.emit_branch_to_target(matched, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+        f.instruction(&Instruction::Unreachable);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let row = s.struct_type::<ArrayFromAsyncState>();
+        row.field(ArrayFromAsyncStateSchema::STAGE)
+            .write(&parameters.state, stage.operand(), s, &mut f);
+        stage.clear(s, &mut f);
+        let capability = s.reserve_gc_local(&mut f).initialize(
+            row.field(ArrayFromAsyncStateSchema::THROWAWAY_CAPABILITY)
+                .read(&parameters.state, s, &mut f)
+                .reference()
+                .require_non_null(&mut f),
+            &mut f,
+        );
+        let fulfilled_callback = s.reserve_gc_local(&mut f).initialize(
+            row.field(ArrayFromAsyncStateSchema::FULFILLED_CALLBACK)
+                .read(&parameters.state, s, &mut f)
+                .reference()
+                .require_non_null(&mut f),
+            &mut f,
+        );
+        let rejected_callback = s.reserve_gc_local(&mut f).initialize(
+            row.field(ArrayFromAsyncStateSchema::REJECTED_CALLBACK)
+                .read(&parameters.state, s, &mut f)
+                .reference()
+                .require_non_null(&mut f),
+            &mut f,
+        );
+        let fulfilled = s.reserve_value_local(&mut f);
+        fulfilled.set_reference(&fulfilled_callback, s, &mut f);
+        let rejected = s.reserve_value_local(&mut f);
+        rejected.set_reference(&rejected_callback, s, &mut f);
+        self.emit_intrinsic_await_with_handlers(
+            &parameters.value,
+            &fulfilled,
+            &rejected,
+            &capability,
+            &mut f,
+        )?;
+        rejected.clear(&mut f);
+        fulfilled.clear(&mut f);
+        rejected_callback.clear(&mut f);
+        fulfilled_callback.clear(&mut f);
+        capability.clear(&mut f);
+        self.completion().emit(&mut f);
+        self.clear_helper_function_context(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
     }
 }

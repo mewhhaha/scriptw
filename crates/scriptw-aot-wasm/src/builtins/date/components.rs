@@ -97,9 +97,16 @@ impl FunctionBuilder<'_> {
             |builder, function, finite| {
                 match operation.basis() {
                     DateTimeBasis::Local => {
-                        let projection = builder.emit_date_local_projection(finite, function)?;
+                        let local_payload = builder.runtime_schema().reserve_i64_local(function);
+                        let offset_seconds = builder.runtime_schema().reserve_i64_local(function);
+                        builder.emit_date_local_offset(
+                            finite,
+                            local_payload,
+                            offset_seconds,
+                            function,
+                        )?;
                         if matches!(operation, DateComponentGetter::TimezoneOffset) {
-                            projection.offset_seconds().load(function);
+                            offset_seconds.load(function);
                             function.instruction(&Instruction::F64ConvertI64S);
                             function.instruction(&Instruction::F64Neg);
                             function.instruction(&Instruction::F64Const(Ieee64::from(60.0)));
@@ -111,10 +118,15 @@ impl FunctionBuilder<'_> {
                             function.instruction(&Instruction::I64ReinterpretF64);
                             bits.store(function);
                         } else {
-                            projection.local_payload().load(function);
+                            local_payload.load(function);
                             coordinate.store(function);
                         }
-                        projection.release(builder, function);
+                        builder
+                            .runtime_schema()
+                            .release_i64_local(offset_seconds, function);
+                        builder
+                            .runtime_schema()
+                            .release_i64_local(local_payload, function);
                     }
                     DateTimeBasis::Utc => {
                         finite.payload().load(function);
@@ -209,10 +221,16 @@ impl FunctionBuilder<'_> {
             |builder, function, finite| {
                 match operation.basis() {
                     DateTimeBasis::Local => {
-                        let projection = builder.emit_date_local_projection(finite, function)?;
-                        projection.local_payload().load(function);
-                        coordinate.store(function);
-                        projection.release(builder, function);
+                        let offset_seconds = builder.runtime_schema().reserve_i64_local(function);
+                        builder.emit_date_local_offset(
+                            finite,
+                            coordinate,
+                            offset_seconds,
+                            function,
+                        )?;
+                        builder
+                            .runtime_schema()
+                            .release_i64_local(offset_seconds, function);
                     }
                     DateTimeBasis::Utc => {
                         finite.payload().load(function);

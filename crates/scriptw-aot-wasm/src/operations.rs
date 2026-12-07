@@ -1686,6 +1686,7 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_is_bigint_tag_i32(right.tag(), function);
         function.instruction(&Instruction::I32Ne);
         self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
         let error = self.runtime_schema().reserve_completion(function);
         self.emit_throw_runtime_error(
             NativeErrorKind::TypeError,
@@ -1729,6 +1730,51 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_numeric_pair_agreement(left, right, function)
     }
 
+    /// Coerce a dynamic operand paired with a statically known Number operand:
+    /// fast-paths `dynamic.tag == Number` directly, and moves `ToNumeric` plus
+    /// the mixed-Number/BigInt `TypeError` check onto the cold fallback arm.
+    fn emit_coerce_dynamic_partner_to_number(
+        &mut self,
+        dynamic: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        dynamic.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
+        function.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, function);
+        function.rarely_reached();
+        let pending = schema.reserve_completion(function);
+        self.emit_value_to_numeric_locals(dynamic, &pending, function)?;
+        self.finish_to_primitive_operation(
+            ToPrimitiveAbruptRoute::ActiveHandler,
+            &pending,
+            function,
+        )?;
+        dynamic.copy_from(pending.value(), function);
+        pending.clear(function);
+        if self.has_bigint() {
+            self.emit_is_bigint_tag_i32(dynamic.tag(), function);
+            self.open_frame(ControlFrameKind::If, function);
+            function.rarely_reached();
+            let error = schema.reserve_completion(function);
+            self.emit_throw_runtime_error(
+                NativeErrorKind::TypeError,
+                RuntimeErrorMessage::CANNOT_MIX_BIGINT_AND_OTHER_TYPES,
+                &error,
+                function,
+            )?;
+            self.completion().copy_from(&error, function);
+            error.clear(function);
+            self.emit_propagate_current_throw(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        Ok(())
+    }
+
     pub(crate) fn compile_coercive_binary_number_to_locals(
         &mut self,
         op: ArithmeticBinaryOp,
@@ -1749,6 +1795,38 @@ impl<'a> FunctionBuilder<'a> {
         if matches!(op, ArithmeticBinaryOp::Add) {
             return self.compile_coercive_add_to_locals(lhs, rhs, output, function);
         }
+        if lhs.kind == ValueKind::Number || rhs.kind == ValueKind::Number {
+            let schema = self.runtime_schema();
+            let known_bits = schema.reserve_i64_local(function);
+            let dynamic = schema.reserve_value_local(function);
+            if lhs.kind == ValueKind::Number {
+                self.compile_number_payload(lhs, known_bits, function)?;
+                self.compile_expr_to_value(rhs, &dynamic, function)?;
+                self.emit_coerce_dynamic_partner_to_number(&dynamic, function)?;
+                self.emit_number_arithmetic(
+                    op,
+                    known_bits,
+                    dynamic.scalar(),
+                    output.scalar(),
+                    function,
+                )?;
+            } else {
+                self.compile_expr_to_value(lhs, &dynamic, function)?;
+                self.compile_number_payload(rhs, known_bits, function)?;
+                self.emit_coerce_dynamic_partner_to_number(&dynamic, function)?;
+                self.emit_number_arithmetic(
+                    op,
+                    dynamic.scalar(),
+                    known_bits,
+                    output.scalar(),
+                    function,
+                )?;
+            }
+            output.set_number(output.scalar(), function);
+            dynamic.clear(function);
+            schema.release_i64_local(known_bits, function);
+            return Ok(());
+        }
         let schema = self.runtime_schema();
         let left = schema.reserve_value_local(function);
         let right = schema.reserve_value_local(function);
@@ -1756,6 +1834,7 @@ impl<'a> FunctionBuilder<'a> {
         if self.has_bigint() {
             self.emit_is_bigint_tag_i32(left.tag(), function);
             self.open_frame(ControlFrameKind::If, function);
+            function.rarely_reached();
             self.emit_numeric_bigint_operation(
                 BigIntHelperOp::from_arithmetic(op),
                 &left,
@@ -1867,6 +1946,7 @@ impl<'a> FunctionBuilder<'a> {
         if self.has_bigint() {
             self.emit_is_bigint_tag_i32(left.tag(), function);
             self.open_frame(ControlFrameKind::If, function);
+            function.rarely_reached();
             self.emit_numeric_bigint_operation(
                 BigIntHelperOp::from_bitwise(bigint_op),
                 &left,
@@ -2000,6 +2080,7 @@ impl<'a> FunctionBuilder<'a> {
             self.open_frame(ControlFrameKind::If, function);
             result.set_normal(input, function);
             function.instruction(&Instruction::Else);
+            function.rarely_reached();
             schema
                 .call_helper(
                     crate::runtime_helpers::ValueToNumericArguments::new(
@@ -2495,6 +2576,7 @@ impl<'a> FunctionBuilder<'a> {
             result.set_normal(result.value(), function);
             schema.release_i64_local(bits, function);
             function.instruction(&Instruction::Else);
+            function.rarely_reached();
             schema
                 .call_helper(
                     crate::runtime_helpers::ValueToNumberArguments::new(

@@ -158,11 +158,10 @@ impl CheckedPool {
     fn from_raw(
         raw: raw::NamePool,
         canonicalize: &impl Fn(LocaleId) -> Result<CanonicalLocaleId, LocaleTransformError>,
-        catalogue: Option<&crate::display_names_image::DisplayNamesCatalogue<'_>>,
+        selected_currencies: Option<&[crate::number_format::options::CurrencyCode]>,
     ) -> Result<Self, DisplayNamesError> {
         // Only an exactly rederived currency projection can admit an empty
         // Currency pool. The complete-source decoder retains its old rule.
-        let selected_currencies = catalogue.and_then(|owner| owner.currency_codes());
         if !matches!(raw.kind, raw::Domain::Currency)
             || selected_currencies.is_none()
             || !raw.entries.is_empty()
@@ -419,6 +418,7 @@ impl DisplayNamesProfiles {
     ) -> Result<Self, DisplayNamesError> {
         Self::from_json_with(bytes, &|locale| canonicalizer.canonicalize(&locale))
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projected_image_data(
         catalogue: &crate::display_names_image::DisplayNamesCatalogue<'_>,
         canonicalizer: &LocaleCanonicalizationData,
@@ -435,7 +435,7 @@ impl DisplayNamesProfiles {
             serde_json::from_slice(catalogue.bytes()).map_err(data_error)?,
             &locales,
             &|locale| canonicalizer.canonicalize(&locale),
-            Some(catalogue),
+            catalogue.currency_codes(),
         )
     }
     fn from_json_with(
@@ -472,7 +472,7 @@ impl DisplayNamesProfiles {
         raw: raw::Profile,
         expected_locales: &[&str],
         canonicalize: &impl Fn(LocaleId) -> Result<CanonicalLocaleId, LocaleTransformError>,
-        catalogue: Option<&crate::display_names_image::DisplayNamesCatalogue<'_>>,
+        selected_currencies: Option<&[crate::number_format::options::CurrencyCode]>,
     ) -> Result<Self, DisplayNamesError> {
         if raw.schema_version != 1
             || raw.cldr_release != "47.0.0"
@@ -498,7 +498,7 @@ impl DisplayNamesProfiles {
                 return Err(data_error("noncanonical or duplicate name pool"));
             }
             previous = Some(canonical);
-            pools.push(CheckedPool::from_raw(row, canonicalize, catalogue)?);
+            pools.push(CheckedPool::from_raw(row, canonicalize, selected_currencies)?);
         }
         let mut used = vec![false; pools.len()];
         let mut profiles = Vec::new();

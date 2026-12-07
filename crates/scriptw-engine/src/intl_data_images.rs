@@ -63,6 +63,20 @@ fn invalid_image() -> EngineError {
     EngineError::from_intl_artifact_identity(IntlArtifactIdentityError::InvalidDataImage)
 }
 #[cfg(feature = "compiler")]
+fn decode_component_section(data: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, EngineError> {
+    scriptw_intl::decode_intl_custom_section(data, MAX_INTL_COMPONENT_IMAGE_BYTES)
+        .map_err(|_| invalid_image())
+}
+
+#[cfg(feature = "compiler")]
+fn cow_into_arc(bytes: std::borrow::Cow<'_, [u8]>) -> Arc<[u8]> {
+    match bytes {
+        std::borrow::Cow::Borrowed(slice) => Arc::from(slice),
+        std::borrow::Cow::Owned(vec) => Arc::from(vec),
+    }
+}
+
+#[cfg(feature = "compiler")]
 fn retain_section<'a>(slot: &mut Option<&'a [u8]>, data: &'a [u8]) -> Result<(), EngineError> {
     if slot.replace(data).is_some() {
         return Err(invalid_image());
@@ -163,10 +177,8 @@ pub(super) fn kernel_for_artifact(
         .into_iter()
         .filter_map(|(component, data)| data.map(|data| (component, data)))
         .map(|(component, data)| {
-            if data.len() > MAX_INTL_COMPONENT_IMAGE_BYTES {
-                return Err(invalid_image());
-            }
-            Ok((component, Arc::<[u8]>::from(data)))
+            let decoded = decode_component_section(data)?;
+            Ok((component, cow_into_arc(decoded)))
         })
         .collect::<Result<Vec<_>, EngineError>>()?;
         let provider = SelectedIntlDataBundle::from_component_sections(Some(selection), frames)
@@ -247,25 +259,18 @@ pub(super) fn kernel_for_artifact(
     else {
         return Err(invalid_image());
     };
-    if [
-        locale.len(),
-        lists.len(),
-        collators.len(),
-        numbers.len(),
-        segmenters.len(),
-        display_names.len(),
-        relative_times.len(),
-        durations.len(),
-        named_zones.len(),
-        date_time.len(),
-        time_zone_names.len(),
-        locale_information.len(),
-    ]
-    .into_iter()
-    .any(|length| length > MAX_INTL_COMPONENT_IMAGE_BYTES)
-    {
-        return Err(invalid_image());
-    }
+    let locale = decode_component_section(locale)?;
+    let lists = decode_component_section(lists)?;
+    let collators = decode_component_section(collators)?;
+    let numbers = decode_component_section(numbers)?;
+    let segmenters = decode_component_section(segmenters)?;
+    let display_names = decode_component_section(display_names)?;
+    let relative_times = decode_component_section(relative_times)?;
+    let durations = decode_component_section(durations)?;
+    let named_zones = decode_component_section(named_zones)?;
+    let date_time = decode_component_section(date_time)?;
+    let time_zone_names = decode_component_section(time_zone_names)?;
+    let locale_information = decode_component_section(locale_information)?;
     let default_locale = embedded_locale_data_image().map_err(|_| invalid_image())?;
     let default_lists = embedded_list_data_image().map_err(|_| invalid_image())?;
     let default_collators = embedded_collator_data_image().map_err(|_| invalid_image())?;
@@ -281,48 +286,59 @@ pub(super) fn kernel_for_artifact(
         embedded_time_zone_names_data_image().map_err(|_| invalid_image())?;
     let default_locale_information =
         embedded_native_locale_information_data_image().map_err(|_| invalid_image())?;
-    let kernel = if locale == default_locale.bytes().as_ref()
-        && lists == default_lists.bytes().as_ref()
-        && collators == default_collators.bytes().as_ref()
-        && numbers == default_numbers.bytes().as_ref()
-        && segmenters == default_segmenters.bytes().as_ref()
-        && display_names == default_display_names.bytes().as_ref()
-        && relative_times == default_relative_times.bytes().as_ref()
-        && durations == default_durations.bytes().as_ref()
-        && named_zones == default_named_zones.bytes().as_ref()
-        && date_time == default_date_time.bytes().as_ref()
-        && time_zone_names == default_time_zone_names.bytes().as_ref()
-        && locale_information == default_locale_information.bytes().as_ref()
+    let kernel = if locale.as_ref() == default_locale.bytes().as_ref()
+        && lists.as_ref() == default_lists.bytes().as_ref()
+        && collators.as_ref() == default_collators.bytes().as_ref()
+        && numbers.as_ref() == default_numbers.bytes().as_ref()
+        && segmenters.as_ref() == default_segmenters.bytes().as_ref()
+        && display_names.as_ref() == default_display_names.bytes().as_ref()
+        && relative_times.as_ref() == default_relative_times.bytes().as_ref()
+        && durations.as_ref() == default_durations.bytes().as_ref()
+        && named_zones.as_ref() == default_named_zones.bytes().as_ref()
+        && date_time.as_ref() == default_date_time.bytes().as_ref()
+        && time_zone_names.as_ref() == default_time_zone_names.bytes().as_ref()
+        && locale_information.as_ref() == default_locale_information.bytes().as_ref()
     {
         // Exact bytes reuse only the already-admitted provider for these images.
         super::shared_embedded_intl_kernel()?
     } else {
-        let locale = LocaleDataImage::from_bytes(Arc::from(locale)).map_err(|_| invalid_image())?;
-        let lists =
-            ListDataImage::from_bytes(Arc::from(lists), &locale).map_err(|_| invalid_image())?;
-        let collators = CollatorDataImage::from_bytes(Arc::from(collators), &locale)
+        let locale =
+            LocaleDataImage::from_bytes(cow_into_arc(locale)).map_err(|_| invalid_image())?;
+        let lists = ListDataImage::from_bytes(cow_into_arc(lists), &locale)
             .map_err(|_| invalid_image())?;
-        let numbers = NumberProfilesDataImage::from_bytes(Arc::from(numbers), &locale, &lists)
+        let collators = CollatorDataImage::from_bytes(cow_into_arc(collators), &locale)
             .map_err(|_| invalid_image())?;
-        let segmenters = SegmenterDataImage::from_bytes(Arc::from(segmenters), &locale)
-            .map_err(|_| invalid_image())?;
-        let display_names = DisplayNamesDataImage::from_bytes(Arc::from(display_names), &locale)
-            .map_err(|_| invalid_image())?;
-        let relative_times =
-            RelativeTimeDataImage::from_bytes(Arc::from(relative_times), &locale, &numbers)
+        let numbers =
+            NumberProfilesDataImage::from_bytes(cow_into_arc(numbers), &locale, &lists)
                 .map_err(|_| invalid_image())?;
-        let durations =
-            DurationDataImage::from_bytes(Arc::from(durations), &locale, &numbers, &lists)
+        let segmenters = SegmenterDataImage::from_bytes(cow_into_arc(segmenters), &locale)
+            .map_err(|_| invalid_image())?;
+        let display_names =
+            DisplayNamesDataImage::from_bytes(cow_into_arc(display_names), &locale)
                 .map_err(|_| invalid_image())?;
-        let named_zones = NamedTimeZoneDataImage::from_bytes(Arc::from(named_zones))
+        let relative_times = RelativeTimeDataImage::from_bytes(
+            cow_into_arc(relative_times),
+            &locale,
+            &numbers,
+        )
+        .map_err(|_| invalid_image())?;
+        let durations = DurationDataImage::from_bytes(
+            cow_into_arc(durations),
+            &locale,
+            &numbers,
+            &lists,
+        )
+        .map_err(|_| invalid_image())?;
+        let named_zones = NamedTimeZoneDataImage::from_bytes(cow_into_arc(named_zones))
             .map_err(|_| invalid_image())?;
-        let date_time = DateTimeDataImage::from_bytes(Arc::from(date_time), &locale, &named_zones)
-            .map_err(|_| invalid_image())?;
+        let date_time =
+            DateTimeDataImage::from_bytes(cow_into_arc(date_time), &locale, &named_zones)
+                .map_err(|_| invalid_image())?;
         let time_zone_names =
-            TimeZoneNamesDataImage::from_bytes(Arc::from(time_zone_names), &named_zones)
+            TimeZoneNamesDataImage::from_bytes(cow_into_arc(time_zone_names), &named_zones)
                 .map_err(|_| invalid_image())?;
         let locale_information = NativeLocaleInformationDataImage::from_bytes(
-            Arc::from(locale_information),
+            cow_into_arc(locale_information),
             &locale,
             &date_time,
         )
@@ -774,6 +790,46 @@ mod tests {
         assert_eq!(
             observed.completion,
             super::super::ObservedCompletion::Normal(super::super::ObservedJsValue::Boolean(true))
+        );
+    }
+
+    #[test]
+    fn zstd_compressed_component_sections_admit_and_reject_corrupt_frames() {
+        let selection = scriptw_intl::IntlDataSelection::new(
+            scriptw_intl::IntlCompilationProfile::Minimal,
+        );
+        let compilation = selection.compilation_data().unwrap();
+        let sections = compilation.component_sections();
+        let identity = compilation.identity().artifact_identity();
+        let mut valid = vec![(INTL_ARTIFACT_IDENTITY_CUSTOM_SECTION, identity.as_bytes())];
+        valid.extend(sections.iter().map(|(name, data)| (*name, data.as_ref())));
+        let kernel = super::super::shared_embedded_intl_kernel().unwrap();
+        let admitted = kernel_for_artifact(&artifact(true, &valid)).unwrap();
+        assert!(Arc::ptr_eq(&admitted, &kernel));
+
+        // Corrupting a compressed section must fail with InvalidDataImage while bytes are inert.
+        let mut corrupt = valid[1].1.to_vec();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        let mut damaged = valid.clone();
+        damaged[1] = (valid[1].0, &corrupt);
+        assert_eq!(
+            kernel_for_artifact(&artifact(true, &damaged))
+                .unwrap_err()
+                .intl_artifact_identity_error(),
+            Some(IntlArtifactIdentityError::InvalidDataImage)
+        );
+
+        // An oversized SCRWIZ01 declared length must fail before allocation.
+        let mut bomb = valid[1].1.to_vec();
+        bomb[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        let mut bombed = valid;
+        bombed[1] = (bombed[1].0, &bomb);
+        assert_eq!(
+            kernel_for_artifact(&artifact(true, &bombed))
+                .unwrap_err()
+                .intl_artifact_identity_error(),
+            Some(IntlArtifactIdentityError::InvalidDataImage)
         );
     }
 }

@@ -399,6 +399,12 @@ impl GlobalLedger {
                 SiteRecordKind::ExecutableCode => {
                     schema.reference_type::<ExecutableCode>(GcNullability::Nullable)
                 }
+                SiteRecordKind::CompactDataShape => {
+                    schema.reference_type::<CompactDataShape>(GcNullability::Nullable)
+                }
+                SiteRecordKind::StableGlobalFunction => {
+                    schema.reference_type::<FunctionObject>(GcNullability::Nullable)
+                }
             };
             section.global(
                 GlobalType {
@@ -429,6 +435,10 @@ pub(crate) enum SiteRecordKind {
     BuiltinEntryProof,
     /// Shared immutable `ExecutableCode` for one P-local planned entry.
     ExecutableCode,
+    /// Shared immutable `CompactDataShape` for one deduplicated literal layout.
+    CompactDataShape,
+    /// Cached `FunctionObject` for a closed-script stable global declaration.
+    StableGlobalFunction,
 }
 
 /// A record type a site global may hold, tied to its global's declared kind.
@@ -455,6 +465,12 @@ impl SiteRecordType for BuiltinEntryProof {
 }
 impl SiteRecordType for ExecutableCode {
     const KIND: SiteRecordKind = SiteRecordKind::ExecutableCode;
+}
+impl SiteRecordType for CompactDataShape {
+    const KIND: SiteRecordKind = SiteRecordKind::CompactDataShape;
+}
+impl SiteRecordType for FunctionObject {
+    const KIND: SiteRecordKind = SiteRecordKind::StableGlobalFunction;
 }
 
 /// The global that holds one site's record: null until the site's first
@@ -1011,6 +1027,46 @@ impl RuntimeSchema {
             index,
             record: std::marker::PhantomData,
         })
+    }
+
+    /// Fetches or lazily allocates the `LegacyActivationFrame` at the active
+    /// source depth slot (`source_activation_depth - 1`).
+    pub(crate) fn legacy_activation_frame_at_current_depth(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<LegacyActivationFrame> {
+        let array = self.array_type::<LegacyActivationStack>();
+        let depth = self.reserve_i32_local(function);
+        self.load_source_activation_depth(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Sub);
+        depth.store(function);
+        let stack = self
+            .reserve_gc_local::<LegacyActivationStack, NonNullable>(function)
+            .initialize(self.load_legacy_activation_stack(function), function);
+        let output = self.reference_type::<LegacyActivationFrame>(GcNullability::NonNullable);
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(output))));
+        let _ = array.read(&stack, depth, self, function);
+        function.likely(&Instruction::BrOnNonNull(0));
+        function.rarely_reached();
+        self.struct_type::<LegacyActivationFrame>()
+            .emit_new_empty_frame(function);
+        let frame = self
+            .reserve_gc_local(function)
+            .initialize(GcStackReference::<LegacyActivationFrame>::new(), function);
+        array.write(
+            &stack,
+            depth,
+            GcOperand::nullable_reference(&frame, self),
+            self,
+            function,
+        );
+        let _ = frame.load(self, function);
+        frame.clear(function);
+        function.instruction(&Instruction::End);
+        stack.clear(function);
+        self.release_i32_local(depth, function);
+        GcStackReference::new()
     }
 
     pub(crate) fn layouts(&self) -> &GcLayoutRegistry {

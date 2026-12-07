@@ -1,10 +1,17 @@
 //! Export and import retain the same twelve admitted component owners.
+#[cfg(feature = "projection")]
 use super::*;
-use crate::{IntlDataImageError, MAX_INTL_COMPONENT_IMAGE_BYTES};
+#[cfg(feature = "projection")]
+use crate::MAX_INTL_COMPONENT_IMAGE_BYTES;
+use crate::IntlDataImageError;
 
+#[cfg(feature = "projection")]
 const MAGIC: &[u8; 8] = b"SCRWB001";
+#[cfg(feature = "projection")]
 const SPARSE_MAGIC: &[u8; 8] = b"SCRWB002";
+#[cfg(feature = "projection")]
 const COMPONENTS: usize = 12;
+#[cfg(feature = "projection")]
 const MAX_IDENTITY_BYTES: usize = 64 * 1024;
 
 #[derive(Debug)]
@@ -49,6 +56,10 @@ impl std::error::Error for IntlBundleExportError {
         }
     }
 }
+
+#[cfg(feature = "projection")]
+mod codec {
+    use super::*;
 
 struct Reader<'a> {
     bytes: &'a [u8],
@@ -528,4 +539,5 @@ mod tests {
         )
         .is_err());
     }
+}
 }

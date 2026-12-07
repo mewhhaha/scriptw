@@ -125,6 +125,7 @@ fn mixed_profiles_and_checksum_consistent_altered_native_rows_reject() {
     ));
 }
 
+#[cfg(feature = "projection")]
 #[test]
 fn selected_name_rows_prune_actual_zone_and_metazone_data_without_changing_selected_styles() {
     let id = CustomProfileId::parse("selected-localized-zone-names").unwrap();

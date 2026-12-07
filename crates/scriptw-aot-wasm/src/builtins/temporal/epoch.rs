@@ -10,6 +10,17 @@ pub(in crate::builtins) struct TemporalEpochNanoseconds {
 }
 
 impl TemporalEpochNanoseconds {
+    pub(in crate::builtins) fn from_validated_helper(
+        value: GcLocal<BigIntValue>,
+        seconds: I64Local,
+        nanosecond: I64Local,
+    ) -> Self {
+        Self {
+            value,
+            seconds,
+            nanosecond,
+        }
+    }
     pub(in crate::builtins) fn value(&self) -> &GcLocal<BigIntValue> {
         &self.value
     }

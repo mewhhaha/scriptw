@@ -1219,6 +1219,337 @@ fn emit_script_module_with_factory(
             RuntimeHelperId::TemporalPlainDateConvert,
             compile_temporal_plain_date_convert_helper; ?
         );
+        macro_rules! register_temporal_helper_if {
+            ($enabled:expr, $helper:expr, $compile:ident $(; $propagate:tt)?) => {{
+                let helper = $helper;
+                let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                    module_package.schema(), helper, string_pool, &function_metas,
+                    uses_heap, runtime_bootstrap_plan.clone(), runtime_helper_base,
+                );
+                temporal_helper_functions.insert(
+                    helper, builder.$compile($enabled) $($propagate)?,
+                );
+            }};
+        }
+        let has_any_builtin = |pred: fn(StandardBuiltinId) -> bool| {
+            compiled_standard_builtins.iter().copied().any(pred)
+        };
+        let uses_temporal_plain_time_convert = uses_intl_host
+            && (uses_temporal_calendar
+                || has_any_builtin(|b| {
+                    matches!(
+                        b,
+                        StandardBuiltinId::TemporalPlainTimeFrom
+                            | StandardBuiltinId::TemporalPlainTimeCompare
+                            | StandardBuiltinId::TemporalPlainTimePrototypeEquals
+                            | StandardBuiltinId::TemporalPlainTimePrototypeUntil
+                            | StandardBuiltinId::TemporalPlainTimePrototypeSince
+                    )
+                }));
+        let uses_temporal_plain_time_arith = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalPlainTimePrototypeAdd
+                    | StandardBuiltinId::TemporalPlainTimePrototypeSubtract
+            )
+        });
+        let uses_temporal_plain_time_diff = uses_intl_host
+            && has_any_builtin(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::TemporalPlainTimePrototypeUntil
+                        | StandardBuiltinId::TemporalPlainTimePrototypeSince
+                )
+            });
+        let uses_temporal_plain_time_str = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalPlainTimePrototypeToString
+                    | StandardBuiltinId::TemporalPlainTimePrototypeToJson
+            )
+        });
+        let uses_temporal_instant_arith = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalInstantPrototypeAdd
+                    | StandardBuiltinId::TemporalInstantPrototypeSubtract
+            )
+        });
+        let uses_temporal_instant_diff = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalInstantPrototypeUntil
+                    | StandardBuiltinId::TemporalInstantPrototypeSince
+            )
+        });
+        let uses_temporal_instant_str = uses_intl_host
+            && has_any_builtin(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::TemporalInstantPrototypeToString
+                        | StandardBuiltinId::TemporalInstantPrototypeToJson
+                )
+            });
+        let uses_temporal_duration_arith = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalDurationPrototypeAdd
+                    | StandardBuiltinId::TemporalDurationPrototypeSubtract
+            )
+        });
+        let uses_temporal_duration_str = has_any_builtin(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::TemporalDurationPrototypeToString
+                    | StandardBuiltinId::TemporalDurationPrototypeToJson
+            )
+        });
+        let uses_temporal_duration_convert = uses_temporal_calendar
+            || uses_temporal_plain_time_arith
+            || uses_temporal_instant_arith
+            || has_any_builtin(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::TemporalDurationFrom
+                        | StandardBuiltinId::TemporalDurationCompare
+                        | StandardBuiltinId::TemporalDurationPrototypeAdd
+                        | StandardBuiltinId::TemporalDurationPrototypeSubtract
+                )
+            });
+        let uses_temporal_now_plain = uses_intl_host
+            && uses_system_time_zone
+            && uses_wall_clock_millis
+            && has_any_builtin(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::TemporalNowPlainDateTimeIso
+                        | StandardBuiltinId::TemporalNowPlainDateIso
+                        | StandardBuiltinId::TemporalNowPlainTimeIso
+                )
+            });
+        let uses_temporal_zone = uses_intl_host
+            && (uses_temporal_calendar
+                || uses_temporal_plain_time_convert
+                || uses_temporal_now_plain
+                || uses_temporal_instant_str
+                || has_any_builtin(|b| {
+                    matches!(
+                        b,
+                        StandardBuiltinId::TemporalNowZonedDateTimeIso
+                            | StandardBuiltinId::TemporalInstantPrototypeToZonedDateTimeIso
+                    )
+                }));
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalCalendarCanonicalize,
+            compile_temporal_calendar_canonicalize_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalCalendarAddDate,
+            compile_temporal_calendar_add_date_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalDateFieldValue,
+            compile_temporal_date_field_value_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_zone,
+            RuntimeHelperId::TemporalResolveZoneIdentifier,
+            compile_temporal_resolve_zone_identifier_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_zone,
+            RuntimeHelperId::TemporalParseTimeZoneValue,
+            compile_temporal_parse_time_zone_value_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_zone,
+            RuntimeHelperId::TemporalZoneSnapshot,
+            compile_temporal_zone_snapshot_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_zone,
+            RuntimeHelperId::TemporalZoneSnapshotIsoRecord,
+            compile_temporal_zone_snapshot_iso_record_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalCheckedPossibleEpochs,
+            compile_temporal_checked_possible_epochs_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalGetEpochNanosecondsFor,
+            compile_temporal_get_epoch_nanoseconds_for_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalParsedZonedEpoch,
+            compile_temporal_parsed_zoned_epoch_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedCalendarWindowEndpoint,
+            compile_temporal_zoned_calendar_window_endpoint_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedDateDifference,
+            compile_temporal_zoned_date_difference_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalAddZonedInternalDuration,
+            compile_temporal_add_zoned_internal_duration_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedNudgeToCalendarUnit,
+            compile_temporal_zoned_nudge_to_calendar_unit_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalRoundZonedRelativeDuration,
+            compile_temporal_round_zoned_relative_duration_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalRelativeNudgeToCalendarUnit,
+            compile_temporal_relative_nudge_to_calendar_unit_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalDurationRelativeToOption,
+            compile_temporal_duration_relative_to_option_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalDurationRoundPlainRelative,
+            compile_temporal_duration_round_plain_relative_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedDateTimeIsoField,
+            compile_temporal_zoned_date_time_iso_field_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateIsoField,
+            compile_temporal_plain_date_iso_field_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateTimeIsoField,
+            compile_temporal_plain_date_time_iso_field_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainYearMonthIsoField,
+            compile_temporal_plain_year_month_iso_field_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_now_plain,
+            RuntimeHelperId::TemporalNowPlainIso,
+            compile_temporal_now_plain_iso_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateTimeConvert,
+            compile_temporal_plain_date_time_convert_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainYearMonthConvert,
+            compile_temporal_plain_year_month_convert_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainMonthDayConvert,
+            compile_temporal_plain_month_day_convert_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_plain_time_convert,
+            RuntimeHelperId::TemporalPlainTimeConvert,
+            compile_temporal_plain_time_convert_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_duration_convert,
+            RuntimeHelperId::TemporalDurationConvert,
+            compile_temporal_duration_convert_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedDateTimeSinceUntil,
+            compile_temporal_zoned_date_time_since_until_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateTimeSinceUntil,
+            compile_temporal_plain_date_time_since_until_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainYearMonthSinceUntil,
+            compile_temporal_plain_year_month_since_until_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateSinceUntil,
+            compile_temporal_plain_date_since_until_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_plain_time_diff,
+            RuntimeHelperId::TemporalPlainTimeSinceUntil,
+            compile_temporal_plain_time_since_until_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_instant_diff,
+            RuntimeHelperId::TemporalInstantSinceUntil,
+            compile_temporal_instant_since_until_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedDateTimeAddSubtract,
+            compile_temporal_zoned_date_time_add_subtract_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainYearMonthAddSubtract,
+            compile_temporal_plain_year_month_add_subtract_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateTimeAddSubtract,
+            compile_temporal_plain_date_time_add_subtract_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateAddSubtract,
+            compile_temporal_plain_date_add_subtract_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_duration_arith,
+            RuntimeHelperId::TemporalDurationAddSubtract,
+            compile_temporal_duration_add_subtract_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_instant_arith,
+            RuntimeHelperId::TemporalInstantAddSubtract,
+            compile_temporal_instant_add_subtract_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_plain_time_arith,
+            RuntimeHelperId::TemporalPlainTimeAddSubtract,
+            compile_temporal_plain_time_add_subtract_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_instant_str,
+            RuntimeHelperId::TemporalInstantToString,
+            compile_temporal_instant_to_string_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalZonedDateTimeToString,
+            compile_temporal_zoned_date_time_to_string_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateTimeToString,
+            compile_temporal_plain_date_time_to_string_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_plain_time_str,
+            RuntimeHelperId::TemporalPlainTimeToString,
+            compile_temporal_plain_time_to_string_helper; ?
+        );
+        register_temporal_helper_if!(
+            uses_temporal_duration_str,
+            RuntimeHelperId::TemporalDurationToString,
+            compile_temporal_duration_to_string_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainDateToString,
+            compile_temporal_plain_date_to_string_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainYearMonthToString,
+            compile_temporal_plain_year_month_to_string_helper; ?
+        );
+        register_temporal_helper!(
+            RuntimeHelperId::TemporalPlainMonthDayToString,
+            compile_temporal_plain_month_day_to_string_helper; ?
+        );
     }
 
     // Compiled helper bodies, keyed by identity rather than by position. The
@@ -1543,7 +1874,11 @@ fn emit_script_module_with_factory(
             FramePushPendingCompletion, compile_frame_push_pending_completion_helper;
             FrameFinishFinallyCompletion, compile_frame_finish_finally_completion_helper;
             FrameRetireIdentifierReferences, compile_frame_retire_identifier_references_helper;
-            GlobalGetterOrMiss, compile_global_getter_or_miss_helper
+            GlobalGetterOrMiss, compile_global_getter_or_miss_helper;
+            GlobalReadSiteMiss, compile_global_read_site_miss_helper;
+            CountedNarrowUnpack, compile_counted_narrow_unpack_helper;
+            LegacyActivationEnterMapped, compile_legacy_activation_enter_mapped_helper;
+            LegacyActivationLeaveMapped, compile_legacy_activation_leave_mapped_helper
         );
         register_runtime_helper!(RelationalComparison, compile_relational_comparison_helper);
         register_runtime_helper!(LooseEquality, compile_loose_equality_helper);
@@ -1615,11 +1950,61 @@ fn emit_script_module_with_factory(
             ProgramCheckpointRun, compile_program_checkpoint_run;
             ProgramCheckpointDiagnostics, compile_program_checkpoint_diagnostics;
         );
+        register_runtime_helper!(
+            ObjectToPropertyDescriptor, compile_object_to_property_descriptor_helper;
+            ObjectDefineOwnProperty, compile_object_define_own_property_helper;
+        );
+        let uses_object_define_properties = compiled_standard_builtins.iter().any(|b| {
+            matches!(
+                b,
+                StandardBuiltinId::ObjectDefineProperties | StandardBuiltinId::ObjectCreate
+            )
+        });
+        register_runtime_helper_if!(
+            uses_object_define_properties,
+            ObjectDefineProperties,
+            compile_object_define_properties_helper
+        );
+        register_runtime_helper_if!(
+            features.date || features.temporal || uses_temporal_calendar || uses_intl_host,
+            DateComponentsFromTime,
+            compile_date_components_from_time_helper
+        );
+        register_runtime_helper_if!(
+            features.date,
+            DateMakeDateFromComponents,
+            compile_date_make_date_from_components_helper
+        );
+        let uses_date_zone = features.date && uses_system_time_zone && uses_intl_host;
+        register_runtime_helper_if!(
+            uses_date_zone,
+            DateLocalOffset, compile_date_local_offset_helper;
+            DateUtcTimeClipFromMakeDate, compile_date_utc_time_clip_from_make_date_helper;
+            DateParseString, compile_date_parse_string_helper;
+            DateLocalString, compile_date_local_string_helper;
+        );
         register_runtime_helper_if!(
             features.regexp,
+            RegExpExec, compile_regexp_exec_helper;
+            RegExpNamedGroups, compile_regexp_named_groups_helper;
             RegExpLiteralAllocate, compile_regexp_literal_allocate_helper;
             NativeRegExpLiteralFactory, compile_native_regexp_literal_factory;
             RealmEnsureRegExp, compile_realm_ensure_regexp_helper;
+        );
+        let uses_array_from_async = features.promise
+            && compiled_standard_builtins.iter().any(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::ArrayFromAsync
+                        | StandardBuiltinId::ArrayFromAsyncFulfilled
+                        | StandardBuiltinId::ArrayFromAsyncRejected
+                )
+            });
+        register_runtime_helper_if!(
+            uses_array_from_async,
+            ArrayFromAsyncCloseOrReject, compile_array_from_async_close_or_reject_helper;
+            ArrayFromAsyncDrive, compile_array_from_async_drive_helper;
+            ArrayFromAsyncAwait, compile_array_from_async_await_helper;
         );
         register_runtime_helper_if!(
             features.temporal,
@@ -1641,6 +2026,28 @@ fn emit_script_module_with_factory(
             RealmEnsureIntl,
             compile_realm_ensure_intl_helper
         );
+        let uses_intl_datetimeformat = uses_intl_host
+            && compiled_standard_builtins.iter().any(|b| {
+                matches!(
+                    b,
+                    StandardBuiltinId::IntlDateTimeFormatConstructor
+                        | StandardBuiltinId::DatePrototypeToLocaleString
+                        | StandardBuiltinId::DatePrototypeToLocaleDateString
+                        | StandardBuiltinId::DatePrototypeToLocaleTimeString
+                        | StandardBuiltinId::TemporalPlainDatePrototypeToLocaleString
+                        | StandardBuiltinId::TemporalPlainTimePrototypeToLocaleString
+                        | StandardBuiltinId::TemporalPlainYearMonthPrototypeToLocaleString
+                        | StandardBuiltinId::TemporalPlainMonthDayPrototypeToLocaleString
+                        | StandardBuiltinId::TemporalPlainDateTimePrototypeToLocaleString
+                        | StandardBuiltinId::TemporalInstantPrototypeToLocaleString
+                        | StandardBuiltinId::TemporalZonedDateTimePrototypeToLocaleString
+                )
+            });
+        register_runtime_helper_if!(
+            uses_intl_datetimeformat,
+            IntlCreateDateTimeFormat,
+            compile_intl_create_date_time_format_helper
+        );
         register_runtime_helper_if!(
             features.promise,
             AsyncGeneratorStartBody, compile_async_generator_start_body_helper;
@@ -1652,6 +2059,8 @@ fn emit_script_module_with_factory(
             AsyncGeneratorYieldReactions, compile_async_generator_yield_reactions_helper;
             AsyncGeneratorYieldReturnReactions, compile_async_generator_yield_return_reactions_helper;
             AsyncGeneratorAwaitReturnReactions, compile_async_generator_await_return_reactions_helper;
+            AsyncFromSyncIteratorMethod, compile_async_from_sync_iterator_method_helper;
+            AsyncGeneratorYieldStarStep, compile_async_generator_yield_star_step_helper;
         );
         register_runtime_helper_if!(
             !builtin_filter.is_pruned(),

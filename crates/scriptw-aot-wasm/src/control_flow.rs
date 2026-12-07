@@ -1283,6 +1283,7 @@ impl<'a> FunctionBuilder<'a> {
             label: function.label_depth(),
         };
         self.control_stack.push(kind);
+        self.push_definite_init_frame(matches!(kind, ControlFrameKind::If));
         target
     }
 
@@ -1297,6 +1298,7 @@ impl<'a> FunctionBuilder<'a> {
             schema.reference_type::<T>(GcNullability::NonNullable),
         ))));
         self.control_stack.push(ControlFrameKind::Block);
+        self.push_definite_init_frame(false);
         ReferenceResultBlock::opened(function.label_depth())
     }
 
@@ -1317,6 +1319,45 @@ impl<'a> FunctionBuilder<'a> {
                 | (ControlFrameKind::Block, ControlFrameKind::Block)
                 | (ControlFrameKind::Loop, ControlFrameKind::Loop)
         ));
+        self.pop_definite_init_frame_restore();
+    }
+
+    /// Opens an `If` control frame whose `Else` and `End` transitions are
+    /// explicitly reported to `DefiniteInitTracker`, allowing flow-sensitive
+    /// definite-initialization recording within its branch bodies.
+    fn open_tracked_if_frame(&mut self, function: &mut Function) -> ControlTarget {
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let target = ControlTarget {
+            frame: self.control_stack.len(),
+            environment_depth: self.environment_depth,
+            label: function.label_depth(),
+        };
+        self.control_stack.push(ControlFrameKind::If);
+        self.push_definite_init_frame(false);
+        target
+    }
+
+    fn enter_tracked_if_else(&mut self, function: &mut Function) {
+        self.enter_definite_init_tracked_if_else();
+        function.instruction(&Instruction::Else);
+    }
+
+    fn close_tracked_if_frame_restore(&mut self) {
+        let actual = self
+            .control_stack
+            .pop()
+            .expect("control stack must not underflow");
+        assert!(matches!(actual, ControlFrameKind::If));
+        self.pop_definite_init_frame_restore();
+    }
+
+    fn close_tracked_if_frame_with_else(&mut self, then_exits: bool, else_exits: bool) {
+        let actual = self
+            .control_stack
+            .pop()
+            .expect("control stack must not underflow");
+        assert!(matches!(actual, ControlFrameKind::If));
+        self.pop_definite_init_tracked_if_with_else(then_exits, else_exits);
     }
 
     fn emit_unwind_environment_depth(&self, hops: u32, function: &mut Function) {
@@ -1453,7 +1494,17 @@ impl<'a> FunctionBuilder<'a> {
                 )
             );
         if !resumable_root_body {
-            self.initialize_direct_lexical_bindings(&block.statements, function);
+            if !self.is_resumable_function() {
+                let unchecked =
+                    LocalPreDeclarationCheck::unchecked_direct_lexical_names(&block.statements);
+                self.initialize_direct_lexical_bindings_with_unchecked(
+                    &block.statements,
+                    &unchecked,
+                    function,
+                );
+            } else {
+                self.initialize_direct_lexical_bindings(&block.statements, function);
+            }
         }
         if self.try_compile_local_concat_length_return(block, function)? {
             return Ok(());
@@ -2186,6 +2237,16 @@ impl<'a> FunctionBuilder<'a> {
         statements: &[StatementIr],
         function: &mut Function,
     ) {
+        let empty = std::collections::BTreeSet::new();
+        self.initialize_direct_lexical_bindings_with_unchecked(statements, &empty, function);
+    }
+
+    fn initialize_direct_lexical_bindings_with_unchecked(
+        &mut self,
+        statements: &[StatementIr],
+        unchecked_names: &std::collections::BTreeSet<&str>,
+        function: &mut Function,
+    ) {
         for statement in statements {
             match statement {
                 // The original head TDZ and each per-key binding are owned by
@@ -2243,22 +2304,38 @@ impl<'a> FunctionBuilder<'a> {
                     );
                 }
                 StatementIr::EmptyStatementCompletion(item) => {
-                    self.initialize_direct_lexical_bindings(
+                    self.initialize_direct_lexical_bindings_with_unchecked(
                         std::slice::from_ref(item.statement()),
+                        unchecked_names,
                         function,
                     );
                 }
                 StatementIr::Lexical { mode, name, init } => {
-                    let storage = self
+                    if let Some(storage) = self
                         .lookup_current_scope_binding(name)
                         .or_else(|| self.lookup_binding(name))
-                        .unwrap_or_else(|| {
-                            self.allocate_binding(name.clone(), *mode, init.kind, function)
-                        });
-                    self.initialize_binding_uninitialized(storage, function);
+                    {
+                        if !self.is_unchecked_lexical_storage(storage) {
+                            self.initialize_binding_uninitialized(storage, function);
+                        }
+                    } else if unchecked_names.contains(name.as_str())
+                        && !self.is_resumable_function()
+                        && self.owned_env_slot(name).is_none()
+                        && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
+                    {
+                        self.allocate_unchecked_binding(name.clone(), *mode, init.kind, function);
+                    } else {
+                        let storage =
+                            self.allocate_binding(name.clone(), *mode, init.kind, function);
+                        self.initialize_binding_uninitialized(storage, function);
+                    }
                 }
                 StatementIr::LexicalBlock(statements) => {
-                    self.initialize_direct_lexical_bindings(statements, function);
+                    self.initialize_direct_lexical_bindings_with_unchecked(
+                        statements,
+                        unchecked_names,
+                        function,
+                    );
                 }
                 StatementIr::SyncDisposableScope {
                     resources, body, ..
@@ -3346,7 +3423,9 @@ impl<'a> FunctionBuilder<'a> {
                     .unwrap_or_else(|| {
                         self.allocate_binding(name.clone(), *mode, init.kind, function)
                     });
-                self.initialize_binding_uninitialized(storage, function);
+                if !self.is_unchecked_lexical_storage(storage) {
+                    self.initialize_binding_uninitialized(storage, function);
+                }
                 let value = self.runtime_schema().reserve_value_local(function);
                 self.compile_expr_to_value(init, &value, function)?;
                 self.emit_propagate_current_throw_if_needed(function);
@@ -3759,13 +3838,17 @@ impl<'a> FunctionBuilder<'a> {
                 if self.observes_statement_completion_value() {
                     self.emit_statement_result(function);
                 }
-                self.open_frame(ControlFrameKind::If, function);
+                self.open_tracked_if_frame(function);
                 self.compile_statement(then_branch, function)?;
+                let then_exits = Self::statement_unconditionally_exits_function(then_branch);
                 if let Some(else_branch) = else_branch {
-                    function.instruction(&Instruction::Else);
+                    self.enter_tracked_if_else(function);
                     self.compile_statement(else_branch, function)?;
+                    let else_exits = Self::statement_unconditionally_exits_function(else_branch);
+                    self.close_tracked_if_frame_with_else(then_exits, else_exits);
+                } else {
+                    self.close_tracked_if_frame_restore();
                 }
-                self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
             }
             StatementIr::While { condition, body } => {
@@ -4207,6 +4290,7 @@ impl<'a> FunctionBuilder<'a> {
         self.throw_handler_stack.push(catch_frame);
         self.push_scope();
         self.compile_block_contents(try_block, function)?;
+        let post_try = self.snapshot_definite_init();
         self.pop_scope();
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
@@ -4221,7 +4305,13 @@ impl<'a> FunctionBuilder<'a> {
         }
         let catch_storage = self
             .lookup_current_scope_binding(catch_name)
-            .unwrap_or_else(|| self.allocate_dynamic_binding_storage(catch_name, function));
+            .unwrap_or_else(|| {
+                if !self.is_resumable_function() && self.owned_env_slot(catch_name).is_none() {
+                    self.allocate_unchecked_lexical_binding(function)
+                } else {
+                    self.allocate_dynamic_binding_storage(catch_name, function)
+                }
+            });
         self.binding_scopes
             .last_mut()
             .expect("binding scope stack must exist")
@@ -4243,9 +4333,24 @@ impl<'a> FunctionBuilder<'a> {
         if catch_parameter_environment.is_some() {
             self.emit_leave_lexical_environment(function);
         }
+        let post_catch = self.snapshot_definite_init();
         self.pop_scope();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        if self.definite_init_recording_enabled() {
+            let try_exits = Self::block_unconditionally_exits_function(try_block);
+            let catch_exits = Self::block_unconditionally_exits_function(catch_block);
+            match (try_exits, catch_exits) {
+                (false, true) => self.restore_definite_init(post_try),
+                (true, false) => self.restore_definite_init(post_catch),
+                (false, false) => {
+                    let mut joined = post_try;
+                    joined.intersect_with(&post_catch);
+                    self.restore_definite_init(joined);
+                }
+                (true, true) => {}
+            }
+        }
         Ok(())
     }
 
@@ -4259,6 +4364,38 @@ impl<'a> FunctionBuilder<'a> {
                     | StatementIr::Continue { .. }
             )
         })
+    }
+
+    /// True only when normal fallthrough out of `block` is impossible via
+    /// `Return` or `Throw` (never `Break`/`Continue`, which could jump to an
+    /// enclosing labelled target).
+    fn block_unconditionally_exits_function(block: &BlockIr) -> bool {
+        block
+            .statements
+            .last()
+            .is_some_and(Self::statement_unconditionally_exits_function)
+    }
+
+    fn statement_unconditionally_exits_function(statement: &StatementIr) -> bool {
+        match statement {
+            StatementIr::Return(_) | StatementIr::Throw(_) => true,
+            StatementIr::Block(block) => Self::block_unconditionally_exits_function(block),
+            StatementIr::LexicalBlock(statements) => statements
+                .last()
+                .is_some_and(Self::statement_unconditionally_exits_function),
+            StatementIr::EmptyStatementCompletion(item) => {
+                Self::statement_unconditionally_exits_function(item.statement())
+            }
+            StatementIr::If {
+                then_branch,
+                else_branch: Some(else_branch),
+                ..
+            } => {
+                Self::statement_unconditionally_exits_function(then_branch)
+                    && Self::statement_unconditionally_exits_function(else_branch)
+            }
+            _ => false,
+        }
     }
 
     fn emit_resumable_state_in_range(
@@ -7215,7 +7352,13 @@ impl<'a> FunctionBuilder<'a> {
         }
         let catch_storage = self
             .lookup_current_scope_binding(catch_name)
-            .unwrap_or_else(|| self.allocate_dynamic_binding_storage(catch_name, function));
+            .unwrap_or_else(|| {
+                if !self.is_resumable_function() && self.owned_env_slot(catch_name).is_none() {
+                    self.allocate_unchecked_lexical_binding(function)
+                } else {
+                    self.allocate_dynamic_binding_storage(catch_name, function)
+                }
+            });
         self.binding_scopes
             .last_mut()
             .expect("binding scope stack must exist")
@@ -7385,16 +7528,16 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(plan) = scalar_plan {
             let entry = plan.emit_entry_guard(self, function)?;
             if let Some(fallback) = entry.compact_fallback(self, function) {
-                self.open_frame(ControlFrameKind::If, function);
+                self.open_tracked_if_frame(function);
                 self.compile_scalar_number_loop(&plan, &entry, function)?;
                 fallback.capture_remaining(function);
-                self.pop_control(ControlFrameKind::If);
+                self.close_tracked_if_frame_restore();
                 function.instruction(&Instruction::End);
                 fallback.load_and_release(self, function);
                 // The pending primitive condition survives these balanced root
                 // clears. No borrowed row/shape root reaches source fallback.
                 entry.release(self, function);
-                self.open_frame(ControlFrameKind::If, function);
+                self.open_tracked_if_frame(function);
                 self.compile_classic_for_iterations(
                     test,
                     update,
@@ -7405,12 +7548,12 @@ impl<'a> FunctionBuilder<'a> {
                     bounded_induction.as_ref(),
                     function,
                 )?;
-                self.pop_control(ControlFrameKind::If);
+                self.close_tracked_if_frame_restore();
                 function.instruction(&Instruction::End);
             } else {
-                self.open_frame(ControlFrameKind::If, function);
+                self.open_tracked_if_frame(function);
                 self.compile_scalar_number_loop(&plan, &entry, function)?;
-                function.instruction(&Instruction::Else);
+                self.enter_tracked_if_else(function);
                 self.compile_classic_for_iterations(
                     test,
                     update,
@@ -7421,7 +7564,7 @@ impl<'a> FunctionBuilder<'a> {
                     bounded_induction.as_ref(),
                     function,
                 )?;
-                self.pop_control(ControlFrameKind::If);
+                self.close_tracked_if_frame_restore();
                 function.instruction(&Instruction::End);
                 entry.release(self, function);
             }
@@ -7888,9 +8031,9 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::End);
             function.instruction(&Instruction::End);
             active.load(function);
-            self.open_frame(ControlFrameKind::If, function);
+            self.open_tracked_if_frame(function);
             self.compile_switch_case_body(&case.body, function)?;
-            self.pop_control(ControlFrameKind::If);
+            self.close_tracked_if_frame_restore();
             function.instruction(&Instruction::End);
         }
         self.pop_labels(labels.len());
@@ -8002,25 +8145,53 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         match init {
             ForInitIr::Lexical { mode, name, init } => {
-                let storage = self.lookup_current_scope_binding(name).unwrap_or_else(|| {
-                    self.allocate_binding(name.clone(), *mode, init.kind, function)
-                });
-                self.initialize_binding_uninitialized(storage, function);
+                let storage = if let Some(existing) = self.lookup_current_scope_binding(name) {
+                    if !self.is_unchecked_lexical_storage(existing) {
+                        self.initialize_binding_uninitialized(existing, function);
+                    }
+                    existing
+                } else if !self.is_resumable_function()
+                    && self.owned_env_slot(name).is_none()
+                    && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
+                    && LocalPreDeclarationCheck::expr_avoids_name(init, name)
+                {
+                    self.allocate_unchecked_binding(name.clone(), *mode, init.kind, function)
+                } else {
+                    let storage = self.allocate_binding(name.clone(), *mode, init.kind, function);
+                    self.initialize_binding_uninitialized(storage, function);
+                    storage
+                };
                 self.compile_expr_to_binding(init, storage, function)?;
             }
             ForInitIr::LexicalBlock(bindings) => {
-                for binding in bindings {
-                    let storage = self
-                        .lookup_current_scope_binding(&binding.name)
-                        .unwrap_or_else(|| {
-                            self.allocate_binding(
-                                binding.name.clone(),
-                                binding.mode,
-                                binding.init.kind,
-                                function,
-                            )
-                        });
-                    self.initialize_binding_uninitialized(storage, function);
+                for (index, binding) in bindings.iter().enumerate() {
+                    if let Some(existing) = self.lookup_current_scope_binding(&binding.name) {
+                        if !self.is_unchecked_lexical_storage(existing) {
+                            self.initialize_binding_uninitialized(existing, function);
+                        }
+                    } else if !self.is_resumable_function()
+                        && self.owned_env_slot(&binding.name).is_none()
+                        && !(self.has_global_script_bindings()
+                            && self.is_script_global_binding(&binding.name))
+                        && bindings[..=index].iter().all(|earlier| {
+                            LocalPreDeclarationCheck::expr_avoids_name(&earlier.init, &binding.name)
+                        })
+                    {
+                        self.allocate_unchecked_binding(
+                            binding.name.clone(),
+                            binding.mode,
+                            binding.init.kind,
+                            function,
+                        );
+                    } else {
+                        let storage = self.allocate_binding(
+                            binding.name.clone(),
+                            binding.mode,
+                            binding.init.kind,
+                            function,
+                        );
+                        self.initialize_binding_uninitialized(storage, function);
+                    }
                 }
                 for binding in bindings {
                     let storage = self
@@ -9187,7 +9358,20 @@ impl<'a> FunctionBuilder<'a> {
                     EmitError::unsupported(format!("unbound for-of var `{name}`"))
                 })?)
             } else if !iteration_environment_owns_binding(lexical_environment, name) {
-                Some(self.allocate_binding(name.to_string(), mode, ValueKind::Dynamic, function))
+                if matches!(&lifecycle, SyncForOfIterationLifecycleLocals::Assignment(_))
+                    && !self.is_resumable_function()
+                    && self.owned_env_slot(name).is_none()
+                    && !(self.has_global_script_bindings() && self.is_script_global_binding(name))
+                {
+                    Some(self.allocate_unchecked_binding(
+                        name.to_string(),
+                        mode,
+                        ValueKind::Dynamic,
+                        function,
+                    ))
+                } else {
+                    Some(self.allocate_binding(name.to_string(), mode, ValueKind::Dynamic, function))
+                }
             } else {
                 None
             };
@@ -10500,5 +10684,436 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.emit_propagate_current_throw_if_needed(function);
         Ok(())
+    }
+}
+
+/// Conservative pre-pass over straight-line block statements and classic `for`
+/// lexical initializers to identify non-captured `Local` bindings that are
+/// provably never referenced before their own initialization completes.
+///
+/// Any unrecognized IR node, depth overflow, or node-budget exhaustion returns
+/// `false`, retaining the runtime `I32Local` TDZ flag.
+struct LocalPreDeclarationCheck<'a> {
+    target: &'a str,
+    remaining: usize,
+}
+
+impl<'a> LocalPreDeclarationCheck<'a> {
+    const MAX_NODES: usize = 2048;
+    const MAX_DEPTH: usize = 64;
+
+    fn unchecked_direct_lexical_names(
+        statements: &'a [StatementIr],
+    ) -> std::collections::BTreeSet<&'a str> {
+        fn walk<'a>(
+            statements: &'a [StatementIr],
+            prefix: &mut Vec<&'a StatementIr>,
+            out: &mut std::collections::BTreeSet<&'a str>,
+        ) {
+            for statement in statements {
+                match statement {
+                    StatementIr::LexicalBlock(inner) => walk(inner, prefix, out),
+                    StatementIr::EmptyStatementCompletion(item) => {
+                        walk(std::slice::from_ref(item.statement()), prefix, out);
+                    }
+                    StatementIr::Lexical { name, init, .. } => {
+                        if !matches!(init.expr, ExprIr::CaptureArgumentList(_))
+                            && prefix
+                                .iter()
+                                .all(|prev| LocalPreDeclarationCheck::statement_avoids_name(prev, name))
+                            && LocalPreDeclarationCheck::expr_avoids_name(init, name)
+                        {
+                            out.insert(name.as_str());
+                        }
+                        prefix.push(statement);
+                    }
+                    _ => {
+                        prefix.push(statement);
+                    }
+                }
+            }
+        }
+        let mut prefix = Vec::with_capacity(statements.len());
+        let mut out = std::collections::BTreeSet::new();
+        walk(statements, &mut prefix, &mut out);
+        out
+    }
+
+    fn statement_avoids_name(statement: &StatementIr, target: &'a str) -> bool {
+        let mut checker = Self {
+            target,
+            remaining: Self::MAX_NODES,
+        };
+        checker.statement(statement, 0)
+    }
+
+    fn expr_avoids_name(expr: &TypedExpr, target: &'a str) -> bool {
+        let mut checker = Self {
+            target,
+            remaining: Self::MAX_NODES,
+        };
+        checker.expression(expr, 0)
+    }
+
+    fn enter(&mut self, depth: usize) -> Option<usize> {
+        if depth >= Self::MAX_DEPTH || self.remaining == 0 {
+            return None;
+        }
+        self.remaining -= 1;
+        Some(depth + 1)
+    }
+
+    fn block(&mut self, block: &BlockIr, depth: usize) -> bool {
+        block
+            .statements
+            .iter()
+            .all(|statement| self.statement(statement, depth))
+    }
+
+    fn for_init(&mut self, init: &ForInitIr, depth: usize) -> bool {
+        match init {
+            ForInitIr::Lexical { name, init, .. } => {
+                name != self.target && self.expression(init, depth)
+            }
+            ForInitIr::LexicalBlock(bindings) => bindings
+                .iter()
+                .all(|binding| binding.name != self.target && self.expression(&binding.init, depth)),
+            ForInitIr::Var(declarations) => declarations.iter().all(|declaration| {
+                declaration.name != self.target
+                    && declaration
+                        .init
+                        .as_ref()
+                        .is_none_or(|value| self.expression(value, depth))
+            }),
+            ForInitIr::Expression(expression) => self.expression(expression, depth),
+            ForInitIr::Statements(statements) => statements
+                .iter()
+                .all(|statement| self.statement(statement, depth)),
+            ForInitIr::SyncDisposable(_) | ForInitIr::AsyncDisposable(_) => false,
+        }
+    }
+
+    fn statement(&mut self, statement: &StatementIr, depth: usize) -> bool {
+        let Some(depth) = self.enter(depth) else {
+            return false;
+        };
+        match statement {
+            StatementIr::Empty
+            | StatementIr::Debugger
+            | StatementIr::Break { .. }
+            | StatementIr::Continue { .. }
+            | StatementIr::ParameterInitialization { .. } => true,
+            StatementIr::Expression(value)
+            | StatementIr::DeclarationEvaluation(value)
+            | StatementIr::Return(value)
+            | StatementIr::Throw(value) => self.expression(value, depth),
+            StatementIr::Var(declarations) => declarations.iter().all(|declaration| {
+                declaration.name != self.target
+                    && declaration
+                        .init
+                        .as_ref()
+                        .is_none_or(|value| self.expression(value, depth))
+            }),
+            StatementIr::Lexical { name, init, .. } => {
+                name != self.target && self.expression(init, depth)
+            }
+            StatementIr::LexicalBlock(statements) => {
+                statements.iter().all(|value| self.statement(value, depth))
+            }
+            StatementIr::EmptyStatementCompletion(item) => self.statement(item.statement(), depth),
+            StatementIr::Block(block) => self.block(block, depth),
+            StatementIr::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expression(condition, depth)
+                    && self.statement(then_branch, depth)
+                    && else_branch
+                        .as_ref()
+                        .is_none_or(|branch| self.statement(branch, depth))
+            }
+            StatementIr::While { condition, body } | StatementIr::DoWhile { condition, body } => {
+                self.expression(condition, depth) && self.statement(body, depth)
+            }
+            StatementIr::For {
+                init,
+                test,
+                update,
+                body,
+                ..
+            } => {
+                init.as_ref().is_none_or(|init| self.for_init(init, depth))
+                    && test
+                        .as_ref()
+                        .is_none_or(|test| self.expression(test, depth))
+                    && update
+                        .as_ref()
+                        .is_none_or(|update| self.expression(update, depth))
+                    && self.statement(body, depth)
+            }
+            StatementIr::ForOfIterator {
+                head:
+                    ForOfIteratorHeadIr::Assignment {
+                        binding,
+                        async_plan: None,
+                        ..
+                    },
+                iterable,
+                body,
+                ..
+            } => {
+                binding.name != self.target
+                    && self.expression(iterable, depth)
+                    && self.statement(body, depth)
+            }
+            StatementIr::ForInArray {
+                name,
+                target,
+                body,
+                ..
+            }
+            | StatementIr::ForInString {
+                name,
+                target,
+                body,
+                ..
+            }
+            | StatementIr::ForInObject {
+                name,
+                target,
+                body,
+                ..
+            } => name != self.target && self.expression(target, depth) && self.statement(body, depth),
+            StatementIr::Labelled {
+                statement,
+                async_plan: None,
+                ..
+            } => self.statement(statement, depth),
+            StatementIr::TryCatch {
+                try_block,
+                catch_name,
+                catch_source_name,
+                catch_block,
+                generator_plan: None,
+                async_plan: None,
+                ..
+            } => {
+                catch_name != self.target
+                    && catch_source_name != self.target
+                    && self.block(try_block, depth)
+                    && self.block(catch_block, depth)
+            }
+            StatementIr::TryFinally {
+                try_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+            } => self.block(try_block, depth) && self.block(finally_block, depth),
+            StatementIr::TryCatchFinally {
+                try_block,
+                catch_name,
+                catch_source_name,
+                catch_block,
+                finally_block,
+                generator_plan: None,
+                async_plan: None,
+                ..
+            } => {
+                catch_name != self.target
+                    && catch_source_name != self.target
+                    && self.block(try_block, depth)
+                    && self.block(catch_block, depth)
+                    && self.block(finally_block, depth)
+            }
+            StatementIr::Switch {
+                discriminant,
+                lexical_declarations,
+                cases,
+                ..
+            } => {
+                self.expression(discriminant, depth)
+                    && lexical_declarations
+                        .iter()
+                        .all(|value| self.statement(value, depth))
+                    && cases.iter().all(|case| {
+                        case.condition
+                            .as_ref()
+                            .is_none_or(|value| self.expression(value, depth))
+                            && self.block(&case.body, depth)
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    fn key(&mut self, key: &PropertyKeyIr, depth: usize) -> bool {
+        match key {
+            PropertyKeyIr::StaticString(_) | PropertyKeyIr::ArrayLength => true,
+            PropertyKeyIr::ArrayIndex(expression) | PropertyKeyIr::StringExpr(expression) => {
+                self.expression(expression, depth)
+            }
+        }
+    }
+
+    fn expression(&mut self, expression: &TypedExpr, depth: usize) -> bool {
+        let Some(depth) = self.enter(depth) else {
+            return false;
+        };
+        match &expression.expr {
+            ExprIr::Undefined
+            | ExprIr::ArrayHole
+            | ExprIr::Null
+            | ExprIr::Boolean(_)
+            | ExprIr::Number(_)
+            | ExprIr::BigInt(_)
+            | ExprIr::WellKnownSymbol(_)
+            | ExprIr::String(_)
+            | ExprIr::RegExpLiteral { .. }
+            // Only non-captured `Local` bindings reach this check; any binding
+            // captured by a closure has `EnvSlot` storage instead.
+            | ExprIr::FunctionValue(_)
+            | ExprIr::This
+            | ExprIr::Arguments
+            | ExprIr::NewTarget
+            | ExprIr::ExecutionGlobalObject
+            | ExprIr::RuntimeThrow { .. }
+            | ExprIr::TemplateObject(_) => true,
+            ExprIr::Identifier(name)
+            | ExprIr::GlobalPropertyRead { name }
+            | ExprIr::GlobalIdentifierRead { name }
+            | ExprIr::TypeOfUnresolvedIdentifier { name }
+            | ExprIr::UpdateIdentifier { name, .. }
+            | ExprIr::DeleteIdentifier { name } => name != self.target,
+            ExprIr::AssignIdentifier { name, value }
+            | ExprIr::CompoundAssignIdentifier { name, value, .. } => {
+                name != self.target && self.expression(value, depth)
+            }
+            ExprIr::GlobalPropertyWrite { name, value, .. } => {
+                name != self.target && self.expression(value, depth)
+            }
+            ExprIr::MaterializeBinding { name, value, body } => {
+                name != self.target && self.expression(value, depth) && self.expression(body, depth)
+            }
+            ExprIr::UnaryPlus { expr }
+            | ExprIr::UnaryMinusNumeric { expr }
+            | ExprIr::UnaryBitwiseNumeric { expr, .. }
+            | ExprIr::Void { expr }
+            | ExprIr::DeleteValue { expr }
+            | ExprIr::TypeOf { expr }
+            | ExprIr::LogicalNot { expr } => self.expression(expr, depth),
+            ExprIr::BinaryNumber { lhs, rhs, .. }
+            | ExprIr::CoerciveAdd { lhs, rhs }
+            | ExprIr::CoerciveBinaryNumber { lhs, rhs, .. }
+            | ExprIr::BitwiseNumeric { lhs, rhs, .. }
+            | ExprIr::CompareNumber { lhs, rhs, .. }
+            | ExprIr::CompareValue { lhs, rhs, .. }
+            | ExprIr::StrictEquality { lhs, rhs, .. }
+            | ExprIr::LooseEquality { lhs, rhs, .. }
+            | ExprIr::LogicalShortCircuit { lhs, rhs, .. }
+            | ExprIr::Comma { lhs, rhs }
+            | ExprIr::StringConcat { lhs, rhs }
+            | ExprIr::InstanceOf { lhs, rhs }
+            | ExprIr::In { lhs, rhs } => {
+                self.expression(lhs, depth) && self.expression(rhs, depth)
+            }
+            ExprIr::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.expression(condition, depth)
+                    && self.expression(then_expr, depth)
+                    && self.expression(else_expr, depth)
+            }
+            ExprIr::CallNamed { name, args } => {
+                name != self.target
+                    && name != "eval"
+                    && args.iter().all(|arg| self.expression(arg, depth))
+            }
+            ExprIr::CallIndirect {
+                direct_eval: None,
+                callee,
+                this_arg,
+                args,
+                ..
+            } => {
+                self.expression(callee, depth)
+                    && this_arg
+                        .as_ref()
+                        .is_none_or(|arg| self.expression(arg, depth))
+                    && args.iter().all(|arg| self.expression(arg, depth))
+            }
+            ExprIr::Construct { callee, args, .. } => {
+                self.expression(callee, depth) && args.iter().all(|arg| self.expression(arg, depth))
+            }
+            ExprIr::CallMethod {
+                receiver,
+                key,
+                args,
+            } => {
+                self.expression(receiver, depth)
+                    && self.key(key, depth)
+                    && args.iter().all(|arg| self.expression(arg, depth))
+            }
+            ExprIr::PropertyRead { target, key } | ExprIr::DeleteProperty { target, key, .. } => {
+                self.expression(target, depth) && self.key(key, depth)
+            }
+            ExprIr::PropertyWrite {
+                target, key, value, ..
+            } => {
+                self.expression(target, depth)
+                    && self.key(key, depth)
+                    && self.expression(value, depth)
+            }
+            ExprIr::OrdinaryPropertyAssignment(value) => {
+                self.expression(value.base_and_receiver(), depth)
+                    && self.key(value.referenced_name(), depth)
+                    && self.expression(value.rhs(), depth)
+            }
+            ExprIr::OrdinaryPropertyLogicalAssignment(value) => {
+                self.expression(value.base_and_receiver(), depth)
+                    && self.key(value.referenced_name(), depth)
+                    && self.expression(value.rhs(), depth)
+            }
+            ExprIr::OrdinaryPropertyEagerCompoundAssignment(value) => {
+                self.expression(value.base_and_receiver(), depth)
+                    && self.key(value.referenced_name(), depth)
+                    && self.expression(value.result(), depth)
+            }
+            ExprIr::OrdinaryPropertyNumericUpdate(value) => {
+                self.expression(value.base_and_receiver(), depth)
+                    && self.key(value.referenced_name(), depth)
+            }
+            ExprIr::ArrayLiteral(values) => {
+                values.iter().all(|value| self.expression(value, depth))
+            }
+            ExprIr::ObjectLiteral(properties) => properties.iter().all(|property| match property {
+                ObjectPropertyIr::PrototypeSetter { value }
+                | ObjectPropertyIr::Data { value, .. }
+                | ObjectPropertyIr::NonEnumerableData { value, .. } => self.expression(value, depth),
+                ObjectPropertyIr::Spread { source } => self.expression(source, depth),
+                ObjectPropertyIr::ComputedData { key, value, .. } => {
+                    self.expression(key, depth) && self.expression(value, depth)
+                }
+                ObjectPropertyIr::ComputedMethod { key, .. }
+                | ObjectPropertyIr::ComputedGetter { key, .. }
+                | ObjectPropertyIr::ComputedSetter { key, .. } => self.expression(key, depth),
+                ObjectPropertyIr::Method { .. }
+                | ObjectPropertyIr::Getter { .. }
+                | ObjectPropertyIr::Setter { .. } => true,
+            }),
+            ExprIr::SpecOperation { operands, .. } => {
+                operands.iter().all(|value| self.expression(value, depth))
+            }
+            ExprIr::AssertSameValue {
+                actual, expected, ..
+            } => self.expression(actual, depth) && self.expression(expected, depth),
+            ExprIr::StringFromCharCode { code } => self.expression(code, depth),
+            ExprIr::Symbol { description } => description
+                .as_ref()
+                .is_none_or(|value| self.expression(value, depth)),
+            _ => false,
+        }
     }
 }

@@ -3,7 +3,9 @@
 mod minimal_admission;
 
 use crate::number_format::options::CurrencyCode;
-use crate::number_format::{InvalidNumberingSystemOption, NumberingSystemOption};
+#[cfg(feature = "projection")]
+use crate::number_format::InvalidNumberingSystemOption;
+use crate::number_format::NumberingSystemOption;
 use crate::supported_values::SupportedValuesCatalogue;
 use crate::{
     embedded_collator_data_image, embedded_date_time_data_image, embedded_display_names_data_image,
@@ -24,9 +26,9 @@ mod manifest;
 pub use manifest::InvalidCustomIntlManifest;
 mod export;
 pub use export::IntlBundleExportError;
-#[cfg(test)]
+#[cfg(all(test, feature = "projection"))]
 mod selected_profile_cache_tests;
-#[cfg(test)]
+#[cfg(all(test, feature = "projection"))]
 mod service_tests;
 
 /// Profiles resolved through actual typed image producers.
@@ -46,7 +48,9 @@ pub enum IntlCompilationProfile {
 #[cfg(test)]
 mod conformance_tests {
     use super::*;
+    #[cfg(feature = "projection")]
     use crate::image::{DataImageComponent, DataImageEnvelope};
+    #[cfg(feature = "projection")]
     use crate::number_image::NUMBER_IMAGE_MARKERS;
 
     #[test]
@@ -74,6 +78,7 @@ mod conformance_tests {
         );
     }
 
+    #[cfg(feature = "projection")]
     #[test]
     fn checksum_valid_projection_cannot_publish_conformance_data() {
         let id = CustomProfileId::parse("partial-number").unwrap();
@@ -241,6 +246,7 @@ impl CustomIntlProfile {
     }
     /// Select localized currency rows from both Number and DisplayNames.
     /// The global currency fraction authority remains complete.
+    #[cfg(feature = "projection")]
     pub fn for_currency_codes(
         id: CustomProfileId,
         codes: &[&str],
@@ -265,6 +271,7 @@ impl CustomIntlProfile {
             services: None,
         })
     }
+    #[cfg(feature = "projection")]
     pub fn with_currency_codes(mut self, codes: &[&str]) -> Result<Self, InvalidCustomIntlProfile> {
         self.currency_codes = Some(
             checked_currency_projection(codes).map_err(InvalidCustomIntlProfile::CurrencyCodes)?,
@@ -317,6 +324,7 @@ impl CustomIntlProfile {
     }
     /// Select localized Number and DateTime numbering associations. Each
     /// producer retains actual defaults and the complete global digit authority.
+    #[cfg(feature = "projection")]
     pub fn for_numbering_systems(
         id: CustomProfileId,
         systems: &[&str],
@@ -341,6 +349,7 @@ impl CustomIntlProfile {
             services: None,
         })
     }
+    #[cfg(feature = "projection")]
     pub fn with_numbering_systems(
         mut self,
         systems: &[&str],
@@ -593,6 +602,7 @@ impl std::error::Error for InvalidCustomNumberingProjection {
         }
     }
 }
+#[cfg(feature = "projection")]
 fn checked_numbering_projection(
     systems: &[&str],
 ) -> Result<Box<[NumberingSystemOption]>, InvalidCustomNumberingProjection> {
@@ -702,6 +712,7 @@ impl std::error::Error for InvalidCustomCurrencyProjection {
         }
     }
 }
+#[cfg(feature = "projection")]
 fn checked_currency_projection(
     codes: &[&str],
 ) -> Result<Box<[CurrencyCode]>, InvalidCustomCurrencyProjection> {
@@ -1132,6 +1143,14 @@ pub struct SelectedIntlDataBundle {
 
 impl SelectedIntlDataBundle {
     fn build(profile: &IntlCompilationProfile) -> Result<Self, EmbeddedIntlProviderSetupError> {
+        #[cfg(not(feature = "projection"))]
+        if matches!(profile, IntlCompilationProfile::CustomProjection(_)) {
+            return Err(EmbeddedIntlProviderSetupError::DataImage(
+                crate::IntlDataImageError::consumer(
+                    "custom Intl projection requires the projection feature",
+                ),
+            ));
+        }
         let data_profile = profile.data_profile();
         let service_selection = match profile {
             IntlCompilationProfile::CustomProjection(profile) => {
@@ -1180,12 +1199,15 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) => {
                     ListDataImage::for_profile(data_profile.clone(), &locale)
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match selection.list_projection() {
                         Some(lists) => ListDataImage::for_custom_projection(lists, &locale),
                         None => ListDataImage::for_profile(data_profile.clone(), &locale),
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let collators = component!(
@@ -1195,6 +1217,7 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) => {
                     CollatorDataImage::for_profile(data_profile.clone(), &locale)
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match selection.collator_locales() {
                         Some(locales) => CollatorDataImage::for_custom_projection(
@@ -1205,6 +1228,8 @@ impl SelectedIntlDataBundle {
                         None => CollatorDataImage::for_profile(data_profile.clone(), &locale),
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let numbers = component!(
@@ -1214,6 +1239,7 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) => {
                     NumberProfilesDataImage::for_profile(data_profile.clone(), &locale)
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match (
                         selection.number_locales(),
@@ -1258,6 +1284,8 @@ impl SelectedIntlDataBundle {
                         }
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let segmenters = component!(
@@ -1267,6 +1295,7 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) => {
                     SegmenterDataImage::for_profile(data_profile.clone(), &locale)
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match selection.segmenter_locales() {
                         Some(locales) => SegmenterDataImage::for_custom_projection(
@@ -1277,6 +1306,8 @@ impl SelectedIntlDataBundle {
                         None => SegmenterDataImage::for_profile(data_profile.clone(), &locale),
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let display_names = component!(
@@ -1286,6 +1317,7 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) => {
                     DisplayNamesDataImage::for_profile(data_profile.clone(), &locale)
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match (
                         selection.display_names_locales(),
@@ -1309,6 +1341,8 @@ impl SelectedIntlDataBundle {
                         }
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let relative_times = component!(
@@ -1322,6 +1356,7 @@ impl SelectedIntlDataBundle {
                         required(&numbers)?,
                     )
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) =>
                     match selection.relative_time_locales() {
                         Some(locales) => RelativeTimeDataImage::for_custom_projection(
@@ -1336,6 +1371,8 @@ impl SelectedIntlDataBundle {
                             required(&numbers)?
                         ),
                     },
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let durations = component!(
@@ -1350,6 +1387,7 @@ impl SelectedIntlDataBundle {
                         required(&lists)?,
                     )
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) =>
                     match selection.duration_locales() {
                         Some(locales) => DurationDataImage::for_custom_projection(
@@ -1368,6 +1406,8 @@ impl SelectedIntlDataBundle {
                             )
                         }
                     },
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let named_zones = component!(
@@ -1376,12 +1416,15 @@ impl SelectedIntlDataBundle {
                 IntlCompilationProfile::Minimal => embedded_named_time_zone_data_image(),
                 IntlCompilationProfile::Conformance | IntlCompilationProfile::Custom(_) =>
                     NamedTimeZoneDataImage::for_profile(data_profile.clone()),
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) =>
                     match selection.named_time_zones() {
                         Some(zones) =>
                             NamedTimeZoneDataImage::for_custom_projection(selection.id(), zones),
                         None => NamedTimeZoneDataImage::for_profile(data_profile.clone()),
                     },
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let date_time = component!(
@@ -1395,6 +1438,7 @@ impl SelectedIntlDataBundle {
                         required(&named_zones)?,
                     )
                 }
+                #[cfg(feature = "projection")]
                 IntlCompilationProfile::CustomProjection(selection) => {
                     match (
                         selection.date_time_locales(),
@@ -1433,6 +1477,8 @@ impl SelectedIntlDataBundle {
                         ),
                     }
                 }
+                #[cfg(not(feature = "projection"))]
+                IntlCompilationProfile::CustomProjection(_) => unreachable!(),
             }
         );
         let time_zone_names = if checked.contains_component(IntlDataComponent::TimeZoneNames) {

@@ -7,6 +7,7 @@ use crate::provider::NamedTimeZones;
 use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 pub const INTL_NAMED_TIME_ZONE_DATA_CUSTOM_SECTION: &str = "scriptw.intl-named-time-zone-data.v1";
@@ -65,6 +66,7 @@ impl core::fmt::Debug for NamedTimeZoneDataImage {
     }
 }
 impl NamedTimeZoneDataImage {
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &crate::CustomProfileId,
         zones: &[crate::TimeZoneId],
@@ -100,10 +102,19 @@ impl NamedTimeZoneDataImage {
                 .map_err(IntlDataImageError::consumer)?;
             (native, zones)
         } else {
-            let catalogue = projection::admit(envelope.blob(), envelope.profile())?;
-            let zones = NamedTimeZones::from_projection(&catalogue)
-                .map_err(IntlDataImageError::consumer)?;
-            (read_native(catalogue.native())?, zones)
+            #[cfg(feature = "projection")]
+            {
+                let catalogue = projection::admit(envelope.blob(), envelope.profile())?;
+                let zones = NamedTimeZones::from_projection(&catalogue)
+                    .map_err(IntlDataImageError::consumer)?;
+                (read_native(catalogue.native())?, zones)
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected NamedTimeZone image requires the projection feature",
+                ));
+            }
         };
         let zones = Arc::new(zones);
         let countries = Arc::new(

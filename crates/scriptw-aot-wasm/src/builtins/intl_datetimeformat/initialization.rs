@@ -12,6 +12,32 @@ pub(super) enum RejectedDateTimeStyle {
     Time,
 }
 impl IntlDateTimeFormatPurpose {
+    const ALL: [Self; 10] = [
+        Self::Constructor,
+        Self::DateLocale(DateLocaleFormat::DateAndTime),
+        Self::DateLocale(DateLocaleFormat::Date),
+        Self::DateLocale(DateLocaleFormat::Time),
+        Self::Temporal(DtfTemporalKind::PlainDate),
+        Self::Temporal(DtfTemporalKind::PlainYearMonth),
+        Self::Temporal(DtfTemporalKind::PlainMonthDay),
+        Self::Temporal(DtfTemporalKind::PlainTime),
+        Self::Temporal(DtfTemporalKind::PlainDateTime),
+        Self::Temporal(DtfTemporalKind::Instant),
+    ];
+    const fn code(&self) -> i32 {
+        match self {
+            Self::Constructor => 0,
+            Self::DateLocale(DateLocaleFormat::DateAndTime) => 1,
+            Self::DateLocale(DateLocaleFormat::Date) => 2,
+            Self::DateLocale(DateLocaleFormat::Time) => 3,
+            Self::Temporal(DtfTemporalKind::PlainDate) => 4,
+            Self::Temporal(DtfTemporalKind::PlainYearMonth) => 5,
+            Self::Temporal(DtfTemporalKind::PlainMonthDay) => 6,
+            Self::Temporal(DtfTemporalKind::PlainTime) => 7,
+            Self::Temporal(DtfTemporalKind::PlainDateTime) => 8,
+            Self::Temporal(DtfTemporalKind::Instant) => 9,
+        }
+    }
     fn required(&self) -> DateTimeRequired {
         match self {
             Self::Constructor | Self::DateLocale(DateLocaleFormat::DateAndTime) => {
@@ -540,6 +566,114 @@ impl FunctionBuilder<'_> {
         forced_zone: Option<&ResolvedDtfTimeZone>,
         f: &mut Function,
     ) -> Result<GcLocal<IntlDateTimeFormatObject>, EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Intl.DateTimeFormat initialization requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let forced_id = match forced_zone {
+            Some(forced) => schema
+                .reserve_gc_local::<StringValue, Nullable>(f)
+                .initialize(forced.identifier.load(schema, f).nullable(), f),
+            None => schema
+                .reserve_gc_local::<StringValue, Nullable>(f)
+                .initialize_null(schema, f),
+        };
+        let forced_kind = schema.reserve_i32_local(f);
+        let forced_fixed = schema.reserve_i64_local(f);
+        if let Some(forced) = forced_zone {
+            forced.kind.load(f);
+            forced_kind.store(f);
+            forced.fixed_seconds.load(f);
+            forced_fixed.store(f);
+        } else {
+            f.instruction(&Instruction::I32Const(0));
+            forced_kind.store(f);
+            f.instruction(&Instruction::I64Const(0));
+            forced_fixed.store(f);
+        }
+        let pending = schema.reserve_completion(f);
+        schema
+            .call_helper(
+                crate::runtime_helpers::IntlCreateDateTimeFormatArguments::new(
+                    &header.0,
+                    GcIndex::Constant(purpose.code() as u32),
+                    locales,
+                    original_options,
+                    &forced_id,
+                    forced_kind,
+                    forced_fixed,
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .store(&pending, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
+        let record = schema.reserve_gc_local(f).initialize(
+            pending
+                .value()
+                .cast_reference::<IntlDateTimeFormatObject>(schema, f),
+            f,
+        );
+        pending.clear(f);
+        schema.release_i64_local(forced_fixed, f);
+        schema.release_i32_local(forced_kind, f);
+        forced_id.clear(f);
+        header.0.clear(f);
+        Ok(record)
+    }
+
+    pub(crate) fn compile_intl_create_date_time_format_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, IntlCreateDateTimeFormatParameters};
+        let mut function_body = self.begin_helper_body(RuntimeHelperId::IntlCreateDateTimeFormat);
+        let f = &mut function_body;
+        let parameters = self.helper_parameters::<IntlCreateDateTimeFormatParameters>(f);
+        let schema = self.runtime_schema();
+        let header = ReservedIntlDateTimeFormatObjectLocal(
+            schema
+                .reserve_gc_local(f)
+                .initialize(parameters.header.load(schema, f), f),
+        );
+        let record = self.emit_dtf_complete_initialization_kernel(
+            header,
+            parameters.purpose,
+            &parameters.locales,
+            &parameters.options,
+            &parameters.forced_zone_identifier,
+            parameters.forced_zone_kind,
+            parameters.forced_zone_fixed_seconds,
+            f,
+        )?;
+        self.completion().initialize(f);
+        self.completion()
+            .value()
+            .set_reference(&record, schema, f);
+        record.clear(f);
+        self.completion().emit(f);
+        self.clear_helper_function_context(f);
+        parameters.release(f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_dtf_complete_initialization_kernel(
+        &mut self,
+        header: ReservedIntlDateTimeFormatObjectLocal,
+        purpose_local: I32Local,
+        locales: &ValueLocals,
+        original_options: &ValueLocals,
+        forced_zone_identifier: &GcLocal<StringValue, Nullable>,
+        forced_zone_kind: I32Local,
+        forced_zone_fixed_seconds: I64Local,
+        f: &mut Function,
+    ) -> Result<GcLocal<IntlDateTimeFormatObject>, EmitError> {
         let schema = self.runtime_schema();
         let requested = self.emit_intl_canonical_locale_list(locales, f)?;
         let options = schema.reserve_value_local(f);
@@ -615,7 +749,13 @@ impl FunctionBuilder<'_> {
         let resolved = self.emit_dtf_read_locale(&reader, f);
         reader.finish(schema, f);
         response.clear(f);
-        let zone = self.emit_dtf_time_zone_option(&options, forced_zone, f)?;
+        let zone = self.emit_dtf_time_zone_option(
+            &options,
+            forced_zone_identifier,
+            forced_zone_kind,
+            forced_zone_fixed_seconds,
+            f,
+        )?;
         let components = DtfComponentsLocals::new(schema, f);
         self.emit_dtf_observe_components(&options, &components, f)?;
         let format_matcher = GcI32DomainLocal::new(schema, DateTimeFormatMatcher::BestFit, f);
@@ -659,34 +799,76 @@ impl FunctionBuilder<'_> {
         self.emit_intl_number_type_error(RuntimeErrorMessage::DATESTYLE_AND_TIMESTYLE_MAY_NOT_BE_USED_WITH_EXPLICIT_DATE_TIME_COMPONENTS,f)?;
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        if let Some((style, message)) = purpose.rejected_style() {
-            emit_domain_is(
-                match style {
-                    RejectedDateTimeStyle::Date => &components.date_style,
-                    RejectedDateTimeStyle::Time => &components.time_style,
-                },
-                None,
-                f,
-            );
-            f.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, f);
-            self.emit_intl_number_type_error(message, f)?;
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+        for purpose in IntlDateTimeFormatPurpose::ALL {
+            if let Some((style, message)) = purpose.rejected_style() {
+                purpose_local.load(f);
+                f.instruction(&Instruction::I32Const(purpose.code()));
+                f.instruction(&Instruction::I32Eq);
+                emit_domain_is(
+                    match style {
+                        RejectedDateTimeStyle::Date => &components.date_style,
+                        RejectedDateTimeStyle::Time => &components.time_style,
+                    },
+                    None,
+                    f,
+                );
+                f.instruction(&Instruction::I32Eqz);
+                f.instruction(&Instruction::I32And);
+                self.open_frame(ControlFrameKind::If, f);
+                self.emit_intl_number_type_error(message, f)?;
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+            }
+        }
+        let required_code = schema.reserve_i64_local(f);
+        let defaults_code = schema.reserve_i64_local(f);
+        f.instruction(&Instruction::I64Const(
+            DateTimeRequired::Any.wire_code() as i64
+        ));
+        required_code.store(f);
+        f.instruction(&Instruction::I64Const(
+            DateTimeDefaults::All.wire_code() as i64
+        ));
+        defaults_code.store(f);
+        for purpose in IntlDateTimeFormatPurpose::ALL {
+            let required = purpose.required().wire_code();
+            let defaults = purpose.defaults().wire_code();
+            if required != DateTimeRequired::Any.wire_code()
+                || defaults != DateTimeDefaults::All.wire_code()
+            {
+                purpose_local.load(f);
+                f.instruction(&Instruction::I32Const(purpose.code()));
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                if required != DateTimeRequired::Any.wire_code() {
+                    f.instruction(&Instruction::I64Const(required as i64));
+                    required_code.store(f);
+                }
+                if defaults != DateTimeDefaults::All.wire_code() {
+                    f.instruction(&Instruction::I64Const(defaults as i64));
+                    defaults_code.store(f);
+                }
+                f.instruction(&Instruction::End);
+            }
         }
         let message = self.emit_dtf_request(IntlHostOp::SelectDateTimeFormat, f);
         resolved.append(&message, schema, f);
         zone.append(&message, schema, f);
         dtf_append_domain(&message, &format_matcher, schema, f);
-        message.append_u64_constant(purpose.required().wire_code(), schema, f);
-        message.append_u64_constant(purpose.defaults().wire_code(), schema, f);
+        message.append_u64(required_code, schema, f);
+        message.append_u64(defaults_code, schema, f);
+        schema.release_i64_local(defaults_code, f);
+        schema.release_i64_local(required_code, f);
         emit_domain_is(&components.date_style, None, f);
         emit_domain_is(&components.time_style, None, f);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        if forced_zone.is_some() {
-            self.emit_dtf_zoned_component_defaults(&components, f);
-        }
+        forced_zone_identifier.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_dtf_zoned_component_defaults(&components, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         message.append_u64_constant(1, schema, f);
         components.append_components(&message, schema, f);
         f.instruction(&Instruction::Else);

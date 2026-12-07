@@ -3947,6 +3947,12 @@ pub(crate) struct FunctionMetaRegistry {
     site_records: std::cell::RefCell<Vec<crate::gc_types::SiteRecordKind>>,
     /// One shared P-local `ExecutableCode` global per `(source_id, class_element_execution)`.
     executable_code_sites: std::cell::RefCell<BTreeMap<(i64, u8), u32>>,
+    /// One shared P-local `GlobalReadSiteRecord` global per unique global identifier name.
+    global_read_sites: std::cell::RefCell<BTreeMap<String, u32>>,
+    /// One shared P-local `CompactDataShape` global per deduplicated `compact_shape_sites` id.
+    compact_shape_globals: std::cell::RefCell<BTreeMap<u32, u32>>,
+    /// One shared P-local `FunctionObject` global per audited stable global function declaration.
+    stable_global_function_sites: std::cell::RefCell<BTreeMap<String, u32>>,
     /// False for reusable `NativeFactory` dynamic-program templates, which must
     /// keep an empty P `GlobalSection` so compiled instances can be reused.
     allow_cached_executable_code_globals: bool,
@@ -4055,6 +4061,43 @@ impl FunctionMetaRegistry {
         Ok(position)
     }
 
+    /// Reuses one `GlobalReadSiteRecord` global per unique global identifier name in P.
+    pub(crate) fn cached_global_read_site(&self, name: &str) -> Result<u32, EmitError> {
+        if let Some(&position) = self.global_read_sites.borrow().get(name) {
+            return Ok(position);
+        }
+        let position = self.next_site_record(crate::gc_types::SiteRecordKind::GlobalRead)?;
+        self.global_read_sites
+            .borrow_mut()
+            .insert(name.to_owned(), position);
+        Ok(position)
+    }
+
+    /// Reuses one `CompactDataShape` global per deduplicated birth-layout `site_id` in P.
+    pub(crate) fn cached_compact_shape_site(&self, site_id: u32) -> Result<u32, EmitError> {
+        if let Some(&position) = self.compact_shape_globals.borrow().get(&site_id) {
+            return Ok(position);
+        }
+        let position = self.next_site_record(crate::gc_types::SiteRecordKind::CompactDataShape)?;
+        self.compact_shape_globals
+            .borrow_mut()
+            .insert(site_id, position);
+        Ok(position)
+    }
+
+    /// Reuses one `FunctionObject` global per audited closed-script stable global declaration.
+    pub(crate) fn cached_stable_global_function_site(&self, name: &str) -> Result<u32, EmitError> {
+        if let Some(&position) = self.stable_global_function_sites.borrow().get(name) {
+            return Ok(position);
+        }
+        let position =
+            self.next_site_record(crate::gc_types::SiteRecordKind::StableGlobalFunction)?;
+        self.stable_global_function_sites
+            .borrow_mut()
+            .insert(name.to_owned(), position);
+        Ok(position)
+    }
+
     /// The kinds of the record globals the module's functions use, in order.
     pub(crate) fn site_record_kinds(&self) -> Vec<crate::gc_types::SiteRecordKind> {
         self.site_records.borrow().clone()
@@ -4118,6 +4161,11 @@ impl FunctionMetaRegistry {
                 &self.profile,
                 crate::profile::ProfileUse::Apply(profile) if profile.read_was_unexecuted(site)
             )
+    }
+
+    /// Whether this module's P is instrumented to collect an execution profile.
+    pub(crate) fn collects_profile(&self) -> bool {
+        self.profile_collector.is_some()
     }
 
     /// In a Collect-mode P, the counter of the site whose record is in
@@ -4253,6 +4301,9 @@ impl FunctionMetaRegistry {
             next_own_data_read_site: std::cell::Cell::new(0),
             site_records: std::cell::RefCell::new(Vec::new()),
             executable_code_sites: std::cell::RefCell::new(BTreeMap::new()),
+            global_read_sites: std::cell::RefCell::new(BTreeMap::new()),
+            compact_shape_globals: std::cell::RefCell::new(BTreeMap::new()),
+            stable_global_function_sites: std::cell::RefCell::new(BTreeMap::new()),
             allow_cached_executable_code_globals: true,
             profile_sites: std::cell::RefCell::new(Default::default()),
             profile: crate::profile::ProfileUse::None,

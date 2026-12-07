@@ -84,20 +84,221 @@ impl FunctionBuilder<'_> {
         goal: TemporalTimeZoneStringGoal,
         f: &mut Function,
     ) -> Result<ResolvedTemporalZoneLocals, EmitError> {
-        prepared.identifier.copy_from(input, f);
-        self.emit_temporal_parse_time_zone_value_into(&prepared.identifier, goal, f)?;
-        self.emit_temporal_finish_zone_identity(prepared, f)
+        let schema = self.runtime_schema();
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported("Temporal time-zone parsing requires an actual callable context")
+        })?;
+        let pending = schema.reserve_completion(f);
+        let goal_code = match goal {
+            TemporalTimeZoneStringGoal::Identifier => 0i32,
+            TemporalTimeZoneStringGoal::Object => 1i32,
+        };
+        let (nullable_id, nullable_primary) = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalParseTimeZoneValueArguments::new(
+                    input,
+                    crate::gc_types::GcIndex::Constant(goal_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .bind(schema, &pending, prepared.kind, prepared.fixed_seconds, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
+        let identifier = schema
+            .reserve_gc_local(f)
+            .initialize(nullable_id.load(schema, f).require_non_null(f), f);
+        let primary = schema
+            .reserve_gc_local(f)
+            .initialize(nullable_primary.load(schema, f).require_non_null(f), f);
+        nullable_primary.clear(f);
+        nullable_id.clear(f);
+        pending.clear(f);
+        prepared.primary.clear(f);
+        prepared.identifier.clear(f);
+        Ok(ResolvedTemporalZoneLocals {
+            identifier,
+            primary,
+            kind: prepared.kind,
+            fixed_seconds: prepared.fixed_seconds,
+        })
+    }
+    pub(crate) fn compile_temporal_parse_time_zone_value_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalParseTimeZoneValueParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalParseTimeZoneValue,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalParseTimeZoneValue);
+        let parameters =
+            self.helper_parameters::<TemporalParseTimeZoneValueParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_identifier = schema
+            .reserve_gc_local::<StringValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_primary = schema
+            .reserve_gc_local::<StringValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_kind = schema.reserve_i64_local(&mut function);
+        let out_fixed = schema.reserve_i64_local(&mut function);
+        for slot in [out_kind, out_fixed] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let working = schema.reserve_value_local(&mut function);
+        working.copy_from(&parameters.input, &mut function);
+        self.emit_temporal_parse_time_zone_value_into_dynamic(
+            &working,
+            parameters.goal,
+            &mut function,
+        )?;
+        let string = schema.reserve_gc_local(&mut function).initialize(
+            working.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
+        );
+        let resolved = self.emit_temporal_resolve_zone_identifier(&string, &mut function)?;
+        out_identifier.replace(
+            resolved.identifier.load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        out_primary.replace(
+            resolved.primary.load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        resolved.kind.load(&mut function);
+        out_kind.store(&mut function);
+        resolved.fixed_seconds.load(&mut function);
+        out_fixed.store(&mut function);
+        resolved.release(self, &mut function);
+        string.clear(&mut function);
+        working.clear(&mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_identifier.load(schema, &mut function);
+        out_primary.load(schema, &mut function);
+        out_kind.load(&mut function);
+        out_fixed.load(&mut function);
+        schema.release_i64_local(out_fixed, &mut function);
+        schema.release_i64_local(out_kind, &mut function);
+        out_primary.clear(&mut function);
+        out_identifier.clear(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
     pub(in crate::builtins) fn emit_temporal_resolve_zone_identifier(
         &mut self,
         identifier: &GcLocal<StringValue>,
         f: &mut Function,
     ) -> Result<ResolvedTemporalZoneLocals, EmitError> {
-        let prepared = self.reserve_temporal_zone_identity(f);
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(f);
+        let pending = schema.reserve_completion(f);
+        let kind = schema.reserve_i64_local(f);
+        let fixed_seconds = schema.reserve_i64_local(f);
+        let (nullable_id, nullable_primary) = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalResolveZoneIdentifierArguments::new(
+                    identifier,
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .bind(schema, &pending, kind, fixed_seconds, f);
+        self.emit_propagate_pending_throw(&pending, &[], f);
+        let resolved_id = schema
+            .reserve_gc_local(f)
+            .initialize(nullable_id.load(schema, f).require_non_null(f), f);
+        let resolved_primary = schema
+            .reserve_gc_local(f)
+            .initialize(nullable_primary.load(schema, f).require_non_null(f), f);
+        nullable_primary.clear(f);
+        nullable_id.clear(f);
+        pending.clear(f);
+        realm.clear(f);
+        Ok(ResolvedTemporalZoneLocals {
+            identifier: resolved_id,
+            primary: resolved_primary,
+            kind,
+            fixed_seconds,
+        })
+    }
+    pub(crate) fn compile_temporal_resolve_zone_identifier_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalResolveZoneIdentifierParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalResolveZoneIdentifier,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalResolveZoneIdentifier);
+        let parameters =
+            self.helper_parameters::<TemporalResolveZoneIdentifierParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_identifier = schema
+            .reserve_gc_local::<StringValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_primary = schema
+            .reserve_gc_local::<StringValue, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_kind = schema.reserve_i64_local(&mut function);
+        let out_fixed = schema.reserve_i64_local(&mut function);
+        for slot in [out_kind, out_fixed] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let prepared = self.reserve_temporal_zone_identity(&mut function);
         prepared
             .identifier
-            .set_reference(identifier, self.runtime_schema(), f);
-        self.emit_temporal_finish_zone_identity(prepared, f)
+            .set_reference(&parameters.identifier, schema, &mut function);
+        let resolved = self.emit_temporal_finish_zone_identity(prepared, &mut function)?;
+        out_identifier.replace(
+            resolved.identifier.load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        out_primary.replace(
+            resolved.primary.load(schema, &mut function).nullable(),
+            &mut function,
+        );
+        resolved.kind.load(&mut function);
+        out_kind.store(&mut function);
+        resolved.fixed_seconds.load(&mut function);
+        out_fixed.store(&mut function);
+        resolved.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_identifier.load(schema, &mut function);
+        out_primary.load(schema, &mut function);
+        out_kind.load(&mut function);
+        out_fixed.load(&mut function);
+        schema.release_i64_local(out_fixed, &mut function);
+        schema.release_i64_local(out_kind, &mut function);
+        out_primary.clear(&mut function);
+        out_identifier.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
     pub(in crate::builtins) fn emit_temporal_zone_from_zoned_record(
         &mut self,

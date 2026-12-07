@@ -19,6 +19,7 @@ export function independent(a=1,b=1) { return [a,a,b,b]; }
 export function initializerOnly(a=1,b=a) { return 0; }
 export function captured(a) { return function readCaptured() { return a; }; }
 export function lexical(a) { let hidden=a; return hidden; }
+export function uninitialized(f) { switch (f) { case 0: let hidden=1; case 1: return hidden; } }
 export function* resumed(a) { yield a; return a; }
 "#,
                 ParseOptions::module(),

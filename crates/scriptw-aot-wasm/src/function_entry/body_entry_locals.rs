@@ -154,6 +154,7 @@ fn normalize_arguments(
 fn counted_narrow_arguments(
     formals: usize,
     schema: &RuntimeSchema,
+    runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
     function: &mut Function,
 ) -> (BodyArguments, ValueLocals) {
     let count = schema.reserve_i32_local(function);
@@ -173,50 +174,62 @@ fn counted_narrow_arguments(
     ));
     function.instruction(&Instruction::I32Eq);
     function.unlikely(&Instruction::If(BlockType::Empty));
+    function.rarely_reached();
     let actual_target = schema.parameter_value(7, function);
     new_target.copy_from(&actual_target, function);
     actual_target.clear(function);
     vector.replace(schema.load_counted_narrow_vector(function), function);
     let declared_count = schema.parameter_i64(5, function);
-    vector.load(schema, function).is_null(function);
-    function.instruction(&Instruction::If(BlockType::Result(
-        wasm_encoder::ValType::I32,
-    )));
-    function.instruction(&Instruction::I32Const(0));
-    function.instruction(&Instruction::Else);
-    let array = schema.array_type::<ValueArray>();
-    array.length(&vector, schema, function);
-    function.instruction(&Instruction::End);
-    count.store(function);
-    count.load(function);
-    function.instruction(&Instruction::I64ExtendI32U);
-    declared_count.load(function);
-    function.instruction(&Instruction::I64Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    function.instruction(&Instruction::Unreachable);
-    function.instruction(&Instruction::End);
-    for (index, lane) in lanes.iter().enumerate() {
-        lane.set_undefined(function);
-        count.load(function);
-        function.instruction(&Instruction::I32Const(index as i32));
-        function.instruction(&Instruction::I32GtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let stored = schema.reserve_gc_local(function).initialize(
-            array
-                .read(
-                    &vector,
-                    crate::gc_types::GcIndex::Constant(index as u32),
-                    schema,
-                    function,
-                )
-                .reference(),
-            function,
-        );
+    if let Some(base) = runtime_helper_base {
+        assert!(lanes.len() <= 2, "narrow counted formals fit two lanes");
         schema
-            .struct_type::<StoredValue>()
-            .read_into(&stored, lane, schema, function);
-        stored.clear(function);
+            .call_helper(
+                crate::runtime_helpers::CountedNarrowUnpackArguments::new(&vector, declared_count),
+                base,
+                function,
+            )
+            .store(count, lanes.first(), lanes.get(1), function);
+    } else {
+        vector.load(schema, function).is_null(function);
+        function.instruction(&Instruction::If(BlockType::Result(
+            wasm_encoder::ValType::I32,
+        )));
+        function.instruction(&Instruction::I32Const(0));
+        function.instruction(&Instruction::Else);
+        let array = schema.array_type::<ValueArray>();
+        array.length(&vector, schema, function);
         function.instruction(&Instruction::End);
+        count.store(function);
+        count.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        declared_count.load(function);
+        function.instruction(&Instruction::I64Ne);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::Unreachable);
+        function.instruction(&Instruction::End);
+        for (index, lane) in lanes.iter().enumerate() {
+            lane.set_undefined(function);
+            count.load(function);
+            function.instruction(&Instruction::I32Const(index as i32));
+            function.instruction(&Instruction::I32GtU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            let stored = schema.reserve_gc_local(function).initialize(
+                array
+                    .read(
+                        &vector,
+                        crate::gc_types::GcIndex::Constant(index as u32),
+                        schema,
+                        function,
+                    )
+                    .reference(),
+                function,
+            );
+            schema
+                .struct_type::<StoredValue>()
+                .read_into(&stored, lane, schema, function);
+            stored.clear(function);
+            function.instruction(&Instruction::End);
+        }
     }
     function.instruction(&Instruction::End);
     (
@@ -228,6 +241,72 @@ fn counted_narrow_arguments(
         }),
         new_target,
     )
+}
+
+impl crate::emit::FunctionBuilder<'_> {
+    /// Validates an adapter-supplied argument vector's length against its
+    /// declared count and unpacks up to two narrow formal lanes into Values.
+    pub(crate) fn compile_counted_narrow_unpack_helper(
+        &mut self,
+    ) -> Result<Function, crate::EmitError> {
+        use crate::runtime_helpers::{
+            CountedNarrowUnpackParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::CountedNarrowUnpack);
+        let p = self.helper_parameters::<CountedNarrowUnpackParameters>(&mut f);
+        let s = self.runtime_schema();
+        let count = s.reserve_i32_local(&mut f);
+        let array = s.array_type::<ValueArray>();
+        p.vector.load(s, &mut f).is_null(&mut f);
+        f.instruction(&Instruction::If(BlockType::Result(
+            wasm_encoder::ValType::I32,
+        )));
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::Else);
+        array.length(&p.vector, s, &mut f);
+        f.instruction(&Instruction::End);
+        count.store(&mut f);
+        count.load(&mut f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        p.declared_count.load(&mut f);
+        f.instruction(&Instruction::I64Ne);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::Unreachable);
+        f.instruction(&Instruction::End);
+        let first = s.reserve_value_local(&mut f);
+        let second = s.reserve_value_local(&mut f);
+        for (index, lane) in [(0u32, &first), (1u32, &second)] {
+            lane.set_undefined(&mut f);
+            count.load(&mut f);
+            f.instruction(&Instruction::I32Const(index as i32));
+            f.instruction(&Instruction::I32GtU);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            let stored = s.reserve_gc_local(&mut f).initialize(
+                array
+                    .read(
+                        &p.vector,
+                        crate::gc_types::GcIndex::Constant(index),
+                        s,
+                        &mut f,
+                    )
+                    .reference(),
+                &mut f,
+            );
+            s.struct_type::<StoredValue>()
+                .read_into(&stored, lane, s, &mut f);
+            stored.clear(&mut f);
+            f.instruction(&Instruction::End);
+        }
+        count.load(&mut f);
+        first.emit(&mut f);
+        second.emit(&mut f);
+        second.clear(&mut f);
+        first.clear(&mut f);
+        s.release_i32_local(count, &mut f);
+        p.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
 }
 
 fn frame_new_target(
@@ -257,26 +336,33 @@ impl PlannedBodyEntry<'_> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> BodyEntryLocals {
-        self.materialize_arguments(ArgumentLayout::Vector, schema, function)
+        self.materialize_arguments(ArgumentLayout::Vector, schema, None, function)
     }
 
     pub(crate) fn materialize_local_arguments(
         &self,
         entry: &PlannedLocalArgumentsEntry,
         schema: &RuntimeSchema,
+        runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) -> BodyEntryLocals {
         assert!(
             matches!(self, Self::Ordinary(_)),
             "local arguments require an ordinary body"
         );
-        self.materialize_arguments(ArgumentLayout::Locals(entry), schema, function)
+        self.materialize_arguments(
+            ArgumentLayout::Locals(entry),
+            schema,
+            runtime_helper_base,
+            function,
+        )
     }
 
     fn materialize_arguments(
         &self,
         arguments_layout: ArgumentLayout<'_>,
         schema: &RuntimeSchema,
+        runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) -> BodyEntryLocals {
         let this_value = schema.parameter_value(1, function);
@@ -422,6 +508,7 @@ impl PlannedBodyEntry<'_> {
                 let (arguments, new_target) = counted_narrow_arguments(
                     entry.counted_narrow_formals().expect("counted entry"),
                     schema,
+                    runtime_helper_base,
                     function,
                 );
                 (arguments, Some(new_target))

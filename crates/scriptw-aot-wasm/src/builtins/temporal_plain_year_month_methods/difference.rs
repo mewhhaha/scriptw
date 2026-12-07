@@ -41,6 +41,66 @@ impl FunctionBuilder<'_> {
         operation: TemporalPlainDifferenceOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainYearMonth until/since requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainYearMonth until/since entry absent"))?
+                .this_value(),
+            function,
+        );
+        let argument = schema.reserve_value_local(function);
+        let options = schema.reserve_value_local(function);
+        self.emit_builtin_arg_to_value(0, &argument, function);
+        self.emit_builtin_arg_to_value(1, &options, function);
+        let mode = match operation {
+            TemporalPlainDifferenceOperation::Until => 0i32,
+            TemporalPlainDifferenceOperation::Since => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainYearMonthSinceUntilArguments::new(
+                    &this_value,
+                    &argument,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_year_month_since_until_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalPlainYearMonthSinceUntilParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainYearMonthSinceUntil,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthSinceUntil);
+        let function = &mut function_body;
+        let parameters =
+            self.helper_parameters::<TemporalPlainYearMonthSinceUntilParameters>(function);
         let year_local = self.runtime_schema().reserve_i64_local(function);
         let month_local = self.runtime_schema().reserve_i64_local(function);
         let day_local = self.runtime_schema().reserve_i64_local(function);
@@ -51,7 +111,6 @@ impl FunctionBuilder<'_> {
         let smallest_unit_local = self.runtime_schema().reserve_i64_local(function);
         let increment_local = self.runtime_schema().reserve_i64_local(function);
         let mode_local = self.runtime_schema().reserve_i64_local(function);
-        let original_mode_local = self.runtime_schema().reserve_i64_local(function);
         let years_local = self.runtime_schema().reserve_i64_local(function);
         let quantum_local = self.runtime_schema().reserve_i64_local(function);
         let anchor_local = self.runtime_schema().reserve_i64_local(function);
@@ -70,20 +129,21 @@ impl FunctionBuilder<'_> {
         let retained_years_local = self.runtime_schema().reserve_i64_local(function);
         let duration_locals = self.reserve_temporal_duration_field_locals(function);
         let schema = self.runtime_schema();
-        let argument = schema.reserve_value_local(function);
-        let options = schema.reserve_value_local(function);
         let calendar_value = schema.reserve_value_local(function);
         let other_calendar_value = schema.reserve_value_local(function);
-
-        self.emit_temporal_year_month_receiver_fields(
+        let record = self.emit_temporal_record_from_value::<TemporalPlainYearMonthObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_year_month_load_record(
+            &record,
             &[year_local, month_local, day_local],
             &calendar_value,
             function,
-        )?;
-        self.emit_builtin_arg_to_value(0, &argument, function);
-        self.emit_builtin_arg_to_value(1, &options, function);
+        );
+        record.clear(function);
         self.emit_temporal_to_temporal_year_month(
-            &argument,
+            &parameters.first,
             TemporalConversionOverflowOptions::Omit,
             other_year_local,
             other_month_local,
@@ -103,42 +163,27 @@ impl FunctionBuilder<'_> {
         )?;
         // `GetDifferenceSettings` reads largestUnit, then the two rounding
         // options, then smallestUnit - the order is observable.
-        self.emit_temporal_duration_options_object(&options, function)?;
+        self.emit_temporal_duration_options_object(&parameters.second, function)?;
         self.emit_temporal_duration_unit_option(
-            &options,
+            &parameters.second,
             TemporalUnitOptionProperty::LargestUnit,
             largest_unit_local,
             function,
         )?;
-        self.emit_temporal_duration_rounding_increment_option(&options, increment_local, function)?;
+        self.emit_temporal_duration_rounding_increment_option(
+            &parameters.second,
+            increment_local,
+            function,
+        )?;
         self.emit_temporal_duration_rounding_mode_option(
-            &options,
+            &parameters.second,
             TemporalRoundingMode::Trunc,
             mode_local,
             function,
         )?;
-        match operation {
-            TemporalPlainDifferenceOperation::Until => {}
-            TemporalPlainDifferenceOperation::Since => {
-                (mode_local).load(function);
-                (original_mode_local).store(function);
-                for mode in TemporalRoundingMode::ALL {
-                    if mode.negated() == mode {
-                        continue;
-                    }
-                    (original_mode_local).load(function);
-                    function.instruction(&Instruction::I64Const(mode.code()));
-                    function.instruction(&Instruction::I64Eq);
-                    self.open_frame(ControlFrameKind::If, function);
-                    function.instruction(&Instruction::I64Const(mode.negated().code()));
-                    (mode_local).store(function);
-                    self.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                }
-            }
-        }
+        self.emit_temporal_negate_rounding_mode_if_since(mode_local, parameters.mode, function);
         self.emit_temporal_duration_unit_option(
-            &options,
+            &parameters.second,
             TemporalUnitOptionProperty::SmallestUnit,
             smallest_unit_local,
             function,
@@ -429,12 +474,11 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
 
-        match operation {
-            TemporalPlainDifferenceOperation::Until => {}
-            TemporalPlainDifferenceOperation::Since => {
-                self.emit_temporal_duration_negate_fields(&duration_locals, function);
-            }
-        }
+        parameters.mode.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&duration_locals, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_create_temporal_duration(&duration_locals, function)?;
 
         other_calendar.release(self, function);
@@ -457,7 +501,6 @@ impl FunctionBuilder<'_> {
             anchor_local,
             quantum_local,
             years_local,
-            original_mode_local,
             mode_local,
             increment_local,
             smallest_unit_local,
@@ -473,8 +516,10 @@ impl FunctionBuilder<'_> {
         }
         other_calendar_value.clear(function);
         calendar_value.clear(function);
-        options.clear(function);
-        argument.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 }

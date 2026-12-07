@@ -109,16 +109,13 @@ impl FunctionBuilder<'_> {
         iterator: &ValueLocals,
         sync_result: &ValueLocals,
         realm: &GcLocal<RealmRecord>,
-        close_on_rejection: bool,
+        close_on_rejection: I32Local,
         pending: &CompletionLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let done = schema.reserve_i32_local(function);
-        let close = schema.reserve_i32_local(function);
         let value = schema.reserve_value_local(function);
-        function.instruction(&Instruction::I32Const(i32::from(close_on_rejection)));
-        close.store(function);
         let finish = self.open_frame(ControlFrameKind::Block, function);
         self.emit_async_from_sync_property(sync_result, "done", pending, function)?;
         self.emit_async_from_sync_reject_abrupt(promise, pending, finish, function)?;
@@ -137,7 +134,13 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_async_from_sync_close_rejection(iterator, done, close, pending, function)?;
+        self.emit_async_from_sync_close_rejection(
+            iterator,
+            done,
+            close_on_rejection,
+            pending,
+            function,
+        )?;
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.emit_async_from_sync_reject_abrupt(promise, pending, finish, function)?;
@@ -156,7 +159,7 @@ impl FunctionBuilder<'_> {
                         GcOperand::reference(record, schema),
                         GcOperand::reference(realm, schema),
                         GcOperand::boolean_local(done),
-                        GcOperand::boolean(close_on_rejection),
+                        GcOperand::boolean_local(close_on_rejection),
                     ),
                     function,
                 ),
@@ -176,7 +179,6 @@ impl FunctionBuilder<'_> {
         value_wrapper.clear(function);
         self.release_intrinsic_promise_resolve_realm_context(resolve, function);
         value.clear(function);
-        schema.release_i32_local(close, function);
         schema.release_i32_local(done, function);
         Ok(())
     }
@@ -190,10 +192,42 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<GcLocal<PromiseObject>, EmitError> {
         let schema = self.runtime_schema();
+        let method_kind = match method {
+            AsyncFromSyncIteratorMethod::Next => 0u32,
+            AsyncFromSyncIteratorMethod::Return => 1u32,
+            AsyncFromSyncIteratorMethod::Throw => 2u32,
+        };
+        let promise = schema
+            .call_helper(
+                crate::runtime_helpers::AsyncFromSyncIteratorMethodArguments::new(
+                    record,
+                    crate::gc_types::GcIndex::Constant(method_kind),
+                    argument,
+                    realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(schema, schema.reserve_gc_local(function), function);
+        Ok(promise)
+    }
+
+    /// Outlined R helper for Async-from-Sync `next` (0), `return` (1), and
+    /// `throw` (2) methods. Always returns the newly allocated wrapper Promise.
+    pub(crate) fn compile_async_from_sync_iterator_method_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            AsyncFromSyncIteratorMethodParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut body = self.begin_helper_body(RuntimeHelperId::AsyncFromSyncIteratorMethod);
+        let p = self.helper_parameters::<AsyncFromSyncIteratorMethodParameters>(&mut body);
+        let function = &mut body;
+        let schema = self.runtime_schema();
         // Allocate the intrinsic wrapper before Get/Call can run user code.
-        let promise = self.emit_alloc_promise_in_realm(realm, function)?;
-        let previous = schema.reserve_completion(function);
-        previous.copy_from(self.completion(), function);
+        let promise = self.emit_alloc_promise_in_realm(&p.caller_execution_realm, function)?;
         let previous_name = schema.load_throw_diagnostic(ThrowDiagnosticRole::Name, function);
         let previous_message = schema.load_throw_diagnostic(ThrowDiagnosticRole::Message, function);
         let previous_constructor =
@@ -203,13 +237,11 @@ impl FunctionBuilder<'_> {
         let iterator = schema.reserve_value_local(function);
         let callable = schema.reserve_value_local(function);
         let sync_result = schema.reserve_value_local(function);
-        let undefined = schema.reserve_value_local(function);
-        undefined.set_undefined(function);
         let stored = schema.reserve_gc_local(function).initialize(
             schema
                 .struct_type::<IteratorRecord>()
                 .field(IteratorRecordSchema::ITERATOR)
-                .read(record, schema, function)
+                .read(&p.record, schema, function)
                 .reference(),
             function,
         );
@@ -217,88 +249,108 @@ impl FunctionBuilder<'_> {
             .struct_type::<StoredValue>()
             .read_into(&stored, &iterator, schema, function);
         stored.clear(function);
-        let arguments = match argument {
-            Some(value) => self.emit_pre_evaluated_arg_vector(&[value], function),
-            None => self.emit_pre_evaluated_arg_vector(&[], function),
-        };
+
+        let arguments_slot = schema
+            .reserve_gc_local::<ValueArray, Nullable>(function)
+            .initialize_null(schema, function);
+        p.argument.present().load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let one_arg = self.emit_pre_evaluated_arg_vector(&[p.argument.value()], function);
+        arguments_slot.replace(one_arg.load(schema, function).nullable(), function);
+        one_arg.clear(function);
+        function.instruction(&Instruction::Else);
+        let zero_args = self.emit_pre_evaluated_arg_vector(&[], function);
+        arguments_slot.replace(zero_args.load(schema, function).nullable(), function);
+        zero_args.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let arguments = schema.reserve_gc_local(function).initialize(
+            arguments_slot
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        arguments_slot.clear(function);
+
         let finish = self.open_frame(ControlFrameKind::Block, function);
-        match method {
-            AsyncFromSyncIteratorMethod::Next => {
-                let next = schema.reserve_gc_local(function).initialize(
-                    schema
-                        .struct_type::<IteratorRecord>()
-                        .field(IteratorRecordSchema::NEXT_METHOD)
-                        .read(record, schema, function)
-                        .reference(),
-                    function,
-                );
-                schema
-                    .struct_type::<StoredValue>()
-                    .read_into(&next, &callable, schema, function);
-                next.clear(function);
-            }
-            AsyncFromSyncIteratorMethod::Return | AsyncFromSyncIteratorMethod::Throw => {
-                let name = match method {
-                    AsyncFromSyncIteratorMethod::Return => "return",
-                    AsyncFromSyncIteratorMethod::Throw => "throw",
-                    AsyncFromSyncIteratorMethod::Next => unreachable!(),
-                };
-                self.emit_async_from_sync_property(&iterator, name, &pending, function)?;
-                self.emit_async_from_sync_reject_abrupt(&promise, &pending, finish, function)?;
-                self.compile_nullish_tagged_i32(pending.value().tag(), function)?;
-                self.open_frame(ControlFrameKind::If, function);
-                match method {
-                    AsyncFromSyncIteratorMethod::Return => {
-                        let done = schema.reserve_i32_local(function);
-                        function.instruction(&Instruction::I32Const(1));
-                        done.store(function);
-                        let result = self.emit_iterator_result_object_in_realm(
-                            realm,
-                            argument.unwrap_or(&undefined),
-                            done,
-                            function,
-                        )?;
-                        sync_result.set_reference(&result, schema, function);
-                        // The absent return path does not await its supplied value.
-                        self.emit_resolve_promise_record(&promise, &sync_result, function)?;
-                        result.clear(function);
-                        schema.release_i32_local(done, function);
-                    }
-                    AsyncFromSyncIteratorMethod::Throw => {
-                        pending.initialize(function);
-                        self.emit_iterator_close_with_completion(
-                            &iterator, &pending, &pending, function,
-                        )?;
-                        self.emit_async_from_sync_reject_abrupt(
-                            &promise, &pending, finish, function,
-                        )?;
-                        self.emit_async_from_sync_type_error(
-                            realm,
-                            RuntimeErrorMessage::YIELD_ITERATOR_HAS_NO_THROW_METHOD,
-                            &pending,
-                            function,
-                        )?;
-                        self.emit_settle_promise_record(
-                            &promise,
-                            PromiseSettlement::Reject,
-                            pending.value(),
-                            function,
-                        )?;
-                    }
-                    AsyncFromSyncIteratorMethod::Next => unreachable!(),
-                }
-                self.emit_branch_to_target(finish, function);
-                self.pop_control(ControlFrameKind::If);
-                function.instruction(&Instruction::End);
-                callable.copy_from(pending.value(), function);
-            }
-        }
+        p.method_kind.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let next = schema.reserve_gc_local(function).initialize(
+            schema
+                .struct_type::<IteratorRecord>()
+                .field(IteratorRecordSchema::NEXT_METHOD)
+                .read(&p.record, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&next, &callable, schema, function);
+        next.clear(function);
+        function.instruction(&Instruction::Else);
+        p.method_kind.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_async_from_sync_property(&iterator, "return", &pending, function)?;
+        function.instruction(&Instruction::Else);
+        self.emit_async_from_sync_property(&iterator, "throw", &pending, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_async_from_sync_reject_abrupt(&promise, &pending, finish, function)?;
+        self.compile_nullish_tagged_i32(pending.value().tag(), function)?;
+        self.open_frame(ControlFrameKind::If, function);
+        p.method_kind.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let done = schema.reserve_i32_local(function);
+        function.instruction(&Instruction::I32Const(1));
+        done.store(function);
+        // OptionalValue encodes omitted arguments as Undefined already.
+        let result = self.emit_iterator_result_object_in_realm(
+            &p.caller_execution_realm,
+            p.argument.value(),
+            done,
+            function,
+        )?;
+        sync_result.set_reference(&result, schema, function);
+        // The absent return path does not await its supplied value.
+        self.emit_resolve_promise_record(&promise, &sync_result, function)?;
+        result.clear(function);
+        schema.release_i32_local(done, function);
+        function.instruction(&Instruction::Else);
+        pending.initialize(function);
+        self.emit_iterator_close_with_completion(&iterator, &pending, &pending, function)?;
+        self.emit_async_from_sync_reject_abrupt(&promise, &pending, finish, function)?;
+        self.emit_async_from_sync_type_error(
+            &p.caller_execution_realm,
+            RuntimeErrorMessage::YIELD_ITERATOR_HAS_NO_THROW_METHOD,
+            &pending,
+            function,
+        )?;
+        self.emit_settle_promise_record(
+            &promise,
+            PromiseSettlement::Reject,
+            pending.value(),
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_branch_to_target(finish, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        callable.copy_from(pending.value(), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
         // Call checks the cached next only when invoked, not during acquisition.
         self.emit_is_callable_i32(&callable, function)?;
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_async_from_sync_type_error(
-            realm,
+            &p.caller_execution_realm,
             RuntimeErrorMessage::VALUE_IS_NOT_CALLABLE,
             &pending,
             function,
@@ -314,7 +366,7 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_async_from_sync_type_error(
-            realm,
+            &p.caller_execution_realm,
             RuntimeErrorMessage::YIELD_ITERATOR_RESULT_MUST_BE_OBJECT,
             &pending,
             function,
@@ -323,29 +375,30 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         sync_result.copy_from(pending.value(), function);
-        let close = match method {
-            AsyncFromSyncIteratorMethod::Next | AsyncFromSyncIteratorMethod::Throw => true,
-            AsyncFromSyncIteratorMethod::Return => false,
-        };
+        let close = schema.reserve_i32_local(function);
+        p.method_kind.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Ne);
+        close.store(function);
         self.emit_async_from_sync_continuation(
             &promise,
-            record,
+            &p.record,
             &iterator,
             &sync_result,
-            realm,
+            &p.caller_execution_realm,
             close,
             &pending,
             function,
         )?;
+        schema.release_i32_local(close, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+
         arguments.clear(function);
-        undefined.clear(function);
         sync_result.clear(function);
         callable.clear(function);
         iterator.clear(function);
         pending.clear(function);
-        self.completion().copy_from(&previous, function);
         schema.replace_throw_diagnostic(ThrowDiagnosticRole::Name, &previous_name, function);
         schema.replace_throw_diagnostic(ThrowDiagnosticRole::Message, &previous_message, function);
         schema.replace_throw_diagnostic(
@@ -356,8 +409,14 @@ impl FunctionBuilder<'_> {
         previous_constructor.clear(function);
         previous_message.clear(function);
         previous_name.clear(function);
-        previous.clear(function);
-        Ok(promise)
+        self.clear_helper_execution_realm(function);
+        self.clear_entry_program(function);
+        self.current_environment().set_null(schema, function);
+        p.release(function);
+        let _ = promise.load(schema, function);
+        promise.clear(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(body))
     }
 
     pub(super) fn emit_run_async_from_sync_iterator_job(

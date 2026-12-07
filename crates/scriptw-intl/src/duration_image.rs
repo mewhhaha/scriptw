@@ -3,14 +3,18 @@
 use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::NumberProfiles;
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use crate::{
-    CustomProfileId, DurationProfiles, IntlDataDigest, IntlDataImageError, IntlDataProfile,
-    ListDataImage, ListProfiles, LocaleDataImage, LocaleId, NumberProfilesDataImage,
+    DurationProfiles, IntlDataDigest, IntlDataImageError, IntlDataProfile, ListDataImage,
+    ListProfiles, LocaleDataImage, NumberProfilesDataImage,
 };
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
+#[cfg(feature = "projection")]
 pub(crate) use projection::DurationCatalogue;
 
 pub const INTL_DURATION_DATA_CUSTOM_SECTION: &str = "scriptw.intl-duration-data.v1";
@@ -91,13 +95,22 @@ impl DurationDataImage {
                 &lists.profiles(),
             )
         } else {
-            let catalogue =
-                projection::admit(envelope.blob(), envelope.profile(), locale, numbers, lists)?;
-            DurationProfiles::from_projected_image_data(
-                &catalogue,
-                &numbers.profiles(),
-                &lists.profiles(),
-            )
+            #[cfg(feature = "projection")]
+            {
+                let catalogue =
+                    projection::admit(envelope.blob(), envelope.profile(), locale, numbers, lists)?;
+                DurationProfiles::from_projected_image_data(
+                    &catalogue,
+                    &numbers.profiles(),
+                    &lists.profiles(),
+                )
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected Duration image requires the projection feature",
+                ));
+            }
         }
         .map_err(IntlDataImageError::consumer)?;
         if numbers.required_duration_locales().is_some_and(|required| {
@@ -121,6 +134,7 @@ impl DurationDataImage {
 
     /// Retain selected complete native locale rows and the actual en-US fallback.
     /// Number and List remain the supplied complete immutable foundations.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         requested_locales: &[LocaleId],

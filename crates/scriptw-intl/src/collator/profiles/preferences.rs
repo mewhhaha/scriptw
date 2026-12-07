@@ -6,6 +6,7 @@ pub(crate) struct LocaleCollationPreferences {
     locales: Box<[(CanonicalLocaleId, Box<[Box<str>]>)]>,
 }
 impl LocaleCollationPreferences {
+    #[cfg(feature = "projection")]
     pub(super) fn from_projection(catalogue: &crate::collator_image::CollatorCatalogue) -> Self {
         Self {
             locales: catalogue.preference_rows().iter().cloned().collect(),
@@ -32,6 +33,7 @@ impl LocaleCollationPreferences {
                 .collect(),
         }
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn rows(&self) -> impl Iterator<Item = (&CanonicalLocaleId, &[Box<str>])> {
         self.locales
             .iter()

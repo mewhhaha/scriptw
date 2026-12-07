@@ -75,13 +75,17 @@ impl FunctionBuilder<'_> {
         epoch.clear(f);
         zoned.clear(f);
         f.instruction(&Instruction::Else);
-        let primitive = self.emit_tagged_to_primitive_locals_in_current_function_realm(
+        let primitive = schema.reserve_completion(f);
+        self.emit_tagged_to_primitive_locals(
             ToPrimitiveHint::String,
             input,
+            &primitive,
+            ToPrimitiveAbruptRoute::ActiveHandler,
             f,
         )?;
         let text_value = schema.reserve_value_local(f);
-        self.emit_current_function_realm_primitive_to_tagged_locals(primitive, &text_value, f);
+        text_value.copy_from(primitive.value(), f);
+        primitive.clear(f);
         text_value.tag().load(f);
         f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         f.instruction(&Instruction::I32Ne);

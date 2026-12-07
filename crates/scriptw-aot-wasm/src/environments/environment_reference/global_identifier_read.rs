@@ -1,11 +1,12 @@
 use super::*;
-use crate::gc_types::{GlobalReadSiteRecord, SiteRecordGlobal, StoredValueSchema};
+use crate::environments::GlobalDeclarativeNames;
+use crate::gc_types::{GcIndex, GlobalReadSiteRecord, SiteRecordGlobal, StoredValueSchema};
 use crate::runtime_helpers::{
     GlobalIdentifierReadSloppyArguments, GlobalIdentifierReadSloppyParameters,
     GlobalIdentifierReadStrictArguments, GlobalIdentifierReadStrictParameters,
     GlobalIdentifierTypeofSloppyArguments, GlobalIdentifierTypeofSloppyParameters,
     GlobalIdentifierTypeofStrictArguments, GlobalIdentifierTypeofStrictParameters,
-    HelperParameters,
+    GlobalReadSiteMissArguments, HelperParameters,
 };
 
 // Strictness and typeof behavior are closed helper declarations. Every body
@@ -42,10 +43,12 @@ impl FunctionBuilder<'_> {
         value: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if self.compact_source_operations() {
+        if self.compact_source_operations()
+            || !self.functions.allows_cached_executable_code_globals()
+        {
             return self.emit_global_identifier_read_inner(None, name, read, value, function);
         }
-        let site = self.next_site_record::<GlobalReadSiteRecord>()?;
+        let site = self.cached_global_read_site(name)?;
         self.emit_global_identifier_read_at(site, name, read, value, function)
     }
 
@@ -73,15 +76,62 @@ impl FunctionBuilder<'_> {
         let global = self.emit_source_global_environment_to_local(function);
         if let Some(site) = site {
             let record = schema
-                .reserve_gc_local::<Environment, Nullable>(function)
-                .initialize(global.load(schema, function).nullable(), function);
-            let found =
-                self.emit_global_identifier_site_i32(site, &record, name, read, value, function)?;
+                .reserve_gc_local::<GlobalReadSiteRecord, Nullable>(function)
+                .initialize(site.load(schema, function), function);
+            let done = self.open_frame(ControlFrameKind::Block, function);
+            let miss = self.open_frame(ControlFrameKind::Block, function);
+            self.rarely_taken(miss, function);
+            self.emit_global_data_fast_path_or_branch(
+                &record,
+                &global,
+                GlobalDeclarativeNames::Unknown,
+                value,
+                miss,
+                function,
+            );
+            self.emit_branch_to_target(done, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            function.rarely_reached();
+            let key = schema
+                .reserve_gc_local::<StringValue, NonNullable>(function)
+                .initialize(
+                    self.emit_interned_string_reference(name, function)?,
+                    function,
+                );
+            let realm = self.emit_execution_realm(function);
+            let mode = (u32::from(matches!(read, EnvironmentIdentifierRead::Typeof)) << 1)
+                | u32::from(self.is_current_function_strict());
+            let updated = schema
+                .call_helper(
+                    GlobalReadSiteMissArguments::new(
+                        &record,
+                        &key,
+                        &global,
+                        GcIndex::Constant(mode),
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    self.runtime_helper_base()?,
+                    function,
+                )
+                .bind(schema, self.completion(), function);
+            realm.clear(function);
+            key.clear(function);
+            let keep = self.open_frame(ControlFrameKind::Block, function);
+            let fresh = updated.non_null_or_branch(self.local_branch_label(keep), function);
+            site.store(fresh, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            updated.clear(function);
+            self.emit_propagate_current_throw_if_needed(function);
+            value.copy_from(self.completion().value(), function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
             record.clear(function);
-            found.load(function);
-            function.instruction(&Instruction::I32Eqz);
-            schema.release_i32_local(found, function);
-            self.open_frame(ControlFrameKind::If, function);
+            global.clear(function);
+            return Ok(());
         }
         let key = schema
             .reserve_gc_local::<StringValue, NonNullable>(function)
@@ -122,10 +172,6 @@ impl FunctionBuilder<'_> {
         key.clear(function);
         self.emit_propagate_current_throw_if_needed(function);
         value.copy_from(self.completion().value(), function);
-        if site.is_some() {
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
         global.clear(function);
         Ok(())
     }

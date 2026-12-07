@@ -178,6 +178,7 @@ impl FunctionBuilder<'_> {
     /// CalendarDateAdd followed by the prescribed compatible inverse. The
     /// optional raw day shift is AddDaysToISODate, not a PlainDate creation.
     /// The retained calendar proof selects its actual native arithmetic.
+    #[allow(clippy::too_many_arguments)]
     fn emit_temporal_zoned_calendar_window_endpoint(
         &mut self,
         iso: &RegulatedTemporalIsoRecordLocals,
@@ -189,58 +190,183 @@ impl FunctionBuilder<'_> {
         nanos: I64Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let prepared = self.reserve_temporal_iso_record_result(function);
-        let fields: [I64Local; 9] =
-            std::array::from_fn(|_| self.runtime_schema().reserve_i64_local(function));
-        for (source, destination) in iso.fields().iter().zip(fields) {
-            (*source).load(function);
-            (destination).store(function);
-        }
-        let overflow = self.emit_temporal_constant_overflow(TemporalOverflow::Constrain, function);
-        self.emit_temporal_add_calendar_date(
-            calendar,
-            fields[0],
-            fields[1],
-            fields[2],
-            date[0],
-            date[1],
-            date[2],
-            date[3],
-            overflow.local(),
-            function,
-        )?;
-        overflow.release(self, function);
-        if let Some(shift) = day_shift {
-            let epoch_days = self.runtime_schema().reserve_i64_local(function);
-            self.emit_temporal_plain_date_epoch_days(
-                fields[0], fields[1], fields[2], epoch_days, function,
-            );
-            (epoch_days).load(function);
-            (shift).load(function);
-            function.instruction(&Instruction::I64Add);
-            (epoch_days).store(function);
-            self.emit_temporal_civil_from_days(
-                epoch_days, fields[0], fields[1], fields[2], function,
-            );
-            self.runtime_schema()
-                .release_i64_local(epoch_days, function);
-        }
-        let completed = CompletedTemporalIsoArithmeticLocals { fields };
-        let selected_iso =
-            self.emit_temporal_iso_record_from_arithmetic_into(prepared, &completed, function)?;
-        completed.release(self, function);
-        let coordinate =
-            self.emit_temporal_local_coordinate_from_iso_record(&selected_iso, function)?;
-        let policy =
-            self.emit_temporal_constant_disambiguation(Disambiguation::Compatible, function);
-        let epoch =
-            self.emit_temporal_get_epoch_nanoseconds_for(zone, &coordinate, &policy, function)?;
-        self.emit_temporal_zoned_epoch_span(&epoch, days, nanos, function);
-        epoch.release(self, function);
-        policy.release(self, function);
-        coordinate.release(self, function);
-        selected_iso.release(self, function);
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let shift_val = schema.reserve_i64_local(function);
+        let has_shift = match day_shift {
+            Some(shift) => {
+                shift.load(function);
+                shift_val.store(function);
+                1i32
+            }
+            None => {
+                function.instruction(&Instruction::I64Const(0));
+                shift_val.store(function);
+                0i32
+            }
+        };
+        let f = iso.fields();
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedCalendarWindowEndpointArguments::new(
+                    f[0],
+                    f[1],
+                    f[2],
+                    f[3],
+                    f[4],
+                    f[5],
+                    f[6],
+                    f[7],
+                    f[8],
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    calendar.calendar_id(),
+                    date[0],
+                    date[1],
+                    date[2],
+                    date[3],
+                    shift_val,
+                    crate::gc_types::GcIndex::Constant(has_shift as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, days, nanos, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        schema.release_i64_local(shift_val, function);
+        pending.clear(function);
+        realm.clear(function);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_calendar_window_endpoint_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalZonedCalendarWindowEndpointParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedCalendarWindowEndpoint,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalZonedCalendarWindowEndpoint);
+        let parameters =
+            self.helper_parameters::<TemporalZonedCalendarWindowEndpointParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_days = schema.reserve_i64_local(&mut function);
+        let out_nanos = schema.reserve_i64_local(&mut function);
+        for slot in [out_days, out_nanos] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let iso_fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        for (src, dst) in [
+            parameters.year,
+            parameters.month,
+            parameters.day,
+            parameters.hour,
+            parameters.minute,
+            parameters.second,
+            parameters.millisecond,
+            parameters.microsecond,
+            parameters.nanosecond,
+        ]
+        .into_iter()
+        .zip(iso_fields)
+        {
+            src.load(&mut function);
+            dst.store(&mut function);
+        }
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let calendar =
+            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let prepared = self.reserve_temporal_iso_record_result(&mut function);
+        let overflow = self.emit_temporal_constant_overflow(TemporalOverflow::Constrain, &mut function);
+        self.emit_temporal_add_calendar_date(
+            &calendar,
+            iso_fields[0],
+            iso_fields[1],
+            iso_fields[2],
+            parameters.years,
+            parameters.months,
+            parameters.weeks,
+            parameters.days_delta,
+            overflow.local(),
+            &mut function,
+        )?;
+        overflow.release(self, &mut function);
+        parameters.has_day_shift.load(&mut function);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let epoch_days = schema.reserve_i64_local(&mut function);
+        self.emit_temporal_plain_date_epoch_days(
+            iso_fields[0],
+            iso_fields[1],
+            iso_fields[2],
+            epoch_days,
+            &mut function,
+        );
+        epoch_days.load(&mut function);
+        parameters.day_shift.load(&mut function);
+        function.instruction(&Instruction::I64Add);
+        epoch_days.store(&mut function);
+        self.emit_temporal_civil_from_days(
+            epoch_days,
+            iso_fields[0],
+            iso_fields[1],
+            iso_fields[2],
+            &mut function,
+        );
+        schema.release_i64_local(epoch_days, &mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let completed = CompletedTemporalIsoArithmeticLocals { fields: iso_fields };
+        let selected_iso =
+            self.emit_temporal_iso_record_from_arithmetic_into(prepared, &completed, &mut function)?;
+        completed.release(self, &mut function);
+        let coordinate =
+            self.emit_temporal_local_coordinate_from_iso_record(&selected_iso, &mut function)?;
+        let policy =
+            self.emit_temporal_constant_disambiguation(Disambiguation::Compatible, &mut function);
+        let epoch = self.emit_temporal_get_epoch_nanoseconds_for(
+            &zone,
+            &coordinate,
+            &policy,
+            &mut function,
+        )?;
+        self.emit_temporal_zoned_epoch_span(&epoch, out_days, out_nanos, &mut function);
+        epoch.release(self, &mut function);
+        policy.release(self, &mut function);
+        coordinate.release(self, &mut function);
+        selected_iso.release(self, &mut function);
+        calendar.release(self, &mut function);
+        zone.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_days.load(&mut function);
+        out_nanos.load(&mut function);
+        schema.release_i64_local(out_nanos, &mut function);
+        schema.release_i64_local(out_days, &mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     // This checks the selected final window, after the prescribed recomputation.
@@ -449,7 +575,196 @@ impl FunctionBuilder<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_temporal_zoned_nudge_to_calendar_unit(
+        &mut self,
+        sign_local: I64Local,
+        date: [I64Local; 4],
+        origin_days_local: I64Local,
+        origin_nanos_local: I64Local,
+        dest_days_local: I64Local,
+        dest_nanos_local: I64Local,
+        iso: &RegulatedTemporalIsoRecordLocals,
+        zone: &ResolvedTemporalZoneLocals,
+        calendar: &TemporalCalendarSlotLocals,
+        increment_local: I64Local,
+        unit_local: I64Local,
+        mode_local: I64Local,
+        nudged_days_local: I64Local,
+        nudged_nanos_local: I64Local,
+        did_expand_local: I64Local,
+        total_bits_local: I64Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let f = iso.fields();
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedNudgeToCalendarUnitArguments::new(
+                    sign_local,
+                    date[0],
+                    date[1],
+                    date[2],
+                    date[3],
+                    origin_days_local,
+                    origin_nanos_local,
+                    dest_days_local,
+                    dest_nanos_local,
+                    f[0],
+                    f[1],
+                    f[2],
+                    f[3],
+                    f[4],
+                    f[5],
+                    f[6],
+                    f[7],
+                    f[8],
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    calendar.calendar_id(),
+                    increment_local,
+                    unit_local,
+                    mode_local,
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(
+                &pending,
+                &date,
+                nudged_days_local,
+                nudged_nanos_local,
+                did_expand_local,
+                total_bits_local,
+                function,
+            );
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_nudge_to_calendar_unit_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalZonedNudgeToCalendarUnitParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedNudgeToCalendarUnit,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalZonedNudgeToCalendarUnit);
+        let parameters =
+            self.helper_parameters::<TemporalZonedNudgeToCalendarUnitParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let date: [I64Local; 4] = [
+            parameters.dur_years,
+            parameters.dur_months,
+            parameters.dur_weeks,
+            parameters.dur_days,
+        ];
+        let out_nudged_days = schema.reserve_i64_local(&mut function);
+        let out_nudged_nanos = schema.reserve_i64_local(&mut function);
+        let out_did_expand = schema.reserve_i64_local(&mut function);
+        let out_total_bits = schema.reserve_i64_local(&mut function);
+        for slot in [
+            out_nudged_days,
+            out_nudged_nanos,
+            out_did_expand,
+            out_total_bits,
+        ] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let iso_fields = self.reserve_temporal_plain_date_time_field_locals(&mut function);
+        for (src, dst) in [
+            parameters.iso_year,
+            parameters.iso_month,
+            parameters.iso_day,
+            parameters.iso_hour,
+            parameters.iso_minute,
+            parameters.iso_second,
+            parameters.iso_ms,
+            parameters.iso_us,
+            parameters.iso_ns,
+        ]
+        .into_iter()
+        .zip(iso_fields)
+        {
+            src.load(&mut function);
+            dst.store(&mut function);
+        }
+        let iso = RegulatedTemporalIsoRecordLocals::from_helper_fields(iso_fields);
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let calendar =
+            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        self.emit_temporal_zoned_nudge_to_calendar_unit_kernel(
+            parameters.sign,
+            date,
+            parameters.origin_days,
+            parameters.origin_nanos,
+            parameters.dest_days,
+            parameters.dest_nanos,
+            &iso,
+            &zone,
+            &calendar,
+            parameters.increment,
+            parameters.unit,
+            parameters.mode,
+            out_nudged_days,
+            out_nudged_nanos,
+            out_did_expand,
+            out_total_bits,
+            &mut function,
+        )?;
+        calendar.release(self, &mut function);
+        zone.release(self, &mut function);
+        iso.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        for slot in date.into_iter().chain([
+            out_nudged_days,
+            out_nudged_nanos,
+            out_did_expand,
+            out_total_bits,
+        ]) {
+            slot.load(&mut function);
+        }
+        for slot in [
+            out_total_bits,
+            out_did_expand,
+            out_nudged_nanos,
+            out_nudged_days,
+        ] {
+            schema.release_i64_local(slot, &mut function);
+        }
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_zoned_nudge_to_calendar_unit_kernel(
         &mut self,
         sign_local: I64Local,
         date: [I64Local; 4],
@@ -1305,6 +1620,146 @@ impl FunctionBuilder<'_> {
         settings: TemporalZonedRelativeRoundingSettings<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalRoundZonedRelativeDurationArguments::new(
+                    origin.floor_seconds(),
+                    origin.nanosecond(),
+                    dest.floor_seconds(),
+                    dest.nanosecond(),
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    calendar.calendar_id(),
+                    duration.date[0],
+                    duration.date[1],
+                    duration.date[2],
+                    duration.date[3],
+                    duration.seconds,
+                    duration.subsecond,
+                    settings.smallest_unit(),
+                    settings.largest_unit(),
+                    settings.rounding_increment(),
+                    settings.rounding_mode(),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(
+                &pending,
+                &duration.date,
+                duration.seconds,
+                duration.subsecond,
+                function,
+            );
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_round_zoned_relative_duration_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalRoundZonedRelativeDurationParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalRoundZonedRelativeDuration,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalRoundZonedRelativeDuration);
+        let parameters =
+            self.helper_parameters::<TemporalRoundZonedRelativeDurationParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let origin = NormalizedTemporalInstantLocals::from_helper_pair(
+            self,
+            parameters.origin_seconds,
+            parameters.origin_nano,
+            &mut function,
+        );
+        let dest = NormalizedTemporalInstantLocals::from_helper_pair(
+            self,
+            parameters.dest_seconds,
+            parameters.dest_nano,
+            &mut function,
+        );
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let calendar =
+            TemporalCalendarSlotLocals::from_helper_id(self, parameters.calendar_id, &mut function)?;
+        let mut duration = TemporalZonedInternalDurationLocals {
+            date: [
+                parameters.dur_years,
+                parameters.dur_months,
+                parameters.dur_weeks,
+                parameters.dur_days,
+            ],
+            seconds: parameters.dur_seconds,
+            subsecond: parameters.dur_subsecond,
+        };
+        self.emit_temporal_round_zoned_relative_duration_kernel(
+            &origin,
+            &dest,
+            &zone,
+            &calendar,
+            &mut duration,
+            parameters.smallest_unit,
+            parameters.largest_unit,
+            parameters.rounding_increment,
+            parameters.rounding_mode,
+            &mut function,
+        )?;
+        calendar.release(self, &mut function);
+        zone.release(self, &mut function);
+        dest.release(self, &mut function);
+        origin.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        for slot in duration
+            .date
+            .into_iter()
+            .chain([duration.seconds, duration.subsecond])
+        {
+            slot.load(&mut function);
+        }
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_round_zoned_relative_duration_kernel(
+        &mut self,
+        origin: &NormalizedTemporalInstantLocals,
+        dest: &NormalizedTemporalInstantLocals,
+        zone: &ResolvedTemporalZoneLocals,
+        calendar: &TemporalCalendarSlotLocals,
+        duration: &mut TemporalZonedInternalDurationLocals,
+        smallest_unit: I64Local,
+        largest_unit: I64Local,
+        rounding_increment: I64Local,
+        rounding_mode: I64Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         let origin_days = self.runtime_schema().reserve_i64_local(function);
         let origin_nanos = self.runtime_schema().reserve_i64_local(function);
         let dest_days = self.runtime_schema().reserve_i64_local(function);
@@ -1326,7 +1781,7 @@ impl FunctionBuilder<'_> {
             sign,
             function,
         );
-        (settings.smallest_unit()).load(function);
+        (smallest_unit).load(function);
         function.instruction(&Instruction::I64Const(TemporalUnit::Day.code()));
         function.instruction(&Instruction::I64LeS);
         self.open_frame(ControlFrameKind::If, function);
@@ -1340,9 +1795,9 @@ impl FunctionBuilder<'_> {
             &iso,
             zone,
             calendar,
-            settings.rounding_increment(),
-            settings.smallest_unit(),
-            settings.rounding_mode(),
+            rounding_increment,
+            smallest_unit,
+            rounding_mode,
             nudged_days,
             nudged_nanos,
             expanded,
@@ -1362,9 +1817,9 @@ impl FunctionBuilder<'_> {
             &iso,
             zone,
             calendar,
-            settings.rounding_increment(),
-            settings.smallest_unit(),
-            settings.rounding_mode(),
+            rounding_increment,
+            smallest_unit,
+            rounding_mode,
             nudged_days,
             nudged_nanos,
             expanded,
@@ -1374,16 +1829,16 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         (expanded).load(function);
         function.instruction(&Instruction::I32WrapI64);
-        (settings.smallest_unit()).load(function);
+        (smallest_unit).load(function);
         function.instruction(&Instruction::I64Const(TemporalUnit::Week.code()));
         function.instruction(&Instruction::I64Ne);
         function.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, function);
-        (settings.smallest_unit()).load(function);
+        (smallest_unit).load(function);
         function.instruction(&Instruction::I64Const(TemporalUnit::Day.code()));
         function.instruction(&Instruction::I64LtS);
         function.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
-        (settings.smallest_unit()).load(function);
+        (smallest_unit).load(function);
         function.instruction(&Instruction::Else);
         function.instruction(&Instruction::I64Const(TemporalUnit::Day.code()));
         function.instruction(&Instruction::End);
@@ -1398,7 +1853,7 @@ impl FunctionBuilder<'_> {
             &iso,
             zone,
             calendar,
-            settings.largest_unit(),
+            largest_unit,
             start_unit,
             function,
         )?;

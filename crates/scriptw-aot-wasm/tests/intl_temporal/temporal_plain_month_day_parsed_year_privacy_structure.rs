@@ -103,7 +103,7 @@ fn parsed_year_moves_from_the_only_parser_to_the_reference_year_step() {
         .find("        let parsed = self.emit_temporal_parse_month_day_string(")
         .expect("parsed-year producer call");
     let overflow = MONTH_DAY_SOURCE[parse..]
-        .find("        match overflow_options {")
+        .find("        overflow_options.emit_if_present(")
         .expect("overflow option dispatch")
         + parse;
     let consume = MONTH_DAY_SOURCE[overflow..]
@@ -111,6 +111,8 @@ fn parsed_year_moves_from_the_only_parser_to_the_reference_year_step() {
         .expect("parsed-year consumer call")
         + overflow;
     assert!(parse < overflow && overflow < consume);
+    assert!(MONTH_DAY_SOURCE[overflow..consume]
+        .contains("emit_temporal_month_day_overflow_option("));
 }
 
 #[test]

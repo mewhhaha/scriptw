@@ -1,7 +1,9 @@
 //! Checked CLDR profiles, exact calendar fields and one parts renderer.
 
 use crate::datetime::*;
-use crate::{CanonicalLocaleId, IntlDataDigest, LocaleId};
+#[cfg(feature = "projection")]
+use crate::CanonicalLocaleId;
+use crate::{IntlDataDigest, LocaleId};
 use icu_provider_blob::BlobDataProvider;
 use std::sync::Arc;
 
@@ -120,6 +122,7 @@ impl DateTimeProvider {
         )
     }
 
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projection(
         catalogue: &crate::datetime_image::projection::DateTimeCatalogue<'_>,
         data: &BlobDataProvider,
@@ -144,6 +147,7 @@ impl DateTimeProvider {
 
     /// Whole-source validation precedes selection; the image producer consumes
     /// this actual catalogue instead of treating arbitrary JSON rows as proof.
+    #[cfg(feature = "projection")]
     pub(crate) fn projection_source_locales(
         source: &str,
         canonicalizer: &LocaleCanonicalizationData,
@@ -176,6 +180,7 @@ impl DateTimeProvider {
         Ok(())
     }
 
+    #[cfg(feature = "projection")]
     fn from_profile(
         profile: Profile,
         data: &BlobDataProvider,

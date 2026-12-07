@@ -34,7 +34,7 @@ sha2 = "0.10.9"
 
 [features]
 default = ["compiler", "native-source-compiler"]
-compiler = ["dep:scriptw-front", "scriptw-aot-wasm/compiler", "scriptw-ir/compiler", "scriptw-runtime-image/embedded-package"]
+compiler = ["dep:scriptw-front", "scriptw-aot-wasm/compiler", "scriptw-intl/projection", "scriptw-ir/compiler", "scriptw-runtime-image/embedded-package"]
 native-source-compiler = ["compiler", "scriptw-runtime-image/source-packages"]
 native-host-only = ["scriptw-runtime-image/native-host-only"]
 portable-native-only = ["scriptw-runtime-image/portable-native-only"]

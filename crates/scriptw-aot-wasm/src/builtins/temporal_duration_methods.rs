@@ -457,6 +457,74 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let pending = schema.reserve_completion(function);
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported("Duration conversion requires the actual called FunctionContext")
+        })?;
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalDurationConvertArguments::new(
+                    input,
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, function);
+        pending.kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let record = schema.reserve_gc_local(function).initialize(
+            pending
+                .value()
+                .cast_reference::<TemporalDurationObject>(schema, function),
+            function,
+        );
+        self.emit_temporal_duration_load_record(&record, fields, function);
+        record.clear(function);
+        function.instruction(&Instruction::Else);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        pending.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_duration_convert_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalDurationConvertParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalDurationConvert)
+            );
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalDurationConvert);
+        let parameters =
+            self.helper_parameters::<TemporalDurationConvertParameters>(&mut function);
+        let fields = self.reserve_temporal_duration_field_locals(&mut function);
+        self.emit_to_temporal_duration_kernel(&parameters.input, &fields, &mut function)?;
+        self.emit_create_temporal_duration(&fields, &mut function)?;
+        self.release_temporal_duration_field_locals(fields, &mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_to_temporal_duration_kernel(
+        &mut self,
+        input: &ValueLocals,
+        fields: &TemporalDurationFields,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         self.emit_temporal_duration_brand_check_i32(input, function);
         self.open_frame(ControlFrameKind::If, function);
         let record = schema.reserve_gc_local(function).initialize(
@@ -849,7 +917,59 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalDurationArithmeticOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let argument = self.runtime_schema().reserve_value_local(function);
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.Duration add/subtract requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("Duration add/subtract entry absent"))?
+                .this_value(),
+            function,
+        );
+        let argument = schema.reserve_value_local(function);
+        self.emit_builtin_arg_to_value(0, &argument, function);
+        let mode = match operation {
+            TemporalDurationArithmeticOperation::Add => 0i32,
+            TemporalDurationArithmeticOperation::Subtract => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalDurationAddSubtractArguments::new(
+                    &this_value,
+                    &argument,
+                    GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_duration_add_subtract_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalDurationAddSubtractParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalDurationAddSubtract,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalDurationAddSubtract);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalDurationAddSubtractParameters>(function);
         let largest_unit_local = self.runtime_schema().reserve_i64_local(function);
         let other_largest_local = self.runtime_schema().reserve_i64_local(function);
         let seconds_local = self.runtime_schema().reserve_i64_local(function);
@@ -859,15 +979,18 @@ impl<'a> FunctionBuilder<'a> {
         let field_locals = self.reserve_temporal_duration_field_locals(function);
         let other_locals = self.reserve_temporal_duration_field_locals(function);
 
-        self.emit_temporal_duration_fields_from_receiver(&field_locals, function)?;
-        self.emit_builtin_arg_to_value(0, &argument, function);
-        self.emit_to_temporal_duration(&argument, &other_locals, function)?;
-        match operation {
-            TemporalDurationArithmeticOperation::Add => {}
-            TemporalDurationArithmeticOperation::Subtract => {
-                self.emit_temporal_duration_negate_fields(&other_locals, function);
-            }
-        }
+        let record = self.emit_temporal_record_from_value::<TemporalDurationObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_duration_load_record(&record, &field_locals, function);
+        record.clear(function);
+        self.emit_to_temporal_duration(&parameters.first, &other_locals, function)?;
+        parameters.mode.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&other_locals, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_duration_reject_calendar_units(&field_locals, function)?;
         self.emit_temporal_duration_reject_calendar_units(&other_locals, function)?;
         self.emit_temporal_duration_default_largest_unit(
@@ -933,8 +1056,11 @@ impl<'a> FunctionBuilder<'a> {
         ] {
             self.runtime_schema().release_i64_local(local, function);
         }
-        argument.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// Re-establish the invariant that the sub-second remainder is in
@@ -2399,12 +2525,64 @@ impl<'a> FunctionBuilder<'a> {
         mode: TemporalDurationStringMode,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let reads_options = match mode {
-            TemporalDurationStringMode::ToString => true,
-            TemporalDurationStringMode::ToJson => false,
-        };
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.Duration toString/toJSON requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("Duration toString entry absent"))?
+                .this_value(),
+            function,
+        );
         let options = schema.reserve_value_local(function);
+        let mode_code = match mode {
+            TemporalDurationStringMode::ToString => {
+                self.emit_builtin_arg_to_value(0, &options, function);
+                0i32
+            }
+            TemporalDurationStringMode::ToJson => {
+                options.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalDurationToStringArguments::new(
+                    &this_value,
+                    &options,
+                    GcIndex::Constant(mode_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_duration_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalDurationToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalDurationToString,
+            ));
+        }
+        let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalDurationToString);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalDurationToStringParameters>(function);
+        let schema = self.runtime_schema();
         let value = schema.reserve_value_local(function);
         let pending = schema.reserve_completion(function);
         let digits_local = self.runtime_schema().reserve_i64_local(function);
@@ -2438,111 +2616,118 @@ impl<'a> FunctionBuilder<'a> {
         let number_payload_local = self.runtime_schema().reserve_i64_local(function);
         let field_locals = self.reserve_temporal_duration_field_locals(function);
 
-        self.emit_temporal_duration_fields_from_receiver(&field_locals, function)?;
+        let record = self.emit_temporal_record_from_value::<TemporalDurationObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_duration_load_record(&record, &field_locals, function);
+        record.clear(function);
         function.instruction(&Instruction::I64Const(-1));
         (digits_local).store(function);
         function.instruction(&Instruction::I64Const(TemporalUnitSlot::Unset.code()));
         (smallest_local).store(function);
         function.instruction(&Instruction::I64Const(TemporalRoundingMode::Trunc.code()));
         (mode_local).store(function);
-        if reads_options {
-            self.emit_builtin_arg_to_value(0, &options, function);
-            self.emit_temporal_duration_options_object(&options, function)?;
-            self.emit_temporal_duration_option_get(
-                &options,
-                "fractionalSecondDigits",
-                &value,
-                function,
-            )?;
-            value.tag().load(function);
-            function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-            function.instruction(&Instruction::I32Ne);
-            self.open_frame(ControlFrameKind::If, function);
-            value.tag().load(function);
-            function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
-            function.instruction(&Instruction::I32Ne);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_value_to_string_payload(&value, &pending, function)?;
-            self.completion().copy_from(&pending, function);
-            self.emit_propagate_current_throw_if_needed(function);
-            let string = schema.reserve_gc_local(function).initialize(
-                pending
-                    .value()
-                    .cast_reference::<StringValue>(schema, function),
-                function,
-            );
-            self.emit_temporal_string_matches(&string, "auto", function)?;
-            string.clear(function);
-            function.instruction(&Instruction::I32Eqz);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_temporal_error_and_return(
-                scriptw_ir::NativeErrorKind::RangeError,
-                RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            function.instruction(&Instruction::Else);
-            value.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&Instruction::F64Floor);
-            function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
-            function.instruction(&Instruction::F64Lt);
-            value.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&Instruction::F64Floor);
-            function.instruction(&Instruction::F64Const(Ieee64::from(9.0)));
-            function.instruction(&Instruction::F64Gt);
-            function.instruction(&Instruction::I32Or);
-            value.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            value.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&Instruction::F64Ne);
-            function.instruction(&Instruction::I32Or);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_temporal_error_and_return(
-                scriptw_ir::NativeErrorKind::RangeError,
-                RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            value.scalar().load(function);
-            function.instruction(&Instruction::F64ReinterpretI64);
-            function.instruction(&Instruction::F64Floor);
-            function.instruction(&Instruction::I64TruncSatF64S);
-            digits_local.store(function);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-            self.emit_temporal_duration_rounding_mode_option(
-                &options,
-                TemporalRoundingMode::Trunc,
-                mode_local,
-                function,
-            )?;
-            self.emit_temporal_duration_unit_option(
-                &options,
-                TemporalUnitOptionProperty::SmallestUnit,
-                smallest_local,
-                function,
-            )?;
-            (smallest_local).load(function);
-            function.instruction(&Instruction::I64Const(TemporalUnitSlot::Unset.code()));
-            function.instruction(&Instruction::I64Ne);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_temporal_require_unit_range(
-                smallest_local,
-                TemporalUnit::Second,
-                TemporalUnit::Nanosecond,
-                RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
+        parameters.mode.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_options_object(&parameters.first, function)?;
+        self.emit_temporal_duration_option_get(
+            &parameters.first,
+            "fractionalSecondDigits",
+            &value,
+            function,
+        )?;
+        value.tag().load(function);
+        function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
+        function.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, function);
+        value.tag().load(function);
+        function.instruction(&Instruction::I32Const(ValueKind::Number.tag() as i32));
+        function.instruction(&Instruction::I32Ne);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_value_to_string_payload(&value, &pending, function)?;
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        let string = schema.reserve_gc_local(function).initialize(
+            pending
+                .value()
+                .cast_reference::<StringValue>(schema, function),
+            function,
+        );
+        self.emit_temporal_string_matches(&string, "auto", function)?;
+        string.clear(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_error_and_return(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Else);
+        value.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Floor);
+        function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
+        function.instruction(&Instruction::F64Lt);
+        value.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Floor);
+        function.instruction(&Instruction::F64Const(Ieee64::from(9.0)));
+        function.instruction(&Instruction::F64Gt);
+        function.instruction(&Instruction::I32Or);
+        value.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        value.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Ne);
+        function.instruction(&Instruction::I32Or);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_error_and_return(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        value.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Floor);
+        function.instruction(&Instruction::I64TruncSatF64S);
+        digits_local.store(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_temporal_duration_rounding_mode_option(
+            &parameters.first,
+            TemporalRoundingMode::Trunc,
+            mode_local,
+            function,
+        )?;
+        self.emit_temporal_duration_unit_option(
+            &parameters.first,
+            TemporalUnitOptionProperty::SmallestUnit,
+            smallest_local,
+            function,
+        )?;
+        (smallest_local).load(function);
+        function.instruction(&Instruction::I64Const(TemporalUnitSlot::Unset.code()));
+        function.instruction(&Instruction::I64Ne);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_require_unit_range(
+            smallest_local,
+            TemporalUnit::Second,
+            TemporalUnit::Nanosecond,
+            RuntimeErrorMessage::INVALID_TEMPORAL_DURATION_UNIT_OPTION,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         // `ToSecondsStringPrecisionRecord`: smallestUnit wins, otherwise the
         // digit count picks both the printed width and the rounding quantum.
         (smallest_local).load(function);
@@ -2881,8 +3066,11 @@ impl<'a> FunctionBuilder<'a> {
         output.clear(function);
         pending.clear(function);
         value.clear(function);
-        options.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// Append `abs(value)` as a decimal string.

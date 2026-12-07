@@ -48,23 +48,39 @@ pub(super) fn precompiled_minimal_runtime(
             Ok((module, portable.intl_kernel(), cache))
         }
         scriptw_aot_wasm::RuntimeSourceCompilationProfile::NativeHost => {
-            let owner = Arc::clone(
-                embedded_runtime::CargoExecutionRuntime::native_host()
-                    .transpose()?
-                    .ok_or_else(|| EngineError::new("Cargo NativeHost runtime is unavailable"))?,
-            );
-            owner.check_precompiled(key, mode)?;
-            let (module, cache) = memory_cached_wasm_module(
-                engine,
-                WasmModuleMemoryCacheKey::PrecompiledRuntime(key),
-                None,
-                || owner.load(engine, key, mode),
-            )?;
-            Ok((
-                module,
-                intl_data_images::WasmIntlKernel::cargo_minimal(owner),
-                cache,
-            ))
+            #[cfg(all(
+                feature = "portable-native-only",
+                not(feature = "compiler"),
+                not(feature = "native-host-only")
+            ))]
+            {
+                let _ = (engine, key, mode);
+                Err(EngineError::new("Cargo NativeHost runtime is unavailable"))
+            }
+            #[cfg(not(all(
+                feature = "portable-native-only",
+                not(feature = "compiler"),
+                not(feature = "native-host-only")
+            )))]
+            {
+                let owner = Arc::clone(
+                    embedded_runtime::CargoExecutionRuntime::native_host()
+                        .transpose()?
+                        .ok_or_else(|| EngineError::new("Cargo NativeHost runtime is unavailable"))?,
+                );
+                owner.check_precompiled(key, mode)?;
+                let (module, cache) = memory_cached_wasm_module(
+                    engine,
+                    WasmModuleMemoryCacheKey::PrecompiledRuntime(key),
+                    None,
+                    || owner.load(engine, key, mode),
+                )?;
+                Ok((
+                    module,
+                    intl_data_images::WasmIntlKernel::cargo_minimal(owner),
+                    cache,
+                ))
+            }
         }
     }
 }

@@ -70,7 +70,7 @@ fn arguments_callee_define_boundary_accepts_only_one_validated_descriptor() {
     let consumer = compact(between(
         DEFINE,
         "fn emit_arguments_define_own_property(",
-        "pub(crate) fn emit_object_define_entry_validated(",
+        "pub(crate) fn emit_object_define_partial_descriptor(",
     ));
     assert!(consumer.contains("arguments:&GcLocal<crate::gc_types::ArgumentsObject>,key:&PropertyKeyLocals,incoming:&WasmDescriptor<'_>,result:&CompletionLocals,"));
     // A named callee goes through OrdinaryDefineOwnProperty; only indexed mapped
@@ -90,9 +90,38 @@ fn arguments_callee_define_boundary_accepts_only_one_validated_descriptor() {
 
 #[test]
 fn arguments_callee_definition_keeps_the_sole_complete_conversion_producer() {
+    let partial = compact(between(
+        OBJECTS,
+        "pub(crate) fn emit_to_partial_property_descriptor(",
+        "pub(crate) fn emit_to_property_descriptor(",
+    ));
+    assert_eq!(
+        partial
+            .matches("ObjectToPropertyDescriptorArguments::new(")
+            .count(),
+        1
+    );
+    let convert_helper = compact(between(
+        OBJECTS,
+        "pub(crate) fn compile_object_to_property_descriptor_helper(",
+        "fn emit_to_property_descriptor_kernel(",
+    ));
+    assert_eq!(
+        convert_helper
+            .matches("self.emit_to_property_descriptor_kernel(")
+            .count(),
+        1
+    );
+    assert!(convert_helper.contains("struct_type::<PartialPropertyDescriptor>().construct("));
+    assert_eq!(
+        compact(OBJECTS)
+            .matches("self.emit_to_property_descriptor_kernel(")
+            .count(),
+        1
+    );
     let convert = compact(between(
         OBJECTS,
-        "pub(crate) fn emit_to_property_descriptor(",
+        "fn emit_to_property_descriptor_kernel(",
         "fn emit_descriptor_conversion_abrupt_exit(",
     ));
     ordered(
@@ -109,24 +138,55 @@ fn arguments_callee_definition_keeps_the_sole_complete_conversion_producer() {
             "Ok(converted)",
         ],
     );
+    let define_partial = compact(between(
+        DEFINE,
+        "pub(crate) fn emit_object_define_partial_descriptor(",
+        "pub(crate) fn emit_object_define_entry_validated(",
+    ));
+    assert_eq!(
+        define_partial
+            .matches("ObjectDefineOwnPropertyArguments::new(")
+            .count(),
+        1
+    );
+    let define_helper = compact(between(
+        DEFINE,
+        "pub(crate) fn compile_object_define_own_property_helper(",
+        "fn emit_object_define_entry_validated_kernel(",
+    ));
+    assert_eq!(
+        define_helper
+            .matches("self.emit_object_define_entry_validated_kernel(")
+            .count(),
+        1
+    );
+    assert!(define_helper.contains("&fields.from_runtime_checked(),"));
+    assert_eq!(
+        compact(DEFINE)
+            .matches("self.emit_object_define_entry_validated_kernel(")
+            .count(),
+        1
+    );
     let builtin = compact(BUILTIN);
     ordered(
         &builtin,
         &[
             "self.emit_value_to_property_key_locals(",
-            "self.emit_to_property_descriptor(",
-            "self.emit_object_define_entry_validated(",
-            "&descriptor.definition_descriptor(),",
-            "descriptor.clear(schema,function);",
+            "self.emit_to_partial_property_descriptor(",
+            "self.emit_object_define_partial_descriptor(",
+            "&descriptor,",
+            "descriptor.clear(function);",
         ],
     );
     assert_eq!(
-        builtin.matches("self.emit_to_property_descriptor(").count(),
+        builtin
+            .matches("self.emit_to_partial_property_descriptor(")
+            .count(),
         1
     );
     assert_eq!(
         builtin
-            .matches("self.emit_object_define_entry_validated(")
+            .matches("self.emit_object_define_partial_descriptor(")
             .count(),
         1
     );

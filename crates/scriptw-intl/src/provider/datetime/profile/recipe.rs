@@ -53,6 +53,7 @@ impl ProfileRecipe {
         Self::from_selected_raw(version, selector, eras, &NEW_LOCALES, &CALENDARS)
     }
 
+    #[cfg(feature = "projection")]
     pub(super) fn from_projection(
         version: u32,
         selector: &raw::Selector,

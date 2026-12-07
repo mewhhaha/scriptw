@@ -1,6 +1,6 @@
 //! Only this owner publishes locale proofs after complete nine-profile admission.
 use super::*;
-use crate::list_image::projection::ListCatalogue;
+use crate::list_image::ListCatalogue;
 use icu_list::options::{ListFormatterOptions, ListLength};
 use icu_list::provider::{ListAndV1, ListOrV1, ListUnitV1};
 use icu_list::{ListFormatter, ListFormatterPreferences};

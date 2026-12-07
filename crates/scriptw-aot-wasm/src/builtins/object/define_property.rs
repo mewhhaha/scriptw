@@ -17,19 +17,19 @@ impl FunctionBuilder<'_> {
         self.emit_builtin_arg_to_value(1, &key_value, function);
         let key = self.emit_value_to_property_key_locals(&key_value, function)?;
         self.emit_builtin_arg_to_value(2, &attributes, function);
-        let descriptor = self.emit_to_property_descriptor(
+        let descriptor = self.emit_to_partial_property_descriptor(
             &attributes,
             RuntimeErrorMessage::OBJECT_DEFINEPROPERTY_ATTRIBUTES_MUST_BE_OBJECT,
             function,
         )?;
-        self.emit_object_define_entry_validated(
+        self.emit_object_define_partial_descriptor(
             &target,
             &key,
-            &descriptor.definition_descriptor(),
+            &descriptor,
             &output,
             function,
         )?;
-        descriptor.clear(schema, function);
+        descriptor.clear(function);
         key.clear(function);
         output.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));

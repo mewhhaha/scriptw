@@ -21,6 +21,8 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::LexicalBindingImmutable
             | H::FrameRetireIdentifierReferences
             | H::GlobalGetterOrMiss
+            | H::GlobalReadSiteMiss
+            | H::CountedNarrowUnpack
             | H::ForOfAbruptClose
             | H::ModuleRejected
             | H::LegacyReflectionResolve
@@ -45,6 +47,56 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::TemporalCalendarDaysInMonth
             | H::TemporalCalendarBalanceYearMonth
             | H::TemporalCalendarDifferenceDate
+            | H::TemporalCalendarCanonicalize
+            | H::TemporalCalendarAddDate
+            | H::TemporalDateFieldValue
+            | H::TemporalResolveZoneIdentifier
+            | H::TemporalParseTimeZoneValue
+            | H::TemporalZoneSnapshot
+            | H::TemporalZoneSnapshotIsoRecord
+            | H::TemporalCheckedPossibleEpochs
+            | H::TemporalGetEpochNanosecondsFor
+            | H::TemporalParsedZonedEpoch
+            | H::TemporalZonedCalendarWindowEndpoint
+            | H::TemporalZonedDateDifference
+            | H::TemporalAddZonedInternalDuration
+            | H::TemporalZonedNudgeToCalendarUnit
+            | H::TemporalRoundZonedRelativeDuration
+            | H::TemporalRelativeNudgeToCalendarUnit
+            | H::TemporalDurationRelativeToOption
+            | H::TemporalDurationRoundPlainRelative
+            | H::TemporalZonedDateTimeIsoField
+            | H::TemporalPlainDateIsoField
+            | H::TemporalPlainDateTimeIsoField
+            | H::TemporalPlainYearMonthIsoField
+            | H::TemporalNowPlainIso
+            | H::TemporalPlainDateTimeConvert
+            | H::TemporalPlainYearMonthConvert
+            | H::TemporalPlainMonthDayConvert
+            | H::TemporalPlainTimeConvert
+            | H::TemporalDurationConvert
+            | H::TemporalZonedDateTimeSinceUntil
+            | H::TemporalPlainDateTimeSinceUntil
+            | H::TemporalPlainYearMonthSinceUntil
+            | H::TemporalPlainDateSinceUntil
+            | H::TemporalPlainTimeSinceUntil
+            | H::TemporalInstantSinceUntil
+            | H::TemporalZonedDateTimeAddSubtract
+            | H::TemporalPlainYearMonthAddSubtract
+            | H::TemporalPlainDateTimeAddSubtract
+            | H::TemporalPlainDateAddSubtract
+            | H::TemporalDurationAddSubtract
+            | H::TemporalInstantAddSubtract
+            | H::TemporalPlainTimeAddSubtract
+            | H::TemporalInstantToString
+            | H::TemporalZonedDateTimeToString
+            | H::TemporalPlainDateTimeToString
+            | H::TemporalPlainTimeToString
+            | H::TemporalDurationToString
+            | H::TemporalPlainDateToString
+            | H::TemporalPlainYearMonthToString
+            | H::TemporalPlainMonthDayToString
+            | H::IntlCreateDateTimeFormat
             // Lazy realm materializers.
             | H::RealmEnsureTemporal
             | H::RealmEnsureBinaryData
@@ -67,6 +119,20 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::ObjectOwnKeys
             | H::ObjectGetOwnProperty
             | H::ObjectDelete
+            | H::ObjectToPropertyDescriptor
+            | H::ObjectDefineOwnProperty
+            | H::ObjectDefineProperties
+            // Date, RegExp named-group decoding, and Array.fromAsync helpers.
+            | H::DateComponentsFromTime
+            | H::DateMakeDateFromComponents
+            | H::DateLocalOffset
+            | H::DateUtcTimeClipFromMakeDate
+            | H::DateParseString
+            | H::DateLocalString
+            | H::RegExpNamedGroups
+            | H::ArrayFromAsyncCloseOrReject
+            | H::ArrayFromAsyncDrive
+            | H::ArrayFromAsyncAwait
             // Private class elements and fields.
             | H::PrivateElementAdd
             | H::PrivateFieldDefine
@@ -77,6 +143,8 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
             | H::AsyncGeneratorYieldReactions
             | H::AsyncGeneratorYieldReturnReactions
             | H::AsyncGeneratorAwaitReturnReactions
+            | H::AsyncFromSyncIteratorMethod
+            | H::AsyncGeneratorYieldStarStep
             // Slow decimal-to-binary64 fallback.
             | H::DecimalToBinary64
             // Program checkpoint, timer, waiter, snapshot, cancellation, and config helpers.

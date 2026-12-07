@@ -2,9 +2,10 @@
 
 use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use crate::{
-    CustomProfileId, IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage,
-    LocaleId, SegmenterProfiles,
+    IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage, SegmenterProfiles,
 };
 use icu_provider::buf::{AsDeserializingBufferProvider, BufferMarker};
 use icu_provider::prelude::*;
@@ -26,11 +27,14 @@ const MARKERS: [&str; 7] = [
     "segmenter/lstm/auto/v1",
 ];
 
+#[cfg(feature = "projection")]
 mod projection;
+#[cfg(feature = "projection")]
 pub(crate) use projection::SegmenterCatalogue;
 
 enum SegmenterBacking {
     Full(BlobDataProvider),
+    #[cfg(feature = "projection")]
     Projected(projection::RawRows),
 }
 impl DynamicDataProvider<BufferMarker> for SegmenterBacking {
@@ -41,6 +45,7 @@ impl DynamicDataProvider<BufferMarker> for SegmenterBacking {
     ) -> Result<DataResponse<BufferMarker>, DataError> {
         match self {
             Self::Full(provider) => provider.load_data(marker, request),
+            #[cfg(feature = "projection")]
             Self::Projected(provider) => provider.load_data(marker, request),
         }
     }
@@ -133,6 +138,7 @@ impl SegmenterImageProvider {
             locale: locale.clone(),
         })
     }
+    #[cfg(feature = "projection")]
     fn projected(rows: projection::RawRows, locale: &LocaleDataImage) -> Self {
         Self {
             provider: LocaleFallbackProvider::new(
@@ -179,6 +185,7 @@ impl SegmenterDataImage {
         Ok(())
     }
 
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         public_locales: &[LocaleId],
@@ -219,23 +226,34 @@ impl SegmenterDataImage {
                 "Segmenter and Locale image profiles differ",
             ));
         }
-        let profiles = if projection::is_projection(envelope.blob()) {
-            let projected = projection::admit(envelope.blob(), envelope.profile(), locale)?;
-            SegmenterProfiles::from_projection(
-                Arc::new(SegmenterImageProvider::projected(projected.rows, locale)),
-                &projected.catalogue,
-            )
-            .map_err(IntlDataImageError::consumer)?
-        } else {
-            if envelope.blob() != Asset::SegmenterBlob.bytes()? {
-                return Err(IntlDataImageError::consumer(
-                    "Segmenter payload differs from the exact locked component image",
-                ));
+        let profiles = {
+            #[cfg(feature = "projection")]
+            let is_projected = projection::is_projection(envelope.blob());
+            #[cfg(not(feature = "projection"))]
+            let is_projected = false;
+            if is_projected {
+                #[cfg(feature = "projection")]
+                {
+                    let projected = projection::admit(envelope.blob(), envelope.profile(), locale)?;
+                    SegmenterProfiles::from_projection(
+                        Arc::new(SegmenterImageProvider::projected(projected.rows, locale)),
+                        &projected.catalogue,
+                    )
+                    .map_err(IntlDataImageError::consumer)?
+                }
+                #[cfg(not(feature = "projection"))]
+                unreachable!()
+            } else {
+                if envelope.blob() != Asset::SegmenterBlob.bytes()? {
+                    return Err(IntlDataImageError::consumer(
+                        "Segmenter payload differs from the exact locked component image",
+                    ));
+                }
+                let (descriptor, blob) = split_payload(envelope.blob())?;
+                let data = Arc::new(SegmenterImageProvider::checked(blob, locale)?);
+                SegmenterProfiles::from_image_data(data, descriptor)
+                    .map_err(IntlDataImageError::consumer)?
             }
-            let (descriptor, blob) = split_payload(envelope.blob())?;
-            let data = Arc::new(SegmenterImageProvider::checked(blob, locale)?);
-            SegmenterProfiles::from_image_data(data, descriptor)
-                .map_err(IntlDataImageError::consumer)?
         };
         Ok(Self(Arc::new(AdmittedSegmenterData {
             envelope,

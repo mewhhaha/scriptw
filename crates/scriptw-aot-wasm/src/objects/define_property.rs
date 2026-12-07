@@ -2148,10 +2148,251 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    /// Direct entry for callers that already own a validated `PartialPropertyDescriptor`.
+    pub(crate) fn emit_object_define_partial_descriptor(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        descriptor: &GcLocal<crate::gc_types::PartialPropertyDescriptor>,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::ObjectDefineOwnPropertyArguments::new(
+                    target,
+                    key,
+                    descriptor,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(result, function);
+        realm.clear(function);
+        Ok(())
+    }
+
     /// The actual Object/Reflect definition consumer calls this dispatcher
     /// after ToPropertyDescriptor. It does not call the public builtin facade
     /// on its own target, so recursive Proxy target acquisition remains finite.
     pub(crate) fn emit_object_define_entry_validated(
+        &mut self,
+        target: &ValueLocals,
+        key: &PropertyKeyLocals,
+        incoming: &WasmDescriptor<'_>,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        use crate::gc_types::{GcOperand, PartialPropertyDescriptor, StoredValue};
+        let schema = self.runtime_schema();
+        let desc = incoming.as_partial();
+        let present: [I32Local; 6] = core::array::from_fn(|_| schema.reserve_i32_local(function));
+        emit_presence(&desc.value, function);
+        present[0].store(function);
+        emit_presence(&desc.writable, function);
+        present[1].store(function);
+        emit_presence(&desc.get, function);
+        present[2].store(function);
+        emit_presence(&desc.set, function);
+        present[3].store(function);
+        emit_presence(&desc.enumerable, function);
+        present[4].store(function);
+        emit_presence(&desc.configurable, function);
+        present[5].store(function);
+        let writable = schema.reserve_i32_local(function);
+        let enumerable = schema.reserve_i32_local(function);
+        let configurable = schema.reserve_i32_local(function);
+        for (presence, local) in [
+            (&desc.writable, writable),
+            (&desc.enumerable, enumerable),
+            (&desc.configurable, configurable),
+        ] {
+            match presence.value() {
+                Some(flag) => emit_flag(*flag, function),
+                None => {
+                    function.instruction(&Instruction::I32Const(0));
+                }
+            }
+            local.store(function);
+        }
+        let store_value = |presence: &Presence<&ValueLocals, I32Local>, function: &mut Function| {
+            match presence.value() {
+                Some(v) => schema
+                    .reserve_gc_local(function)
+                    .initialize(schema.struct_type::<StoredValue>().from_value(v, function), function),
+                None => schema
+                    .reserve_gc_local(function)
+                    .initialize(schema.stored_undefined(function), function),
+            }
+        };
+        let value = store_value(&desc.value, function);
+        let getter = store_value(&desc.get, function);
+        let setter = store_value(&desc.set, function);
+        let partial = schema.reserve_gc_local(function).initialize(
+            schema.struct_type::<PartialPropertyDescriptor>().construct(
+                (
+                    GcOperand::boolean_local(present[0]),
+                    GcOperand::boolean_local(present[1]),
+                    GcOperand::boolean_local(present[2]),
+                    GcOperand::boolean_local(present[3]),
+                    GcOperand::boolean_local(present[4]),
+                    GcOperand::boolean_local(present[5]),
+                    GcOperand::reference(&value, schema),
+                    GcOperand::reference(&getter, schema),
+                    GcOperand::reference(&setter, schema),
+                    GcOperand::boolean_local(writable),
+                    GcOperand::boolean_local(enumerable),
+                    GcOperand::boolean_local(configurable),
+                ),
+                function,
+            ),
+            function,
+        );
+        setter.clear(function);
+        getter.clear(function);
+        value.clear(function);
+        for local in [configurable, enumerable, writable] {
+            schema.release_i32_local(local, function);
+        }
+        for local in present.into_iter().rev() {
+            schema.release_i32_local(local, function);
+        }
+        self.emit_object_define_partial_descriptor(target, key, &partial, result, function)?;
+        partial.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_object_define_own_property_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::gc_types::{
+            PartialPropertyDescriptor, PartialPropertyDescriptorSchema, StoredValue,
+        };
+        use crate::runtime_helpers::{
+            HelperParameters, ObjectDefineOwnPropertyParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::ObjectDefineOwnProperty);
+        let parameters = self.helper_parameters::<ObjectDefineOwnPropertyParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let present: [I32Local; 6] =
+            core::array::from_fn(|_| schema.reserve_i32_local(&mut function));
+        for (field, local) in [
+            (PartialPropertyDescriptorSchema::VALUE_PRESENT, present[0]),
+            (PartialPropertyDescriptorSchema::WRITABLE_PRESENT, present[1]),
+            (PartialPropertyDescriptorSchema::GETTER_PRESENT, present[2]),
+            (PartialPropertyDescriptorSchema::SETTER_PRESENT, present[3]),
+            (PartialPropertyDescriptorSchema::ENUMERABLE_PRESENT, present[4]),
+            (
+                PartialPropertyDescriptorSchema::CONFIGURABLE_PRESENT,
+                present[5],
+            ),
+        ] {
+            schema
+                .struct_type::<PartialPropertyDescriptor>()
+                .field(field)
+                .read(&parameters.descriptor, schema, &mut function)
+                .store(local, &mut function);
+        }
+        let writable = schema.reserve_i32_local(&mut function);
+        let enumerable = schema.reserve_i32_local(&mut function);
+        let configurable = schema.reserve_i32_local(&mut function);
+        for (field, local) in [
+            (PartialPropertyDescriptorSchema::WRITABLE, writable),
+            (PartialPropertyDescriptorSchema::ENUMERABLE, enumerable),
+            (PartialPropertyDescriptorSchema::CONFIGURABLE, configurable),
+        ] {
+            schema
+                .struct_type::<PartialPropertyDescriptor>()
+                .field(field)
+                .read(&parameters.descriptor, schema, &mut function)
+                .store(local, &mut function);
+        }
+        let value = schema.reserve_value_local(&mut function);
+        let getter = schema.reserve_value_local(&mut function);
+        let setter = schema.reserve_value_local(&mut function);
+        for (field, local) in [
+            (PartialPropertyDescriptorSchema::VALUE, &value),
+            (PartialPropertyDescriptorSchema::GETTER, &getter),
+            (PartialPropertyDescriptorSchema::SETTER, &setter),
+        ] {
+            let stored = schema.reserve_gc_local(&mut function).initialize(
+                schema
+                    .struct_type::<PartialPropertyDescriptor>()
+                    .field(field)
+                    .read(&parameters.descriptor, schema, &mut function)
+                    .reference(),
+                &mut function,
+            );
+            schema
+                .struct_type::<StoredValue>()
+                .read_into(&stored, local, schema, &mut function);
+            stored.clear(&mut function);
+        }
+        let fields = DescriptorObjectFields {
+            value: Presence::Runtime {
+                present: present[0],
+                value: &value,
+            },
+            writable: Presence::Runtime {
+                present: present[1],
+                value: DescriptorFlag::BooleanPayload(writable),
+            },
+            get: Presence::Runtime {
+                present: present[2],
+                value: &getter,
+            },
+            set: Presence::Runtime {
+                present: present[3],
+                value: &setter,
+            },
+            enumerable: Presence::Runtime {
+                present: present[4],
+                value: DescriptorFlag::BooleanPayload(enumerable),
+            },
+            configurable: Presence::Runtime {
+                present: present[5],
+                value: DescriptorFlag::BooleanPayload(configurable),
+            },
+        };
+        let output = schema.reserve_completion(&mut function);
+        output.initialize(&mut function);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        self.emit_object_define_entry_validated_kernel(
+            &parameters.target,
+            &parameters.key,
+            &fields.from_runtime_checked(),
+            &output,
+            &mut function,
+        )?;
+        self.completion().copy_from(&output, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        output.clear(&mut function);
+        setter.clear(&mut function);
+        getter.clear(&mut function);
+        value.clear(&mut function);
+        for local in [configurable, enumerable, writable] {
+            schema.release_i32_local(local, &mut function);
+        }
+        for local in present.into_iter().rev() {
+            schema.release_i32_local(local, &mut function);
+        }
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_object_define_entry_validated_kernel(
         &mut self,
         target: &ValueLocals,
         key: &PropertyKeyLocals,

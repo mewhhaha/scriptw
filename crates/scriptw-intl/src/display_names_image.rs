@@ -8,11 +8,15 @@ use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::locale_image::{embedded_locale_data_image, LocaleDataImage};
 use crate::number_format::options::CurrencyCode;
 use crate::provider::LocaleCanonicalizationData;
-use crate::{CustomProfileId, IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleId};
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
+use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile};
 use core::fmt;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 mod projection;
+#[cfg(feature = "projection")]
 pub(crate) use projection::DisplayNamesCatalogue;
 
 pub const INTL_DISPLAY_NAMES_DATA_CUSTOM_SECTION: &str = "scriptw.intl-display-names-data.v1";
@@ -71,6 +75,7 @@ impl DisplayNamesDataImage {
     /// Select complete native locale rows and their reachable typed name pools.
     /// The selected Locale image supplies canonicalization and must carry the
     /// same Custom ID. The actual en-US fallback is retained once.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         requested_locales: &[LocaleId],
@@ -91,6 +96,7 @@ impl DisplayNamesDataImage {
     /// Retain selected native locale rows and only the requested currency names.
     /// Other name domains stay complete; absent currencies use the normal
     /// DisplayNames code/none fallback. None retains every original locale row.
+    #[cfg(feature = "projection")]
     pub fn for_custom_data_projection(
         id: &CustomProfileId,
         public_locales: Option<&[LocaleId]>,
@@ -133,14 +139,23 @@ impl DisplayNamesDataImage {
                 None,
             )
         } else {
-            let catalogue =
-                projection::admit(envelope.blob(), envelope.profile(), locale, &canonicalizer)?;
-            (
-                DisplayNamesProfiles::from_projected_image_data(&catalogue, &canonicalizer),
-                catalogue
-                    .currency_codes()
-                    .map(|codes| codes.to_vec().into_boxed_slice()),
-            )
+            #[cfg(feature = "projection")]
+            {
+                let catalogue =
+                    projection::admit(envelope.blob(), envelope.profile(), locale, &canonicalizer)?;
+                (
+                    DisplayNamesProfiles::from_projected_image_data(&catalogue, &canonicalizer),
+                    catalogue
+                        .currency_codes()
+                        .map(|codes| codes.to_vec().into_boxed_slice()),
+                )
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected DisplayNames image requires the projection feature",
+                ));
+            }
         };
         let profiles = profiles.map_err(IntlDataImageError::consumer)?;
         Ok(Self(Arc::new(AdmittedDisplayNamesData {

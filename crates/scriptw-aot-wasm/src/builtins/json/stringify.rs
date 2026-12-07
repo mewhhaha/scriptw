@@ -515,6 +515,20 @@ impl FunctionBuilder<'_> {
         property_list.clear(f);
         context
     }
+    /// Compact 1-argument `JSON.stringify(value)` fast path for flat plain
+    /// compact objects (with primitive or short primitive-array fields). Never
+    /// invokes user JS, never mutates Realm or active caller state, and
+    /// branches to `general` before any observable effect on decline.
+    pub(crate) fn emit_json_stringify_compact_fast_or_branch(
+        &mut self,
+        value: &ValueLocals,
+        output: &ValueLocals,
+        general: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_json_compact_root_or_branch(value, output, general, f)
+    }
+
     pub(super) fn emit_json_stringify_entry(&mut self, f: &mut Function) -> Result<(), EmitError> {
         let s = self.runtime_schema();
         let value = s.reserve_value_local(f);

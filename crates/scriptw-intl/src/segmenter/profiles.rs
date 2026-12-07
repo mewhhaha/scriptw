@@ -198,6 +198,7 @@ impl SegmenterProfiles {
             .collect::<Result<Vec<_>, _>>()?;
         Self::from_names(data, &names, certificate)
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projection(
         data: Arc<SegmenterImageProvider>,
         catalogue: &crate::segmenter_image::SegmenterCatalogue,

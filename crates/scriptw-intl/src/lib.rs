@@ -291,7 +291,10 @@ pub use collator_image::{
     embedded_collator_data_image, CollatorDataImage, INTL_COLLATOR_DATA_CUSTOM_SECTION,
 };
 pub(crate) use image::DataImageComponent;
-pub use image::{IntlDataImageError, MAX_INTL_COMPONENT_IMAGE_BYTES};
+pub use image::{
+    decode_intl_custom_section, encode_intl_custom_section, IntlDataImageError,
+    INTL_CUSTOM_SECTION_ZSTD_MAGIC, MAX_INTL_COMPONENT_IMAGE_BYTES,
+};
 pub use list_image::{embedded_list_data_image, ListDataImage, INTL_LIST_DATA_CUSTOM_SECTION};
 pub use locale_image::{
     embedded_locale_data_image, LocaleDataImage, INTL_LOCALE_DATA_CUSTOM_SECTION,

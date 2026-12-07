@@ -399,43 +399,95 @@ impl<'a> FunctionBuilder<'a> {
         kind: TemporalNowPlainKind,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported("Temporal.Now.plain*ISO requires an actual callable context")
+        })?;
         let input = self.runtime_schema().reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &input, f);
-        let prepared = self.reserve_temporal_zone_identity(f);
-        let zone = self.emit_temporal_time_zone_or_system_into(prepared, &input, f)?;
-        let epoch = self.emit_temporal_now_epoch(f)?;
-        let instant = NormalizedTemporalInstantLocals::from_epoch(epoch);
-        let snapshot = self.emit_temporal_zone_snapshot(&zone, &instant, f)?;
-        let iso = self.emit_temporal_zone_snapshot_iso_record(&snapshot, f)?;
-        let calendar = self.emit_temporal_iso_calendar_slot(f)?;
-        match kind {
-            TemporalNowPlainKind::Date => self.emit_alloc_temporal_plain_date(
-                iso.fields()[0],
-                iso.fields()[1],
-                iso.fields()[2],
-                &calendar,
-                TemporalPrototypeSource::Intrinsic,
+        let kind_code = match kind {
+            TemporalNowPlainKind::DateTime => 0i32,
+            TemporalNowPlainKind::Date => 1i32,
+            TemporalNowPlainKind::Time => 2i32,
+        };
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::TemporalNowPlainIsoArguments::new(
+                    &input,
+                    GcIndex::Constant(kind_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
                 f,
-            )?,
-            TemporalNowPlainKind::DateTime => self.emit_alloc_temporal_plain_date_time(
-                iso.fields(),
-                &calendar,
-                TemporalPrototypeSource::Intrinsic,
-                f,
-            )?,
-            TemporalNowPlainKind::Time => self.emit_alloc_temporal_plain_time(
-                &Self::temporal_plain_date_time_time_locals(iso.fields()),
-                TemporalPrototypeSource::Intrinsic,
-                f,
-            )?,
-        }
-        calendar.release(self, f);
-        iso.release(self, f);
-        snapshot.release(self, f);
-        instant.release(self, f);
-        zone.release(self, f);
+            )
+            .store(self.completion(), f);
         input.clear(f);
+        self.emit_propagate_current_throw_if_needed(f);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_now_plain_iso_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalNowPlainIsoParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalNowPlainIso));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalNowPlainIso);
+        let parameters = self.helper_parameters::<TemporalNowPlainIsoParameters>(&mut function);
+        let prepared = self.reserve_temporal_zone_identity(&mut function);
+        let zone =
+            self.emit_temporal_time_zone_or_system_into(prepared, &parameters.input, &mut function)?;
+        let epoch = self.emit_temporal_now_epoch(&mut function)?;
+        let instant = NormalizedTemporalInstantLocals::from_epoch(epoch);
+        let snapshot = self.emit_temporal_zone_snapshot(&zone, &instant, &mut function)?;
+        let iso = self.emit_temporal_zone_snapshot_iso_record(&snapshot, &mut function)?;
+        let calendar = self.emit_temporal_iso_calendar_slot(&mut function)?;
+        parameters.kind.load(&mut function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_alloc_temporal_plain_date(
+            iso.fields()[0],
+            iso.fields()[1],
+            iso.fields()[2],
+            &calendar,
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        function.instruction(&Instruction::Else);
+        parameters.kind.load(&mut function);
+        function.instruction(&Instruction::I32Const(2));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        self.emit_alloc_temporal_plain_time(
+            &Self::temporal_plain_date_time_time_locals(iso.fields()),
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        function.instruction(&Instruction::Else);
+        self.emit_alloc_temporal_plain_date_time(
+            iso.fields(),
+            &calendar,
+            TemporalPrototypeSource::Intrinsic,
+            &mut function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        calendar.release(self, &mut function);
+        iso.release(self, &mut function);
+        snapshot.release(self, &mut function);
+        instant.release(self, &mut function);
+        zone.release(self, &mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     pub(crate) fn emit_temporal_zoned_date_time_compare(
@@ -883,7 +935,7 @@ impl<'a> FunctionBuilder<'a> {
             ToPrimitiveHint::String,
             value,
             &pending,
-            ToPrimitiveAbruptRoute::ReturnCurrentFunction,
+            ToPrimitiveAbruptRoute::ActiveHandler,
             f,
         )?;
         pending.value().tag().load(f);
@@ -1010,44 +1062,46 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
-    pub(in crate::builtins) fn emit_temporal_parse_time_zone_value_into(
+    pub(in crate::builtins) fn emit_temporal_parse_time_zone_value_into_dynamic(
         &mut self,
         input: &ValueLocals,
-        goal: TemporalTimeZoneStringGoal,
+        goal: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let handled = schema.reserve_i32_local(f);
         f.instruction(&Instruction::I32Const(0));
         handled.store(f);
-        if matches!(goal, TemporalTimeZoneStringGoal::Object) {
-            input.reference().load(f);
-            f.instruction(&Instruction::RefTestNonNull(
-                schema
-                    .reference_type::<TemporalZonedDateTimeObject>(GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            self.open_frame(ControlFrameKind::If, f);
-            let record = schema.reserve_gc_local(f).initialize(
-                input.cast_reference::<TemporalZonedDateTimeObject>(schema, f),
-                f,
-            );
-            let zone = schema.reserve_gc_local(f).initialize(
-                schema
-                    .struct_type::<TemporalZonedDateTimeObject>()
-                    .field(TemporalZonedDateTimeObjectSchema::TIME_ZONE)
-                    .read(&record, schema, f)
-                    .reference(),
-                f,
-            );
-            input.set_reference(&zone, schema, f);
-            zone.clear(f);
-            record.clear(f);
-            f.instruction(&Instruction::I32Const(1));
-            handled.store(f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-        }
+        goal.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        input.reference().load(f);
+        f.instruction(&Instruction::RefTestNonNull(
+            schema
+                .reference_type::<TemporalZonedDateTimeObject>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        self.open_frame(ControlFrameKind::If, f);
+        let record = schema.reserve_gc_local(f).initialize(
+            input.cast_reference::<TemporalZonedDateTimeObject>(schema, f),
+            f,
+        );
+        let zone = schema.reserve_gc_local(f).initialize(
+            schema
+                .struct_type::<TemporalZonedDateTimeObject>()
+                .field(TemporalZonedDateTimeObjectSchema::TIME_ZONE)
+                .read(&record, schema, f)
+                .reference(),
+            f,
+        );
+        input.set_reference(&zone, schema, f);
+        zone.clear(f);
+        record.clear(f);
+        f.instruction(&Instruction::I32Const(1));
+        handled.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         handled.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -1093,23 +1147,25 @@ impl<'a> FunctionBuilder<'a> {
         // A direct identifier is canonicalized by the identity factory. Direct
         // numeric forms are parsed there once; ISO forms follow their own goal.
         f.instruction(&Instruction::Else);
-        match goal {
-            TemporalTimeZoneStringGoal::Identifier => self.emit_temporal_error_and_return(
-                scriptw_ir::NativeErrorKind::RangeError,
-                RuntimeErrorMessage::INVALID_TEMPORAL_TIME_ZONE_IDENTIFIER,
-                f,
-            )?,
-            TemporalTimeZoneStringGoal::Object => {
-                self.emit_temporal_parse_iso_string(
-                    &string,
-                    TemporalIsoParseGoal::TimeZoneIdentifier {
-                        time_zone: input,
-                        string_goal: goal,
-                    },
-                    f,
-                )?;
-            }
-        }
+        goal.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_temporal_error_and_return(
+            scriptw_ir::NativeErrorKind::RangeError,
+            RuntimeErrorMessage::INVALID_TEMPORAL_TIME_ZONE_IDENTIFIER,
+            f,
+        )?;
+        f.instruction(&Instruction::Else);
+        self.emit_temporal_parse_iso_string(
+            &string,
+            TemporalIsoParseGoal::TimeZoneIdentifier {
+                time_zone: input,
+                string_goal: TemporalTimeZoneStringGoal::Object,
+            },
+            f,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         schema.release_i64_local(zero, f);
@@ -1485,147 +1541,116 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         use super::temporal_plain_date::TemporalPlainDateField as D;
         let schema = self.runtime_schema();
-        let record = self.emit_temporal_branded_zoned_receiver(f)?;
-        let instant = self.emit_temporal_normalized_instant_from_zoned_record(&record, f)?;
-        let zone = self.emit_temporal_zone_from_zoned_record(&record, f)?;
-        let snapshot = self.emit_temporal_zone_snapshot(&zone, &instant, f)?;
-        let iso = self.emit_temporal_zone_snapshot_iso_record(&snapshot, f)?;
-        let calendar = self.emit_temporal_calendar_from_zoned_record(&record, f)?;
-        let output = schema.reserve_value_local(f);
-        match field {
-            ZonedDateTimeField::Hour => {
-                self.emit_temporal_integer_number(iso.fields()[3], &output, f)
-            }
-            ZonedDateTimeField::Minute => {
-                self.emit_temporal_integer_number(iso.fields()[4], &output, f)
-            }
-            ZonedDateTimeField::Second => {
-                self.emit_temporal_integer_number(iso.fields()[5], &output, f)
-            }
-            ZonedDateTimeField::Millisecond => {
-                self.emit_temporal_integer_number(iso.fields()[6], &output, f)
-            }
-            ZonedDateTimeField::Microsecond => {
-                self.emit_temporal_integer_number(iso.fields()[7], &output, f)
-            }
-            ZonedDateTimeField::Nanosecond => {
-                self.emit_temporal_integer_number(iso.fields()[8], &output, f)
-            }
-            ZonedDateTimeField::Era => self.emit_temporal_date_field_value(
-                D::Era,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
+        let this_value = schema.reserve_value_local(f);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("ZonedDateTime getter entry absent"))?
+                .this_value(),
+            f,
+        );
+        let code = match field {
+            ZonedDateTimeField::Era => D::Era.code(),
+            ZonedDateTimeField::EraYear => D::EraYear.code(),
+            ZonedDateTimeField::Year => D::Year.code(),
+            ZonedDateTimeField::Month => D::Month.code(),
+            ZonedDateTimeField::MonthCode => D::MonthCode.code(),
+            ZonedDateTimeField::Day => D::Day.code(),
+            ZonedDateTimeField::DayOfWeek => D::DayOfWeek.code(),
+            ZonedDateTimeField::DayOfYear => D::DayOfYear.code(),
+            ZonedDateTimeField::WeekOfYear => D::WeekOfYear.code(),
+            ZonedDateTimeField::YearOfWeek => D::YearOfWeek.code(),
+            ZonedDateTimeField::DaysInWeek => D::DaysInWeek.code(),
+            ZonedDateTimeField::DaysInMonth => D::DaysInMonth.code(),
+            ZonedDateTimeField::DaysInYear => D::DaysInYear.code(),
+            ZonedDateTimeField::MonthsInYear => D::MonthsInYear.code(),
+            ZonedDateTimeField::InLeapYear => D::InLeapYear.code(),
+            ZonedDateTimeField::Hour => 16,
+            ZonedDateTimeField::Minute => 17,
+            ZonedDateTimeField::Second => 18,
+            ZonedDateTimeField::Millisecond => 19,
+            ZonedDateTimeField::Microsecond => 20,
+            ZonedDateTimeField::Nanosecond => 21,
+        };
+        let realm = self.emit_execution_realm(f);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedDateTimeIsoFieldArguments::new(
+                    &this_value,
+                    GcIndex::Constant(code as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
                 f,
-            )?,
-            ZonedDateTimeField::EraYear => self.emit_temporal_date_field_value(
-                D::EraYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::Year => self.emit_temporal_date_field_value(
-                D::Year,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::Month => self.emit_temporal_date_field_value(
-                D::Month,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::MonthCode => self.emit_temporal_date_field_value(
-                D::MonthCode,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::Day => self.emit_temporal_date_field_value(
-                D::Day,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::DayOfWeek => self.emit_temporal_date_field_value(
-                D::DayOfWeek,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::DayOfYear => self.emit_temporal_date_field_value(
-                D::DayOfYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::WeekOfYear => self.emit_temporal_date_field_value(
-                D::WeekOfYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::YearOfWeek => self.emit_temporal_date_field_value(
-                D::YearOfWeek,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::DaysInWeek => self.emit_temporal_date_field_value(
-                D::DaysInWeek,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::DaysInMonth => self.emit_temporal_date_field_value(
-                D::DaysInMonth,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::DaysInYear => self.emit_temporal_date_field_value(
-                D::DaysInYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::MonthsInYear => self.emit_temporal_date_field_value(
-                D::MonthsInYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-            ZonedDateTimeField::InLeapYear => self.emit_temporal_date_field_value(
-                D::InLeapYear,
-                &calendar,
-                [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
-                &output,
-                f,
-            )?,
-        }
-        self.completion().set_normal(&output, f);
-        output.clear(f);
-        calendar.release(self, f);
-        iso.release(self, f);
-        snapshot.release(self, f);
-        zone.release(self, f);
-        instant.release(self, f);
-        record.release(f);
+            )
+            .store(self.completion(), f);
+        realm.clear(f);
+        this_value.clear(f);
+        self.emit_propagate_current_throw_if_needed(f);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_date_time_iso_field_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalZonedDateTimeIsoFieldParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedDateTimeIsoField,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeIsoField);
+        let parameters =
+            self.helper_parameters::<TemporalZonedDateTimeIsoFieldParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let record = self.emit_temporal_branded_zoned_record_from_value(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        let instant =
+            self.emit_temporal_normalized_instant_from_zoned_record(&record, &mut function)?;
+        let zone = self.emit_temporal_zone_from_zoned_record(&record, &mut function)?;
+        let snapshot = self.emit_temporal_zone_snapshot(&zone, &instant, &mut function)?;
+        let iso = self.emit_temporal_zone_snapshot_iso_record(&snapshot, &mut function)?;
+        let output = schema.reserve_value_local(&mut function);
+        output.set_undefined(&mut function);
+        parameters.field.load(&mut function);
+        function.instruction(&Instruction::I32Const(16));
+        function.instruction(&Instruction::I32LtS);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let calendar = self.emit_temporal_calendar_from_zoned_record(&record, &mut function)?;
+        self.emit_temporal_date_field_value_dynamic(
+            parameters.field,
+            &calendar,
+            [iso.fields()[0], iso.fields()[1], iso.fields()[2]],
+            &output,
+            &mut function,
+        )?;
+        calendar.release(self, &mut function);
+        function.instruction(&Instruction::Else);
+        for (code, index) in [(16, 3), (17, 4), (18, 5), (19, 6), (20, 7), (21, 8)] {
+            parameters.field.load(&mut function);
+            function.instruction(&Instruction::I32Const(code));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, &mut function);
+            self.emit_temporal_integer_number(iso.fields()[index], &output, &mut function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.completion().set_normal(&output, &mut function);
+        output.clear(&mut function);
+        iso.release(self, &mut function);
+        snapshot.release(self, &mut function);
+        zone.release(self, &mut function);
+        instant.release(self, &mut function);
+        record.release(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
     pub(super) fn emit_temporal_zoned_date_time_to_plain(
         &mut self,
@@ -4833,9 +4858,66 @@ impl<'a> FunctionBuilder<'a> {
         source: InstantStringOptions,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.Instant toString/toJSON requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
-        let branded = self.emit_temporal_branded_instant_receiver(f)?;
+        let this_value = schema.reserve_value_local(f);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("Instant toString entry absent"))?
+                .this_value(),
+            f,
+        );
         let options = schema.reserve_value_local(f);
+        let mode = match source {
+            InstantStringOptions::FromArgument => {
+                self.emit_builtin_arg_to_value(0, &options, f);
+                0i32
+            }
+            InstantStringOptions::Undefined => {
+                options.set_undefined(f);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalInstantToStringArguments::new(
+                    &this_value,
+                    &options,
+                    GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                f,
+            )
+            .store(self.completion(), f);
+        options.clear(f);
+        this_value.clear(f);
+        self.emit_propagate_current_throw_if_needed(f);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_instant_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalInstantToStringParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalInstantToString)
+            );
+        }
+        let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalInstantToString);
+        let f = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalInstantToStringParameters>(f);
+        let schema = self.runtime_schema();
+        let branded =
+            self.emit_temporal_branded_instant_record_from_value(&parameters.this_value, f)?;
         let zone_value = schema.reserve_value_local(f);
         let output = schema.reserve_value_local(f);
         let time_value = schema.reserve_value_local(f);
@@ -4847,27 +4929,23 @@ impl<'a> FunctionBuilder<'a> {
         let increment = schema.reserve_i64_local(f);
         let quantum_code = schema.reserve_i64_local(f);
         let present = schema.reserve_i32_local(f);
-        match source {
-            InstantStringOptions::FromArgument => self.emit_builtin_arg_to_value(0, &options, f),
-            InstantStringOptions::Undefined => options.set_undefined(f),
-        }
-        self.emit_temporal_duration_options_object(&options, f)?;
+        self.emit_temporal_duration_options_object(&parameters.first, f)?;
         // Get each option in its normative order, before unit validation and
         // the later time-zone identifier conversion.
-        self.emit_temporal_plain_time_fractional_digits_option(&options, digits, f)?;
+        self.emit_temporal_plain_time_fractional_digits_option(&parameters.first, digits, f)?;
         self.emit_temporal_duration_rounding_mode_option(
-            &options,
+            &parameters.first,
             TemporalRoundingMode::Trunc,
             mode_code,
             f,
         )?;
         self.emit_temporal_duration_unit_option(
-            &options,
+            &parameters.first,
             TemporalUnitOptionProperty::SmallestUnit,
             unit,
             f,
         )?;
-        self.emit_temporal_duration_option_get(&options, "timeZone", &zone_value, f)?;
+        self.emit_temporal_duration_option_get(&parameters.first, "timeZone", &zone_value, f)?;
         self.emit_temporal_seconds_string_precision(
             digits,
             unit,
@@ -4971,9 +5049,12 @@ impl<'a> FunctionBuilder<'a> {
         time_value.clear(f);
         output.clear(f);
         zone_value.clear(f);
-        options.clear(f);
         branded.release(f);
-        Ok(())
+        self.completion().emit(f);
+        self.clear_helper_function_context(f);
+        parameters.release(f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     pub(super) fn temporal_calendar_helper_stub(&mut self, helper: RuntimeHelperId) -> Function {

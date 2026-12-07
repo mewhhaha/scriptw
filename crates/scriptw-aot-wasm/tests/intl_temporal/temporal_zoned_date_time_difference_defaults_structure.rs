@@ -28,32 +28,34 @@ fn receiver_and_direction_jointly_own_difference_settings() {
     .map(str::trim)
     .filter(|line| !line.is_empty())
     .collect::<Vec<_>>();
-    assert_eq!(
-        variants,
-        [
-            "PlainUntil,",
-            "PlainSince,",
-            "ZonedUntil,",
-            "ZonedSince,",
-            "InstantUntil,",
-            "InstantSince,"
-        ]
-    );
+    assert_eq!(variants, ["Plain,", "Zoned,", "Instant,"]);
     let authority = bounded(
         PLAIN,
         "impl TemporalDateTimeDifferenceSettingsPlan {",
         "pub(super) struct ResolvedTemporalDateTimeDifferenceSettings",
     );
     for arm in [
-        "Self::PlainUntil | Self::PlainSince => TemporalUnit::Day,",
-        "Self::ZonedUntil | Self::ZonedSince => TemporalUnit::Hour,",
-        "Self::InstantUntil | Self::InstantSince => TemporalUnit::Second,",
-        "Self::PlainUntil | Self::ZonedUntil | Self::InstantUntil => false,",
-        "Self::PlainSince | Self::ZonedSince | Self::InstantSince => true,",
+        "Self::Plain => TemporalUnit::Day,",
+        "Self::Zoned => TemporalUnit::Hour,",
+        "Self::Instant => TemporalUnit::Second,",
+        "Self::Plain | Self::Zoned => TemporalUnit::Year,",
+        "Self::Instant => TemporalUnit::Hour,",
+        "RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATETIME_UNIT_OPTION",
+        "Self::Instant => RuntimeErrorMessage::INVALID_TEMPORAL_INSTANT_UNIT_OPTION,",
     ] {
-        assert_eq!(authority.matches(arm).count(), 1);
+        assert_eq!(authority.matches(arm).count(), 1, "missing arm `{arm}`");
     }
     assert!(!authority.contains("_ =>"));
+
+    let direction = bounded(
+        PLAIN,
+        "pub(super) fn emit_temporal_negate_rounding_mode_if_since(",
+        "pub(super) fn emit_temporal_date_time_difference_settings(",
+    );
+    assert!(direction.contains("is_since: I32Local,"));
+    assert!(direction.contains("is_since.load(function);"));
+    assert!(direction.contains("for mode in TemporalRoundingMode::ALL"));
+    assert!(direction.contains("mode.negated().code()"));
 }
 
 #[test]
@@ -63,6 +65,7 @@ fn shared_reader_gets_each_setting_once_in_spec_order() {
         "pub(super) fn emit_temporal_date_time_difference_settings(",
         "pub(super) fn emit_temporal_plain_date_time_until_or_since(",
     );
+    assert!(reader.contains("is_since: I32Local,"));
     assert_eq!(
         reader
             .matches("emit_temporal_duration_options_object(")
@@ -95,11 +98,19 @@ fn shared_reader_gets_each_setting_once_in_spec_order() {
         ("rounding_increment_option(", "rounding_mode_option("),
         (
             "rounding_mode_option(",
+            "emit_temporal_negate_rounding_mode_if_since(",
+        ),
+        (
+            "emit_temporal_negate_rounding_mode_if_since(",
             "TemporalUnitOptionProperty::SmallestUnit",
         ),
     ] {
         assert_before(reader, first, second);
     }
     assert!(reader.contains("plan.fallback_largest_unit()"));
-    assert!(reader.contains("if plan.negates_rounding_mode()"));
+    assert!(reader.contains("plan.largest_allowed_unit()"));
+    assert!(reader.contains("plan.invalid_unit_message()"));
+    assert!(
+        reader.contains("self.emit_temporal_negate_rounding_mode_if_since(mode_local, is_since, function);")
+    );
 }

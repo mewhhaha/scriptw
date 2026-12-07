@@ -3,12 +3,15 @@
 use crate::data_pack::Asset;
 use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::number_format::NumberProfiles;
+#[cfg(feature = "projection")]
+use crate::{CustomProfileId, LocaleId};
 use crate::{
-    CustomProfileId, IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage,
-    LocaleId, NumberProfilesDataImage, RelativeProfiles,
+    IntlDataDigest, IntlDataImageError, IntlDataProfile, LocaleDataImage, NumberProfilesDataImage,
+    RelativeProfiles,
 };
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 pub const INTL_RELATIVE_TIME_DATA_CUSTOM_SECTION: &str = "scriptw.intl-relative-time.v1";
@@ -82,11 +85,20 @@ impl RelativeTimeDataImage {
             RelativeProfiles::from_json(source, &numbers.profiles())
                 .map_err(IntlDataImageError::consumer)?
         } else {
-            let (source, catalogue) =
-                projection::admit(envelope.blob(), envelope.profile(), locale, numbers)?;
-            let source = core::str::from_utf8(source).map_err(IntlDataImageError::consumer)?;
-            RelativeProfiles::from_projected_json(source, &catalogue, &numbers.profiles())
-                .map_err(IntlDataImageError::consumer)?
+            #[cfg(feature = "projection")]
+            {
+                let (source, catalogue) =
+                    projection::admit(envelope.blob(), envelope.profile(), locale, numbers)?;
+                let source = core::str::from_utf8(source).map_err(IntlDataImageError::consumer)?;
+                RelativeProfiles::from_projected_json(source, &catalogue, &numbers.profiles())
+                    .map_err(IntlDataImageError::consumer)?
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected RelativeTime image requires the projection feature",
+                ));
+            }
         };
         if numbers
             .required_relative_time_locales()
@@ -111,6 +123,7 @@ impl RelativeTimeDataImage {
     /// Selects actual pinned template rows and retains the complete selected
     /// Number foundation. Public RelativeTime support is limited to these rows
     /// and the required en-US fallback.
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &CustomProfileId,
         requested_locales: &[LocaleId],

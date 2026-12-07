@@ -69,19 +69,82 @@ impl FunctionBuilder<'_> {
         operation: TemporalZonedArithmeticOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.ZonedDateTime add/subtract requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("ZonedDateTime add/subtract entry absent"))?
+                .this_value(),
+            function,
+        );
         let duration = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
-        let branded = self.emit_temporal_branded_zoned_receiver(function)?;
         self.emit_builtin_arg_to_value(0, &duration, function);
         self.emit_builtin_arg_to_value(1, &options, function);
-        self.emit_temporal_add_duration_to_zoned_date_time(
-            &branded, operation, &duration, &options, function,
-        )?;
-        branded.release(function);
+        let mode = match operation {
+            TemporalZonedArithmeticOperation::Add => 0i32,
+            TemporalZonedArithmeticOperation::Subtract => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedDateTimeAddSubtractArguments::new(
+                    &this_value,
+                    &duration,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
         options.clear(function);
         duration.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_date_time_add_subtract_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalZonedDateTimeAddSubtractParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedDateTimeAddSubtract,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeAddSubtract);
+        let parameters =
+            self.helper_parameters::<TemporalZonedDateTimeAddSubtractParameters>(&mut function);
+        let branded = self.emit_temporal_branded_zoned_record_from_value(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        self.emit_temporal_add_duration_to_zoned_date_time(
+            &branded,
+            parameters.mode,
+            &parameters.first,
+            &parameters.second,
+            &mut function,
+        )?;
+        branded.release(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     pub(super) fn emit_temporal_zoned_date_time_until_builtin(
@@ -109,18 +172,81 @@ impl FunctionBuilder<'_> {
         operation: TemporalZonedDifferenceOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.ZonedDateTime until/since requires an actual callable context",
+            )
+        })?;
         let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("ZonedDateTime until/since entry absent"))?
+                .this_value(),
+            function,
+        );
         let other = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
-        let branded = self.emit_temporal_branded_zoned_receiver(function)?;
         self.emit_builtin_arg_to_value(0, &other, function);
         self.emit_builtin_arg_to_value(1, &options, function);
-        self.emit_temporal_difference_zoned_date_time(
-            &branded, operation, &other, &options, function,
-        )?;
-        branded.release(function);
+        let mode = match operation {
+            TemporalZonedDifferenceOperation::Until => 0i32,
+            TemporalZonedDifferenceOperation::Since => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalZonedDateTimeSinceUntilArguments::new(
+                    &this_value,
+                    &other,
+                    &options,
+                    crate::gc_types::GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
         options.clear(function);
         other.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
         Ok(())
+    }
+
+    pub(crate) fn compile_temporal_zoned_date_time_since_until_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            HelperParameters, TemporalZonedDateTimeSinceUntilParameters,
+        };
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalZonedDateTimeSinceUntil,
+            ));
+        }
+        let mut function =
+            self.begin_helper_body(RuntimeHelperId::TemporalZonedDateTimeSinceUntil);
+        let parameters =
+            self.helper_parameters::<TemporalZonedDateTimeSinceUntilParameters>(&mut function);
+        let branded = self.emit_temporal_branded_zoned_record_from_value(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        self.emit_temporal_difference_zoned_date_time(
+            &branded,
+            parameters.mode,
+            &parameters.first,
+            &parameters.second,
+            &mut function,
+        )?;
+        branded.release(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_function_context(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 }

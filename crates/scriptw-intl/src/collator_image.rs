@@ -16,7 +16,9 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(feature = "projection")]
 mod projection;
+#[cfg(feature = "projection")]
 pub(crate) use projection::CollatorCatalogue;
 
 pub const INTL_COLLATOR_DATA_CUSTOM_SECTION: &str = "scriptw.intl-collator-data.v1";
@@ -134,12 +136,14 @@ pub(crate) struct CollatorImageProvider {
     metadata_ids: BTreeSet<DataIdentifierCow<'static>>,
     locale: LocaleDataImage,
     locale_inventory: CollatorLocaleInventory,
+    #[cfg(feature = "projection")]
     recordings: Option<Arc<projection::Recordings>>,
 }
 
 #[derive(Debug)]
 enum CollatorBacking {
     Full(BlobDataProvider),
+    #[cfg(feature = "projection")]
     Projected(projection::RawRows),
 }
 impl DynamicDataProvider<BufferMarker> for CollatorBacking {
@@ -150,6 +154,7 @@ impl DynamicDataProvider<BufferMarker> for CollatorBacking {
     ) -> Result<DataResponse<BufferMarker>, DataError> {
         match self {
             Self::Full(provider) => provider.load_data(marker, request),
+            #[cfg(feature = "projection")]
             Self::Projected(provider) => provider.load_data(marker, request),
         }
     }
@@ -222,9 +227,11 @@ impl CollatorImageProvider {
             metadata_ids,
             locale: locale.clone(),
             locale_inventory,
+            #[cfg(feature = "projection")]
             recordings: None,
         })
     }
+    #[cfg(feature = "projection")]
     fn projected(
         rows: projection::RawRows,
         locale: &LocaleDataImage,
@@ -277,6 +284,7 @@ macro_rules! image_marker {
             fn load(&self, request: DataRequest) -> Result<DataResponse<$marker>, DataError> {
                 let response =
                     DataProvider::<$marker>::load(&self.provider.as_deserializing(), request)?;
+                #[cfg(feature = "projection")]
                 if let Some(recordings) = &self.recordings {
                     recordings.record(<$marker>::INFO, request, &response.metadata)?;
                 }
@@ -309,6 +317,7 @@ impl CollatorDataImage {
         Ok(())
     }
 
+    #[cfg(feature = "projection")]
     pub fn for_custom_projection(
         id: &crate::CustomProfileId,
         public_locales: &[crate::LocaleId],
@@ -355,21 +364,32 @@ impl CollatorDataImage {
                 "Collator and Locale image profiles differ",
             ));
         }
-        let profiles = if projection::is_projection(envelope.blob()) {
-            let projected = projection::admit(envelope.blob(), envelope.profile(), locale)?;
-            let data = Arc::new(CollatorImageProvider::projected(projected.rows, locale)?);
-            Arc::new(
-                CollatorProfiles::from_projection(data, &projected.catalogue)
-                    .map_err(IntlDataImageError::consumer)?,
-            )
-        } else {
-            let (blob, locale_inventory) = admit_payload(envelope.blob())?;
-            let data = Arc::new(CollatorImageProvider::checked(
-                blob,
-                locale,
-                locale_inventory,
-            )?);
-            Arc::new(CollatorProfiles::from_image(data).map_err(IntlDataImageError::consumer)?)
+        let profiles = {
+            #[cfg(feature = "projection")]
+            let is_projected = projection::is_projection(envelope.blob());
+            #[cfg(not(feature = "projection"))]
+            let is_projected = false;
+            if is_projected {
+                #[cfg(feature = "projection")]
+                {
+                    let projected = projection::admit(envelope.blob(), envelope.profile(), locale)?;
+                    let data = Arc::new(CollatorImageProvider::projected(projected.rows, locale)?);
+                    Arc::new(
+                        CollatorProfiles::from_projection(data, &projected.catalogue)
+                            .map_err(IntlDataImageError::consumer)?,
+                    )
+                }
+                #[cfg(not(feature = "projection"))]
+                unreachable!()
+            } else {
+                let (blob, locale_inventory) = admit_payload(envelope.blob())?;
+                let data = Arc::new(CollatorImageProvider::checked(
+                    blob,
+                    locale,
+                    locale_inventory,
+                )?);
+                Arc::new(CollatorProfiles::from_image(data).map_err(IntlDataImageError::consumer)?)
+            }
         };
         Ok(Self(Arc::new(AdmittedCollatorData {
             envelope,

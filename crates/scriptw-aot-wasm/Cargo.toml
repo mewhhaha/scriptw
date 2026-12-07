@@ -14,6 +14,7 @@ compiler = [
     "dep:memchr",
     "dep:scriptw-front",
     "dep:scriptw-intl",
+    "scriptw-intl/projection",
     "dep:wasm-encoder",
     "scriptw-ir/compiler",
 ]

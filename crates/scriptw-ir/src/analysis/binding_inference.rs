@@ -3,6 +3,8 @@
 //! Only structural lookup is indexed. Initializer/class facts still depend on
 //! the current signatures and flow, and are evaluated by the current lowerer.
 use super::*;
+use boa_ast::visitor::{VisitWith, Visitor};
+use std::ops::ControlFlow;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum BindingInferenceRecipe<'a> {
@@ -15,7 +17,17 @@ pub(crate) enum BindingInferenceRecipe<'a> {
 struct BindingRecipes<'a>(BTreeMap<String, Vec<BindingInferenceRecipe<'a>>>);
 
 #[derive(Debug, Clone)]
-pub(crate) struct OwnerBindingInference<'a>(Arc<BTreeMap<String, BindingRecipes<'a>>>);
+pub(crate) struct OwnerBindingInference<'a> {
+    owners: Arc<BTreeMap<String, BindingRecipes<'a>>>,
+    /// Direct `const x = <expr>` initializers in non-module function
+    /// activation statement lists and nested lexical blocks, keyed by
+    /// `(owner_id, storage_name)`.
+    ///
+    /// Activation bindings use their bare identifier spelling; block bindings
+    /// use `scoped_lexical_binding_storage_name(&name, ident.span())`, so keys
+    /// cannot collide across sibling or nested blocks.
+    direct_const_initializers: Arc<BTreeMap<(String, String), &'a Expression>>,
+}
 
 impl<'a> OwnerBindingInference<'a> {
     pub(crate) fn collect(
@@ -27,12 +39,27 @@ impl<'a> OwnerBindingInference<'a> {
         let mut recipes = BindingRecipes::default();
         recipes.items(script, interner);
         owners.insert(SCRIPT_OWNER_ID.to_owned(), recipes);
+        let mut direct_const_initializers = BTreeMap::new();
         for (id, plan) in functions {
             let mut recipes = BindingRecipes::default();
             recipes.items(plan.body.statements(), interner);
             owners.insert(id.clone(), recipes);
+            if !matches!(
+                plan.protocol,
+                FunctionProtocolIr::ModuleActivation | FunctionProtocolIr::AsyncModuleActivation
+            ) {
+                collect_direct_const_initializers(
+                    id,
+                    plan.body.statements(),
+                    interner,
+                    &mut direct_const_initializers,
+                );
+            }
         }
-        Self(Arc::new(owners))
+        Self {
+            owners: Arc::new(owners),
+            direct_const_initializers: Arc::new(direct_const_initializers),
+        }
     }
 
     pub(crate) fn recipes(
@@ -40,12 +67,174 @@ impl<'a> OwnerBindingInference<'a> {
         owner: &str,
         name: &str,
     ) -> impl Iterator<Item = BindingInferenceRecipe<'a>> + '_ {
-        self.0
+        self.owners
             .get(owner)
             .and_then(|owner| owner.0.get(name))
             .into_iter()
             .flatten()
             .copied()
+    }
+
+    pub(crate) fn direct_const_initializer(
+        &self,
+        owner: &str,
+        storage_name: &str,
+    ) -> Option<&'a Expression> {
+        self.direct_const_initializers
+            .get(&(owner.to_owned(), storage_name.to_owned()))
+            .copied()
+    }
+}
+
+fn record_direct_const_declarations<'a>(
+    owner_id: &str,
+    items: &'a [StatementListItem],
+    scoped_block: bool,
+    interner: &Interner,
+    out: &mut BTreeMap<(String, String), &'a Expression>,
+) {
+    for item in items {
+        let StatementListItem::Declaration(declaration) = item else {
+            continue;
+        };
+        let Declaration::Lexical(LexicalDeclaration::Const(list)) = declaration.as_ref() else {
+            continue;
+        };
+        for variable in list.as_ref() {
+            let Binding::Identifier(identifier) = variable.binding() else {
+                continue;
+            };
+            let Some(init) = variable.init() else {
+                continue;
+            };
+            let name = interner.resolve_expect(identifier.sym()).to_string();
+            let storage_name = if scoped_block {
+                scoped_lexical_binding_storage_name(&name, identifier.span())
+            } else {
+                name
+            };
+            out.insert((owner_id.to_owned(), storage_name), init);
+        }
+    }
+}
+
+struct DirectConstBlockCollector<'a, 'b> {
+    owner_id: &'b str,
+    interner: &'b Interner,
+    out: &'b mut BTreeMap<(String, String), &'a Expression>,
+}
+
+impl<'a> Visitor<'a> for DirectConstBlockCollector<'a, '_> {
+    type BreakTy = ();
+
+    fn visit_block(&mut self, node: &'a Block) -> ControlFlow<Self::BreakTy> {
+        record_direct_const_declarations(
+            self.owner_id,
+            node.statement_list().statements(),
+            true,
+            self.interner,
+            self.out,
+        );
+        node.visit_with(self)
+    }
+
+    fn visit_function_declaration(
+        &mut self,
+        _: &'a FunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_function_expression(
+        &mut self,
+        _: &'a FunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_arrow_function(&mut self, _: &'a ArrowFunction) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_declaration(
+        &mut self,
+        _: &'a AsyncFunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_expression(
+        &mut self,
+        _: &'a AsyncFunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_arrow_function(
+        &mut self,
+        _: &'a AsyncArrowFunction,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_declaration(
+        &mut self,
+        _: &'a GeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_expression(
+        &mut self,
+        _: &'a GeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_declaration(
+        &mut self,
+        _: &'a AsyncGeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_expression(
+        &mut self,
+        _: &'a AsyncGeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_object_method_definition(
+        &mut self,
+        _: &'a ObjectMethodDefinition,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_declaration(&mut self, _: &'a ClassDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_expression(&mut self, _: &'a ClassExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+}
+
+fn collect_direct_const_initializers<'a>(
+    owner_id: &str,
+    items: &'a [StatementListItem],
+    interner: &Interner,
+    out: &mut BTreeMap<(String, String), &'a Expression>,
+) {
+    record_direct_const_declarations(owner_id, items, false, interner, out);
+    let mut collector = DirectConstBlockCollector {
+        owner_id,
+        interner,
+        out,
+    };
+    for item in items {
+        let _ = collector.visit_statement_list_item(item);
     }
 }
 

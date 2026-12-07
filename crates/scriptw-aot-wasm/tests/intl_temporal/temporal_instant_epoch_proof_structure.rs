@@ -203,11 +203,23 @@ fn validated_epoch_is_one_private_non_copy_proof() {
     );
 
     let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mentions = rust_sources(&source_root)
+    let sources = rust_sources(&source_root);
+    let mentions = sources
         .iter()
         .map(|source| exact_identifier_count(&rust_code(source), "TemporalEpochNanoseconds"))
         .sum::<usize>();
-    assert_eq!(mentions, 18, "review every new completed GC epoch observer");
+    assert_eq!(mentions, 22, "review every new completed GC epoch observer");
+    let helper_reconstructions = sources
+        .iter()
+        .map(|source| exact_identifier_count(&rust_code(source), "from_validated_helper"))
+        .sum::<usize>();
+    assert_eq!(
+        helper_reconstructions, 5,
+        "only epoch.rs definition and four reviewed outlined-helper boundaries may reconstruct a validated epoch"
+    );
+    assert!(EPOCH_SOURCE.contains("pub(in crate::builtins) fn from_validated_helper("));
+    assert!(!EPOCH_SOURCE.contains("pub(crate) fn from_validated_helper("));
+    assert!(!EPOCH_SOURCE.contains("pub fn from_validated_helper("));
     let declaration = compact_rust(bounded(
         EPOCH_SOURCE,
         "pub(in crate::builtins) struct TemporalEpochNanoseconds {",

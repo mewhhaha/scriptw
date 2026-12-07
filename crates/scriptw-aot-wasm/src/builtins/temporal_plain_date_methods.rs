@@ -741,12 +741,74 @@ impl<'a> FunctionBuilder<'a> {
         mode: TemporalPlainDateStringMode,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainDate toString/toJSON requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDate toString entry absent"))?
+                .this_value(),
+            function,
+        );
+        let options = schema.reserve_value_local(function);
+        let mode_code = match mode {
+            TemporalPlainDateStringMode::ToString => {
+                self.emit_builtin_arg_to_value(0, &options, function);
+                0i32
+            }
+            TemporalPlainDateStringMode::ToJson => {
+                options.set_undefined(function);
+                1i32
+            }
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateToStringArguments::new(
+                    &this_value,
+                    &options,
+                    GcIndex::Constant(mode_code as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_to_string_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainDateToStringParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateToString,
+            ));
+        }
+        let mut function_body = self.begin_helper_body(RuntimeHelperId::TemporalPlainDateToString);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainDateToStringParameters>(function);
         let schema = self.runtime_schema();
         let fields: [I64Local; 3] = std::array::from_fn(|_| schema.reserve_i64_local(function));
         let calendar_value = schema.reserve_value_local(function);
         let output = schema.reserve_value_local(function);
         let show_calendar = schema.reserve_i64_local(function);
-        self.emit_temporal_plain_date_receiver_fields(&fields, &calendar_value, function)?;
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_date_load_record(&record, &fields, &calendar_value, function);
+        record.clear(function);
         let calendar = self.emit_temporal_to_temporal_calendar_identifier(
             &calendar_value,
             RuntimeErrorMessage::TEMPORAL_PLAINDATE_CALENDAR_MUST_BE_A_STRING,
@@ -754,21 +816,18 @@ impl<'a> FunctionBuilder<'a> {
         )?;
         function.instruction(&Instruction::I64Const(ShowCalendarName::Auto.code()));
         show_calendar.store(function);
-        match mode {
-            TemporalPlainDateStringMode::ToString => {
-                let options = schema.reserve_value_local(function);
-                self.emit_builtin_arg_to_value(0, &options, function);
-                self.emit_temporal_string_valued_option::<ShowCalendarName>(
-                    &options,
-                    show_calendar,
-                    RuntimeErrorMessage::TEMPORAL_PLAINDATE_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
-                    RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATE_CALENDARNAME_OPTION,
-                    function,
-                )?;
-                options.clear(function);
-            }
-            TemporalPlainDateStringMode::ToJson => {}
-        }
+        parameters.mode.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_string_valued_option::<ShowCalendarName>(
+            &parameters.first,
+            show_calendar,
+            RuntimeErrorMessage::TEMPORAL_PLAINDATE_OPTIONS_MUST_BE_AN_OBJECT_OR_UNDEFINED,
+            RuntimeErrorMessage::INVALID_TEMPORAL_PLAINDATE_CALENDARNAME_OPTION,
+            function,
+        )?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         self.emit_temporal_iso_date_string(fields[0], fields[1], fields[2], &output, function)?;
         self.emit_temporal_append_calendar_annotation(&calendar, show_calendar, &output, function)?;
         self.completion().set_normal(&output, function);
@@ -778,7 +837,11 @@ impl<'a> FunctionBuilder<'a> {
         }
         output.clear(function);
         calendar_value.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// Format the complete ISO coordinates directly into a GC UTF16 String.
@@ -883,27 +946,84 @@ impl<'a> FunctionBuilder<'a> {
         operation: TemporalPlainArithmeticOperation,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let context = self.current_function_context().ok_or_else(|| {
+            EmitError::unsupported(
+                "Temporal.PlainDate add/subtract requires an actual callable context",
+            )
+        })?;
+        let schema = self.runtime_schema();
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainDate add/subtract entry absent"))?
+                .this_value(),
+            function,
+        );
+        let argument = schema.reserve_value_local(function);
+        let options = schema.reserve_value_local(function);
+        self.emit_builtin_arg_to_value(0, &argument, function);
+        self.emit_builtin_arg_to_value(1, &options, function);
+        let mode = match operation {
+            TemporalPlainArithmeticOperation::Add => 0i32,
+            TemporalPlainArithmeticOperation::Subtract => 1i32,
+        };
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainDateAddSubtractArguments::new(
+                    &this_value,
+                    &argument,
+                    &options,
+                    GcIndex::Constant(mode as u32),
+                    context,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        options.clear(function);
+        argument.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_date_add_subtract_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainDateAddSubtractParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainDateAddSubtract,
+            ));
+        }
+        let mut function_body =
+            self.begin_helper_body(RuntimeHelperId::TemporalPlainDateAddSubtract);
+        let function = &mut function_body;
+        let parameters = self.helper_parameters::<TemporalPlainDateAddSubtractParameters>(function);
         let schema = self.runtime_schema();
         let fields: [I64Local; 3] = std::array::from_fn(|_| schema.reserve_i64_local(function));
         let calendar_value = schema.reserve_value_local(function);
-        let argument = schema.reserve_value_local(function);
-        let options = schema.reserve_value_local(function);
         let overflow = schema.reserve_i64_local(function);
         let seconds = schema.reserve_i64_local(function);
         let subsecond = schema.reserve_i64_local(function);
         let day_delta = schema.reserve_i64_local(function);
         let duration = self.reserve_temporal_duration_field_locals(function);
-        self.emit_temporal_plain_date_receiver_fields(&fields, &calendar_value, function)?;
-        self.emit_builtin_arg_to_value(0, &argument, function);
-        self.emit_builtin_arg_to_value(1, &options, function);
-        self.emit_to_temporal_duration(&argument, &duration, function)?;
-        self.emit_temporal_plain_date_overflow_option(&options, overflow, function)?;
-        match operation {
-            TemporalPlainArithmeticOperation::Add => {}
-            TemporalPlainArithmeticOperation::Subtract => {
-                self.emit_temporal_duration_negate_fields(&duration, function)
-            }
-        }
+        let record = self.emit_temporal_record_from_value::<TemporalPlainDateObject>(
+            &parameters.this_value,
+            function,
+        )?;
+        self.emit_temporal_plain_date_load_record(&record, &fields, &calendar_value, function);
+        record.clear(function);
+        self.emit_to_temporal_duration(&parameters.first, &duration, function)?;
+        self.emit_temporal_plain_date_overflow_option(&parameters.second, overflow, function)?;
+        parameters.mode.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_temporal_duration_negate_fields(&duration, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         let date_fields = self.reserve_temporal_duration_date_field_locals(&duration, function);
         self.emit_temporal_duration_normalize_seconds(
             &duration,
@@ -954,10 +1074,12 @@ impl<'a> FunctionBuilder<'a> {
         {
             schema.release_i64_local(local, function);
         }
-        options.clear(function);
-        argument.clear(function);
         calendar_value.clear(function);
-        Ok(())
+        self.completion().emit(function);
+        self.clear_helper_function_context(function);
+        parameters.release(function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function_body))
     }
 
     /// An absent time means midnight. The allocation owner checks the complete

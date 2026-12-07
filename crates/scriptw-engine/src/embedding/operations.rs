@@ -39,8 +39,10 @@ pub(super) struct Bridges {
     bytes: OnceLock<BytesBridge>,
     checkpoint: OnceLock<CheckpointBridge>,
     checkpoint_queue_heads: OnceLock<Option<[Global; 4]>>,
-    promise: Option<(Func, usize)>,
-    realm: Option<Global>,
+    promise_export: Option<(wasmtime::ModuleExport, usize)>,
+    promise: OnceLock<Option<(Func, usize)>>,
+    realm_export: Option<wasmtime::ModuleExport>,
+    realm: OnceLock<Option<Global>>,
     pub(super) module_status: Option<WasmtimeExtern>,
     pub(super) prelude_phase: Option<Global>,
 }
@@ -97,21 +99,12 @@ impl Bridges {
     pub(super) fn new(
         store: &mut impl AsContextMut<Data = WasmStoreState>,
         program: &Instance,
-        roots: &Instance,
         modules: &wasm_runtime_link::WasmModules,
     ) -> Self {
-        let promise = modules
+        let promise_export = modules
             .roots_embed_promise_export()
-            .and_then(|(export, results)| {
-                roots
-                    .get_module_export(&mut *store, export)
-                    .and_then(WasmtimeExtern::into_func)
-                    .map(|function| (function, results))
-            });
-        let realm = modules
-            .roots_snapshot_entry_realm_export()
-            .and_then(|export| roots.get_module_export(&mut *store, export))
-            .and_then(WasmtimeExtern::into_global);
+            .map(|(export, results)| (*export, results));
+        let realm_export = modules.roots_snapshot_entry_realm_export().copied();
         let module_status = modules
             .program_module_status_export()
             .and_then(|export| program.get_module_export(&mut *store, export));
@@ -125,17 +118,52 @@ impl Bridges {
             bytes: OnceLock::new(),
             checkpoint: OnceLock::new(),
             checkpoint_queue_heads: OnceLock::new(),
-            promise,
-            realm,
+            promise_export,
+            promise: OnceLock::new(),
+            realm_export,
+            realm: OnceLock::new(),
             module_status,
             prelude_phase,
         }
+    }
+
+    fn promise(
+        &self,
+        roots: &Instance,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+    ) -> Option<(Func, usize)> {
+        *self.promise.get_or_init(|| {
+            let (export, results) = self.promise_export?;
+            roots
+                .get_module_export(&mut *store, &export)
+                .and_then(WasmtimeExtern::into_func)
+                .map(|function| (function, results))
+        })
+    }
+
+    fn realm(
+        &self,
+        roots: &Instance,
+        store: &mut impl AsContextMut<Data = WasmStoreState>,
+    ) -> Option<Global> {
+        *self.realm.get_or_init(|| {
+            let export = self.realm_export?;
+            roots
+                .get_module_export(&mut *store, &export)
+                .and_then(WasmtimeExtern::into_global)
+        })
     }
 
     /// Whether the call bridge has been typed and retained.
     #[cfg(test)]
     pub(super) fn has_typed_call(&self) -> bool {
         self.call.get().is_some()
+    }
+
+    /// Whether the promise/realm exports have been resolved against `roots`.
+    #[cfg(all(test, feature = "compiler"))]
+    pub(super) fn has_resolved_lazy_roots(&self) -> bool {
+        self.promise.get().is_some() || self.realm.get().is_some()
     }
 }
 
@@ -214,9 +242,10 @@ pub(super) struct EntryContext {
 impl EntryContext {
     pub(super) fn resolve(
         bridges: &Bridges,
+        roots: &Instance,
         store: &mut impl AsContextMut<Data = WasmStoreState>,
     ) -> Result<Self, EngineError> {
-        let (realm, environment, program) = resolve_entry(bridges, store)?;
+        let (realm, environment, program) = resolve_entry(bridges, roots, store)?;
         let mut owned = |reference: Rooted<EqRef>| {
             reference
                 .to_owned_rooted(&mut *store)
@@ -244,9 +273,10 @@ impl EntryContext {
     fn is_current(
         &self,
         bridges: &Bridges,
+        roots: &Instance,
         store: &mut impl AsContextMut<Data = WasmStoreState>,
     ) -> Result<bool, EngineError> {
-        let (realm, environment, program) = resolve_entry(bridges, store)?;
+        let (realm, environment, program) = resolve_entry(bridges, roots, store)?;
         let store = store.as_context();
         let same = |retained: &OwnedRooted<EqRef>, live: &Rooted<EqRef>| {
             Rooted::<EqRef>::ref_eq(&store, retained, live).map_err(embedded_error)
@@ -264,10 +294,11 @@ impl EntryContext {
 /// global Environment through the host GC API.
 fn resolve_entry(
     bridges: &Bridges,
+    roots: &Instance,
     store: &mut impl AsContextMut<Data = WasmStoreState>,
 ) -> Result<EntryRoots, EngineError> {
     let realm = bridges
-        .realm
+        .realm(roots, store)
         .ok_or_else(|| EngineError::new("compiled program has no embedding Realm root"))?
         .get(&mut *store);
     let realm =
@@ -294,7 +325,7 @@ impl EmbeddedInstance {
             .embedding
             .as_ref()
             .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
-        if !Arc::ptr_eq(&state.store, &self.store)
+        if state.store != self.store
             || !matches!(
                 state.phase,
                 StorePhase::Evaluated | StorePhase::EvaluatedNormally
@@ -344,10 +375,13 @@ impl EmbeddedInstance {
         store: &mut impl AsContextMut<Data = WasmStoreState>,
     ) -> Result<EntryRoots, EngineError> {
         let Some(entry) = &self.entry else {
-            return resolve_entry(&self.bridges, store);
+            return resolve_entry(&self.bridges, &self.roots, store);
         };
         debug_assert!(
-            matches!(entry.is_current(&self.bridges, store), Ok(true)),
+            matches!(
+                entry.is_current(&self.bridges, &self.roots, store),
+                Ok(true)
+            ),
             "retained embedding entry context went stale"
         );
         Ok(entry.to_rooted(store))
@@ -363,7 +397,7 @@ impl EmbeddedInstance {
         let mut roots = wasmtime::RootScope::new(store);
         self.entry
             .as_ref()
-            .map(|entry| entry.is_current(&self.bridges, &mut roots))
+            .map(|entry| entry.is_current(&self.bridges, &self.roots, &mut roots))
             .transpose()
     }
 
@@ -933,7 +967,7 @@ impl EmbeddedInstance {
         run_on_execution_stack(|| {
             let mut roots = wasmtime::RootScope::new(store);
             let inputs = value.arguments(&mut roots)?;
-            let results = match self.bridges.promise {
+            let results = match self.bridges.promise(&self.roots, &mut roots) {
                 Some((function, results)) => {
                     self.execute_with(&mut roots, function, results, &inputs)?
                 }

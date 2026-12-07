@@ -42,11 +42,13 @@ impl GuardedStringCall {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn try_emit(
         self,
         builder: &mut FunctionBuilder<'_>,
         callee: &ValueLocals,
         receiver: &ValueLocals,
+        receiver_may_be_non_string: bool,
         arguments: &[TypedExpr],
         continuation: &CallContinuation,
         output: &ValueLocals,
@@ -72,6 +74,20 @@ impl GuardedStringCall {
             builder.compile_expr_to_value(argument, &value, f)?;
             builder.emit_propagate_current_throw_if_needed(f);
             saved.push(value);
+        }
+
+        // `slice` and `indexOf` are also hot Array.prototype methods. When a
+        // polymorphic receiver may be non-String (e.g. `visible.slice(0, n)` on
+        // an Array), gate the String helper on `receiver.tag == String` in P so
+        // Arrays dispatch directly without paying a wasted P->R miss into R.
+        let gate_non_string = receiver_may_be_non_string
+            && matches!(self, Self::Slice1 | Self::Slice2 | Self::IndexOf1)
+            && !builder.compact_source_operations();
+        if gate_non_string {
+            receiver.tag().load(f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+            f.instruction(&Instruction::I32Eq);
+            builder.open_frame(ControlFrameKind::If, f);
         }
 
         let realm = builder.load_current_realm(f);
@@ -108,6 +124,22 @@ impl GuardedStringCall {
         builder.emit_propagate_pending_throw(&result, &[], f);
         output.copy_from(result.value(), f);
         result.clear(f);
+
+        if gate_non_string {
+            f.instruction(&Instruction::Else);
+            let args_refs: Vec<&ValueLocals> = saved.iter().collect();
+            builder.emit_pre_evaluated_fallback_call(
+                callee,
+                receiver,
+                &args_refs,
+                continuation,
+                output,
+                f,
+            )?;
+            builder.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+
         for value in saved.into_iter().rev() {
             value.clear(f);
         }
@@ -129,28 +161,29 @@ macro_rules! guarded_string_helper {
                 let result = s.reserve_completion(&mut f);
                 let done = self.open_frame(ControlFrameKind::Block, &mut f);
                 let miss = self.open_frame(ControlFrameKind::Block, &mut f);
+                self.rarely_taken(miss, &mut f);
                 $p.this_value.tag().load(&mut f);
                 f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
                 f.instruction(&Instruction::I32Ne);
                 self.emit_branch_if_to_target(miss, &mut f);
-                self.emit_with_current_native_builtin(
+                self.emit_realm_standard_builtin_or_branch(
                     &$p.callee,
                     StandardBuiltinId::$builtin,
+                    &$p.caller_execution_realm,
+                    miss,
                     &mut f,
-                    |builder, f| {
-                        let string = s.reserve_gc_local(f).initialize(
-                            $p.this_value.cast_reference::<StringValue>(s, f),
-                            f,
-                        );
-                        builder.$kernel(&string, $($kernel_arg,)* &result, miss, f)?;
-                        string.clear(f);
-                        result.target().set_constant(0, f);
-                        builder.emit_branch_to_target(done, f);
-                        Ok(())
-                    },
-                )?;
+                );
+                let string = s.reserve_gc_local(&mut f).initialize(
+                    $p.this_value.cast_reference::<StringValue>(s, &mut f),
+                    &mut f,
+                );
+                self.$kernel(&string, $($kernel_arg,)* &result, miss, &mut f)?;
+                string.clear(&mut f);
+                result.target().set_constant(0, &mut f);
+                self.emit_branch_to_target(done, &mut f);
                 self.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
+                f.rarely_reached();
                 let program = ProgramInstanceLocals::bind(
                     s,
                     $p.caller_program.load(s, &mut f),

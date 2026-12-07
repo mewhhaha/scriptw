@@ -58,7 +58,7 @@ fn wasm_execution_mode_is_the_exact_private_no_capability_domain() {
     let fields = bounded(
         ENGINE_SOURCE,
         "pub struct Engine {",
-        "\n}\n\nenum WasmExecutionMode {",
+        "\n}\n\n#[cfg(feature = \"compiler\")]\nenum WasmExecutionMode {",
     );
     // Test observers require both test isolation and native-source capability.
     // Only this exact conjunction may leave the production-state inventory.
@@ -82,13 +82,15 @@ fn wasm_execution_mode_is_the_exact_private_no_capability_domain() {
     assert!(!test_field, "every test-only field is complete");
     assert_eq!(normalized(&production_fields), "realm:Realm,");
     assert_eq!(
-        ENGINE_SOURCE.matches("\nenum WasmExecutionMode {").count(),
+        ENGINE_SOURCE
+            .matches("\n#[cfg(feature = \"compiler\")]\nenum WasmExecutionMode {")
+            .count(),
         1
     );
     let declaration = bounded(
         ENGINE_SOURCE,
         "enum WasmExecutionMode {",
-        "enum WasmExecutionOutcome {",
+        "#[cfg(feature = \"compiler\")]\nenum WasmExecutionOutcome {",
     );
     assert_eq!(
         normalized(declaration),
@@ -97,7 +99,7 @@ fn wasm_execution_mode_is_the_exact_private_no_capability_domain() {
     assert!(!declaration.contains("#[derive"));
 
     let production = ENGINE_SOURCE
-        .split_once("\n#[cfg(test)]\nmod tests;")
+        .split_once("\n#[cfg(all(test, feature = \"compiler\"))]\nmod tests;")
         .expect("engine unit-test boundary")
         .0;
     assert_eq!(production.matches("WasmExecutionMode").count(), 18);
@@ -172,25 +174,24 @@ fn wasm_execution_mode_is_the_exact_private_no_capability_domain() {
         assert_eq!(normalized(function).matches(route.as_str()).count(), 1);
         native_test_mode_uses += 1;
     }
-    // The embedding entry fixes structured capture without exposing a mode
-    // parameter. Admit this one named consumer, keeping the domain private.
+    // The embedding entry fixes structured capture directly without exposing a
+    // mode parameter or referencing compiler-only WasmExecutionMode.
     let embedding_state = bounded(
         EMBEDDING_SOURCE,
         "pub fn new_state<T: Any + Send>(",
         "\n    fn check(",
     );
-    assert_eq!(EMBEDDING_SOURCE.matches("WasmExecutionMode").count(), 1);
-    assert_eq!(embedding_state.matches("WasmExecutionMode").count(), 1);
-    assert!(normalized(embedding_state)
-        .contains("output_events:WasmOutputEvents::for_mode(&WasmExecutionMode::Structured),"));
+    assert_eq!(EMBEDDING_SOURCE.matches("WasmExecutionMode").count(), 0);
+    assert_eq!(embedding_state.matches("WasmExecutionMode").count(), 0);
+    assert!(normalized(embedding_state).contains("output_events:WasmOutputEvents::capture(),"));
     let (embedding_parameters, _) = embedding_state
         .split_once('{')
         .expect("embedding state constructor body");
     assert!(!embedding_parameters.contains("WasmExecutionMode"));
-    // These named cfg(test) consumers and fixed embedding entry add no mode.
+    // These named cfg(test) consumers add no mode.
     assert_eq!(
         count_in_rust_sources(&source_root, "WasmExecutionMode"),
-        25 + native_test_mode_uses + 1
+        25 + native_test_mode_uses
     );
     for forbidden in [
         "pub enum WasmExecutionMode",
@@ -248,7 +249,7 @@ fn ordinary_and_graph_entry_points_fix_their_exact_execution_mode() {
     }
 
     let production = ENGINE_SOURCE
-        .split_once("\n#[cfg(test)]\nmod tests;")
+        .split_once("\n#[cfg(all(test, feature = \"compiler\"))]\nmod tests;")
         .expect("engine unit-test boundary")
         .0;
     assert_eq!(production.matches("mode: &WasmExecutionMode,").count(), 4);
@@ -275,11 +276,29 @@ fn both_consumers_exhaustively_project_output_ownership_and_result_shape() {
     let output_projection = bounded(
         ENGINE_SOURCE,
         "fn for_mode(mode: &WasmExecutionMode) -> Self {",
-        "fn record(&self, text: &str)",
+        "fn capture() -> Self {",
     );
     assert_eq!(
         normalized(output_projection),
-        "matchmode{WasmExecutionMode::Legacy=>Self::DelegateOnly,WasmExecutionMode::Structured|WasmExecutionMode::Graph(_)=>{Self::Capture(Arc::new(Mutex::new(Vec::new())))}}}"
+        "matchmode{WasmExecutionMode::Legacy=>Self::DelegateOnly,WasmExecutionMode::Structured|WasmExecutionMode::Graph(_)=>Self::capture(),}}"
+    );
+    let capture_constructor = bounded(
+        ENGINE_SOURCE,
+        "fn capture() -> Self {",
+        "fn events(&self) -> Option<&Mutex<Vec<HostOutputEvent>>> {",
+    );
+    assert_eq!(
+        normalized(capture_constructor),
+        "Self::Capture(Arc::new(Mutex::new(Vec::new())))}"
+    );
+    let output_events = bounded(
+        ENGINE_SOURCE,
+        "fn events(&self) -> Option<&Mutex<Vec<HostOutputEvent>>> {",
+        "fn record(&self, text: &str)",
+    );
+    assert_eq!(
+        normalized(output_events),
+        "matchself{#[cfg(any(feature=\"compiler\",test))]Self::DelegateOnly=>None,Self::Capture(events)=>Some(events),}}"
     );
 
     let execution = bounded(

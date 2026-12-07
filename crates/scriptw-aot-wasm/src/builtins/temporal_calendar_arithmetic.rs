@@ -825,29 +825,102 @@ impl FunctionBuilder<'_> {
         overflow: I64Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_temporal_uses_non_gregorian_arithmetic_i32(calendar.calendar_id(), function);
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalCalendarAddDateArguments::new(
+                    calendar.calendar_id(),
+                    year,
+                    month,
+                    day,
+                    years,
+                    months,
+                    weeks,
+                    days,
+                    overflow,
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(&pending, year, month, day, function);
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        pending.clear(function);
+        realm.clear(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_calendar_add_date_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalCalendarAddDateParameters};
+        if !real {
+            return Ok(
+                self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalCalendarAddDate)
+            );
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCalendarAddDate);
+        let parameters =
+            self.helper_parameters::<TemporalCalendarAddDateParameters>(&mut function);
+        self.completion().initialize(&mut function);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        self.emit_temporal_add_calendar_date_kernel(
+            parameters.calendar_id,
+            parameters.year,
+            parameters.month,
+            parameters.day,
+            parameters.years,
+            parameters.months,
+            parameters.weeks,
+            parameters.days,
+            parameters.overflow,
+            &mut function,
+        )?;
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        parameters.year.load(&mut function);
+        parameters.month.load(&mut function);
+        parameters.day.load(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_temporal_add_calendar_date_kernel(
+        &mut self,
+        calendar_id: I64Local,
+        year: I64Local,
+        month: I64Local,
+        day: I64Local,
+        years: I64Local,
+        months: I64Local,
+        weeks: I64Local,
+        days: I64Local,
+        overflow: I64Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_temporal_uses_non_gregorian_arithmetic_i32(calendar_id, function);
         self.open_frame(ControlFrameKind::If, function);
-        let projected = self.emit_temporal_project_calendar_date(
-            calendar.calendar_id(),
-            [year, month, day],
-            function,
-        );
+        let projected =
+            self.emit_temporal_project_calendar_date(calendar_id, [year, month, day], function);
         let fields = projected.fields();
         let epoch = self.runtime_schema().reserve_i64_local(function);
         let code = self.runtime_schema().reserve_i64_local(function);
-        self.emit_temporal_calendar_month_code(
-            calendar.calendar_id(),
-            fields[0],
-            fields[1],
-            code,
-            function,
-        );
+        self.emit_temporal_calendar_month_code(calendar_id, fields[0], fields[1], code, function);
         (fields[0]).load(function);
         (years).load(function);
         function.instruction(&Instruction::I64Add);
         (fields[0]).store(function);
         self.emit_temporal_calendar_apply_month_code(
-            calendar.calendar_id(),
+            calendar_id,
             fields[0],
             code,
             fields[1],
@@ -858,14 +931,9 @@ impl FunctionBuilder<'_> {
         (months).load(function);
         function.instruction(&Instruction::I64Add);
         (fields[1]).store(function);
-        self.emit_temporal_balance_calendar_year_month(
-            calendar.calendar_id(),
-            fields[0],
-            fields[1],
-            function,
-        );
-        self.emit_temporal_calendar_regulate(calendar.calendar_id(), fields, overflow, function)?;
-        self.emit_temporal_calendar_fields_to_iso(calendar.calendar_id(), fields, function);
+        self.emit_temporal_balance_calendar_year_month(calendar_id, fields[0], fields[1], function);
+        self.emit_temporal_calendar_regulate(calendar_id, fields, overflow, function)?;
+        self.emit_temporal_calendar_fields_to_iso(calendar_id, fields, function);
         self.emit_temporal_plain_date_epoch_days(fields[0], fields[1], fields[2], epoch, function);
         (epoch).load(function);
         (weeks).load(function);

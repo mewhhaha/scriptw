@@ -2,25 +2,16 @@
 //! cells retained in an activation whose names are not visible to direct eval.
 
 use super::*;
+use boa_ast::expression::Identifier;
+use boa_ast::pattern::{ArrayPatternElement, ObjectPatternElement, Pattern};
+use boa_ast::visitor::{VisitWith, Visitor};
 use boa_interner::Sym;
-
-const MAX_PURE_INITIALIZER_NODES: usize = 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PureInitializerKind {
-    /// Evaluates to a non-BigInt primitive without throwing or invoking user
-    /// code or any coercion hook (`valueOf`/`toString`/`@@toPrimitive`).
-    NonBigIntPrimitive,
-    /// Evaluates without throwing or invoking user code (e.g. a BigInt
-    /// literal, a plain array/object literal, or a read of an earlier proven
-    /// leading `const`), but must not feed unary/binary coercion operators.
-    Value,
-}
+use std::ops::ControlFlow;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PureExprRequirement {
-    NonBigIntPrimitive,
-    AnyPureValue,
+enum LexicalScopeKind {
+    Activation,
+    Block { strict: bool },
 }
 
 pub(super) fn collect_leading_const_bindings(
@@ -33,27 +24,65 @@ pub(super) fn collect_leading_const_bindings(
     }
     let mut proven = BTreeMap::new();
     for (function_id, function) in &analysis.function_plans {
+        if matches!(
+            function.protocol,
+            FunctionProtocolIr::ModuleActivation | FunctionProtocolIr::AsyncModuleActivation
+        ) {
+            continue;
+        }
         let Some(owner) = analysis.owner_plans.get(function_id) else {
             continue;
         };
-        if owner.body_environment_id.is_some()
-            || !parameters_are_simple(function.parameters)
-            || function_has_enclosing_or_body_with(analysis, function_id, owner)
-        {
+        if function_has_enclosing_or_body_with(analysis, function_id, owner) {
             continue;
         }
-        let Some(activation) = analysis
-            .environment_plans
-            .get(&owner.activation_environment_id)
-        else {
-            continue;
-        };
-        if activation.kind != EnvironmentKind::Activation {
-            continue;
+        if owner.body_environment_id.is_none() && parameters_are_simple(function.parameters) {
+            if let Some(activation) = analysis
+                .environment_plans
+                .get(&owner.activation_environment_id)
+            {
+                if activation.kind == EnvironmentKind::Activation {
+                    let names = proven_lexical_bindings_in_statement_list(
+                        function.body.statements(),
+                        LexicalScopeKind::Activation,
+                        analysis,
+                        interner,
+                    );
+                    if !names.is_empty() {
+                        proven.insert(owner.activation_environment_id, names);
+                    }
+                }
+            }
         }
-        let names = leading_const_names(function.body.statements(), interner);
-        if !names.is_empty() {
-            proven.insert(owner.activation_environment_id, names);
+
+        let mut finder = DirectOwnerBlockFinder::default();
+        for item in function.body.statements() {
+            let _ = finder.visit_statement_list_item(item);
+        }
+        for block in finder.blocks {
+            let block_key = block as *const Block as usize;
+            let Some(&block_env_id) = analysis.block_environment_ids.get(&block_key) else {
+                continue;
+            };
+            let Some(block_env) = analysis.environment_plans.get(&block_env_id) else {
+                continue;
+            };
+            if block_env.owner_id.as_str() != function_id.as_str()
+                || block_env.kind != EnvironmentKind::Block
+            {
+                continue;
+            }
+            let names = proven_lexical_bindings_in_statement_list(
+                block.statement_list().statements(),
+                LexicalScopeKind::Block {
+                    strict: owner.strict,
+                },
+                analysis,
+                interner,
+            );
+            if !names.is_empty() {
+                proven.insert(block_env_id, names);
+            }
         }
     }
     proven
@@ -91,292 +120,403 @@ fn function_has_enclosing_or_body_with(
     })
 }
 
-fn leading_const_names(items: &[StatementListItem], interner: &Interner) -> BTreeSet<String> {
-    let mut proven_consts = BTreeSet::new();
-    let mut proven_const_syms = BTreeSet::new();
-    let mut proven_primitive_const_syms = BTreeSet::new();
+#[derive(Default)]
+struct DirectOwnerBlockFinder<'ast> {
+    blocks: Vec<&'ast Block>,
+}
+
+impl<'ast> Visitor<'ast> for DirectOwnerBlockFinder<'ast> {
+    type BreakTy = ();
+
+    fn visit_block(&mut self, node: &'ast Block) -> ControlFlow<Self::BreakTy> {
+        self.blocks.push(node);
+        node.visit_with(self)
+    }
+
+    fn visit_function_declaration(
+        &mut self,
+        _: &'ast FunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_function_expression(
+        &mut self,
+        _: &'ast FunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_arrow_function(&mut self, _: &'ast ArrowFunction) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_declaration(
+        &mut self,
+        _: &'ast AsyncFunctionDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_function_expression(
+        &mut self,
+        _: &'ast AsyncFunctionExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_arrow_function(
+        &mut self,
+        _: &'ast AsyncArrowFunction,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_declaration(
+        &mut self,
+        _: &'ast GeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_generator_expression(
+        &mut self,
+        _: &'ast GeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_declaration(
+        &mut self,
+        _: &'ast AsyncGeneratorDeclaration,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_async_generator_expression(
+        &mut self,
+        _: &'ast AsyncGeneratorExpression,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_object_method_definition(
+        &mut self,
+        _: &'ast ObjectMethodDefinition,
+    ) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_declaration(&mut self, _: &'ast ClassDeclaration) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
+    fn visit_class_expression(&mut self, _: &'ast ClassExpression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+}
+
+struct ReachableSymCollector<'a, 'ast> {
+    hoisted_fns: &'a BTreeMap<Sym, Vec<&'ast Declaration>>,
+    seen_syms: BTreeSet<Sym>,
+    expanded_hoisted: BTreeSet<Sym>,
+    pending_hoisted: Vec<&'ast Declaration>,
+}
+
+impl<'a, 'ast> ReachableSymCollector<'a, 'ast> {
+    fn new(hoisted_fns: &'a BTreeMap<Sym, Vec<&'ast Declaration>>) -> Self {
+        Self {
+            hoisted_fns,
+            seen_syms: BTreeSet::new(),
+            expanded_hoisted: BTreeSet::new(),
+            pending_hoisted: Vec::new(),
+        }
+    }
+
+    fn record_sym(&mut self, sym: Sym) {
+        if self.seen_syms.insert(sym) {
+            if let Some(decls) = self.hoisted_fns.get(&sym) {
+                if self.expanded_hoisted.insert(sym) {
+                    self.pending_hoisted.extend(decls.iter().copied());
+                }
+            }
+        }
+    }
+
+    fn record_node<N: VisitWith + ?Sized>(&mut self, node: &'ast N) {
+        let _ = node.visit_with(self);
+        while let Some(decl) = self.pending_hoisted.pop() {
+            let _ = decl.visit_with(self);
+        }
+    }
+}
+
+impl<'ast> Visitor<'ast> for ReachableSymCollector<'_, 'ast> {
+    type BreakTy = ();
+
+    fn visit_identifier(&mut self, node: &'ast Identifier) -> ControlFlow<Self::BreakTy> {
+        self.record_sym(node.sym());
+        ControlFlow::Continue(())
+    }
+}
+
+fn record_binding_expressions<'ast>(
+    binding: &'ast Binding,
+    collector: &mut ReachableSymCollector<'_, 'ast>,
+) {
+    match binding {
+        Binding::Identifier(_) => {}
+        Binding::Pattern(pattern) => record_pattern_expressions(pattern, collector),
+    }
+}
+
+fn record_pattern_expressions<'ast>(
+    pattern: &'ast Pattern,
+    collector: &mut ReachableSymCollector<'_, 'ast>,
+) {
+    match pattern {
+        Pattern::Object(object) => {
+            for element in object.bindings() {
+                match element {
+                    ObjectPatternElement::SingleName {
+                        name, default_init, ..
+                    } => {
+                        if let PropertyName::Computed(expr) = name {
+                            collector.record_node(expr);
+                        }
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                    ObjectPatternElement::RestProperty { .. } => {}
+                    ObjectPatternElement::AssignmentPropertyAccess {
+                        name,
+                        access,
+                        default_init,
+                    } => {
+                        if let PropertyName::Computed(expr) = name {
+                            collector.record_node(expr);
+                        }
+                        collector.record_node(access);
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                    ObjectPatternElement::AssignmentRestPropertyAccess { access, .. } => {
+                        collector.record_node(access);
+                    }
+                    ObjectPatternElement::Pattern {
+                        name,
+                        pattern,
+                        default_init,
+                    } => {
+                        if let PropertyName::Computed(expr) = name {
+                            collector.record_node(expr);
+                        }
+                        record_pattern_expressions(pattern, collector);
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                }
+            }
+        }
+        Pattern::Array(array) => {
+            for element in array.bindings() {
+                match element {
+                    ArrayPatternElement::SingleName { default_init, .. } => {
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                    ArrayPatternElement::PropertyAccess {
+                        access,
+                        default_init,
+                    } => {
+                        collector.record_node(access);
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                    ArrayPatternElement::PropertyAccessRest { access } => {
+                        collector.record_node(access);
+                    }
+                    ArrayPatternElement::Pattern {
+                        pattern,
+                        default_init,
+                    } => {
+                        record_pattern_expressions(pattern, collector);
+                        if let Some(init) = default_init {
+                            collector.record_node(init);
+                        }
+                    }
+                    ArrayPatternElement::SingleNameRest { .. } | ArrayPatternElement::Elision => {}
+                    ArrayPatternElement::PatternRest { pattern } => {
+                        record_pattern_expressions(pattern, collector);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_binding_identifiers<'ast>(binding: &'ast Binding, out: &mut Vec<Identifier>) {
+    match binding {
+        Binding::Identifier(identifier) => out.push(*identifier),
+        Binding::Pattern(pattern) => collect_pattern_identifiers(pattern, out),
+    }
+}
+
+fn collect_pattern_identifiers(pattern: &Pattern, out: &mut Vec<Identifier>) {
+    match pattern {
+        Pattern::Object(object) => {
+            for element in object.bindings() {
+                match element {
+                    ObjectPatternElement::SingleName { ident, .. }
+                    | ObjectPatternElement::RestProperty { ident, .. } => out.push(*ident),
+                    ObjectPatternElement::Pattern { pattern, .. } => {
+                        collect_pattern_identifiers(pattern, out);
+                    }
+                    ObjectPatternElement::AssignmentPropertyAccess { .. }
+                    | ObjectPatternElement::AssignmentRestPropertyAccess { .. } => {}
+                }
+            }
+        }
+        Pattern::Array(array) => {
+            for element in array.bindings() {
+                match element {
+                    ArrayPatternElement::SingleName { ident, .. }
+                    | ArrayPatternElement::SingleNameRest { ident } => out.push(*ident),
+                    ArrayPatternElement::Pattern { pattern, .. }
+                    | ArrayPatternElement::PatternRest { pattern } => {
+                        collect_pattern_identifiers(pattern, out);
+                    }
+                    ArrayPatternElement::PropertyAccess { .. }
+                    | ArrayPatternElement::PropertyAccessRest { .. }
+                    | ArrayPatternElement::Elision => {}
+                }
+            }
+        }
+    }
+}
+
+/// Proves which direct `const` and `let` declarations in a straight-line
+/// `StatementList` (`FunctionBody` activation or `Block`) are guaranteed to be
+/// initialized before any closure capturing them can execute.
+///
+/// Soundness invariants:
+/// - The enclosing function has no direct `eval` (`!dynamically_visible`,
+///   `!env.eval_visible`) and no enclosing or body `with` scope, and for
+///   `Activation` has simple parameters (`body_environment_id.is_none()`).
+/// - All direct hoisted function declarations in `items` are indexed by symbol
+///   before the sequential scan.
+/// - As `items` are walked in execution order, `ReachableSymCollector` records
+///   every identifier visited in any earlier statement, earlier declarator,
+///   current declarator's initializer/pattern expressions, or nested closure
+///   created there — and transitively expands any hoisted function declaration
+///   whose symbol is referenced (fixed point).
+/// - A `const`/`let` binding `x` declared at position `i` is proven
+///   `BeforeAnyReference` only when `x`'s symbol has never appeared anywhere
+///   reachable before or during its own declaration: neither any non-hoisted
+///   closure created before/during `decl(x)` nor any hoisted function
+///   transitively referenced before/during `decl(x)` can name `x`, and no
+///   outside code can obtain a reference to an unreferenced local hoisted
+///   function in lexical scope.
+/// - In sloppy blocks, a direct `FunctionDeclaration` may also be copied into
+///   the enclosing function's `var` scope at statement time (Annex B.3.3), so
+///   it is conservatively treated as escaped when encountered in the scan.
+fn proven_lexical_bindings_in_statement_list(
+    items: &[StatementListItem],
+    scope_kind: LexicalScopeKind,
+    analysis: &Analysis<'_>,
+    interner: &Interner,
+) -> BTreeSet<String> {
+    let mut hoisted_fns: BTreeMap<Sym, Vec<&Declaration>> = BTreeMap::new();
+    for item in items {
+        if let StatementListItem::Declaration(declaration) = item {
+            let sym = match declaration.as_ref() {
+                Declaration::FunctionDeclaration(decl) => Some(decl.name().sym()),
+                Declaration::GeneratorDeclaration(decl) => Some(decl.name().sym()),
+                Declaration::AsyncFunctionDeclaration(decl) => Some(decl.name().sym()),
+                Declaration::AsyncGeneratorDeclaration(decl) => Some(decl.name().sym()),
+                Declaration::Lexical(_) | Declaration::ClassDeclaration(_) => None,
+            };
+            if let Some(sym) = sym {
+                hoisted_fns.entry(sym).or_default().push(declaration.as_ref());
+            }
+        }
+    }
+
+    let mut collector = ReachableSymCollector::new(&hoisted_fns);
+    let mut proven = BTreeSet::new();
+    let mut bound_ids = Vec::new();
 
     for item in items {
         match item {
             StatementListItem::Declaration(declaration) => match declaration.as_ref() {
-                Declaration::FunctionDeclaration(_)
-                | Declaration::GeneratorDeclaration(_)
+                Declaration::FunctionDeclaration(func) => {
+                    // Hoisted during instantiation. In a sloppy block (or when
+                    // Annex B copies the binding to the enclosing var scope at
+                    // declaration time), evaluating the declaration can publish
+                    // the closure to an outer binding, so treat it as escaped.
+                    let annex_b_escapes = match scope_kind {
+                        LexicalScopeKind::Activation => false,
+                        LexicalScopeKind::Block { strict } => {
+                            !strict
+                                || analysis
+                                    .annex_b_function_plans
+                                    .contains_key(&function_declaration_key(func))
+                        }
+                    };
+                    if annex_b_escapes {
+                        collector.record_node(declaration.as_ref());
+                    }
+                }
+                Declaration::GeneratorDeclaration(_)
                 | Declaration::AsyncFunctionDeclaration(_)
                 | Declaration::AsyncGeneratorDeclaration(_) => {
-                    // Hoisted during FunctionDeclarationInstantiation; evaluating
-                    // the declaration item at statement time is a no-op.
+                    // Hoisted during instantiation; evaluating the declaration
+                    // item at statement time is a no-op.
                 }
                 Declaration::Lexical(lexical) => match lexical {
-                    LexicalDeclaration::Const(list) => {
-                        let mut all_pure = true;
+                    LexicalDeclaration::Const(list) | LexicalDeclaration::Let(list) => {
                         for variable in list.as_ref() {
-                            let Binding::Identifier(identifier) = variable.binding() else {
-                                all_pure = false;
-                                break;
-                            };
-                            let Some(init) = variable.init() else {
-                                all_pure = false;
-                                break;
-                            };
-                            let Some(purity) = classify_pure_initializer(
-                                init,
-                                interner,
-                                &proven_const_syms,
-                                &proven_primitive_const_syms,
-                            ) else {
-                                all_pure = false;
-                                break;
-                            };
-                            let sym = identifier.sym();
-                            let name = interner.resolve_expect(sym).to_string();
-                            if name != "arguments" {
-                                proven_consts.insert(name);
-                                proven_const_syms.insert(sym);
-                                if purity == PureInitializerKind::NonBigIntPrimitive {
-                                    proven_primitive_const_syms.insert(sym);
+                            if let Some(init) = variable.init() {
+                                collector.record_node(init);
+                            }
+                            record_binding_expressions(variable.binding(), &mut collector);
+                            bound_ids.clear();
+                            collect_binding_identifiers(variable.binding(), &mut bound_ids);
+                            for ident in &bound_ids {
+                                let name = interner.resolve_expect(ident.sym()).to_string();
+                                if name != "arguments" && !collector.seen_syms.contains(&ident.sym())
+                                {
+                                    let storage_name = match scope_kind {
+                                        LexicalScopeKind::Activation => name,
+                                        LexicalScopeKind::Block { .. } => {
+                                            scoped_lexical_binding_storage_name(&name, ident.span())
+                                        }
+                                    };
+                                    proven.insert(storage_name);
                                 }
                             }
                         }
-                        if !all_pure {
-                            break;
-                        }
                     }
-                    LexicalDeclaration::Let(list) => {
-                        let all_pure = list.as_ref().iter().all(|variable| {
-                            matches!(variable.binding(), Binding::Identifier(_))
-                                && variable.init().is_none_or(|init| {
-                                    classify_pure_initializer(
-                                        init,
-                                        interner,
-                                        &proven_const_syms,
-                                        &proven_primitive_const_syms,
-                                    )
-                                    .is_some()
-                                })
-                        });
-                        if !all_pure {
-                            break;
-                        }
+                    LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_) => {
+                        collector.record_node(declaration.as_ref());
                     }
-                    LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_) => break,
                 },
-                Declaration::ClassDeclaration(_) => break,
-            },
-            StatementListItem::Statement(statement) => match statement.as_ref() {
-                Statement::Empty => {}
-                Statement::Var(var) => {
-                    let all_pure = var.0.as_ref().iter().all(|variable| {
-                        matches!(variable.binding(), Binding::Identifier(_))
-                            && variable.init().is_none_or(|init| {
-                                classify_pure_initializer(
-                                    init,
-                                    interner,
-                                    &proven_const_syms,
-                                    &proven_primitive_const_syms,
-                                )
-                                .is_some()
-                            })
-                    });
-                    if !all_pure {
-                        break;
-                    }
+                Declaration::ClassDeclaration(_) => {
+                    collector.record_node(declaration.as_ref());
                 }
-                Statement::Expression(expression) => {
-                    // Allows directive prologues (`"use strict";`) and other
-                    // strictly pure, non-invoking expression statements.
-                    if classify_pure_initializer(
-                        expression,
-                        interner,
-                        &proven_const_syms,
-                        &proven_primitive_const_syms,
-                    )
-                    .is_none()
-                    {
-                        break;
-                    }
-                }
-                Statement::Block(_)
-                | Statement::If(_)
-                | Statement::DoWhileLoop(_)
-                | Statement::WhileLoop(_)
-                | Statement::ForLoop(_)
-                | Statement::ForInLoop(_)
-                | Statement::ForOfLoop(_)
-                | Statement::Switch(_)
-                | Statement::Continue(_)
-                | Statement::Break(_)
-                | Statement::Return(_)
-                | Statement::Labelled(_)
-                | Statement::Throw(_)
-                | Statement::Try(_)
-                | Statement::With(_)
-                | Statement::Debugger => break,
             },
+            StatementListItem::Statement(statement) => {
+                collector.record_node(statement.as_ref());
+            }
         }
     }
 
-    proven_consts
-}
-
-fn classify_pure_initializer(
-    expression: &Expression,
-    interner: &Interner,
-    proven_consts: &BTreeSet<Sym>,
-    proven_primitive_consts: &BTreeSet<Sym>,
-) -> Option<PureInitializerKind> {
-    let kind = match expression.flatten() {
-        Expression::Literal(literal) if matches!(literal.kind(), LiteralKind::BigInt(_)) => {
-            PureInitializerKind::Value
-        }
-        Expression::ArrayLiteral(_) | Expression::ObjectLiteral(_) => PureInitializerKind::Value,
-        Expression::Identifier(identifier)
-            if !proven_primitive_consts.contains(&identifier.sym()) =>
-        {
-            PureInitializerKind::Value
-        }
-        _ => PureInitializerKind::NonBigIntPrimitive,
-    };
-    let requirement = match kind {
-        PureInitializerKind::NonBigIntPrimitive => PureExprRequirement::NonBigIntPrimitive,
-        PureInitializerKind::Value => PureExprRequirement::AnyPureValue,
-    };
-    check_pure_initializer(
-        expression,
-        requirement,
-        interner,
-        proven_consts,
-        proven_primitive_consts,
-    )
-    .then_some(kind)
-}
-
-fn check_pure_initializer(
-    root: &Expression,
-    root_requirement: PureExprRequirement,
-    interner: &Interner,
-    proven_consts: &BTreeSet<Sym>,
-    proven_primitive_consts: &BTreeSet<Sym>,
-) -> bool {
-    let mut worklist = vec![(root, root_requirement)];
-    let mut remaining = MAX_PURE_INITIALIZER_NODES;
-    while let Some((expression, requirement)) = worklist.pop() {
-        if remaining == 0 {
-            return false;
-        }
-        remaining -= 1;
-        match expression.flatten() {
-            Expression::Literal(literal) => match literal.kind() {
-                LiteralKind::String(_)
-                | LiteralKind::Num(_)
-                | LiteralKind::Int(_)
-                | LiteralKind::Bool(_)
-                | LiteralKind::Null
-                | LiteralKind::Undefined => {}
-                LiteralKind::BigInt(_) => {
-                    if requirement == PureExprRequirement::NonBigIntPrimitive {
-                        return false;
-                    }
-                }
-            },
-            Expression::TemplateLiteral(template) => {
-                if !template
-                    .elements()
-                    .iter()
-                    .all(|element| matches!(element, TemplateElement::String(_)))
-                {
-                    return false;
-                }
-            }
-            Expression::Identifier(identifier) => {
-                let allowed = match requirement {
-                    PureExprRequirement::NonBigIntPrimitive => {
-                        proven_primitive_consts.contains(&identifier.sym())
-                    }
-                    PureExprRequirement::AnyPureValue => proven_consts.contains(&identifier.sym()),
-                };
-                if !allowed {
-                    return false;
-                }
-            }
-            Expression::Unary(unary) => {
-                let pure_op = match unary.op() {
-                    UnaryOp::Plus
-                    | UnaryOp::Minus
-                    | UnaryOp::Not
-                    | UnaryOp::Tilde
-                    | UnaryOp::Void
-                    | UnaryOp::TypeOf => true,
-                    UnaryOp::Delete => false,
-                };
-                if !pure_op {
-                    return false;
-                }
-                worklist.push((unary.target(), PureExprRequirement::NonBigIntPrimitive));
-            }
-            Expression::Binary(binary) => {
-                let pure_op = match binary.op() {
-                    BinaryOp::Arithmetic(_)
-                    | BinaryOp::Bitwise(_)
-                    | BinaryOp::Logical(_)
-                    | BinaryOp::Comma => true,
-                    BinaryOp::Relational(
-                        RelationalOp::Equal
-                        | RelationalOp::NotEqual
-                        | RelationalOp::StrictEqual
-                        | RelationalOp::StrictNotEqual
-                        | RelationalOp::GreaterThan
-                        | RelationalOp::GreaterThanOrEqual
-                        | RelationalOp::LessThan
-                        | RelationalOp::LessThanOrEqual,
-                    ) => true,
-                    BinaryOp::Relational(RelationalOp::In | RelationalOp::InstanceOf) => false,
-                };
-                if !pure_op {
-                    return false;
-                }
-                worklist.push((binary.lhs(), PureExprRequirement::NonBigIntPrimitive));
-                worklist.push((binary.rhs(), PureExprRequirement::NonBigIntPrimitive));
-            }
-            Expression::Conditional(conditional) => {
-                worklist.push((
-                    conditional.condition(),
-                    PureExprRequirement::NonBigIntPrimitive,
-                ));
-                worklist.push((
-                    conditional.if_true(),
-                    PureExprRequirement::NonBigIntPrimitive,
-                ));
-                worklist.push((
-                    conditional.if_false(),
-                    PureExprRequirement::NonBigIntPrimitive,
-                ));
-            }
-            Expression::ArrayLiteral(array) if requirement == PureExprRequirement::AnyPureValue => {
-                for element in array.as_ref().iter().flatten() {
-                    if matches!(element, Expression::Spread(_)) {
-                        return false;
-                    }
-                    worklist.push((element, PureExprRequirement::AnyPureValue));
-                }
-            }
-            Expression::ObjectLiteral(object)
-                if requirement == PureExprRequirement::AnyPureValue =>
-            {
-                for property in object.properties() {
-                    let PropertyDefinition::Property(PropertyName::Literal(name), value) = property
-                    else {
-                        return false;
-                    };
-                    if interner.resolve_expect(name.sym()).utf8() == Some("__proto__") {
-                        return false;
-                    }
-                    worklist.push((value, PureExprRequirement::AnyPureValue));
-                }
-            }
-            _ => return false,
-        }
-    }
-    true
+    proven
 }
 
 impl Analysis<'_> {
@@ -455,14 +595,16 @@ impl Analysis<'_> {
     /// - a parameter of a list without expressions. Such a list keeps the plain
     ///   `Activation` kind (`prepare_function_body_environment`), and no closure
     ///   exists before its last parameter is bound;
-    /// - a top-level `const` binding in a non-module, non-script function
-    ///   activation with simple identifier parameters (no defaults,
-    ///   destructuring, or rest), no direct `eval` or `with`, whose
-    ///   declaration sits in a strictly pure, non-invoking leading prefix of
-    ///   the function body (`leading_const_bindings`).
+    /// - a `const` or `let` binding in a non-module, non-script function
+    ///   activation (with simple parameters) or lexical `Block` with no direct
+    ///   `eval` or `with`, whose declaration strictly precedes every non-hoisted
+    ///   closure or transitively reachable hoisted function that names it
+    ///   (`leading_const_bindings`).
     ///
-    /// Everything else keeps the check: `let`, `using`, non-leading or
-    /// non-pure `const`, class bindings, parameters of a list with expressions
+    /// Everything else keeps the check: `using`/`await using`, `const`/`let`
+    /// named before or during its own declaration (including by an escaped or
+    /// called hoisted function), `switch` case bindings, `for`-head bindings,
+    /// class bindings, parameters of a list with expressions
     /// (`FunctionParameters`), imports, Script and eval owners, Annex B
     /// function copies, `arguments` and module lexical/function declarations
     /// (a cyclic import can run before the module body).
@@ -513,20 +655,27 @@ impl Analysis<'_> {
             | FunctionProtocolIr::ClassGetter
             | FunctionProtocolIr::ClassSetter => false,
         };
-        if mode == BindingMode::Const {
-            let leading_const = !module
-                && environment.kind == EnvironmentKind::Activation
-                && environment_id == owner.activation_environment_id
-                && owner.body_environment_id.is_none()
+        if matches!(mode, BindingMode::Const | BindingMode::Let) {
+            let eligible_env = match environment.kind {
+                EnvironmentKind::Activation => {
+                    environment_id == owner.activation_environment_id
+                        && owner.body_environment_id.is_none()
+                }
+                EnvironmentKind::Block => true,
+                _ => false,
+            };
+            let proven_lexical = !module
+                && eligible_env
                 && self
                     .leading_const_bindings
                     .get(&environment_id)
                     .is_some_and(|names| names.contains(name));
-            return if leading_const {
-                CapturedBindingInitializationIr::BeforeAnyReference
-            } else {
-                checked
-            };
+            if proven_lexical {
+                return CapturedBindingInitializationIr::BeforeAnyReference;
+            }
+            if mode == BindingMode::Const {
+                return checked;
+            }
         }
         let function_declaration = owner.function_bindings.contains_key(name);
         let instantiated = match environment.kind {
@@ -632,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn leading_pure_const_captured_by_inner_function_and_arrow_is_proven() {
+    fn non_escaping_hoisted_and_dominated_lexical_bindings_are_proven() {
         let program = lowered_program(
             r#"
             function run(seed) {
@@ -641,6 +790,7 @@ mod tests {
                 function hoisted() { return [now, label, flag, empty, neg, sum, big, tpl, alias, derived, table]; }
                 var priorVar = 1;
                 let priorLet = 2;
+                let bareLet;
                 const now = 1700000000000;
                 const label = "ok", flag = !false, empty = null;
                 const neg = -42, sum = (60 * 1000) + (~0), big = 99n, tpl = `plain`;
@@ -649,59 +799,135 @@ mod tests {
                 const buckets = new Map();
                 const afterCall = 7;
                 function handle() {
-                    return [priorVar, priorLet, now, label, flag, empty, neg, sum, big, tpl, alias, derived, table, buckets, afterCall];
+                    return [priorVar, priorLet, bareLet, now, label, flag, empty, neg, sum, big, tpl, alias, derived, table, buckets, afterCall];
                 }
-                return [hoisted, handle, () => [now, table, buckets, afterCall]];
+                return [hoisted, handle, () => [now, table, buckets, afterCall, priorLet, bareLet]];
             }
             run(0);
             "#,
             ParseOptions::script(),
         );
         for proven in [
-            "now", "label", "flag", "empty", "neg", "sum", "big", "tpl", "alias", "derived",
-            "table",
+            "priorVar", "priorLet", "bareLet", "now", "label", "flag", "empty", "neg", "sum",
+            "big", "tpl", "alias", "derived", "table", "buckets", "afterCall",
         ] {
             assert_eq!(
                 capture_init(&program, "handle", proven),
                 CapturedBindingInitializationIr::BeforeAnyReference,
                 "handle -> {proven}"
             );
+        }
+        for proven in [
+            "now", "label", "flag", "empty", "neg", "sum", "big", "tpl", "alias", "derived",
+            "table",
+        ] {
             assert_eq!(
                 capture_init(&program, "hoisted", proven),
                 CapturedBindingInitializationIr::BeforeAnyReference,
                 "hoisted -> {proven}"
             );
         }
-        assert_eq!(
-            capture_init(&program, "handle", "priorLet"),
-            CapturedBindingInitializationIr::Checked,
-            "let TDZ check must not be weakened"
-        );
-        assert_eq!(
-            capture_init(&program, "handle", "priorVar"),
-            CapturedBindingInitializationIr::BeforeAnyReference
-        );
-        for checked in ["buckets", "afterCall"] {
+        for proven in ["now", "table", "buckets", "afterCall", "priorLet", "bareLet"] {
             assert_eq!(
-                capture_init(&program, "handle", checked),
-                CapturedBindingInitializationIr::Checked,
-                "handle -> {checked}"
+                single_arrow_capture_init(&program, proven),
+                CapturedBindingInitializationIr::BeforeAnyReference,
+                "arrow -> {proven}"
             );
         }
+    }
+
+    #[test]
+    fn non_leading_const_dominating_arrow_and_block_const_are_proven() {
+        let program = lowered_program(
+            r#"
+            function handle(request) {
+                if (request.method !== "POST") return 405;
+                let order;
+                try {
+                    order = JSON.parse(request.body);
+                } catch (error) {
+                    return 400;
+                }
+                const prices = { tea: 350, cake: 450 };
+                for (const item of order.items) {
+                    if (!prices[item.sku]) return 422;
+                }
+                return order.items.map(item => prices[item.sku] * item.quantity);
+            }
+            function blockScope(items) {
+                const out = [];
+                for (const item of items) {
+                    const label = String(item);
+                    let count = item + 1;
+                    out.push(function readBlock() { return [label, count]; });
+                }
+                return out;
+            }
+            function destructured(props) {
+                const { a } = props;
+                const [b, c] = props.pair;
+                return function readDestructured() { return [a, b, c]; };
+            }
+            handle({ method: "POST", body: "{}", items: [] });
+            blockScope([1]);
+            destructured({ a: 1, pair: [2, 3] });
+            "#,
+            ParseOptions::script(),
+        );
         assert_eq!(
-            single_arrow_capture_init(&program, "now"),
+            single_arrow_capture_init(&program, "prices"),
             CapturedBindingInitializationIr::BeforeAnyReference
         );
         assert_eq!(
-            single_arrow_capture_init(&program, "table"),
+            capture_init(&program, "readBlock", "label"),
             CapturedBindingInitializationIr::BeforeAnyReference
         );
         assert_eq!(
-            single_arrow_capture_init(&program, "buckets"),
-            CapturedBindingInitializationIr::Checked
+            capture_init(&program, "readBlock", "count"),
+            CapturedBindingInitializationIr::BeforeAnyReference
+        );
+        for name in ["a", "b", "c"] {
+            assert_eq!(
+                capture_init(&program, "readDestructured", name),
+                CapturedBindingInitializationIr::BeforeAnyReference,
+                "readDestructured -> {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn property_name_does_not_escape_hoisted_function_but_shorthand_does() {
+        let non_escaping = lowered_program(
+            r#"
+            function outer(obj) {
+                const meta = { read: obj.read };
+                const buckets = new Map();
+                function read() { return [meta, buckets]; }
+                return read;
+            }
+            outer({ read: 1 });
+            "#,
+            ParseOptions::script(),
         );
         assert_eq!(
-            single_arrow_capture_init(&program, "afterCall"),
+            capture_init(&non_escaping, "read", "buckets"),
+            CapturedBindingInitializationIr::BeforeAnyReference
+        );
+
+        let escaping = lowered_program(
+            r#"
+            function outer(sink) {
+                sink({ read });
+                const buckets = new Map();
+                function read() { return buckets; }
+                return read;
+            }
+            outer(() => {});
+            "#,
+            ParseOptions::script(),
+        );
+        assert_eq!(
+            capture_init(&escaping, "read", "buckets"),
             CapturedBindingInitializationIr::Checked
         );
     }
@@ -739,7 +965,7 @@ mod tests {
     }
 
     #[test]
-    fn multi_declarator_const_stops_prefix_at_first_impure_declarator() {
+    fn multi_declarator_const_stops_at_reachable_hoisted_closure() {
         let program = lowered_program(
             r#"
             function outer() {
@@ -766,11 +992,36 @@ mod tests {
     }
 
     #[test]
-    fn tdz_and_impure_const_cases_remain_checked() {
+    fn observable_tdz_and_restricted_cases_remain_checked() {
         let cases = [
             (
                 "call before const",
                 "function outer() { read(); const x = 1; function read() { return x; } } outer();",
+                "x",
+            ),
+            (
+                "call before bare let",
+                "function outer() { read(); let x; function read() { return x; } } outer();",
+                "x",
+            ),
+            (
+                "hoisted closure escaped before const",
+                "function outer(sink) { sink(read); const x = 1; function read() { return x; } } outer(() => {});",
+                "x",
+            ),
+            (
+                "transitive hoisted closure escape before const",
+                "function outer(sink) { sink(first); const x = 1; function first() { return read(); } function read() { return x; } } outer(() => {});",
+                "x",
+            ),
+            (
+                "non-hoisted closure created before const",
+                "function outer(sink) { const read = function read() { return x; }; sink(read); const x = 1; return read; } outer(() => {});",
+                "x",
+            ),
+            (
+                "non-hoisted closure before const calling hoisted closure",
+                "function outer(sink) { sink(() => read()); const x = 1; function read() { return x; } } outer(() => {});",
                 "x",
             ),
             (
@@ -809,72 +1060,42 @@ mod tests {
                 "x",
             ),
             (
-                "object destructuring const",
-                "function outer() { const { x } = { x: 1 }; return function read() { return x; }; } outer();",
+                "destructuring default observing sibling in TDZ",
+                "function outer(obj) { const { a = () => x, x = 1 } = obj; return function read() { return [a, x]; }; } outer({});",
                 "x",
             ),
             (
-                "array destructuring const",
-                "function outer() { const [x] = [1]; return function read() { return x; }; } outer();",
-                "x",
-            ),
-            (
-                "object literal with computed key",
+                "object literal with computed key calling hoisted closure",
                 "function outer() { const x = { [read()]: 1 }; function read() { return x; } return read; } outer();",
                 "x",
             ),
             (
-                "object literal with getter",
+                "object literal with getter referencing self",
                 "function outer() { const x = { get a() { return x; } }; return function read() { return x; }; } outer();",
                 "x",
             ),
             (
-                "object literal with proto setter",
-                "function outer() { const x = { __proto__: null }; return function read() { return x; }; } outer();",
+                "using binding itself remains checked",
+                "function outer() { using x = null; return function read() { return x; }; } outer();",
                 "x",
             ),
             (
-                "coercive binary operator on object literal",
-                "function outer() { const x = {} + 1; return function read() { return x; }; } outer();",
+                "class binding itself remains checked",
+                "function outer() { class x {} return function read() { return x; }; } outer();",
                 "x",
             ),
             (
-                "coercive binary operator on prior object const",
-                "function outer() { const a = {}; const x = a + 1; return function read() { return x; }; } outer();",
+                "switch case const remains checked",
+                "function outer(k) { switch (k) { case 1: return function read() { return x; }; case 2: const x = 1; break; } } outer(1);",
                 "x",
             ),
             (
-                "coercive unary operator on array literal",
-                "function outer() { const x = +[]; return function read() { return x; }; } outer();",
+                "sloppy block Annex B function before const",
+                "function outer(sink) { { function read() { return x; } sink(); const x = 1; } } outer(() => {});",
                 "x",
             ),
             (
-                "bigint unary plus can throw",
-                "function outer() { const x = +1n; return function read() { return x; }; } outer();",
-                "x",
-            ),
-            (
-                "bigint mixed binary can throw",
-                "function outer() { const x = 1n + 2; return function read() { return x; }; } outer();",
-                "x",
-            ),
-            (
-                "undefined identifier lookup",
-                "function outer() { const x = undefined; return function read() { return x; }; } outer();",
-                "x",
-            ),
-            (
-                "class declaration before const",
-                "function outer() { class C {} const x = 1; return function read() { return x; }; } outer();",
-                "x",
-            ),
-            (
-                "using declaration before const",
-                "function outer() { using u = null; const x = 1; return function read() { return [u, x]; }; } outer();",
-                "x",
-            ),
-            (
-                "impure let before const",
+                "impure let before const calling hoisted closure",
                 "function outer() { let a = read(); const x = 1; function read() { return x; } return a; } outer();",
                 "x",
             ),

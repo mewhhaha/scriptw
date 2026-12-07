@@ -639,6 +639,7 @@ impl CollatorProfiles {
         names.insert("en-US".to_owned());
         Self::from_names(data, names, None)
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projection(
         data: Arc<CollatorImageProvider>,
         catalogue: &crate::collator_image::CollatorCatalogue,
@@ -712,6 +713,7 @@ impl CollatorProfiles {
             locale_preferences,
         })
     }
+    #[cfg(feature = "projection")]
     pub(crate) fn preference_rows(
         &self,
     ) -> impl Iterator<Item = (&CanonicalLocaleId, &[Box<str>])> {

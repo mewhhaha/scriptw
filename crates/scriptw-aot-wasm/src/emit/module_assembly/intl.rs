@@ -36,6 +36,9 @@ pub(super) fn append_sections(
             debug_dump.push(format!("custom section: {name} ({} bytes)", wire.len()));
         }
         for (name, data) in selected.component_sections() {
+            debug_assert!(data
+                .as_ref()
+                .starts_with(scriptw_intl::INTL_CUSTOM_SECTION_ZSTD_MAGIC));
             module.section(&wasm_encoder::CustomSection {
                 name: Cow::Borrowed(name),
                 data: Cow::Borrowed(data.as_ref()),

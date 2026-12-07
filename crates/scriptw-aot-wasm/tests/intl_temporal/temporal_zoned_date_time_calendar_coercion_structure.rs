@@ -81,7 +81,7 @@ fn property_bag_and_constructor_retain_their_spec_operation_proofs() {
     let constructor = bounded(
         TEMPORAL_SOURCE,
         "    pub(crate) fn emit_temporal_zoned_date_time_constructor(",
-        "    pub(in crate::builtins) fn emit_temporal_parse_time_zone_value_into(",
+        "    pub(in crate::builtins) fn emit_temporal_parse_time_zone_value_into_dynamic(",
     );
     assert_eq!(
         constructor
@@ -149,7 +149,7 @@ fn calendar_factories_perform_only_their_prescribed_operation() {
         .find("TemporalCalendarIdentifierArguments::new(")
         .unwrap();
     let throw = parsed
-        .find("self.emit_return_current_completion(f)")
+        .find("self.emit_propagate_current_throw(f)")
         .unwrap();
     let normal = parsed
         .find("pending.value().cast_reference::<StringValue>")
@@ -166,17 +166,40 @@ fn calendar_factories_perform_only_their_prescribed_operation() {
     );
     assert!(canonicalize.contains("emit_temporal_calendar_canonical_string(&string, context, f)?"));
     assert!(!canonicalize.contains("TemporalCalendarIdentifierArguments"));
-    let validator = bounded(
+    let validator_facade = bounded(
         EXACT_SOURCE,
         "    fn emit_temporal_calendar_canonical_string(",
+        "    pub(crate) fn compile_temporal_calendar_canonicalize_helper(",
+    );
+    let propagate = validator_facade
+        .find("self.emit_propagate_pending_throw(&pending, &[], f);")
+        .expect("pending throw propagation before proof admission");
+    let admitted = validator_facade
+        .find("Ok(TemporalCalendarSlotLocals {")
+        .expect("sealed calendar proof admission");
+    assert!(propagate < admitted);
+
+    let validator_kernel = bounded(
+        EXACT_SOURCE,
+        "    fn emit_temporal_calendar_canonical_string_kernel(",
         "    pub(in crate::builtins) fn emit_temporal_canonicalize_calendar(",
     );
-    let rejected = validator.find("context.range_error_message()").unwrap();
-    let admitted = validator.find("Ok(TemporalCalendarSlotLocals {").unwrap();
-    assert!(rejected < admitted);
-    assert!(validator.contains("calendar.runtime_code()"));
-    assert!(validator.contains("calendar.canonical()"));
+    let lookup = validator_kernel
+        .find("for calendar in TemporalCalendarId::ALL")
+        .expect("calendar spelling table lookup");
+    let rejected_zoned = validator_kernel
+        .find("TemporalCalendarCanonicalizationContext::ZonedDateTime.range_error_message()")
+        .expect("ZonedDateTime rejection");
+    let rejected_plain = validator_kernel
+        .find("TemporalCalendarCanonicalizationContext::PlainDateFamily.range_error_message()")
+        .expect("PlainDateFamily rejection");
+    assert!(lookup < rejected_zoned && rejected_zoned < rejected_plain);
+    assert!(validator_kernel.contains("calendar.runtime_code()"));
+    assert!(validator_kernel.contains("calendar.canonical()"));
     assert!(!EXACT_SOURCE.contains("pub(crate) fn emit_temporal_calendar_canonical_string("));
     assert!(!EXACT_SOURCE
         .contains("pub(in crate::builtins) fn emit_temporal_calendar_canonical_string("));
+    assert!(!EXACT_SOURCE.contains("pub(crate) fn emit_temporal_calendar_canonical_string_kernel("));
+    assert!(!EXACT_SOURCE
+        .contains("pub(in crate::builtins) fn emit_temporal_calendar_canonical_string_kernel("));
 }

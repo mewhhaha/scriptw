@@ -99,6 +99,7 @@ impl NamedTimeZones {
         Self::from_records(catalogue, records, None)
     }
 
+    #[cfg(feature = "projection")]
     pub(crate) fn from_projection(
         catalogue: &crate::named_time_zone_image::projection::NamedZoneCatalogue<'_>,
     ) -> Result<Self, InvalidTimeZoneData> {

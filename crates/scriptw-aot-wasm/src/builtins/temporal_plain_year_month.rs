@@ -404,39 +404,85 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let record =
-            self.emit_temporal_record_from_receiver::<TemporalPlainYearMonthObject>(function)?;
-        let fields = std::array::from_fn(|_| schema.reserve_i64_local(function));
-        let calendar_value = schema.reserve_value_local(function);
-        let output = schema.reserve_value_local(function);
+        let this_value = schema.reserve_value_local(function);
+        this_value.copy_from(
+            self.body_entry_locals()
+                .ok_or_else(|| EmitError::unsupported("PlainYearMonth getter entry absent"))?
+                .this_value(),
+            function,
+        );
+        let realm = self.emit_execution_realm(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::TemporalPlainYearMonthIsoFieldArguments::new(
+                    &this_value,
+                    crate::gc_types::GcIndex::Constant(field.date_field().code() as u32),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(self.completion(), function);
+        realm.clear(function);
+        this_value.clear(function);
+        self.emit_propagate_current_throw_if_needed(function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_temporal_plain_year_month_iso_field_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalPlainYearMonthIsoFieldParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalPlainYearMonthIsoField,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalPlainYearMonthIsoField);
+        let parameters =
+            self.helper_parameters::<TemporalPlainYearMonthIsoFieldParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let record = self.emit_temporal_record_from_value::<TemporalPlainYearMonthObject>(
+            &parameters.this_value,
+            &mut function,
+        )?;
+        let fields = std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        let calendar_value = schema.reserve_value_local(&mut function);
+        let output = schema.reserve_value_local(&mut function);
         self.emit_temporal_plain_year_month_load_record(
             &record,
             &fields,
             &calendar_value,
-            function,
+            &mut function,
         );
-        let identifier = schema.reserve_gc_local(function).initialize(
-            calendar_value.cast_reference::<StringValue>(schema, function),
-            function,
+        let identifier = schema.reserve_gc_local(&mut function).initialize(
+            calendar_value.cast_reference::<StringValue>(schema, &mut function),
+            &mut function,
         );
-        let calendar = self.emit_temporal_calendar_slot_from_identifier(&identifier, function)?;
-        self.emit_temporal_date_field_value(
-            field.date_field(),
+        let calendar =
+            self.emit_temporal_calendar_slot_from_identifier(&identifier, &mut function)?;
+        self.emit_temporal_date_field_value_dynamic(
+            parameters.field,
             &calendar,
             fields,
             &output,
-            function,
+            &mut function,
         )?;
-        self.completion().set_normal(&output, function);
-        calendar.release(self, function);
-        identifier.clear(function);
-        output.clear(function);
-        calendar_value.clear(function);
+        self.completion().set_normal(&output, &mut function);
+        calendar.release(self, &mut function);
+        identifier.clear(&mut function);
+        output.clear(&mut function);
+        calendar_value.clear(&mut function);
         for local in fields.into_iter().rev() {
-            schema.release_i64_local(local, function);
+            schema.release_i64_local(local, &mut function);
         }
-        record.clear(function);
-        Ok(())
+        record.clear(&mut function);
+        self.completion().emit(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
 
     /// `ToMonthCode`: `ToPrimitive` with a string hint, then the result must
@@ -459,12 +505,16 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
         function.instruction(&Instruction::I32Ne);
         self.open_frame(ControlFrameKind::If, function);
-        let primitive = self.emit_tagged_to_primitive_locals_in_current_function_realm(
+        let primitive = schema.reserve_completion(function);
+        self.emit_tagged_to_primitive_locals(
             ToPrimitiveHint::String,
             value,
+            &primitive,
+            ToPrimitiveAbruptRoute::ActiveHandler,
             function,
         )?;
-        self.emit_current_function_realm_primitive_to_tagged_locals(primitive, value, function);
+        value.copy_from(primitive.value(), function);
+        primitive.clear(function);
         value.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         function.instruction(&Instruction::I32Ne);

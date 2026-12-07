@@ -117,3 +117,57 @@ fn incomplete_conformance_and_self_declared_open_manifest_fields_are_refused() {
         DataImageEnvelope::decode(changed, DataImageComponent::LocaleTransforms, MARKERS).is_err()
     );
 }
+
+#[test]
+fn custom_section_zstd_codec_roundtrips_borrows_raw_and_rejects_zip_bombs() {
+    let raw = frame();
+    let encoded = encode_intl_custom_section(&raw).unwrap();
+    assert!(encoded.starts_with(INTL_CUSTOM_SECTION_ZSTD_MAGIC));
+    assert_eq!(
+        u32::from_le_bytes(encoded[8..12].try_into().unwrap()) as usize,
+        raw.len()
+    );
+    let decoded = decode_intl_custom_section(&encoded, MAX_INTL_COMPONENT_IMAGE_BYTES).unwrap();
+    assert!(matches!(decoded, Cow::Owned(_)));
+    assert_eq!(decoded.as_ref(), raw.as_ref());
+
+    // Raw uncompressed bytes remain accepted for backward compatibility.
+    let passthrough = decode_intl_custom_section(&raw, MAX_INTL_COMPONENT_IMAGE_BYTES).unwrap();
+    assert!(matches!(passthrough, Cow::Borrowed(_)));
+    assert_eq!(passthrough.as_ref(), raw.as_ref());
+    assert!(decode_intl_custom_section(&raw, raw.len() - 1).is_err());
+
+    // Empty / oversized raw encoding is refused.
+    assert!(encode_intl_custom_section(&[]).is_err());
+
+    // Truncated header, zero declared length, over-limit declared length (zip-bomb),
+    // length mismatch, corrupt payload, and trailing garbage are all rejected.
+    for len in [8, 9, 11, 12] {
+        assert!(decode_intl_custom_section(&encoded[..len], MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+    }
+    let mut zero_len = encoded.clone();
+    zero_len[8..12].copy_from_slice(&0u32.to_le_bytes());
+    assert!(decode_intl_custom_section(&zero_len, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+
+    let mut bomb_len = encoded.clone();
+    bomb_len[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(decode_intl_custom_section(&bomb_len, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+    assert!(decode_intl_custom_section(&encoded, raw.len() - 1).is_err());
+
+    let mut wrong_longer = encoded.clone();
+    wrong_longer[8..12].copy_from_slice(&((raw.len() as u32) + 1).to_le_bytes());
+    assert!(decode_intl_custom_section(&wrong_longer, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+
+    let mut wrong_shorter = encoded.clone();
+    wrong_shorter[8..12].copy_from_slice(&((raw.len() as u32) - 1).to_le_bytes());
+    assert!(decode_intl_custom_section(&wrong_shorter, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+
+    let mut corrupt = encoded.clone();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0xff;
+    assert!(decode_intl_custom_section(&corrupt, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+
+    let mut trailing = encoded.clone();
+    trailing.push(0x42);
+    assert!(decode_intl_custom_section(&trailing, MAX_INTL_COMPONENT_IMAGE_BYTES).is_err());
+}

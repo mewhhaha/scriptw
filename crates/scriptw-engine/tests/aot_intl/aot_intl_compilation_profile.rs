@@ -823,7 +823,18 @@ fn assert_selected_sections(artifact: &Artifact, profile: &IntlCompilationProfil
             .filter(|(key, _)| key == name)
             .collect::<Vec<_>>();
         assert_eq!(actual.len(), 1, "exactly one selected component: {name}");
-        assert_eq!(actual[0].1.as_slice(), bytes.as_ref(), "{name}");
+        assert!(
+            actual[0]
+                .1
+                .starts_with(scriptw_intl::INTL_CUSTOM_SECTION_ZSTD_MAGIC),
+            "expected zstd-framed Intl custom section: {name}"
+        );
+        let decoded = scriptw_intl::decode_intl_custom_section(
+            &actual[0].1,
+            scriptw_intl::MAX_INTL_COMPONENT_IMAGE_BYTES,
+        )
+        .unwrap_or_else(|error| panic!("failed to decode {name}: {error}"));
+        assert_eq!(decoded.as_ref(), bytes.as_ref(), "{name}");
     }
     let identity = sections
         .iter()

@@ -190,19 +190,26 @@ pub(super) fn decode(
     bytes: &[u8],
     locale: &crate::LocaleDataImage,
 ) -> Result<NumberProfiles, InvalidNumberProfile> {
-    decode_inner(bytes, None, locale)
+    decode_inner(bytes, None, None, locale)
 }
 
+#[cfg(feature = "projection")]
 pub(super) fn decode_projected(
     catalogue: &crate::number_image::projection::NumberCatalogue<'_>,
     locale: &crate::LocaleDataImage,
 ) -> Result<NumberProfiles, InvalidNumberProfile> {
-    decode_inner(catalogue.binary(), Some(catalogue), locale)
+    decode_inner(
+        catalogue.binary(),
+        catalogue.currency_codes(),
+        catalogue.numbering_systems(),
+        locale,
+    )
 }
 
 fn decode_inner(
     bytes: &[u8],
-    catalogue: Option<&crate::number_image::projection::NumberCatalogue<'_>>,
+    currency_codes: Option<&[CurrencyCode]>,
+    numbering_systems: Option<&[crate::number_format::NumberingSystemOption]>,
     locale: &crate::LocaleDataImage,
 ) -> Result<NumberProfiles, InvalidNumberProfile> {
     let mut reader = Reader {
@@ -211,8 +218,7 @@ fn decode_inner(
         table: NumberProfileTable::Header,
         index: 0,
     };
-    let sparse_numbering =
-        catalogue.is_some_and(|catalogue| catalogue.numbering_systems().is_some());
+    let sparse_numbering = numbering_systems.is_some();
     let expected_header: &[u8] = if sparse_numbering {
         b"LNF47\0\x03\0"
     } else {
@@ -482,9 +488,6 @@ fn decode_inner(
         digit_set,
         whitespace_set,
     };
-    match catalogue {
-        Some(catalogue) => result.validate_projected(catalogue)?,
-        None => result.validate()?,
-    }
+    result.validate_selection(currency_codes, numbering_systems)?;
     Ok(result)
 }

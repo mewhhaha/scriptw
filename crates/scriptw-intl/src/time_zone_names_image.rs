@@ -5,6 +5,7 @@ use crate::image::{DataImageComponent, DataImageEnvelope};
 use crate::provider::{NamedTimeZones, TimeZoneNames};
 use crate::{IntlDataDigest, IntlDataImageError, IntlDataProfile, NamedTimeZoneDataImage};
 use std::sync::{Arc, OnceLock};
+#[cfg(feature = "projection")]
 pub(crate) mod projection;
 
 pub const INTL_TIME_ZONE_NAMES_DATA_CUSTOM_SECTION: &str = "scriptw.intl-time-zone-names-data.v1";
@@ -32,18 +33,27 @@ impl TimeZoneNamesDataImage {
         profile: IntlDataProfile,
         named: &NamedTimeZoneDataImage,
     ) -> Result<Self, IntlDataImageError> {
-        if let IntlDataProfile::Custom(id) = &profile {
+        if let IntlDataProfile::Custom(_id) = &profile {
             if named.named_time_zone_selection().is_some() {
-                let payload = projection::produce(id, named)?;
-                return Self::from_bytes(
-                    DataImageEnvelope::encode(
-                        DataImageComponent::TimeZoneNames,
-                        &profile,
-                        TIME_ZONE_NAMES_IMAGE_MARKERS,
-                        &payload,
-                    )?,
-                    named,
-                );
+                #[cfg(feature = "projection")]
+                {
+                    let payload = projection::produce(_id, named)?;
+                    return Self::from_bytes(
+                        DataImageEnvelope::encode(
+                            DataImageComponent::TimeZoneNames,
+                            &profile,
+                            TIME_ZONE_NAMES_IMAGE_MARKERS,
+                            &payload,
+                        )?,
+                        named,
+                    );
+                }
+                #[cfg(not(feature = "projection"))]
+                {
+                    return Err(IntlDataImageError::consumer(
+                        "projected TimeZoneNames image requires the projection feature",
+                    ));
+                }
             }
         }
         Self::from_bytes(
@@ -79,9 +89,18 @@ impl TimeZoneNamesDataImage {
             TimeZoneNames::from_json(envelope.blob(), named.zones())
                 .map_err(IntlDataImageError::consumer)?
         } else {
-            let catalogue = projection::admit(envelope.blob(), envelope.profile(), named)?;
-            TimeZoneNames::from_projection(&catalogue, named.zones())
-                .map_err(IntlDataImageError::consumer)?
+            #[cfg(feature = "projection")]
+            {
+                let catalogue = projection::admit(envelope.blob(), envelope.profile(), named)?;
+                TimeZoneNames::from_projection(&catalogue, named.zones())
+                    .map_err(IntlDataImageError::consumer)?
+            }
+            #[cfg(not(feature = "projection"))]
+            {
+                return Err(IntlDataImageError::consumer(
+                    "projected TimeZoneNames image requires the projection feature",
+                ));
+            }
         };
         let names = Arc::new(names);
         if !names.uses_named_zones(&named.zones()) {

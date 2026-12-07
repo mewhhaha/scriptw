@@ -179,22 +179,19 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<TemporalZoneSnapshotLocals<'a>, EmitError> {
         let offset = self.runtime_schema().reserve_i64_local(function);
-        zone.kind_local().load(function);
-        function.instruction(&Instruction::I64Const(TemporalZoneKind::Named.code()));
-        function.instruction(&Instruction::I64Eq);
-        self.open_frame(ControlFrameKind::If, function);
-        let response = self.emit_named_time_zone_data_call(
-            NamedTimeZoneDataRequest::Offset { zone, instant },
-            function,
-        )?;
-        response.read_constant_word(0, offset, self, function);
-        self.emit_temporal_require_offset_seconds(offset, function);
-        response.clear(self, function);
-        function.instruction(&Instruction::Else);
-        zone.fixed_offset_seconds().load(function);
-        offset.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::TemporalZoneSnapshotArguments::new(
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    instant.floor_seconds(),
+                    instant.nanosecond(),
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .store(offset, function);
         Ok(TemporalZoneSnapshotLocals {
             zone,
             epoch: instant,
@@ -202,7 +199,194 @@ impl FunctionBuilder<'_> {
         })
     }
 
+    pub(crate) fn compile_temporal_zone_snapshot_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalZoneSnapshotParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(RuntimeHelperId::TemporalZoneSnapshot));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalZoneSnapshot);
+        let parameters = self.helper_parameters::<TemporalZoneSnapshotParameters>(&mut function);
+        let offset = self.runtime_schema().reserve_i64_local(&mut function);
+        parameters.zone_kind.load(&mut function);
+        function.instruction(&Instruction::I64Const(TemporalZoneKind::Named.code()));
+        function.instruction(&Instruction::I64Eq);
+        self.open_frame(ControlFrameKind::If, &mut function);
+        let response = self.emit_named_time_zone_data_call(
+            NamedTimeZoneDataRequest::OffsetRaw {
+                identifier: &parameters.zone_identifier,
+                seconds: parameters.epoch_seconds,
+                nano: parameters.epoch_nano,
+            },
+            &mut function,
+        )?;
+        response.read_constant_word(0, offset, self, &mut function);
+        self.emit_temporal_require_offset_seconds(offset, &mut function);
+        response.clear(self, &mut function);
+        function.instruction(&Instruction::Else);
+        parameters.zone_fixed_seconds.load(&mut function);
+        offset.store(&mut function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        offset.load(&mut function);
+        self.runtime_schema()
+            .release_i64_local(offset, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     pub(super) fn emit_temporal_checked_possible_epochs(
+        &mut self,
+        zone: &ResolvedTemporalZoneLocals,
+        local: &TemporalLocalCoordinateLocals,
+        function: &mut Function,
+    ) -> Result<CheckedTemporalPossibleEpochsLocals, EmitError> {
+        let schema = self.runtime_schema();
+        let realm = self.emit_execution_realm(function);
+        let pending = schema.reserve_completion(function);
+        let kind = schema.reserve_i64_local(function);
+        let count = schema.reserve_i64_local(function);
+        let transition = schema.reserve_i64_local(function);
+        let before = schema.reserve_i64_local(function);
+        let after = schema.reserve_i64_local(function);
+        let nullable_response = schema
+            .call_helper(
+                crate::runtime_helpers::TemporalCheckedPossibleEpochsArguments::new(
+                    zone.identifier(),
+                    zone.kind_local(),
+                    zone.fixed_offset_seconds(),
+                    local.floor_seconds(),
+                    local.nanosecond(),
+                    &realm,
+                ),
+                self.runtime_helper_base()?,
+                function,
+            )
+            .bind(
+                schema,
+                &pending,
+                kind,
+                count,
+                transition,
+                before,
+                after,
+                function,
+            );
+        self.emit_propagate_pending_throw(&pending, &[], function);
+        let bytes = schema.reserve_gc_local(function).initialize(
+            nullable_response
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        nullable_response.clear(function);
+        pending.clear(function);
+        realm.clear(function);
+        let response = TemporalDataResponse::from_raw_bytes(bytes, self, function);
+        Ok(CheckedTemporalPossibleEpochsLocals {
+            data: CheckedNamedTimeZoneInverseLocals {
+                response,
+                kind,
+                count,
+                transition,
+                before,
+                after,
+            },
+        })
+    }
+
+    pub(crate) fn compile_temporal_checked_possible_epochs_helper(
+        &mut self,
+        real: bool,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{HelperParameters, TemporalCheckedPossibleEpochsParameters};
+        if !real {
+            return Ok(self.temporal_calendar_helper_stub(
+                RuntimeHelperId::TemporalCheckedPossibleEpochs,
+            ));
+        }
+        let mut function = self.begin_helper_body(RuntimeHelperId::TemporalCheckedPossibleEpochs);
+        let parameters =
+            self.helper_parameters::<TemporalCheckedPossibleEpochsParameters>(&mut function);
+        let schema = self.runtime_schema();
+        self.completion().initialize(&mut function);
+        let out_bytes = schema
+            .reserve_gc_local::<ByteArray, Nullable>(&mut function)
+            .initialize_null(schema, &mut function);
+        let out_kind = schema.reserve_i64_local(&mut function);
+        let out_count = schema.reserve_i64_local(&mut function);
+        let out_transition = schema.reserve_i64_local(&mut function);
+        let out_before = schema.reserve_i64_local(&mut function);
+        let out_after = schema.reserve_i64_local(&mut function);
+        for slot in [out_kind, out_count, out_transition, out_before, out_after] {
+            function.instruction(&Instruction::I64Const(0));
+            slot.store(&mut function);
+        }
+        let exit = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(exit);
+        let zone = ResolvedTemporalZoneLocals::from_helper_parts(
+            schema,
+            &parameters.zone_identifier,
+            parameters.zone_kind,
+            parameters.zone_fixed_seconds,
+            &mut function,
+        );
+        let local_seconds = schema.reserve_i64_local(&mut function);
+        let local_nano = schema.reserve_i64_local(&mut function);
+        parameters.local_seconds.load(&mut function);
+        local_seconds.store(&mut function);
+        parameters.local_nano.load(&mut function);
+        local_nano.store(&mut function);
+        let local = TemporalLocalCoordinateLocals {
+            seconds: local_seconds,
+            nano: local_nano,
+        };
+        let checked =
+            self.emit_temporal_checked_possible_epochs_kernel(&zone, &local, &mut function)?;
+        out_bytes.replace(
+            checked
+                .data
+                .response
+                .bytes()
+                .load(schema, &mut function)
+                .nullable(),
+            &mut function,
+        );
+        for (source, dest) in [
+            (checked.data.kind, out_kind),
+            (checked.data.count, out_count),
+            (checked.data.transition, out_transition),
+            (checked.data.before, out_before),
+            (checked.data.after, out_after),
+        ] {
+            source.load(&mut function);
+            dest.store(&mut function);
+        }
+        checked.release(self, &mut function);
+        local.release(self, &mut function);
+        zone.release(self, &mut function);
+        self.throw_handler_stack.pop();
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        self.completion().emit(&mut function);
+        out_bytes.load(schema, &mut function);
+        for slot in [out_kind, out_count, out_transition, out_before, out_after] {
+            slot.load(&mut function);
+        }
+        for slot in [out_after, out_before, out_transition, out_count, out_kind] {
+            schema.release_i64_local(slot, &mut function);
+        }
+        out_bytes.clear(&mut function);
+        self.clear_helper_execution_realm(&mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_temporal_checked_possible_epochs_kernel(
         &mut self,
         zone: &ResolvedTemporalZoneLocals,
         local: &TemporalLocalCoordinateLocals,

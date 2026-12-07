@@ -65,6 +65,26 @@ impl FunctionBuilder<'_> {
     ) -> GcLocal<Environment> {
         assert!(self.has_source_execution_environment());
         let schema = self.runtime_schema();
+        // A callable's immutable FunctionContext carries its defining Realm,
+        // whose GLOBAL_ENVIRONMENT is the root of every lexical chain it runs in.
+        if let Some(context) = self
+            .body_entry_locals()
+            .and_then(|entry| entry.function_context())
+        {
+            let realm = schema
+                .field(crate::gc_types::FunctionContextSchema::REALM)
+                .read(context, schema, function)
+                .reference();
+            let global = schema
+                .struct_type::<RealmRecord>()
+                .field(RealmRecordSchema::GLOBAL_ENVIRONMENT)
+                .read_top(realm, function)
+                .reference()
+                .require_non_null(function);
+            return schema
+                .reserve_gc_local(function)
+                .initialize(global, function);
+        }
         // A source body's environments share one root. Resolve it at most
         // once per invocation and memoize it for later uses.
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(

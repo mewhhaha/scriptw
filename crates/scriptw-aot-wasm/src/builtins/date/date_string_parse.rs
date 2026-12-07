@@ -188,6 +188,38 @@ impl<'a> FunctionBuilder<'a> {
         dest_payload_local: I64Local,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::DateParseStringArguments::new(string_payload_local),
+                base,
+                function,
+            )
+            .store(dest_payload_local, function);
+        Ok(())
+    }
+
+    pub(crate) fn compile_date_parse_string_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateParseStringParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateParseString);
+        let parameters = self.helper_parameters::<DateParseStringParameters>(&mut function);
+        let bits = self.runtime_schema().reserve_i64_local(&mut function);
+        self.emit_date_parse_string_kernel(&parameters.input, bits, &mut function)?;
+        bits.load(&mut function);
+        self.runtime_schema().release_i64_local(bits, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    fn emit_date_parse_string_kernel(
+        &mut self,
+        string_payload_local: &GcLocal<StringValue>,
+        dest_payload_local: I64Local,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         // The original immutable GC String remains rooted across every parse attempt.
         let source = string_payload_local;
         self.emit_date_parse_iso_string(source, dest_payload_local, function)?;

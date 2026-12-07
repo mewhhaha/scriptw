@@ -115,6 +115,42 @@ impl WasmStoreState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct RuntimeAuthorityId(std::num::NonZeroU64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct StoreAuthorityId(std::num::NonZeroU64);
+
+static NEXT_RUNTIME_AUTHORITY_ID: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+static NEXT_STORE_AUTHORITY_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+impl RuntimeAuthorityId {
+    fn next() -> Self {
+        let id = NEXT_RUNTIME_AUTHORITY_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .unwrap_or_else(|exhausted| {
+                panic!("embedded runtime authority ID space exhausted at {exhausted}")
+            });
+        Self(std::num::NonZeroU64::new(id).expect("runtime authority ID allocator produced zero"))
+    }
+}
+
+impl StoreAuthorityId {
+    fn next() -> Self {
+        let id = NEXT_STORE_AUTHORITY_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                next.checked_add(1)
+            })
+            .unwrap_or_else(|exhausted| {
+                panic!("embedded store authority ID space exhausted at {exhausted}")
+            });
+        Self(std::num::NonZeroU64::new(id).expect("store authority ID allocator produced zero"))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum StorePhase {
     Fresh,
@@ -126,8 +162,8 @@ enum StorePhase {
 }
 
 pub(super) struct StoreEmbeddingState {
-    module: Arc<()>,
-    store: Arc<()>,
+    module: RuntimeAuthorityId,
+    store: StoreAuthorityId,
     phase: StorePhase,
     error_tag: Option<wasmtime::Tag>,
     async_host: ForeignAsyncState,
@@ -217,7 +253,14 @@ pub struct EmbeddedRuntime {
     modules: wasm_runtime_link::WasmModules,
     foreign: ForeignModuleRegistry,
     intl: intl_data_images::WasmIntlKernel,
-    authority: Arc<()>,
+    authority: RuntimeAuthorityId,
+    /// Bounded cache of untouched 0-page shared-memory reservations for
+    /// on-demand Engines. `None` on pooled Engines (so idle slots never hold
+    /// Wasmtime `PoolMemoryPermit`s), when the program imports no shared
+    /// memory, or when the declared minimum is non-zero.
+    shared_memory_pool: Option<Arc<wasm_shared_resource::UnusedSharedMemoryPool>>,
+    has_standalone_main_export: bool,
+    has_standalone_main_func: bool,
     host_linker: OnceLock<Arc<WasmtimeLinker<WasmStoreState>>>,
     prepared_linkage: OnceLock<wasm_runtime_link::PreparedLinkage>,
     /// Where a Collect-mode P keeps its execution profile; `None` for any
@@ -540,12 +583,34 @@ impl EmbeddedRuntime {
         foreign: ForeignModuleRegistry,
         intl: intl_data_images::WasmIntlKernel,
     ) -> Self {
+        let shared_memory_pool = engine
+            .pooling_allocator_metrics()
+            .is_none()
+            .then(|| modules.memories().shared())
+            .flatten()
+            .filter(|ty| ty.minimum() <= 1)
+            .cloned()
+            .map(wasm_shared_resource::UnusedSharedMemoryPool::new);
+        let has_standalone_main_export = modules
+            .program
+            .get_export_index(scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
+            .is_some();
+        let has_standalone_main_func = has_standalone_main_export
+            && matches!(
+                modules
+                    .program
+                    .get_export(scriptw_aot_wasm::STANDALONE_MAIN_EXPORT),
+                Some(WasmtimeExternType::Func(_))
+            );
         Self {
             engine: engine.clone(),
             modules: modules.retain_linkage(),
             foreign,
             intl,
-            authority: Arc::new(()),
+            authority: RuntimeAuthorityId::next(),
+            shared_memory_pool,
+            has_standalone_main_export,
+            has_standalone_main_func,
             host_linker: OnceLock::new(),
             prepared_linkage: OnceLock::new(),
             profile_sites: None,
@@ -614,11 +679,24 @@ impl EmbeddedRuntime {
             .memories()
             .shared()
             .map(|ty| {
-                WasmtimeSharedMemory::new(&self.engine, ty.clone())
-                    .map(WasmSharedMemoryBacking::new)
-                    .map_err(|error| {
-                        EngineError::new(format!("embedding shared memory: {error:#}"))
-                    })
+                if let Some(pool) = &self.shared_memory_pool {
+                    let memory = match pool.checkout(ty) {
+                        Some(memory) => memory,
+                        None => WasmtimeSharedMemory::new(&self.engine, ty.clone()).map_err(
+                            |error| EngineError::new(format!("embedding shared memory: {error:#}")),
+                        )?,
+                    };
+                    Ok(WasmSharedMemoryBacking::new_pooled(
+                        memory,
+                        Arc::downgrade(pool),
+                    ))
+                } else {
+                    WasmtimeSharedMemory::new(&self.engine, ty.clone())
+                        .map(WasmSharedMemoryBacking::new)
+                        .map_err(|error| {
+                            EngineError::new(format!("embedding shared memory: {error:#}"))
+                        })
+                }
             })
             .transpose()?;
         Ok(WasmStoreState {
@@ -642,8 +720,8 @@ impl EmbeddedRuntime {
                 .build(),
             user_data: Some(Box::new(user_data)),
             embedding: Some(StoreEmbeddingState {
-                module: Arc::clone(&self.authority),
-                store: Arc::new(()),
+                module: self.authority,
+                store: StoreAuthorityId::next(),
                 phase: StorePhase::Fresh,
                 error_tag: None,
                 async_host: ForeignAsyncState::new(),
@@ -681,7 +759,7 @@ impl EmbeddedRuntime {
             .embedding
             .as_ref()
             .ok_or_else(|| EngineError::new("Store has no admitted embedding state"))?;
-        if !Arc::ptr_eq(&state.module, &self.authority) || state.phase != phase {
+        if state.module != self.authority || state.phase != phase {
             return Err(EngineError::new(
                 "embedding program/Store authority or lifecycle differs",
             ));
@@ -722,12 +800,11 @@ impl EmbeddedRuntime {
                 )
                 .map_err(|error| EngineError::new(error.to_string()))?;
         }
-        if let Some(memory) = store
-            .data()
-            .shared_memory_backing
-            .as_ref()
-            .map(|backing| backing.memory.clone())
-        {
+        if let Some(backing) = store.data().shared_memory_backing.as_ref() {
+            // Exposing the shared memory to a caller-owned Linker allows it to
+            // outlive this Store; permanently opt out of 0-page recycling.
+            backing.disable_recycling();
+            let memory = backing.memory.clone();
             linker
                 .define(
                     &*store,
@@ -817,13 +894,7 @@ impl EmbeddedRuntime {
                 self.prepared_linkage
                     .get_or_init(|| wasm_runtime_link::PreparedLinkage::new(base, &self.modules))
             });
-        if prepared.is_none()
-            && self
-                .modules
-                .program
-                .get_export_index(scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
-                .is_some()
-        {
+        if prepared.is_none() && self.has_standalone_main_export {
             return Err(EngineError::new(
                 "standalone program requires the standard unshadowed host linker",
             ));
@@ -887,7 +958,7 @@ impl EmbeddedRuntime {
                     EngineError::new(format!("embedding main signature: {error:#}"))
                 })?,
         };
-        let bridges = operations::Bridges::new(&mut *store, &program, &roots, &self.modules);
+        let bridges = operations::Bridges::new(&mut *store, &program, &self.modules);
         let state = store.data_mut().embedding.as_mut().unwrap();
         state.phase = StorePhase::Instantiated;
         Ok(EmbeddedInstance {
@@ -895,7 +966,8 @@ impl EmbeddedRuntime {
             program,
             roots,
             base_instance_count,
-            store: Arc::clone(&state.store),
+            store: state.store,
+            has_standalone_main_func: self.has_standalone_main_func,
             bridges,
             entry: None,
             profile_sites: self.profile_sites.clone(),
@@ -959,6 +1031,11 @@ impl EmbeddedRuntime {
                 ));
             }
             let state = self.new_state(realm, user_data)?;
+            if !snapshot.shared_memory_clean {
+                if let Some(backing) = state.shared_memory_backing.as_ref() {
+                    backing.disable_recycling();
+                }
+            }
             let shared = state
                 .shared_memory_backing
                 .as_ref()
@@ -981,7 +1058,7 @@ impl EmbeddedRuntime {
             let mut store = restored.store;
             let mut instance =
                 self.bind_instance(&mut store, restored.last, restored.first, count)?;
-            instance.require_retained_entry(&mut store)?;
+            instance.require_retained_entry()?;
             let values = instance.bind_restored_snapshot(&mut store, snapshot, &restored.roots)?;
             Ok((store, instance, values))
         })
@@ -995,7 +1072,8 @@ pub struct EmbeddedInstance {
     program: Instance,
     roots: Instance,
     base_instance_count: usize,
-    store: Arc<()>,
+    store: StoreAuthorityId,
+    has_standalone_main_func: bool,
     /// Store-local bridge handles, with typed call setup deferred until use.
     bridges: operations::Bridges,
     /// The entry Realm, global Environment and program, retained once
@@ -1026,6 +1104,7 @@ pub struct EmbeddedSnapshot {
     dynamic_modules: Vec<WasmtimeModule>,
     // Admission evidence stays with live captures and adds no on-disk fields.
     entry_evaluated_normally: bool,
+    shared_memory_clean: bool,
 }
 
 impl EmbeddedSnapshot {
@@ -1193,6 +1272,7 @@ impl EmbeddedSnapshot {
             values,
             dynamic_modules,
             entry_evaluated_normally: false,
+            shared_memory_clean: false,
         })
     }
 }
@@ -1271,7 +1351,7 @@ impl EmbeddedInstance {
             .embedding
             .as_ref()
             .filter(|state| {
-                Arc::ptr_eq(&state.store, &self.store)
+                state.store == self.store
                     && matches!(
                         state.phase,
                         StorePhase::Instantiated
@@ -1291,15 +1371,8 @@ impl EmbeddedInstance {
             .install(function)
     }
 
-    fn require_retained_entry(
-        &self,
-        store: &mut WasmtimeStore<WasmStoreState>,
-    ) -> Result<(), EngineError> {
-        if self
-            .program
-            .get_func(store, scriptw_aot_wasm::STANDALONE_MAIN_EXPORT)
-            .is_some()
-        {
+    fn require_retained_entry(&self) -> Result<(), EngineError> {
+        if self.has_standalone_main_func {
             return Err(EngineError::new(
                 "standalone program requires one-shot evaluate in a fresh Store",
             ));
@@ -1317,6 +1390,11 @@ impl EmbeddedInstance {
         self.check_ready(store)?;
         let entry_evaluated_normally =
             store.data().embedding.as_ref().unwrap().phase == StorePhase::EvaluatedNormally;
+        let shared_memory_clean = store
+            .data()
+            .shared_memory_backing
+            .as_ref()
+            .is_none_or(|backing| backing.is_untouched());
         for value in values {
             value.check(store)?;
         }
@@ -1358,6 +1436,7 @@ impl EmbeddedInstance {
             values: captured_values,
             dynamic_modules,
             entry_evaluated_normally,
+            shared_memory_clean,
         })
     }
 
@@ -1369,14 +1448,14 @@ impl EmbeddedInstance {
         store: &mut WasmtimeStore<WasmStoreState>,
         snapshot: &EmbeddedSnapshot,
     ) -> Result<Vec<JsValue>, EngineError> {
-        self.require_retained_entry(store)?;
+        self.require_retained_entry()?;
         {
             let state = store
                 .data()
                 .embedding
                 .as_ref()
                 .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
-            if !Arc::ptr_eq(&state.store, &self.store)
+            if state.store != self.store
                 || state.phase != StorePhase::Instantiated
                 || store.instance_count() != self.base_instance_count
                 || snapshot.base_instance_count != self.base_instance_count
@@ -1437,7 +1516,7 @@ impl EmbeddedInstance {
         store.data_mut().embedding.as_mut().unwrap().phase = StorePhase::Evaluated;
 
         let mut roots = wasmtime::RootScope::new(&mut *store);
-        self.entry = operations::EntryContext::resolve(&self.bridges, &mut roots).ok();
+        self.entry = operations::EntryContext::resolve(&self.bridges, &self.roots, &mut roots).ok();
 
         let mut out = Vec::with_capacity(snapshot.values.len());
         for cv in &snapshot.values {
@@ -1456,7 +1535,7 @@ impl EmbeddedInstance {
                 tag: cv.tag,
                 scalar: cv.scalar,
                 reference,
-                store: Arc::clone(&self.store),
+                store: self.store,
             });
         }
         if snapshot.entry_evaluated_normally && self.entry.is_some() {
@@ -1475,7 +1554,7 @@ impl EmbeddedInstance {
     /// `InterruptHandle` preemption (e.g. `cancel_termination`).
     pub fn recover_after_interrupt(&self, store: &mut WasmtimeStore<WasmStoreState>) {
         if let Some(state) = store.data_mut().embedding.as_mut() {
-            if Arc::ptr_eq(&state.store, &self.store) && state.phase == StorePhase::Failed {
+            if state.store == self.store && state.phase == StorePhase::Failed {
                 state.phase = StorePhase::Evaluated;
             }
         }
@@ -1526,14 +1605,14 @@ impl EmbeddedInstance {
         retain_entry_context: bool,
     ) -> Result<EmbeddedEvaluation, EngineError> {
         if retain_entry_context {
-            self.require_retained_entry(store)?;
+            self.require_retained_entry()?;
         }
         let state = store
             .data_mut()
             .embedding
             .as_mut()
             .ok_or_else(|| EngineError::new("Store has no embedding authority"))?;
-        if !Arc::ptr_eq(&state.store, &self.store) || state.phase != StorePhase::Instantiated {
+        if state.store != self.store || state.phase != StorePhase::Instantiated {
             return Err(EngineError::new(
                 "instance belongs to a different Store or was already evaluated",
             ));
@@ -1572,7 +1651,8 @@ impl EmbeddedInstance {
             // Module graph (also when its evaluation is pending or threw). If
             // entry left them unresolvable, every operation keeps reading them
             // afresh and reports exactly what it finds.
-            self.entry = operations::EntryContext::resolve(&self.bridges, &mut roots).ok();
+            self.entry =
+                operations::EntryContext::resolve(&self.bridges, &self.roots, &mut roots).ok();
         }
         match module_entry_status(self.bridges.module_status.clone(), &mut roots)? {
             Some(WasmModuleEvaluationStatus::Pending) => Ok(EmbeddedEvaluation::Pending),

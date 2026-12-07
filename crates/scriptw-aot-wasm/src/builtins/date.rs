@@ -19,17 +19,17 @@ mod locale_string;
 pub(crate) use locale_string::DateLocaleFormat;
 
 pub(in crate::builtins) struct PreparedDateClipLocals {
-    payload: I64Local,
+    pub(super) payload: I64Local,
 }
 /// Only the TimeClip emitter can construct this storage proof.
 pub(in crate::builtins) struct CompletedDateClipLocals {
-    payload: I64Local,
+    pub(super) payload: I64Local,
 }
 pub(in crate::builtins) struct PreparedDateMakeDateLocals {
     payload: I64Local,
 }
 pub(in crate::builtins) struct CompletedDateMakeDateLocals {
-    payload: I64Local,
+    pub(super) payload: I64Local,
 }
 struct BrandedDateRecordLocals {
     object: GcLocal<DateObject>,
@@ -40,7 +40,7 @@ pub(in crate::builtins) struct CapturedDateValueLocals {
 }
 /// Borrowed only inside the actual finite-time branch.
 pub(in crate::builtins) struct FiniteDateValueLocals {
-    payload: I64Local,
+    pub(super) payload: I64Local,
 }
 
 impl FiniteDateValueLocals {
@@ -331,22 +331,61 @@ impl FunctionBuilder<'_> {
         fields: &[I64Local; 7],
         function: &mut Function,
     ) -> CompletedDateMakeDateLocals {
-        let time = self.runtime_schema().reserve_i64_local(function);
-        self.emit_date_make_day(fields[0], fields[1], fields[2], prepared.payload, function);
-        self.emit_date_make_time(fields[3], fields[4], fields[5], fields[6], time, function);
-        prepared.payload.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Const(Ieee64::from(86_400_000.0)));
-        function.instruction(&Instruction::F64Mul);
-        time.load(function);
-        function.instruction(&Instruction::F64ReinterpretI64);
-        function.instruction(&Instruction::F64Add);
-        function.instruction(&Instruction::I64ReinterpretF64);
-        prepared.payload.store(function);
-        self.runtime_schema().release_i64_local(time, function);
+        let base = self
+            .runtime_helper_base()
+            .expect("Date MakeDate helper requires registered runtime helpers");
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::DateMakeDateFromComponentsArguments::new(
+                    fields[0], fields[1], fields[2], fields[3], fields[4], fields[5], fields[6],
+                ),
+                base,
+                function,
+            )
+            .store(prepared.payload, function);
         CompletedDateMakeDateLocals {
             payload: prepared.payload,
         }
+    }
+
+    pub(crate) fn compile_date_make_date_from_components_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateMakeDateFromComponentsParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateMakeDateFromComponents);
+        let parameters = self.helper_parameters::<DateMakeDateFromComponentsParameters>(&mut function);
+        let day = self.runtime_schema().reserve_i64_local(&mut function);
+        let time = self.runtime_schema().reserve_i64_local(&mut function);
+        self.emit_date_make_day(
+            parameters.year,
+            parameters.month,
+            parameters.date,
+            day,
+            &mut function,
+        );
+        self.emit_date_make_time(
+            parameters.hour,
+            parameters.minute,
+            parameters.second,
+            parameters.ms,
+            time,
+            &mut function,
+        );
+        day.load(&mut function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Const(Ieee64::from(86_400_000.0)));
+        function.instruction(&Instruction::F64Mul);
+        time.load(&mut function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Add);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        self.runtime_schema().release_i64_local(time, &mut function);
+        self.runtime_schema().release_i64_local(day, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
     }
     fn emit_date_make_full_year(
         &mut self,
@@ -806,6 +845,73 @@ impl FunctionBuilder<'_> {
     }
 
     pub(crate) fn emit_date_components_from_time(
+        &mut self,
+        time_payload_local: I64Local,
+        year_payload_local: I64Local,
+        month_payload_local: I64Local,
+        date_payload_local: I64Local,
+        hour_payload_local: I64Local,
+        minute_payload_local: I64Local,
+        second_payload_local: I64Local,
+        ms_payload_local: I64Local,
+        function: &mut Function,
+    ) {
+        let base = self
+            .runtime_helper_base()
+            .expect("Date components helper requires registered runtime helpers");
+        self.runtime_schema()
+            .call_helper(
+                crate::runtime_helpers::DateComponentsFromTimeArguments::new(time_payload_local),
+                base,
+                function,
+            )
+            .store(
+                year_payload_local,
+                month_payload_local,
+                date_payload_local,
+                hour_payload_local,
+                minute_payload_local,
+                second_payload_local,
+                ms_payload_local,
+                function,
+            );
+    }
+
+    pub(crate) fn compile_date_components_from_time_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            DateComponentsFromTimeParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut function = self.begin_helper_body(RuntimeHelperId::DateComponentsFromTime);
+        let parameters = self.helper_parameters::<DateComponentsFromTimeParameters>(&mut function);
+        let schema = self.runtime_schema();
+        let fields: [I64Local; 7] =
+            std::array::from_fn(|_| schema.reserve_i64_local(&mut function));
+        self.emit_date_components_from_time_kernel(
+            parameters.time,
+            fields[0],
+            fields[1],
+            fields[2],
+            fields[3],
+            fields[4],
+            fields[5],
+            fields[6],
+            &mut function,
+        );
+        for field in fields {
+            field.load(&mut function);
+        }
+        for field in fields.into_iter().rev() {
+            schema.release_i64_local(field, &mut function);
+        }
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_date_components_from_time_kernel(
         &mut self,
         time_payload_local: I64Local,
         year_payload_local: I64Local,

@@ -738,7 +738,7 @@ impl FunctionBuilder<'_> {
         methods.sort_by_key(|plan| plan.method.0);
         let selected = self.emit_deferred_method_selection(&methods, builtin, &mut f)?;
         let callable = s.reserve_gc_local(&mut f).initialize(
-            self.emit_materialize_selected_method(&selected, &context, &mut f)?,
+            self.emit_materialize_selected_method(&selected, builtin, &context, &mut f)?,
             &mut f,
         );
         value.set_reference(&callable, s, &mut f);
@@ -773,26 +773,24 @@ impl FunctionBuilder<'_> {
     }
 
     // A balanced native-ID decision tree keeps cold first reads logarithmic.
-    // The leaf checks exact identity too; invalid/unplanned IDs always trap.
+    // The leaf checks exact identity too; invalid/unplanned IDs branch to `trap`.
     fn emit_deferred_intrinsic_dispatch(
         &mut self,
         methods: &[MethodPlan],
         builtin: I32Local,
         selected: &Selection,
+        trap: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         match methods {
             [] => {
-                f.instruction(&Instruction::Unreachable);
+                self.emit_branch_to_target(trap, f);
             }
             [plan] => {
                 builtin.load(f);
                 f.instruction(&Instruction::I32Const(plan.method.0 as i32));
                 f.instruction(&Instruction::I32Ne);
-                self.open_frame(ControlFrameKind::If, f);
-                f.instruction(&Instruction::Unreachable);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
+                self.emit_branch_if_to_target(trap, f);
                 self.emit_select_deferred_method(plan, selected, f)?;
             }
             _ => {
@@ -801,9 +799,21 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I32Const(methods[middle].method.0 as i32));
                 f.instruction(&Instruction::I32LtU);
                 self.open_frame(ControlFrameKind::If, f);
-                self.emit_deferred_intrinsic_dispatch(&methods[..middle], builtin, selected, f)?;
+                self.emit_deferred_intrinsic_dispatch(
+                    &methods[..middle],
+                    builtin,
+                    selected,
+                    trap,
+                    f,
+                )?;
                 f.instruction(&Instruction::Else);
-                self.emit_deferred_intrinsic_dispatch(&methods[middle..], builtin, selected, f)?;
+                self.emit_deferred_intrinsic_dispatch(
+                    &methods[middle..],
+                    builtin,
+                    selected,
+                    trap,
+                    f,
+                )?;
                 self.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
             }

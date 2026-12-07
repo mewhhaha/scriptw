@@ -494,6 +494,7 @@ impl FunctionBuilder<'_> {
                     let callable = schema
                         .reserve_gc_local::<FunctionObject, NonNullable>(function)
                         .initialize(self.emit_function_value_payload(&meta, function)?, function);
+                    self.emit_cache_stable_global_function(&binding.name, &callable, function)?;
                     value.set_reference(&callable, schema, function);
                     callable.clear(function);
                 }

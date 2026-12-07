@@ -125,23 +125,45 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
         [15, 11],
         "outlined global_getter_or_miss tries the two-lane local entry before the argument-vector entry"
     );
-    let getter_import = program.imported_runtime_function(&runtime, getter_helper_index);
-    let calls_getter_helper = |op: &Operator<'_>| {
-        matches!(op, Operator::Call { function_index } if *function_index == getter_import)
-    };
-    for name in ["js::value#", "js::kind#", "js::dynamicValue#"] {
-        let (_, body) = program.named(name);
-        let getter = body.iter().position(calls_getter_helper).expect(name);
-        assert!(body[..getter].windows(4).any(|ops| matches!(ops,
+    let (miss_helper_index, _) = runtime.named("helper::global_read_site_miss");
+    let miss_helper = crate::linked_bodies::module_bodies(runtime_bytes)
+        .into_iter()
+        .find(|body| body.index == miss_helper_index)
+        .unwrap();
+    let miss_helper_body = miss_helper.operators();
+    let miss_getter = miss_helper_body
+        .iter()
+        .position(|op| matches!(op, Operator::Call { function_index } if *function_index == getter_helper_index))
+        .expect("outlined global_read_site_miss dispatches live getters through global_getter_or_miss");
+    assert!(
+        miss_helper_body[..miss_getter].windows(4).any(|ops| matches!(ops,
             [Operator::StructGet { struct_type_index: cached, field_index: 4 },
              Operator::LocalGet { .. },
              Operator::StructGet { struct_type_index: current, field_index: 1 },
              Operator::RefEq] if *cached == record_type && *current == environment)),
-            "{name} checks the current declarative table against the proven one before invoking a getter");
-        assert!(
-            body[getter..].iter().any(refills),
-            "{name} dispatches the live getter before record refill"
-        );
+        "outlined global_read_site_miss checks the current declarative table against the proven one before invoking a getter"
+    );
+    let (record_runtime_index, _) = runtime.named("helper::global_read_record");
+    assert!(
+        miss_helper_body[miss_getter..].iter().any(|op| {
+            matches!(op, Operator::Call { function_index } if *function_index == record_runtime_index)
+        }),
+        "outlined global_read_site_miss dispatches the live getter before record refill"
+    );
+
+    let miss_import = program.imported_runtime_function(&runtime, miss_helper_index);
+    let calls_miss_helper = |op: &Operator<'_>| {
+        matches!(op, Operator::Call { function_index } if *function_index == miss_import)
+    };
+    for name in ["js::value#", "js::kind#", "js::dynamicValue#"] {
+        let (_, body) = program.named(name);
+        let miss = body.iter().position(calls_miss_helper).expect(name);
+        assert!(body[..miss].windows(4).any(|ops| matches!(ops,
+            [Operator::StructGet { struct_type_index: cached, field_index: 4 },
+             Operator::LocalGet { .. },
+             Operator::StructGet { struct_type_index: current, field_index: 1 },
+             Operator::RefEq] if *cached == record_type && *current == environment)),
+            "{name} checks the current declarative table against the proven one on the inline fast path before branching to global_read_site_miss");
     }
 
     let (_, body) = program.named("js::guarded#");
@@ -164,7 +186,7 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
     );
     assert!(
         !guard.iter().any(reads_getter)
-            && !guard.iter().any(calls_getter_helper)
+            && !guard.iter().any(calls_miss_helper)
             && !guard
                 .iter()
                 .any(|op| matches!(op, Operator::CallRef { .. })),

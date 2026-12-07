@@ -2840,6 +2840,71 @@ impl<'a> FunctionBuilder<'a> {
         Ok(true)
     }
 
+    fn emit_primitive_string_split_protectors_or_branch(
+        &mut self,
+        fallback: crate::emit::ControlTarget,
+        function: &mut Function,
+    ) -> GcLocal<crate::gc_types::IntrinsicPropertyStorage> {
+        use crate::gc_types::{PrimitiveBoxSchema, RealmProtectorsSchema, RealmRecordSchema};
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(fallback);
+        let realm = self.load_current_realm(function);
+        let protectors = s.reserve_non_null_gc_local(function).initialize(
+            s.field(RealmRecordSchema::PROTECTORS)
+                .read(&realm, s, function)
+                .reference()
+                .non_null_or_branch(label, function),
+            function,
+        );
+        realm.clear(function);
+        // %Object.prototype% rows unchanged (immutable null [[Prototype]], no Symbol.split).
+        let object_proto = s
+            .field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
+            .read(&protectors, s, function)
+            .reference();
+        s.field(OrdinaryObjectSchema::PROPERTIES)
+            .read_top(object_proto, function);
+        s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE_ROWS)
+            .read(&protectors, s, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(fallback, function);
+        // %String.prototype% rows unchanged and [[Prototype]] == %Object.prototype%
+        // (proves untouched String.prototype.split and no String.prototype[Symbol.split]).
+        let rows = s.reserve_non_null_gc_local(function).initialize(
+            s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
+                .read(&protectors, s, function)
+                .reference()
+                .non_null_or_branch(label, function),
+            function,
+        );
+        let string_proto = s
+            .field(RealmProtectorsSchema::STRING_PROTOTYPE)
+            .read(&protectors, s, function)
+            .reference();
+        let string_header = s.reserve_non_null_gc_local(function).initialize(
+            s.field(PrimitiveBoxSchema::OBJECT)
+                .read_top(string_proto, function)
+                .reference(),
+            function,
+        );
+        s.field(OrdinaryObjectSchema::PROPERTIES)
+            .read(&string_header, s, function);
+        let _ = rows.load(s, function);
+        function.instruction(&Instruction::RefEq);
+        s.field(OrdinaryObjectSchema::PROTOTYPE)
+            .read(&string_header, s, function);
+        s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
+            .read(&protectors, s, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32And);
+        string_header.clear(function);
+        protectors.clear(function);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(fallback, function);
+        rows
+    }
+
     fn emit_primitive_split_guard(
         &mut self,
         receiver: &ValueLocals,
@@ -2860,12 +2925,80 @@ impl<'a> FunctionBuilder<'a> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        self.emit_original_split_parts(split.binding, split.body, receiver, output, function)
+    }
+
+    fn emit_original_split_parts(
+        &mut self,
+        binding: &str,
+        body: &TypedExpr,
+        receiver: &ValueLocals,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
         self.push_scope();
-        let (_, id) = self.retain_expression_operand(split.binding, receiver, function);
-        let result = self.compile_expr_to_value(split.body, output, function);
+        let (_, id) = self.retain_expression_operand(binding, receiver, function);
+        let result = self.compile_expr_to_value(body, output, function);
         self.pop_scope();
         self.release_local_binding(id, function);
         result
+    }
+
+    fn emit_dynamic_split_prefix_unit(
+        &mut self,
+        input: &GcLocal<StringValue>,
+        unit: I32Local,
+        output: &ValueLocals,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        use crate::gc_types::{CodeUnitArray, StringConstruction};
+        let s = self.runtime_schema();
+        let units = s.reserve_non_null_gc_local(f).initialize(
+            s.field(StringValueSchema::CODE_UNITS)
+                .read(input, s, f)
+                .reference(),
+            f,
+        );
+        let length = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
+        end.set_constant(0, f);
+        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        length.store(f);
+        crate::gc_types::emit_code_unit_find_kernel(&units, end, length, unit, s, f);
+        end.store(f);
+        end.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        output.set_reference(input, s, f);
+        f.instruction(&Instruction::Else);
+        end.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let empty = s
+            .reserve_non_null_gc_local(f)
+            .initialize(self.emit_interned_string_reference("", f)?, f);
+        output.set_reference(&empty, s, f);
+        empty.clear(f);
+        f.instruction(&Instruction::Else);
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        let prefix = StringConstruction::allocate(s, s.reserve_gc_local(f), end, f);
+        prefix.copy_units_from(zero, &units, end, s, f);
+        s.release_i32_local(zero, f);
+        let prefix = s
+            .reserve_non_null_gc_local(f)
+            .initialize(prefix.publish(s, f), f);
+        output.set_reference(&prefix, s, f);
+        prefix.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(end, f);
+        s.release_i32_local(length, f);
+        units.clear(f);
+        Ok(())
     }
 
     fn try_compile_split_prefix(
@@ -2885,36 +3018,223 @@ impl<'a> FunctionBuilder<'a> {
         if !is_zero {
             return Ok(false);
         }
-        let Some(split) = LiteralSplit::of(target) else {
+        if let Some(split) = LiteralSplit::of(target) {
+            let Some(unit) = one_code_unit(split.separator) else {
+                return Ok(false);
+            };
+            let schema = self.runtime_schema();
+            let receiver = schema.reserve_value_local(function);
+            self.compile_expr_to_value(split.receiver, &receiver, function)?;
+            self.emit_propagate_current_throw_if_needed(function);
+            let done = self.open_frame(ControlFrameKind::Block, function);
+            let fallback = self.open_frame(ControlFrameKind::Block, function);
+            self.rarely_taken(fallback, function);
+            receiver.tag().load(function);
+            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+            function.instruction(&Instruction::I32Ne);
+            self.emit_branch_if_to_target(fallback, function);
+            // A non-empty separator always produces an Array with own data
+            // property "0" (via CreateArrayFromList), so reading [0] never
+            // consults Array.prototype; only Object.prototype and
+            // String.prototype protectors can observe or intercept split.
+            let rows = self.emit_primitive_string_split_protectors_or_branch(fallback, function);
+            rows.clear(function);
+            // A primitive String is already coercible, and ToString is identity.
+            // Object receivers can observe both method lookup and coercion.
+            let input = schema.reserve_non_null_gc_local(function).initialize(
+                receiver.cast_reference::<StringValue>(schema, function),
+                function,
+            );
+            self.emit_split_prefix(&input, unit, output, function)?;
+            input.clear(function);
+            self.emit_branch_to_target(done, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            function.rarely_reached();
+            let array = schema.reserve_value_local(function);
+            let previous = self
+                .builtin_entry_guard
+                .replace(crate::emit::BuiltinGuardRegion::Miss);
+            let emitted = (|| -> Result<(), EmitError> {
+                self.emit_original_split(&split, &receiver, &array, function)?;
+                self.compile_property_read_from_locals(target, key, &array, output, function)
+            })();
+            self.builtin_entry_guard = previous;
+            emitted?;
+            array.clear(function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            receiver.clear(function);
+            return Ok(true);
+        }
+        if self.compact_source_operations() {
+            return Ok(false);
+        }
+        let Some(split) = DynamicSplit::of(target) else {
             return Ok(false);
         };
-        let Some(unit) = one_code_unit(split.separator) else {
+        if !split.separator.possible_kinds.contains(ValueKind::String)
+            || matches!(split.separator.expr, ExprIr::String(_))
+        {
             return Ok(false);
+        }
+        let Some(split_property) = self.strings.intrinsic_named_data_property(
+            crate::intrinsics::IntrinsicPropertyLayoutId::StringPrototype,
+            "split",
+        ) else {
+            return Ok(false);
+        };
+        use crate::gc_types::{
+            CodeUnitArray, GcIndex, IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
+            StoredValue,
         };
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
         self.compile_expr_to_value(split.receiver, &receiver, function)?;
         self.emit_propagate_current_throw_if_needed(function);
+        let saved_callee = schema.reserve_value_local(function);
+        let sep_val = schema.reserve_value_local(function);
         let done = self.open_frame(ControlFrameKind::Block, function);
-        let fallback = self.open_frame(ControlFrameKind::Block, function);
-        self.emit_primitive_split_guard(&receiver, fallback, function);
-        // A primitive String is already coercible, and ToString is identity.
-        // Object receivers can observe both method lookup and coercion.
-        let input = schema.reserve_gc_local(function).initialize(
+        let fallback_before_sep = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(fallback_before_sep, function);
+        receiver.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback_before_sep, function);
+        let rows =
+            self.emit_primitive_string_split_protectors_or_branch(fallback_before_sep, function);
+        // Capture %String.prototype.split% before evaluating the separator so a
+        // side-effectful separator that mutates String.prototype.split still
+        // invokes the original callee on the post-separator fallback path.
+        let before_label = self.local_branch_label(fallback_before_sep);
+        let groups = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(IntrinsicPropertyStorageSchema::CACHE)
+                .read(&rows, schema, function)
+                .reference()
+                .non_null_or_branch(before_label, function),
+            function,
+        );
+        rows.clear(function);
+        let slot = schema.reserve_gc_local(function).initialize(
+            schema
+                .array_type::<IntrinsicPropertyValueCache>()
+                .read(
+                    &groups,
+                    GcIndex::Constant(split_property.group().index()),
+                    schema,
+                    function,
+                )
+                .reference(),
+            function,
+        );
+        groups.clear(function);
+        let stored = schema.reserve_non_null_gc_local(function).initialize(
+            slot.sealed_subtype_or_branch::<StoredValue>(schema, before_label, function),
+            function,
+        );
+        slot.clear(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored, &saved_callee, schema, function);
+        stored.clear(function);
+
+        // Receiver is primitive String and %String.prototype.split% is captured:
+        // evaluate separator once in exact JS evaluation order.
+        self.compile_expr_to_value(split.separator, &sep_val, function)?;
+        self.emit_propagate_current_throw_if_needed(function);
+
+        let fallback_after_sep = self.open_frame(ControlFrameKind::Block, function);
+        self.rarely_taken(fallback_after_sep, function);
+        sep_val.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback_after_sep, function);
+        let sep_is_pure_local = matches!(
+            &split.separator.expr,
+            ExprIr::Identifier(name) if self.lookup_binding(name).is_some()
+        );
+        if !sep_is_pure_local {
+            // Re-verify protectors in case separator evaluation installed
+            // Symbol.split on String.prototype or Object.prototype.
+            let rechecked =
+                self.emit_primitive_string_split_protectors_or_branch(fallback_after_sep, function);
+            rechecked.clear(function);
+        }
+        let sep_str = schema.reserve_non_null_gc_local(function).initialize(
+            sep_val.cast_reference::<StringValue>(schema, function),
+            function,
+        );
+        let sep_units = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(StringValueSchema::CODE_UNITS)
+                .read(&sep_str, schema, function)
+                .reference(),
+            function,
+        );
+        sep_str.clear(function);
+        schema
+            .array_type::<CodeUnitArray>()
+            .length(&sep_units, schema, function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(fallback_after_sep, function);
+        let unit = schema.reserve_i32_local(function);
+        schema
+            .array_type::<CodeUnitArray>()
+            .read(&sep_units, GcIndex::Constant(0), schema, function)
+            .store(unit, function);
+        sep_units.clear(function);
+        let input = schema.reserve_non_null_gc_local(function).initialize(
             receiver.cast_reference::<StringValue>(schema, function),
             function,
         );
-        self.emit_split_prefix(&input, unit, output, function)?;
+        self.emit_dynamic_split_prefix_unit(&input, unit, output, function)?;
         input.clear(function);
+        schema.release_i32_local(unit, function);
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        function.rarely_reached();
+        // Separator was not a 1-unit String or mutated protectors: invoke the
+        // already-captured callee with the already-evaluated separator, then [0].
+        let array_after = schema.reserve_value_local(function);
+        let previous = self
+            .builtin_entry_guard
+            .replace(crate::emit::BuiltinGuardRegion::Miss);
+        let emitted = (|| -> Result<(), EmitError> {
+            self.emit_pre_evaluated_fallback_call(
+                &saved_callee,
+                &receiver,
+                &[&sep_val],
+                &crate::functions::CallContinuation::Continue,
+                &array_after,
+                function,
+            )?;
+            self.compile_property_read_from_locals(target, key, &array_after, output, function)
+        })();
+        self.builtin_entry_guard = previous;
+        emitted?;
+        array_after.clear(function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
         let array = schema.reserve_value_local(function);
-        self.emit_original_split(&split, &receiver, &array, function)?;
-        self.compile_property_read_from_locals(target, key, &array, output, function)?;
+        let previous = self
+            .builtin_entry_guard
+            .replace(crate::emit::BuiltinGuardRegion::Miss);
+        let emitted = (|| -> Result<(), EmitError> {
+            self.emit_original_split_parts(split.binding, split.body, &receiver, &array, function)?;
+            self.compile_property_read_from_locals(target, key, &array, output, function)
+        })();
+        self.builtin_entry_guard = previous;
+        emitted?;
         array.clear(function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        sep_val.clear(function);
+        saved_callee.clear(function);
         receiver.clear(function);
         Ok(true)
     }
@@ -2957,6 +3277,34 @@ impl<'a> LiteralSplit<'a> {
     }
 }
 
+struct DynamicSplit<'a> {
+    receiver: &'a TypedExpr,
+    binding: &'a str,
+    body: &'a TypedExpr,
+    separator: &'a TypedExpr,
+}
+
+impl<'a> DynamicSplit<'a> {
+    fn of(expr: &'a TypedExpr) -> Option<Self> {
+        let ExprIr::MaterializeBinding { name, value, body } = &expr.expr else {
+            return None;
+        };
+        let (_, _, arg) = single_arg_method_call(body, name, "split")?;
+        if matches!(
+            arg.expr,
+            ExprIr::SpreadArgument(_) | ExprIr::CapturedArgumentList(_)
+        ) {
+            return None;
+        }
+        Some(Self {
+            receiver: value,
+            binding: name,
+            body,
+            separator: arg,
+        })
+    }
+}
+
 struct SplitJoinStage<'a> {
     split: LiteralSplit<'a>,
     binding: &'a str,
@@ -2982,11 +3330,11 @@ impl<'a> SplitJoinStage<'a> {
     }
 }
 
-fn literal_method_call<'a>(
+fn single_arg_method_call<'a>(
     body: &'a TypedExpr,
     binding: &str,
     method: &str,
-) -> Option<(&'a TypedExpr, &'a TypedExpr, &'a [TypedExpr], &'a str)> {
+) -> Option<(&'a TypedExpr, &'a TypedExpr, &'a TypedExpr)> {
     let ExprIr::CallIndirect {
         direct_eval: None,
         static_regexp_compilation: None,
@@ -3013,12 +3361,23 @@ fn literal_method_call<'a>(
         }
         _ => false,
     };
-    let [TypedExpr {
-        expr: ExprIr::String(literal),
-        ..
-    }] = args.as_slice()
-    else {
+    let [arg] = args.as_slice() else {
         return None;
     };
-    (is_receiver(this_arg) && is_method).then_some((callee, this_arg, args, literal))
+    (is_receiver(this_arg) && is_method).then_some((callee, this_arg, arg))
+}
+
+fn literal_method_call<'a>(
+    body: &'a TypedExpr,
+    binding: &str,
+    method: &str,
+) -> Option<(&'a TypedExpr, &'a TypedExpr, &'a [TypedExpr], &'a str)> {
+    let (callee, this_arg, arg) = single_arg_method_call(body, binding, method)?;
+    let ExprIr::String(literal) = &arg.expr else {
+        return None;
+    };
+    let ExprIr::CallIndirect { args, .. } = &body.expr else {
+        unreachable!();
+    };
+    Some((callee, this_arg, args, literal))
 }

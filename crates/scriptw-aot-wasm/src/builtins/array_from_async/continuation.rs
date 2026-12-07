@@ -164,6 +164,58 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
+        let index = self.emit_af_index(state, f);
+        let too_many = s.reserve_i32_local(f);
+        index.load(f);
+        f.instruction(&Instruction::I64Const(9_007_199_254_740_991));
+        f.instruction(&Instruction::I64GeU);
+        too_many.store(f);
+        s.release_i64_local(index, f);
+        let context = self
+            .current_function_context()
+            .expect("ArrayFromAsyncDrive requires a callable context");
+        s.call_helper(
+            crate::runtime_helpers::ArrayFromAsyncDriveArguments::new(
+                state,
+                too_many,
+                context,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.runtime_helper_base()?,
+            f,
+        );
+        s.release_i32_local(too_many, f);
+        // Await is the only continuation; no further source Get runs here.
+        self.emit_branch_to_target(exit, f);
+        Ok(())
+    }
+
+    pub(crate) fn compile_array_from_async_drive_helper(&mut self) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            ArrayFromAsyncDriveParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::ArrayFromAsyncDrive);
+        let parameters = self.helper_parameters::<ArrayFromAsyncDriveParameters>(&mut f);
+        self.completion().initialize(&mut f);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_af_drive_kernel(&parameters.state, parameters.too_many, exit, &mut f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.clear_helper_function_context(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_af_drive_kernel(
+        &mut self,
+        state: &GcLocal<ArrayFromAsyncState>,
+        too_many: I32Local,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
         let mode = self.emit_af_mode(state, f);
         let index = self.emit_af_index(state, f);
         let pending = s.reserve_completion(f);
@@ -200,9 +252,7 @@ impl FunctionBuilder<'_> {
         self.emit_af_await_abrupt(state, AwaitPhase::Input, exit, f)?;
         s.release_i64_local(length, f);
         f.instruction(&Instruction::Else);
-        index.load(f);
-        f.instruction(&Instruction::I64Const(9_007_199_254_740_991));
-        f.instruction(&Instruction::I64GeU);
+        too_many.load(f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_throw_current_function_realm_type_error(
             RuntimeErrorMessage::ARRAY_FROMASYNC_ITERATOR_PRODUCED_TOO_MANY_VALUES,
@@ -497,6 +547,51 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
     fn emit_af_close_or_reject(
+        &mut self,
+        state: &GcLocal<ArrayFromAsyncState>,
+        error: &ValueLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        let context = self
+            .current_function_context()
+            .expect("ArrayFromAsyncCloseOrReject requires a callable context");
+        s.call_helper(
+            crate::runtime_helpers::ArrayFromAsyncCloseOrRejectArguments::new(
+                state,
+                error,
+                context,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.runtime_helper_base()?,
+            f,
+        );
+        self.emit_branch_to_target(exit, f);
+        Ok(())
+    }
+
+    pub(crate) fn compile_array_from_async_close_or_reject_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        use crate::runtime_helpers::{
+            ArrayFromAsyncCloseOrRejectParameters, HelperParameters, RuntimeHelperId,
+        };
+        let mut f = self.begin_helper_body(RuntimeHelperId::ArrayFromAsyncCloseOrReject);
+        let parameters = self.helper_parameters::<ArrayFromAsyncCloseOrRejectParameters>(&mut f);
+        self.completion().initialize(&mut f);
+        let exit = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_af_close_or_reject_kernel(&parameters.state, &parameters.error, exit, &mut f)?;
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.clear_helper_function_context(&mut f);
+        parameters.release(&mut f);
+        f.instruction(&Instruction::End);
+        Ok(self.finish_function(f))
+    }
+
+    fn emit_af_close_or_reject_kernel(
         &mut self,
         state: &GcLocal<ArrayFromAsyncState>,
         error: &ValueLocals,

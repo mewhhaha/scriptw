@@ -430,14 +430,17 @@ fn lexical_read_tdz_branches_share_one_runtime_error_without_erasing_reads() {
         .name("lexical-read-error-emission".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            // A captured `let` is read through its cell and can be read before
-            // its declaration runs; a parameter cell is initialized first.
+            // A captured `let` whose closures escape before its declaration can
+            // be observed uninitialized; putting each read in its own guarded
+            // branch prevents intra-function monotonic-latch deduplication.
             let source = format!(
-                "function outer() {{ let value = 0;\n\
-                 function single() {{ value; }}\n\
-                 function repeated() {{ {} }}\n\
-                 return [single, repeated]; }}\nouter();",
-                "value;\n".repeat(READS)
+                "function outer() {{\n\
+                 function single(k) {{ if (k) value; }}\n\
+                 function repeated(k) {{ {} }}\n\
+                 let out = [single, repeated];\n\
+                 let value = 0;\n\
+                 return out; }}\nouter();",
+                "if (k) value;\n".repeat(READS)
             );
             let parsed =
                 parse(&source, ParseOptions::script()).expect("lexical read source parses");
