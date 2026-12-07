@@ -1,5 +1,5 @@
 //! A site record owns only immutable shape/key metadata, slots and positions.
-//! Every use reloads the receiver's live storage and SoA values after
+//! Every use reloads the receiver's live storage and packed values after
 //! intervening code.
 //!
 //! A static read site that meets several receivers keeps a bounded chain of
@@ -611,30 +611,27 @@ impl FunctionBuilder<'_> {
         let object = schema
             .reserve_gc_local(&mut f)
             .initialize(header.load(schema, &mut f).require_non_null(&mut f), &mut f);
-        let base = schema.reserve_gc_local(&mut f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, &mut f)
-                .reference(),
-            &mut f,
-        );
-        base.is_subtype::<CompactDataStorage>(schema, &mut f);
+        let compact_shape = schema
+            .reserve_gc_local::<CompactDataShape, Nullable>(&mut f)
+            .initialize_null(schema, &mut f);
+        schema.emit_ordinary_compact_shape(&object, &compact_shape, &mut f);
+        compact_shape.load(schema, &mut f).is_null(&mut f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, &mut f);
-        let storage = schema.reserve_gc_local(&mut f).initialize(
-            base.load(schema, &mut f)
-                .cast_subtype::<CompactDataStorage>(schema, &mut f),
+        let shape = schema.reserve_gc_local(&mut f).initialize(
+            compact_shape.load(schema, &mut f).require_non_null(&mut f),
             &mut f,
         );
         // Native callable shapes have primitive keys/attributes only; cached
         // values are always reloaded from this callable's current own storage.
         self.emit_cached_compact_read_hit(
-            &p.target, &p.key, &object, &storage, cache, &result, handled, &mut f,
+            &p.target, &p.key, &object, &shape, cache, &result, handled, &mut f,
         )?;
         handled.load(&mut f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, &mut f);
         let slot = schema.reserve_i32_local(&mut f);
-        self.emit_compact_slot_probe(&storage, &p.key, slot, handled, &mut f)?;
+        self.emit_compact_shape_slot_probe(&shape, &p.key, slot, handled, &mut f);
         handled.load(&mut f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, &mut f);
@@ -650,13 +647,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         handled.load(&mut f);
         self.open_frame(ControlFrameKind::If, &mut f);
-        let shape = schema.reserve_gc_local(&mut f).initialize(
-            schema
-                .field(CompactDataStorageSchema::SHAPE)
-                .read(&storage, schema, &mut f)
-                .reference(),
-            &mut f,
-        );
         schema.field(OwnDataReadCacheSchema::SHAPE).write(
             cache,
             GcOperand::nullable_reference(&shape, schema),
@@ -669,17 +659,25 @@ impl FunctionBuilder<'_> {
             schema,
             &mut f,
         );
-        shape.clear(&mut f);
-        self.emit_cached_compact_value(&storage, slot, &result, &mut f);
+        self.emit_cached_compact_value(&object, slot, &result, &mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         schema.release_i32_local(slot, &mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        storage.clear(&mut f);
+        shape.clear(&mut f);
         f.instruction(&Instruction::Else);
         // A dictionary or intrinsic receiver answers its own data property
         // here. Absence, accessors and exotic receivers keep the general Get.
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(&mut f)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, &mut f)
+                    .reference(),
+                &mut f,
+            );
         let own_value = schema.reserve_value_local(&mut f);
         base.is_subtype::<OrdinaryPropertyStorage>(schema, &mut f);
         self.open_frame(ControlFrameKind::If, &mut f);
@@ -766,9 +764,10 @@ impl FunctionBuilder<'_> {
         result.set_normal(&own_value, &mut f);
         f.instruction(&Instruction::End);
         own_value.clear(&mut f);
+        base.clear(&mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        base.clear(&mut f);
+        compact_shape.clear(&mut f);
         object.clear(&mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

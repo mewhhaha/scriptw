@@ -269,49 +269,41 @@ impl FunctionBuilder<'_> {
             .array_type::<CompactShapeKeys>()
             .length(&keys, schema, &mut f);
         length.store(&mut f);
-        let selected = schema
-            .reserve_gc_local::<CompactDataStorage, Nullable>(&mut f)
+        let undef = schema.reserve_eqref_local(&mut f);
+        let _ = schema.packed_undefined(&mut f);
+        undef.store(&mut f);
+        let result = schema
+            .reserve_gc_local::<OrdinaryObject, Nullable>(&mut f)
             .initialize_null(schema, &mut f);
-        // Unsigned (length - 1) < 2 admits exactly one or two keys, including
-        // rejection of the wrapping zero-key case. Larger shapes keep SoA.
+        // 0..=4 keys live inline in the OrdinaryObject header; >4 keys allocate
+        // one PackedValueTable + ArrayCompactDataStorage.
         length.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Sub);
         f.instruction(&Instruction::I32Const(super::INLINE_COMPACT_FIELDS as i32));
-        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::I32LeU);
         f.instruction(&Instruction::If(BlockType::Empty));
-        let undefined = WasmRuntimeValueTag::Undefined as i32;
-        let all_undefined = undefined | (undefined << 8) | (undefined << 16) | (undefined << 24);
-        let inline = schema.reserve_gc_local(&mut f).initialize(
-            schema.struct_type::<InlineCompactDataStorage>().construct(
-                (
-                    GcOperand::reference(&p.shape, schema),
-                    GcOperand::i32(all_undefined),
-                    GcOperand::i64(0),
-                    GcOperand::i64(0),
-                    GcOperand::i64(0),
-                    GcOperand::i64(0),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                ),
+        let object = schema.reserve_gc_local(&mut f).initialize(
+            self.emit_alloc_inline_compact_object_with_prototype(
+                &p.prototype,
+                &p.shape,
+                &[None, None, None, None],
                 &mut f,
             ),
             &mut f,
         );
-        selected.replace(
-            inline
-                .load(schema, &mut f)
-                .upcast::<CompactDataStorage>()
-                .nullable(),
-            &mut f,
-        );
-        inline.clear(&mut f);
+        for slot in 0..super::INLINE_COMPACT_FIELDS as u32 {
+            length.load(&mut f);
+            f.instruction(&Instruction::I32Const(slot as i32));
+            f.instruction(&Instruction::I32GtU);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            schema.emit_ordinary_inline_slot_write_const(&object, slot, &undef, &mut f);
+            f.instruction(&Instruction::End);
+        }
+        result.replace(object.load(schema, &mut f).nullable(), &mut f);
+        object.clear(&mut f);
         f.instruction(&Instruction::Else);
-        let tags = schema.reserve_gc_local(&mut f).initialize(
-            schema.array_type::<CompactTagArray>().filled(
-                GcOperand::i32(WasmRuntimeValueTag::Undefined as i32),
+        let values = schema.reserve_gc_local(&mut f).initialize(
+            schema.array_type::<PackedValueTable>().filled(
+                GcOperand::eq_reference(&undef),
                 length,
                 &mut f,
             ),
@@ -321,44 +313,30 @@ impl FunctionBuilder<'_> {
             schema.struct_type::<ArrayCompactDataStorage>().construct(
                 (
                     GcOperand::reference(&p.shape, schema),
-                    GcOperand::reference(&tags, schema),
-                    GcOperand::null(schema),
-                    GcOperand::null(schema),
+                    GcOperand::reference(&values, schema),
                 ),
                 &mut f,
             ),
             &mut f,
         );
-        selected.replace(
-            array
-                .load(schema, &mut f)
-                .upcast::<CompactDataStorage>()
-                .nullable(),
-            &mut f,
-        );
-        array.clear(&mut f);
-        tags.clear(&mut f);
-        f.instruction(&Instruction::End);
-        let compact = schema.reserve_gc_local(&mut f).initialize(
-            selected.load(schema, &mut f).require_non_null(&mut f),
-            &mut f,
-        );
-        selected.clear(&mut f);
         let base = schema
             .reserve_gc_local(&mut f)
-            .initialize(compact.load(schema, &mut f).upcast(), &mut f);
+            .initialize(array.load(schema, &mut f).upcast(), &mut f);
         let mutable = schema.reserve_i32_local(&mut f);
-        f.instruction(&Instruction::I32Const(0));
-        mutable.store(&mut f);
+        mutable.set_constant(0, &mut f);
         let object =
             self.emit_alloc_object_header_with_storage(&p.prototype, mutable, &base, &mut f);
-        base.clear(&mut f);
-        compact.clear(&mut f);
-        keys.clear(&mut f);
+        result.replace(object.nullable(), &mut f);
         schema.release_i32_local(mutable, &mut f);
+        base.clear(&mut f);
+        array.clear(&mut f);
+        values.clear(&mut f);
+        f.instruction(&Instruction::End);
+        let _ = result.load(schema, &mut f).require_non_null(&mut f);
+        result.clear(&mut f);
+        undef.release(&mut f);
         schema.release_i32_local(length, &mut f);
-        // Keep the actual header on the operand stack through root retirement.
-        let _ = object;
+        keys.clear(&mut f);
         p.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))

@@ -20,17 +20,9 @@ impl FunctionBuilder<'_> {
         ordinal.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let empty = s
-            .reserve_gc_local(f)
-            .initialize(s.empty_compact_storage(f), f);
-        scratch.prefix_shape.replace(
-            s.field(ArrayCompactDataStorageSchema::SHAPE)
-                .read(&empty, s, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        empty.clear(f);
+        scratch
+            .prefix_shape
+            .replace(s.empty_compact_shape(f).nullable(), f);
         f.instruction(&Instruction::Else);
         scratch.prefix_shape.load(s, f).is_null(f);
         self.emit_branch_if_to_target(fallback, f);

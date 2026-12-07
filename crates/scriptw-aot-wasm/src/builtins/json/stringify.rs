@@ -1405,10 +1405,10 @@ impl FunctionBuilder<'_> {
         let replacer_keys = s
             .reserve_gc_local::<ValueArray, Nullable>(f)
             .initialize_null(s, f);
-        // A plain data object's own keys and values: its compact storage as
-        // captured here and that storage's immutable shape keys.
+        // A plain data object's own keys and values: its compact shape as
+        // captured here and that shape's immutable keys.
         let plain = s
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(s, f);
         let plain_keys = s
             .reserve_gc_local::<CompactShapeKeys, Nullable>(f)
@@ -1492,7 +1492,7 @@ impl FunctionBuilder<'_> {
         );
         property_list.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let captured = self.emit_plain_data_object_storage(value, f);
+        let captured = self.emit_json_plain_data_object_shape(value, f);
         plain.replace(captured.load(s, f), f);
         captured.clear(f);
         plain.load(s, f).is_null(f);
@@ -1505,16 +1505,21 @@ impl FunctionBuilder<'_> {
         length.store(f);
         f.instruction(&Instruction::Else);
         // The shape's keys, in order, are EnumerableOwnProperties(value, key).
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
             .initialize(plain.load(s, f).require_non_null(f), f);
-        let shape_keys = self.emit_compact_shape_keys(&storage, f);
+        let shape_keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&shape, s, f)
+                .reference(),
+            f,
+        );
         s.array_type::<CompactShapeKeys>().length(&shape_keys, s, f);
         f.instruction(&Instruction::I64ExtendI32U);
         length.store(f);
         plain_keys.replace(shape_keys.load(s, f).nullable(), f);
         shape_keys.clear(f);
-        storage.clear(f);
+        shape.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::Else);
@@ -1625,11 +1630,11 @@ impl FunctionBuilder<'_> {
         let changed = self.open_frame(ControlFrameKind::Block, f);
         plain.load(s, f).is_null(f);
         self.emit_branch_if_to_target(changed, f);
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
             .initialize(plain.load(s, f).require_non_null(f), f);
-        self.emit_plain_data_object_value_or_branch(value, &storage, item, &entry, changed, f);
-        storage.clear(f);
+        self.emit_json_plain_data_object_value_or_branch(value, &shape, item, &entry, changed, f);
+        shape.clear(f);
         self.emit_branch_to_target(got, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -1750,5 +1755,129 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(gap_length, f);
         gap.clear(f);
         Ok(())
+    }
+
+    /// The compact shape of `value` when the shape's keys, in order, are
+    /// exactly its enumerable own property keys and every one names a default
+    /// data property; null for every other value. Observes nothing.
+    pub(super) fn emit_json_plain_data_object_shape(
+        &mut self,
+        value: &ValueLocals,
+        f: &mut Function,
+    ) -> GcLocal<CompactDataShape, Nullable> {
+        let s = self.runtime_schema();
+        let result = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        let candidate = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        let declined = self.open_frame(ControlFrameKind::Block, f);
+        let object = s.reserve_gc_local(f).initialize(
+            value.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(declined),
+                f,
+            ),
+            f,
+        );
+        s.emit_ordinary_compact_shape(&object, &candidate, f);
+        object.clear(f);
+        let shape = s.reserve_gc_local(f).initialize(
+            candidate.non_null_or_branch(self.local_branch_label(declined), f),
+            f,
+        );
+        s.field(CompactDataShapeSchema::OWN_KEYS_ORDERED)
+            .read(&shape, s, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(declined, f);
+        s.field(CompactDataShapeSchema::ATTRIBUTES)
+            .read(&shape, s, f);
+        let attributes = crate::heap::StoredPropertyAttributes::Data {
+            writable: true,
+            enumerable: true,
+            configurable: true,
+        }
+        .descriptor_word();
+        f.instruction(&Instruction::I32Const(attributes.as_i32()));
+        f.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(declined, f);
+        result.replace(shape.load(s, f).nullable(), f);
+        shape.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        candidate.clear(f);
+        result
+    }
+
+    /// The live value of the property at `slot` when `object` still has `shape`;
+    /// branches to `changed`, having observed nothing, otherwise.
+    pub(super) fn emit_json_plain_data_object_value_or_branch(
+        &mut self,
+        object: &ValueLocals,
+        shape: &GcLocal<CompactDataShape>,
+        slot: I32Local,
+        value: &ValueLocals,
+        changed: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let header = s
+            .reserve_gc_local(f)
+            .initialize(object.cast_reference::<OrdinaryObject>(s, f), f);
+        self.emit_json_plain_data_header_value_or_branch(&header, shape, slot, value, changed, f);
+        header.clear(f);
+    }
+
+    /// Same check and compact slot read when the caller already holds the cast
+    /// `OrdinaryObject` header.
+    pub(super) fn emit_json_plain_data_header_value_or_branch(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        shape: &GcLocal<CompactDataShape>,
+        slot: I32Local,
+        value: &ValueLocals,
+        changed: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(header, s, f)
+            .reference();
+        let _ = shape.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_inline_compact_value_at(header, slot, value, f);
+        f.instruction(&Instruction::Else);
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, s, f)
+                    .reference(),
+                f,
+            );
+        let array = s.reserve_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(changed),
+                f,
+            ),
+            f,
+        );
+        properties.clear(f);
+        let _ = s
+            .field(ArrayCompactDataStorageSchema::SHAPE)
+            .read(&array, s, f)
+            .reference();
+        let _ = shape.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(changed, f);
+        self.emit_array_compact_value_at(&array, slot, value, f);
+        array.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
     }
 }

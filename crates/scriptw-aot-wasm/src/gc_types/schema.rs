@@ -99,11 +99,16 @@ macro_rules! with_gc_layout_schema {
         }
         struct OrdinaryObject: JavaScriptObject => OrdinaryObjectSchema {
             PROTOTYPE: GcRef<JavaScriptObject>, Mutable, Nullable;
-            PROPERTIES: GcRef<ObjectPropertyStorage>, Mutable, NonNullable;
+            PROPERTIES: GcRef<ObjectPropertyStorage>, Mutable, Nullable;
             PRIVATE_ELEMENTS: GcRef<PrivateElementTable>, Mutable, NonNullable;
+            INLINE_SHAPE: GcRef<CompactDataShape>, Mutable, Nullable;
+            KEY_HASH_ID: I64Value, Mutable, NonNullable;
             EXTENSIBLE: bool, Mutable, NonNullable;
             IMMUTABLE_PROTOTYPE: bool, Immutable, NonNullable;
-            KEY_HASH_ID: I64Value, Mutable, NonNullable;
+            SLOT0: AnyGcRef, Mutable, Nullable;
+            SLOT1: AnyGcRef, Mutable, Nullable;
+            SLOT2: AnyGcRef, Mutable, Nullable;
+            SLOT3: AnyGcRef, Mutable, Nullable;
         }
         struct PropertyDescriptor => PropertyDescriptorSchema {
             FLAGS: crate::heap::DescriptorWord, Mutable, NonNullable;
@@ -178,35 +183,13 @@ macro_rules! with_gc_layout_schema {
         struct InlineSymbolPropertyStorage: ObjectPropertyStorage => InlineSymbolPropertyStorageSchema {
             KEY0: GcRef<SymbolValue>, Immutable, NonNullable;
             KEY1: GcRef<SymbolValue>, Mutable, Nullable;
-            SCALAR0: I64Value, Immutable, NonNullable;
-            SCALAR1: I64Value, Mutable, NonNullable;
-            REFERENCE0: AnyGcRef, Immutable, Nullable;
-            REFERENCE1: AnyGcRef, Mutable, Nullable;
-            TAG0: I32Value, Immutable, NonNullable;
-            TAG1: I32Value, Mutable, NonNullable;
+            VALUE0: AnyGcRef, Immutable, Nullable;
+            VALUE1: AnyGcRef, Mutable, Nullable;
         }
-        struct CompactDataStorage: ObjectPropertyStorage => CompactDataStorageSchema {
+        // Compact out-of-line storage for >4 own data properties (<=4 live inline on OrdinaryObject).
+        struct ArrayCompactDataStorage: ObjectPropertyStorage => ArrayCompactDataStorageSchema {
             SHAPE: GcRef<CompactDataShape>, Immutable, NonNullable;
-        }
-        // Concrete subtypes repeat the inherited prefix in their physical layout.
-        struct ArrayCompactDataStorage: CompactDataStorage => ArrayCompactDataStorageSchema {
-            SHAPE: GcRef<CompactDataShape>, Immutable, NonNullable;
-            TAGS: GcRef<CompactTagArray>, Immutable, NonNullable;
-            SCALARS: GcRef<CompactScalarArray>, Mutable, Nullable;
-            // Null backing means every slot has a null reference payload.
-            REFERENCES: GcRef<CompactReferenceArray>, Mutable, Nullable;
-        }
-        struct InlineCompactDataStorage: CompactDataStorage => InlineCompactDataStorageSchema {
-            SHAPE: GcRef<CompactDataShape>, Immutable, NonNullable;
-            PACKED_TAGS: I32Value, Mutable, NonNullable;
-            SCALAR0: I64Value, Mutable, NonNullable;
-            SCALAR1: I64Value, Mutable, NonNullable;
-            SCALAR2: I64Value, Mutable, NonNullable;
-            SCALAR3: I64Value, Mutable, NonNullable;
-            REFERENCE0: AnyGcRef, Mutable, Nullable;
-            REFERENCE1: AnyGcRef, Mutable, Nullable;
-            REFERENCE2: AnyGcRef, Mutable, Nullable;
-            REFERENCE3: AnyGcRef, Mutable, Nullable;
+            VALUES: GcRef<PackedValueTable>, Immutable, NonNullable;
         }
         // Shape graphs retain only immutable primitive string metadata.
         struct CompactDataShape => CompactDataShapeSchema {
@@ -619,12 +602,12 @@ macro_rules! with_gc_layout_schema {
             IMPORT_CELLS: GcRef<BindingCellTable>, Immutable, NonNullable;
         }
         struct BindingCell => BindingCellSchema {
-            VALUE_SCALAR: I64Value, Mutable, NonNullable;
-            VALUE_TAG: I32Value, Mutable, NonNullable;
-            VALUE_REFERENCE: AnyGcRef, Mutable, Nullable;
+            VALUE: AnyGcRef, Mutable, Nullable;
             INITIALIZED: bool, Mutable, NonNullable;
             MUTABLE: bool, Immutable, NonNullable;
             IMMUTABLE_STRICT: bool, Immutable, NonNullable;
+            // Validated ArrayAccumulatorU64NextIndexSlot state; never a JS Number.
+            ARRAY_ACCUMULATION_INDEX: I64Value, Mutable, NonNullable;
             // Module linking fills this edge after named entries have already
             // retained the importing cell. Own initialization/const metadata
             // remains distinct from the ultimate exporter's TDZ/value state.
@@ -634,8 +617,6 @@ macro_rules! with_gc_layout_schema {
             CAPTURED_ENVIRONMENT: GcRef<Environment>, Mutable, Nullable;
             SYNC_DISPOSE_CAPABILITY: GcRef<ActivationSyncDisposeCapability>, Mutable, Nullable;
             ASYNC_DISPOSE_CAPABILITY: GcRef<ActivationAsyncDisposeCapability>, Mutable, Nullable;
-            // Validated ArrayAccumulatorU64NextIndexSlot state; never a JS Number.
-            ARRAY_ACCUMULATION_INDEX: I64Value, Mutable, NonNullable;
             // Compiler-private suspended Reference Record, never a JS value.
             CAPTURED_IDENTIFIER_REFERENCE: GcRef<EnvironmentIdentifierReferenceRecord>, Mutable, Nullable;
             // Actual suspended array-pattern IteratorRecord, never a JS value.
@@ -763,7 +744,7 @@ macro_rules! with_gc_layout_schema {
             REMAINING_KEYS: GcRef<PropertyKeyTable>, Mutable, Nullable;
             NEXT_KEY: I32Value, Mutable, NonNullable;
             VISITED_SET: GcRef<SetObject>, Mutable, Nullable;
-            COMPACT_STORAGE: GcRef<CompactDataStorage>, Mutable, Nullable;
+            COMPACT_SHAPE: GcRef<CompactDataShape>, Mutable, Nullable;
             PREFIX_FOUND_BITS: I64Value, Mutable, NonNullable;
         }
         struct IteratorRecord => IteratorRecordSchema {

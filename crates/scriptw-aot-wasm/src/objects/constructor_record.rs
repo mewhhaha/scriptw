@@ -205,13 +205,39 @@ impl FunctionBuilder<'_> {
             }
             values.push(value);
         }
-        let storage = schema.reserve_gc_local(f).initialize(
-            super::plain_data_literal::emit_fixed_array_compact_storage(schema, &shape, &values, f),
+        let mut packed = Vec::with_capacity(values.len());
+        for value in &values {
+            let slot = schema.reserve_eqref_local(f);
+            self.emit_pack_value_to_eqref(value, &slot, f);
+            packed.push(slot);
+        }
+        let table = schema.reserve_non_null_gc_local(f).initialize(
+            schema
+                .array_type::<PackedValueTable>()
+                .fixed(packed.iter().map(GcOperand::eq_reference), f),
             f,
         );
+        for slot in packed.into_iter().rev() {
+            slot.release(f);
+        }
+        let storage = schema.reserve_non_null_gc_local(f).initialize(
+            schema
+                .struct_type::<ArrayCompactDataStorage>()
+                .construct(
+                    (
+                        GcOperand::reference(&shape, schema),
+                        GcOperand::reference(&table, schema),
+                    ),
+                    f,
+                )
+                .upcast::<ObjectPropertyStorage>(),
+            f,
+        );
+        table.clear(f);
+        schema.emit_clear_ordinary_inline_slots(&receiver, f);
         schema.field(OrdinaryObjectSchema::PROPERTIES).write(
             &receiver,
-            GcOperand::reference(&storage, schema),
+            GcOperand::nullable_reference(&storage, schema),
             schema,
             f,
         );
@@ -237,9 +263,11 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        s.field(OrdinaryObjectSchema::PROPERTIES)
-            .read(receiver, s, f);
-        s.empty_compact_storage(f);
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(receiver, s, f)
+            .reference();
+        let _ = s.empty_compact_shape(f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(fallback, f);
@@ -277,16 +305,21 @@ impl FunctionBuilder<'_> {
             .is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(fallback, f);
-        let properties = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&prototype, s, f)
-                .reference(),
-            f,
-        );
-        properties.load(s, f);
-        s.empty_compact_storage(f);
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&prototype, s, f)
+            .reference();
+        let _ = s.empty_compact_shape(f);
         f.instruction(&Instruction::RefEq);
         self.emit_branch_if_to_target(safe_proto, f);
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&prototype, s, f)
+                    .reference(),
+                f,
+            );
         properties.load(s, f);
         f.instruction(&Instruction::RefTestNonNull(
             s.reference_type::<OrdinaryPropertyStorage>(GcNullability::NonNullable)

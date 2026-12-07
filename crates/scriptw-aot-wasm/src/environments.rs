@@ -4,9 +4,9 @@ use crate::gc_types::{
     ArgumentsObject, ArrayObject, BindingCell, BindingCellSchema, BindingCellTable,
     DeclarativeEnvironment, DeclarativeEnvironmentSchema, DirectEvalDerivedBindings,
     DirectEvalDerivedBindingsSchema, DirectEvalExecutionContext, DirectEvalExecutionContextSchema,
-    Environment, EnvironmentSchema, FunctionObject, GcFieldNullability, GcIndex, GcLocal,
-    GcOperand, I32Local, NamedBindingTable, NonNullable, Nullable, ObjectEnvironment, RealmRecord,
-    ScalarValue, StoredValue, StringValue, ValueArray, ValueLocals,
+    Environment, EnvironmentSchema, EqRefLocal, FunctionObject, GcFieldNullability, GcIndex,
+    GcLocal, GcOperand, I32Local, NamedBindingTable, NonNullable, Nullable, ObjectEnvironment,
+    RealmRecord, ScalarValue, StoredValue, StringValue, ValueArray, ValueLocals,
 };
 use scriptw_ir::{LexicalEnvironmentIr, NativeErrorKind, DIRECT_EVAL_EXECUTION_CONTEXT_NAME};
 
@@ -843,7 +843,7 @@ impl<'a> FunctionBuilder<'a> {
                 .store(initialized, function);
             schema
                 .struct_type::<BindingCell>()
-                .read_value(cell, value, schema, function);
+                .read_value(cell, value, schema, self.runtime_helper_base, function);
             return initialized;
         }
         let source = schema
@@ -874,7 +874,7 @@ impl<'a> FunctionBuilder<'a> {
             .store(initialized, function);
         schema
             .struct_type::<BindingCell>()
-            .read_value(&source, value, schema, function);
+            .read_value(&source, value, schema, self.runtime_helper_base, function);
         target.clear(function);
         source.clear(function);
         initialized
@@ -892,7 +892,7 @@ impl<'a> FunctionBuilder<'a> {
         if !self.cells_may_be_linked() {
             schema
                 .struct_type::<BindingCell>()
-                .read_value(cell, value, schema, function);
+                .read_value(cell, value, schema, self.runtime_helper_base, function);
             return;
         }
         let source = schema
@@ -917,7 +917,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         schema
             .struct_type::<BindingCell>()
-            .read_value(&source, value, schema, function);
+            .read_value(&source, value, schema, self.runtime_helper_base, function);
         target.clear(function);
         source.clear(function);
     }
@@ -1170,7 +1170,7 @@ impl<'a> FunctionBuilder<'a> {
         let schema = self.runtime_schema();
         schema
             .struct_type::<BindingCell>()
-            .write_value(cell, value, schema, function);
+            .write_value(cell, value, schema, self.runtime_helper_base, function);
     }
 
     pub(crate) fn emit_allocate_environment_cells(
@@ -1179,8 +1179,9 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> GcLocal<BindingCellTable> {
         let schema = self.runtime_schema();
-        let undefined = schema.reserve_value_local(function);
-        undefined.set_undefined(function);
+        let packed_undefined = schema.reserve_eqref_local(function);
+        let _ = schema.packed_undefined(function);
+        packed_undefined.store(function);
         let mut cells = Vec::with_capacity(bindings.len());
         for slot in 0..bindings.len() {
             let binding = bindings
@@ -1191,8 +1192,8 @@ impl<'a> FunctionBuilder<'a> {
                 scriptw_ir::EnvironmentBindingMutabilityIr::Mutable => (true, true),
                 scriptw_ir::EnvironmentBindingMutabilityIr::Immutable { strict } => (false, strict),
             };
-            cells.push(self.emit_allocate_environment_cell(
-                &undefined,
+            cells.push(self.emit_allocate_environment_cell_with_packed(
+                &packed_undefined,
                 false,
                 mutable,
                 immutable_strict,
@@ -1211,7 +1212,7 @@ impl<'a> FunctionBuilder<'a> {
         for cell in cells.into_iter().rev() {
             cell.clear(function);
         }
-        undefined.clear(function);
+        packed_undefined.release(function);
         array
     }
 
@@ -1283,23 +1284,43 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> GcLocal<BindingCell> {
         let schema = self.runtime_schema();
-        let cell = schema
+        let packed = schema.reserve_eqref_local(function);
+        self.emit_pack_value_to_eqref(initial_value, &packed, function);
+        let cell = self.emit_allocate_environment_cell_with_packed(
+            &packed,
+            initialized,
+            mutable,
+            immutable_strict,
+            function,
+        );
+        packed.release(function);
+        cell
+    }
+
+    pub(crate) fn emit_allocate_environment_cell_with_packed(
+        &mut self,
+        packed_value: &EqRefLocal,
+        initialized: bool,
+        mutable: bool,
+        immutable_strict: bool,
+        function: &mut Function,
+    ) -> GcLocal<BindingCell> {
+        let schema = self.runtime_schema();
+        schema
             .reserve_gc_local::<BindingCell, NonNullable>(function)
             .initialize(
                 schema.struct_type::<BindingCell>().construct(
                     (
-                        GcOperand::i64_local(initial_value.scalar()),
-                        GcOperand::i32_local(initial_value.tag()),
-                        GcOperand::eq_reference(initial_value.reference()),
+                        GcOperand::eq_reference(packed_value),
                         GcOperand::boolean(initialized),
                         GcOperand::boolean(mutable),
                         GcOperand::boolean(immutable_strict),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
                         GcOperand::i64(0),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
                         GcOperand::null(schema),
                         GcOperand::null(schema),
                         GcOperand::null(schema),
@@ -1307,8 +1328,7 @@ impl<'a> FunctionBuilder<'a> {
                     function,
                 ),
                 function,
-            );
-        cell
+            )
     }
 
     pub(crate) fn emit_initialize_environment_cell(

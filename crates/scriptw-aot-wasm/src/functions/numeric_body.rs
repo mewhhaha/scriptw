@@ -357,6 +357,7 @@ impl FunctionBuilder<'_> {
                         &cells[index],
                         &pending,
                         schema,
+                        self.runtime_helper_base,
                         function,
                     );
                 }

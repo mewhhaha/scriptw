@@ -92,24 +92,28 @@ export function escapedAlias(array,seed,extra) {
             assert!(preflight[0].iter().any(|op| matches!(op,
                 Operator::Call { function_index } if *function_index == resolve)),
                 "deferred DATA values retain the canonical defining-Realm resolver");
-            let storage = runtime.witness_type(GcSnapshotLayout::CompactStorage);
-            let concrete = runtime.types.iter().enumerate().filter_map(|(index, ty)|
-                (ty.supertype_idx.map(|parent| parent.unpack()) == Some(UnpackedIndex::Module(storage)))
-                    .then_some(index as u32)).collect::<Vec<_>>();
-            assert_eq!(concrete.len(), 2, "canonical inline and array compact storage");
-            for ty in concrete {
-                assert!(preflight[0].iter().any(|op| match op {
-                    Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) } => *index == ty,
-                    Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
-                        !to_ref_type.is_nullable()
-                            && matches!(
-                                to_ref_type.heap_type(),
-                                HeapType::Concrete(index) if index.as_module_index() == Some(ty)
-                            )
-                    }
-                    _ => false,
-                }), "preflight uses both existing compact value decoders");
-            }
+            let object = runtime.witness_type(GcSnapshotLayout::Object);
+            let inline_shape = scriptw_aot_wasm::GcSnapshotField::ObjectInlineShape.index();
+            let array_compact = runtime.witness_type(GcSnapshotLayout::ArrayCompactStorage);
+            assert!(
+                preflight[0].iter().any(|op| matches!(
+                    op,
+                    Operator::StructGet { struct_type_index, field_index }
+                        if *struct_type_index == object && *field_index == inline_shape
+                )),
+                "preflight reads inline compact storage directly from OrdinaryObject.INLINE_SHAPE"
+            );
+            assert!(preflight[0].iter().any(|op| match op {
+                Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) } => *index == array_compact,
+                Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
+                    !to_ref_type.is_nullable()
+                        && matches!(
+                            to_ref_type.heap_type(),
+                            HeapType::Concrete(index) if index.as_module_index() == Some(array_compact)
+                        )
+                }
+                _ => false,
+            }), "preflight uses sealed ArrayCompactDataStorage decoder");
             assert!(!preflight[0].iter().any(|op| matches!(op, Operator::F64Add | Operator::F64Sub | Operator::F64Mul | Operator::F64Div)),
                 "no source arithmetic executes while the projection remains incomplete");
             assert!(body.iter().any(|op| matches!(op, Operator::ArrayGet {array_type_index} if *array_type_index == originals)),

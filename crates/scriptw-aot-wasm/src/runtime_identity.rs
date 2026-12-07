@@ -228,7 +228,11 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // 3-lane VALUE_TYPES with zero-leak `throw_ref` / `try_table` native Wasm exceptions using a
 // zero-payload JsExceptionTag ($t0), cached singleton signal exnref + active thrown eqref globals,
 // JsThrowValue and ClearJsThrowSignal helpers, and Value-ABI SourceDepthOverflow.
-pub(crate) const LAYOUT_VERSION: u32 = 130;
+// ABI 131 folds inline compact storage directly onto 64-byte OrdinaryObject (INLINE_SHAPE + SLOT0..3
+// with nullable PROPERTIES), removes InlineCompactDataStorage/CompactDataStorage, packs
+// ArrayCompactDataStorage onto a single PackedValueTable, packs InlineSymbolPropertyStorage to 32B,
+// packs BindingCell value to a single eqref, and stores COMPACT_SHAPE on ForInEnumerationRecord.
+pub(crate) const LAYOUT_VERSION: u32 = 131;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

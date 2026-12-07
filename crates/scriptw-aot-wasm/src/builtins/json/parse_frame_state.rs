@@ -234,28 +234,17 @@ impl JsonParseObjectScratch {
         let object = s
             .reserve_gc_local(f)
             .initialize(container.cast_reference::<OrdinaryObject>(s, f), f);
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
+        let shape = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(&object, &shape, f);
         object.clear(f);
-        base.is_subtype::<CompactDataStorage>(s, f);
+        shape.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::If(BlockType::Empty));
-        let compact = s
-            .reserve_gc_local(f)
-            .initialize(base.load(s, f).cast_subtype::<CompactDataStorage>(s, f), f);
-        self.previous_shape.replace(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, s, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        compact.clear(f);
+        self.previous_shape.replace(shape.load(s, f), f);
         f.instruction(&Instruction::End);
-        base.clear(f);
+        shape.clear(f);
     }
 
     pub(super) fn open(s: &RuntimeSchema, f: &mut Function) -> Self {

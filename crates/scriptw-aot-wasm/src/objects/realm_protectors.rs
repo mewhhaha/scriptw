@@ -164,7 +164,7 @@ impl FunctionBuilder<'_> {
             .initialize_null(s, f);
         let other = self.open_frame(ControlFrameKind::Block, f);
         let base = s
-            .reserve_non_null_gc_local::<ObjectPropertyStorage>(f)
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
             .initialize(
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read(header, s, f)
@@ -269,15 +269,26 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
+        let rows = s
+            .reserve_gc_local::<IntrinsicPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE_ROWS)
+                    .read(protectors, s, f)
+                    .reference(),
+                f,
+            );
+        rows.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         let object = s
             .field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
             .read(protectors, s, f)
             .reference();
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read_top(object, f);
-        s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE_ROWS)
-            .read(protectors, s, f);
+        let _ = rows.load(s, f);
+        rows.clear(f);
         f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32And);
     }
 
     /// Falls through while the current Realm's %String.prototype%,
@@ -310,10 +321,17 @@ impl FunctionBuilder<'_> {
             f,
         );
         string_proto.clear(f);
+        let string_rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(unprotected), f),
+            f,
+        );
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read(&string_header, s, f);
-        s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
-            .read(&protectors, s, f);
+        let _ = string_rows.load(s, f);
+        string_rows.clear(f);
         f.instruction(&Instruction::RefEq);
         s.field(OrdinaryObjectSchema::PROTOTYPE)
             .read(&string_header, s, f);
@@ -340,10 +358,17 @@ impl FunctionBuilder<'_> {
             f,
         );
         array_proto.clear(f);
+        let array_rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(unprotected), f),
+            f,
+        );
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read(&array_header, s, f);
-        s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
-            .read(&protectors, s, f);
+        let _ = array_rows.load(s, f);
+        array_rows.clear(f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32And);
         s.field(OrdinaryObjectSchema::PROTOTYPE)
@@ -441,12 +466,14 @@ impl FunctionBuilder<'_> {
             (&arr_iter, array_iter_span.address()),
             (&iter_proto, iter_span.address()),
         ] {
-            let base = s.reserve_non_null_gc_local(f).initialize(
-                s.field(OrdinaryObjectSchema::PROPERTIES)
-                    .read(owner, s, f)
-                    .reference(),
-                f,
-            );
+            let base = s
+                .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+                .initialize(
+                    s.field(OrdinaryObjectSchema::PROPERTIES)
+                        .read(owner, s, f)
+                        .reference(),
+                    f,
+                );
             let storage = s.reserve_non_null_gc_local(f).initialize(
                 base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(
                     s,
@@ -531,13 +558,23 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        // Empty ordinary storage proves no own [Symbol.iterator].
-        let props = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        // Empty ordinary storage (or empty compact shape) proves no own [Symbol.iterator].
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&header, s, f)
+            .reference();
+        let _ = s.empty_compact_shape(f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let props = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         let dict = s.reserve_non_null_gc_local(f).initialize(
             props.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
                 s,
@@ -551,6 +588,8 @@ impl FunctionBuilder<'_> {
             .read(&dict, s, f);
         dict.clear(f);
         self.emit_branch_if_to_target(unprotected, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         let prototype = s
             .reserve_gc_local::<JavaScriptObject, Nullable>(f)
             .initialize(
@@ -580,10 +619,17 @@ impl FunctionBuilder<'_> {
             f,
         );
         array_proto.clear(f);
+        let array_rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(unprotected), f),
+            f,
+        );
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read(&array_header, s, f);
-        s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
-            .read(&protectors, s, f);
+        let _ = array_rows.load(s, f);
+        array_rows.clear(f);
         f.instruction(&Instruction::RefEq);
         s.field(OrdinaryObjectSchema::PROTOTYPE)
             .read(&array_header, s, f);
@@ -642,10 +688,17 @@ impl FunctionBuilder<'_> {
             f,
         );
         array.clear(f);
+        let array_rows = s.reserve_non_null_gc_local(f).initialize(
+            s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
+                .read(&protectors, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(unprotected), f),
+            f,
+        );
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read(&array_header, s, f);
-        s.field(RealmProtectorsSchema::ARRAY_PROTOTYPE_ROWS)
-            .read(&protectors, s, f);
+        let _ = array_rows.load(s, f);
+        array_rows.clear(f);
         f.instruction(&Instruction::RefEq);
         s.field(OrdinaryObjectSchema::PROTOTYPE)
             .read(&array_header, s, f);
@@ -821,20 +874,32 @@ impl FunctionBuilder<'_> {
             if prototype == ProtectedPrototype::Object {
                 // `OBJECT_PROTOTYPE_ROWS` is recorded non-null only while
                 // `%Object.prototype%` has its immutable null `[[Prototype]]`.
+                let recorded = s.reserve_non_null_gc_local(f).initialize(
+                    self.emit_protected_rows(&protectors, prototype, f)
+                        .non_null_or_branch(self.local_branch_label(unprotected), f),
+                    f,
+                );
                 let header = self.emit_protected_header(&protectors, prototype, f);
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read_top(header, f);
-                let _ = self.emit_protected_rows(&protectors, prototype, f);
+                let _ = recorded.load(s, f);
+                recorded.clear(f);
                 f.instruction(&Instruction::RefEq);
                 f.instruction(&Instruction::I32Eqz);
                 self.emit_branch_if_to_target(unprotected, f);
             } else {
+                let recorded = s.reserve_non_null_gc_local(f).initialize(
+                    self.emit_protected_rows(&protectors, prototype, f)
+                        .non_null_or_branch(self.local_branch_label(unprotected), f),
+                    f,
+                );
                 let header = s
                     .reserve_non_null_gc_local(f)
                     .initialize(self.emit_protected_header(&protectors, prototype, f), f);
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&header, s, f);
-                let _ = self.emit_protected_rows(&protectors, prototype, f);
+                let _ = recorded.load(s, f);
+                recorded.clear(f);
                 f.instruction(&Instruction::RefEq);
                 s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
                 s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
@@ -847,6 +912,13 @@ impl FunctionBuilder<'_> {
             }
         }
         if rows.string {
+            let recorded = s.reserve_non_null_gc_local(f).initialize(
+                s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
+                    .read(&protectors, s, f)
+                    .reference()
+                    .non_null_or_branch(self.local_branch_label(unprotected), f),
+                f,
+            );
             let string = s
                 .field(RealmProtectorsSchema::STRING_PROTOTYPE)
                 .read(&protectors, s, f)
@@ -859,8 +931,8 @@ impl FunctionBuilder<'_> {
             );
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&header, s, f);
-            s.field(RealmProtectorsSchema::STRING_PROTOTYPE_ROWS)
-                .read(&protectors, s, f);
+            let _ = recorded.load(s, f);
+            recorded.clear(f);
             f.instruction(&Instruction::RefEq);
             s.field(OrdinaryObjectSchema::PROTOTYPE).read(&header, s, f);
             s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE)

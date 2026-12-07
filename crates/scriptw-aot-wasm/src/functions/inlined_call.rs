@@ -247,8 +247,12 @@ impl FunctionBuilder<'_> {
             && !matches!(inline.callee.expr, ExprIr::Undefined)
         {
             debug_assert!(
-                inline.fallback_args.len() >= inline.parameters.len(),
-                "sloppy non-closed fallback requires original fallback_args"
+                inline
+                    .parameters
+                    .iter()
+                    .skip(inline.fallback_args.len())
+                    .all(|param| matches!(param.arg.expr, ExprIr::Undefined)),
+                "sloppy non-closed fallback dropped a non-undefined argument from fallback_args"
             );
             return self.emit_indirect_call(
                 &inline.callee,

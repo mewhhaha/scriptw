@@ -29,19 +29,48 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
     }
 
+    /// Probes an immutable compact shape for a String `key`. Non-String keys
+    /// always miss.
+    pub(super) fn emit_compact_shape_slot_probe(
+        &mut self,
+        shape: &GcLocal<CompactDataShape>,
+        key: &PropertyKeyLocals,
+        slot: I32Local,
+        found: I32Local,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        found.set_constant(0, f);
+        key.value().tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        let name = s
+            .reserve_gc_local(f)
+            .initialize(key.value().cast_reference::<StringValue>(s, f), f);
+        let hash = s.reserve_i64_local(f);
+        self.emit_string_key_hash(&name, hash, f);
+        self.emit_compact_shape_probe_prepared(shape, &name, hash, slot, found, f);
+        s.release_i64_local(hash, f);
+        name.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_cached_compact_read_hit(
         &mut self,
         target: &ValueLocals,
         key: &PropertyKeyLocals,
         object: &GcLocal<OrdinaryObject>,
-        storage: &GcLocal<CompactDataStorage>,
+        shape: &GcLocal<CompactDataShape>,
         cache: &GcLocal<OwnDataReadCache>,
         result: &CompletionLocals,
         handled: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        self.emit_cached_compact_identity(key, storage, cache, f);
+        self.emit_cached_compact_identity(key, shape, cache, f);
         self.open_frame(ControlFrameKind::If, f);
         let slot = s.reserve_i32_local(f);
         s.field(OwnDataReadCacheSchema::SLOT)
@@ -67,7 +96,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         handled.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_cached_compact_value(storage, slot, result, f);
+        self.emit_cached_compact_value(object, slot, result, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         s.release_i32_local(slot, f);
@@ -80,7 +109,7 @@ impl FunctionBuilder<'_> {
     fn emit_cached_compact_identity(
         &self,
         key: &PropertyKeyLocals,
-        storage: &GcLocal<CompactDataStorage>,
+        shape: &GcLocal<CompactDataShape>,
         cache: &GcLocal<OwnDataReadCache>,
         f: &mut Function,
     ) {
@@ -88,7 +117,7 @@ impl FunctionBuilder<'_> {
         s.field(OwnDataReadCacheSchema::KEY).read(cache, s, f);
         key.value().reference().load(f);
         f.instruction(&Instruction::RefEq);
-        s.field(CompactDataStorageSchema::SHAPE).read(storage, s, f);
+        let _ = shape.load(s, f);
         s.field(OwnDataReadCacheSchema::SHAPE).read(cache, s, f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32And);
@@ -96,7 +125,7 @@ impl FunctionBuilder<'_> {
 
     pub(super) fn emit_cached_compact_value(
         &mut self,
-        storage: &GcLocal<CompactDataStorage>,
+        object: &GcLocal<OrdinaryObject>,
         slot: I32Local,
         result: &CompletionLocals,
         f: &mut Function,
@@ -107,7 +136,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32GeS);
         self.open_frame(ControlFrameKind::If, f);
-        self.emit_compact_value_at(storage, slot, &value, f);
+        self.emit_compact_value_at_object(object, slot, &value, f);
         f.instruction(&Instruction::Else);
         value.set_undefined(f);
         self.pop_control(ControlFrameKind::If);
@@ -224,12 +253,14 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32And);
             f.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(fail, f);
-            let base = s.reserve_gc_local(f).initialize(
-                s.field(OrdinaryObjectSchema::PROPERTIES)
-                    .read(&parent, s, f)
-                    .reference(),
-                f,
-            );
+            let base = s
+                .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+                .initialize(
+                    s.field(OrdinaryObjectSchema::PROPERTIES)
+                        .read(&parent, s, f)
+                        .reference(),
+                    f,
+                );
             parent.clear(f);
             // A closed tail requires immutable rows. Global backing can
             // acquire an own property while retaining its storage identity.
@@ -335,12 +366,14 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32And);
             f.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(exit, f);
-            let base = s.reserve_gc_local(f).initialize(
-                s.field(OrdinaryObjectSchema::PROPERTIES)
-                    .read(&parent, s, f)
-                    .reference(),
-                f,
-            );
+            let base = s
+                .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+                .initialize(
+                    s.field(OrdinaryObjectSchema::PROPERTIES)
+                        .read(&parent, s, f)
+                        .reference(),
+                    f,
+                );
             base.is_subtype::<IntrinsicPropertyStorage>(s, f);
             f.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(exit, f);

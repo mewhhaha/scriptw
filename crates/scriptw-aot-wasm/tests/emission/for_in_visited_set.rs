@@ -111,13 +111,9 @@ fn for_in_defers_the_canonical_set_until_compact_keys_need_generic_observation()
     );
     assert!(body.iter().any(|op| matches!(op, Operator::StructSet { struct_type_index, field_index: 3 } if *struct_type_index == cursor_index)),
         "advance publishes a lazy canonical Set for generic enumeration");
-    let compact = reference(cursor.fields[4].element_type);
-    assert!(compact.is_nullable());
-    let compact = concrete(compact);
-    let shape = concrete(reference(
-        structure(&runtime, compact).fields[0].element_type,
-    ));
-    let shape = structure(&runtime, shape);
+    let compact_shape = reference(cursor.fields[4].element_type);
+    assert!(compact_shape.is_nullable());
+    let shape = structure(&runtime, concrete(compact_shape));
     assert_eq!(shape.fields.len(), 7);
     assert!(
         !shape.fields[2].mutable,

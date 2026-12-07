@@ -53,8 +53,7 @@ impl RowScratch {
         self.base.replace(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&self.header, s, f)
-                .reference()
-                .nullable(),
+                .reference(),
             f,
         );
     }

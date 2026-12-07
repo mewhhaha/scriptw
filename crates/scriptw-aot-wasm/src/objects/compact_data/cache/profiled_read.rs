@@ -192,12 +192,14 @@ impl FunctionBuilder<'_> {
                     self.emit_layout_header_or_branch(receiver_layout(header), base, fallback, f),
                     f,
                 );
-                let storage = s.reserve_non_null_gc_local(f).initialize(
-                    s.field(OrdinaryObjectSchema::PROPERTIES)
-                        .read(&object, s, f)
-                        .reference(),
-                    f,
-                );
+                let storage = s
+                    .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+                    .initialize(
+                        s.field(OrdinaryObjectSchema::PROPERTIES)
+                            .read(&object, s, f)
+                            .reference(),
+                        f,
+                    );
                 let dictionary = s.reserve_non_null_gc_local(f).initialize(
                     storage.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
                         s,
@@ -288,14 +290,7 @@ impl FunctionBuilder<'_> {
             self.emit_layout_header_or_branch(ReceiverLayout::Ordinary, base, other, f),
             f,
         );
-        let properties = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
-        let storage = self.emit_compact_storage_or_branch(layout, &properties, other, f);
-        properties.clear(f);
+        let storage = self.emit_compact_storage_or_branch(layout, &object, other, f);
         let shape = s
             .reserve_non_null_gc_local(f)
             .initialize(storage.shape(s, f), f);
@@ -440,22 +435,22 @@ mod tests {
         guards
     }
 
-    // The fixture's loop writes inline to all three compact array backings.
-    // Match the backing element types from Wasm rather than freezing type IDs.
-    fn loop_inline_write_counts(artifact: &WasmArtifact) -> [usize; 3] {
-        inline_write_counts(artifact, |name| name.starts_with("js::loop#"))
+    // The fixture's loop writes inline to the packed compact-array backing.
+    // Match the backing element type from Wasm rather than freezing type IDs.
+    fn loop_inline_write_count(artifact: &WasmArtifact) -> usize {
+        inline_write_count(artifact, |name| name.starts_with("js::loop#"))
     }
 
-    fn inline_write_counts(artifact: &WasmArtifact, select: impl Fn(&str) -> bool) -> [usize; 3] {
+    fn inline_write_count(artifact: &WasmArtifact, select: impl Fn(&str) -> bool) -> usize {
         use wasmparser::{
-            CompositeInnerType, HeapType, Operator, Parser, Payload, RefType, StorageType,
-            UnpackedIndex, ValType,
+            CompositeInnerType, HeapType, Operator, Payload, RefType, StorageType, UnpackedIndex,
+            ValType,
         };
 
         let mut types = Vec::new();
-        let mut array_lanes = Vec::new();
+        let mut packed_values_array = None;
         let mut functions = artifact.function_sizes.iter();
-        let mut writes = [0; 3];
+        let mut writes = 0;
         for payload in
             crate::runtime_identity::wasm_parser_with_compact_imports().parse_all(&artifact.bytes)
         {
@@ -480,37 +475,40 @@ mod tests {
                         },
                         _ => None,
                     };
-                    array_lanes = vec![None; types.len()];
                     for inner in &types {
                         if let CompositeInnerType::Struct(st) = inner {
-                            if st.fields.len() == 4 {
-                                if let (Some(t), Some(s), Some(r)) = (
-                                    field_type(&st.fields[1]),
-                                    field_type(&st.fields[2]),
-                                    field_type(&st.fields[3]),
-                                ) {
-                                    if elem(t) == Some(StorageType::I8)
-                                        && elem(s) == Some(StorageType::Val(ValType::I64))
-                                        && elem(r)
-                                            == Some(StorageType::Val(ValType::Ref(RefType::EQREF)))
+                            if st.fields.len() == 2
+                                && !st.fields[0].mutable
+                                && !st.fields[1].mutable
+                            {
+                                if let (Some(shape_idx), Some(values_idx)) =
+                                    (field_type(&st.fields[0]), field_type(&st.fields[1]))
+                                {
+                                    if matches!(
+                                        types.get(shape_idx as usize),
+                                        Some(CompositeInnerType::Struct(_))
+                                    ) && elem(values_idx)
+                                        == Some(StorageType::Val(ValType::Ref(RefType::EQREF)))
                                     {
-                                        array_lanes[t as usize] = Some(0);
-                                        array_lanes[s as usize] = Some(1);
-                                        array_lanes[r as usize] = Some(2);
+                                        packed_values_array = Some(values_idx);
                                         break;
                                     }
                                 }
                             }
                         }
                     }
+                    assert!(
+                        packed_values_array.is_some(),
+                        "ArrayCompactDataStorage packed value table must be declared"
+                    );
                 }
                 Payload::CodeSectionEntry(body) => {
                     let function = functions.next().unwrap();
                     if select(&function.name) {
                         for operator in body.get_operators_reader().unwrap() {
                             if let Operator::ArraySet { array_type_index } = operator.unwrap() {
-                                if let Some(lane) = array_lanes[array_type_index as usize] {
-                                    writes[lane] += 1;
+                                if Some(array_type_index) == packed_values_array {
+                                    writes += 1;
                                 }
                             }
                         }
@@ -524,7 +522,7 @@ mod tests {
 
     #[test]
     fn guarded_static_writes_keep_inline_probes_only_in_the_hot_body() {
-        use wasmparser::{KnownCustom, Name, Operator, Parser, Payload, TypeRef};
+        use wasmparser::{KnownCustom, Name, Operator, Payload, TypeRef};
 
         let artifact = emit_program(
             "function probe(o, n) {
@@ -537,14 +535,10 @@ mod tests {
         let probe = |name: &str| name.starts_with("js::probe#");
         let fallback = |name: &str| name.ends_with("$builtin-fallback");
         assert_eq!(
-            inline_write_counts(&artifact, |name| probe(name) && fallback(name)),
-            [0; 3]
+            inline_write_count(&artifact, |name| probe(name) && fallback(name)),
+            0
         );
-        assert!(
-            inline_write_counts(&artifact, |name| probe(name) && !fallback(name))
-                .iter()
-                .all(|count| *count >= 2)
-        );
+        assert!(inline_write_count(&artifact, |name| probe(name) && !fallback(name)) >= 2);
 
         // R exports physical functions as f<index>. Resolve both write helpers
         // through their R names and P's actual compacted import indices.
@@ -799,8 +793,8 @@ mod tests {
             })
             .count();
         assert!(write_sites > 0);
-        assert_eq!(loop_inline_write_counts(&normal_loop), [write_sites; 3]);
-        assert_eq!(loop_inline_write_counts(&compact_loop), [write_sites; 3]);
+        assert_eq!(loop_inline_write_count(&normal_loop), write_sites);
+        assert_eq!(loop_inline_write_count(&compact_loop), write_sites);
     }
 
     #[test]

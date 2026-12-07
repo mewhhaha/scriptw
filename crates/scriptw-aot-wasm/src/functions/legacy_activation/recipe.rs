@@ -377,7 +377,7 @@ impl FunctionBuilder<'_> {
             f,
         );
         s.struct_type::<BindingCell>()
-            .read_value(&cell, value, s, f);
+            .read_value(&cell, value, s, self.runtime_helper_base, f);
         cell.clear(f);
         cells.clear(f);
         declarative.clear(f);

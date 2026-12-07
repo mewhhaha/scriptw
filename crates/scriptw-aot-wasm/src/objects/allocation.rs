@@ -24,10 +24,12 @@ impl FunctionBuilder<'_> {
         self.emit_allocate_object_header(prototype, ObjectPrototypeMutability::Mutable, function)
     }
 
-    /// A fresh plain ordinary object without own properties. It starts on the
-    /// shared empty compact storage, so plain data adds keep it compact along
-    /// canonical shapes. Exotic and composite headers keep the dictionary
-    /// allocator: their own-key and indexed paths never consult a shape.
+    /// A fresh plain ordinary object without own properties. It starts inline
+    /// on the shared empty compact shape (`PROPERTIES == null`, `INLINE_SHAPE ==
+    /// empty_compact_shape`, `SLOT0..3 == null`), so plain data adds keep it
+    /// compact along canonical shapes with zero allocation for the first 4 keys.
+    /// Exotic and composite headers keep the dictionary allocator: their
+    /// own-key and indexed paths never consult a shape.
     pub(crate) fn emit_alloc_compact_object_with_prototype(
         &self,
         prototype: &ValueLocals,
@@ -48,23 +50,16 @@ impl FunctionBuilder<'_> {
                 &mut function,
             );
         let schema = self.runtime_schema();
-        let storage = schema.reserve_gc_local(&mut function).initialize(
-            schema
-                .empty_compact_storage(&mut function)
-                .upcast::<crate::gc_types::CompactDataStorage>()
-                .upcast(),
-            &mut function,
-        );
-        let mutable = schema.reserve_i32_local(&mut function);
-        mutable.set_constant(ObjectPrototypeMutability::Mutable.word(), &mut function);
-        let object = self.emit_alloc_object_header_with_storage(
+        let shape = schema
+            .reserve_gc_local(&mut function)
+            .initialize(schema.empty_compact_shape(&mut function), &mut function);
+        let object = self.emit_alloc_inline_compact_object_with_prototype(
             &parameters.prototype,
-            mutable,
-            &storage,
+            &shape,
+            &[None, None, None, None],
             &mut function,
         );
-        schema.release_i32_local(mutable, &mut function);
-        storage.clear(&mut function);
+        shape.clear(&mut function);
         // Keep the actual header on the operand stack through root retirement.
         let _ = object;
         parameters.release(&mut function);
@@ -235,15 +230,106 @@ impl FunctionBuilder<'_> {
         let object = schema.struct_type::<OrdinaryObject>().construct(
             (
                 GcOperand::reference(prototype, schema),
-                GcOperand::reference(storage, schema),
+                GcOperand::nullable_reference(storage, schema),
                 GcOperand::reference(&private_elements, schema),
+                GcOperand::null(schema),
+                GcOperand::i64(0),
                 GcOperand::boolean(true),
                 immutable_prototype,
-                GcOperand::i64(0),
+                GcOperand::null_eq(),
+                GcOperand::null_eq(),
+                GcOperand::null_eq(),
+                GcOperand::null_eq(),
             ),
             function,
         );
         private_elements.clear(function);
         object
+    }
+
+    /// Constructs a single 64 B inline-compact `OrdinaryObject` (`0..=4` own
+    /// data keys): `PROPERTIES == null`, `INLINE_SHAPE == shape`, `SLOT0..3`
+    /// initialized from `slots` (or `ref.null eq`).
+    pub(crate) fn emit_alloc_inline_compact_object_with_prototype_reference(
+        &self,
+        prototype: &GcLocal<crate::gc_types::JavaScriptObject, Nullable>,
+        shape: &GcLocal<crate::gc_types::CompactDataShape>,
+        slots: &[Option<&crate::gc_types::EqRefLocal>; 4],
+        function: &mut Function,
+    ) -> GcStackReference<OrdinaryObject> {
+        let schema = self.runtime_schema();
+        let private_elements = schema
+            .reserve_gc_local(function)
+            .initialize(schema.empty_private_elements(function), function);
+        let slot_operand =
+            |index: usize| slots[index].map_or(GcOperand::null_eq(), GcOperand::eq_reference);
+        let object = schema.struct_type::<OrdinaryObject>().construct(
+            (
+                GcOperand::reference(prototype, schema),
+                GcOperand::null(schema),
+                GcOperand::reference(&private_elements, schema),
+                GcOperand::nullable_reference(shape, schema),
+                GcOperand::i64(0),
+                GcOperand::boolean(true),
+                GcOperand::boolean(false),
+                slot_operand(0),
+                slot_operand(1),
+                slot_operand(2),
+                slot_operand(3),
+            ),
+            function,
+        );
+        private_elements.clear(function);
+        object
+    }
+
+    /// Convenience wrapper over
+    /// [`Self::emit_alloc_inline_compact_object_with_prototype_reference`]
+    /// taking a 3-lane `ValueLocals` prototype.
+    pub(crate) fn emit_alloc_inline_compact_object_with_prototype(
+        &self,
+        prototype: &ValueLocals,
+        shape: &GcLocal<crate::gc_types::CompactDataShape>,
+        slots: &[Option<&crate::gc_types::EqRefLocal>; 4],
+        function: &mut Function,
+    ) -> GcStackReference<OrdinaryObject> {
+        let schema = self.runtime_schema();
+        let prototype_slot = schema.reserve_gc_local(function);
+        let prototype_record =
+            prototype_slot.initialize(schema.prototype_reference(prototype, function), function);
+        let object = self.emit_alloc_inline_compact_object_with_prototype_reference(
+            &prototype_record,
+            shape,
+            slots,
+            function,
+        );
+        prototype_record.clear(function);
+        object
+    }
+
+    /// Writes a non-null `ObjectPropertyStorage` subtype into the nullable
+    /// `OrdinaryObjectSchema::PROPERTIES` field. Callers transitioning from
+    /// inline-compact storage must also call `emit_clear_ordinary_inline_slots`.
+    pub(crate) fn emit_store_ordinary_properties<
+        Sub: crate::gc_types::GcSubtype<crate::gc_types::ObjectPropertyStorage>,
+    >(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        storage: &GcLocal<Sub>,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let base = schema
+            .reserve_gc_local::<crate::gc_types::ObjectPropertyStorage, crate::gc_types::NonNullable>(
+                function,
+            )
+            .initialize(storage.load(schema, function).upcast(), function);
+        schema.field(OrdinaryObjectSchema::PROPERTIES).write(
+            object,
+            GcOperand::nullable_reference(&base, schema),
+            schema,
+            function,
+        );
+        base.clear(function);
     }
 }

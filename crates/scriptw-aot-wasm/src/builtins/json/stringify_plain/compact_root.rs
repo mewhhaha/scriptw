@@ -43,7 +43,8 @@ impl FunctionBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_json_exact_compact_root(
         &mut self,
-        storage: &GcLocal<CompactDataStorage>,
+        header: &GcLocal<OrdinaryObject>,
+        array_values: &GcLocal<PackedValueTable, Nullable>,
         key_cache: &GcLocal<CompactScalarArray>,
         count: I32Local,
         prefix: I64Local,
@@ -56,7 +57,15 @@ impl FunctionBuilder<'_> {
         let offset = s.reserve_i32_local(f);
         let finished = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_single_string_root(
-            storage, key_cache, count, prefix, result, growable, finished, f,
+            header,
+            array_values,
+            key_cache,
+            count,
+            prefix,
+            result,
+            growable,
+            finished,
+            f,
         );
         let mut construction = None;
         for writing in [false, true] {
@@ -100,7 +109,7 @@ impl FunctionBuilder<'_> {
                 fragment.clear(s, f);
             }
             let member = s.reserve_value_local(f);
-            s.emit_compact_recorded_value_at(storage, index, &member, f);
+            self.emit_json_compact_value_at(header, array_values, index, &member, f);
             let appended = self.open_frame(ControlFrameKind::Block, f);
             self.emit_json_tag_test(&member, WasmRuntimeValueTag::String, f);
             self.open_frame(ControlFrameKind::If, f);

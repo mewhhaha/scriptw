@@ -70,9 +70,8 @@ impl FunctionBuilder<'_> {
         Ok(shape)
     }
 
-    /// The inline storage is built holding both values, as the two compact
-    /// stores into a fresh two-key storage would leave it: slot 0 `value`,
-    /// slot 1 the Boolean `done`, each a complete scalar/tag/reference tuple.
+    /// Allocates one 64 B inline-compact `{ value, done }` `OrdinaryObject`:
+    /// `SLOT0` holds packed `value`, `SLOT1` holds `packed_true`/`packed_false`.
     pub(crate) fn emit_alloc_iterator_result_object(
         &mut self,
         prototype: &ValueLocals,
@@ -82,56 +81,28 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<OrdinaryObject>, EmitError> {
         let schema = self.runtime_schema();
         let shape = self.emit_iterator_result_shape(f)?;
-        let tags = schema.reserve_i32_local(f);
-        let undefined = WasmRuntimeValueTag::Undefined as i32;
-        value.tag().load(f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Const(
-            ((WasmRuntimeValueTag::Boolean as i32) << 8) | (undefined << 16) | (undefined << 24),
-        ));
-        f.instruction(&Instruction::I32Or);
-        tags.store(f);
-        let boolean = schema.reserve_value_local(f);
-        boolean.set_boolean(done, f);
-        let inline = schema.reserve_gc_local(f).initialize(
-            schema.struct_type::<InlineCompactDataStorage>().construct(
-                (
-                    GcOperand::reference(&shape, schema),
-                    GcOperand::i32_local(tags),
-                    GcOperand::i64_local(value.scalar()),
-                    GcOperand::i64_local(boolean.scalar()),
-                    GcOperand::i64(0),
-                    GcOperand::i64(0),
-                    GcOperand::eq_reference(value.reference()),
-                    GcOperand::eq_reference(boolean.reference()),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                ),
+        let slot0 = schema.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &slot0, f);
+        let slot1 = schema.reserve_eqref_local(f);
+        done.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let _ = schema.packed_true(f);
+        slot1.store(f);
+        f.instruction(&Instruction::Else);
+        let _ = schema.packed_false(f);
+        slot1.store(f);
+        f.instruction(&Instruction::End);
+        let object = schema.reserve_gc_local(f).initialize(
+            self.emit_alloc_inline_compact_object_with_prototype(
+                prototype,
+                &shape,
+                &[Some(&slot0), Some(&slot1), None, None],
                 f,
             ),
             f,
         );
-        let base = schema
-            .reserve_gc_local::<ObjectPropertyStorage, NonNullable>(f)
-            .initialize(
-                inline
-                    .load(schema, f)
-                    .upcast::<CompactDataStorage>()
-                    .upcast(),
-                f,
-            );
-        let immutable = schema.reserve_i32_local(f);
-        immutable.set_constant(0, f);
-        let object = schema.reserve_gc_local(f).initialize(
-            self.emit_alloc_object_header_with_storage(prototype, immutable, &base, f),
-            f,
-        );
-        schema.release_i32_local(immutable, f);
-        base.clear(f);
-        inline.clear(f);
-        boolean.clear(f);
-        schema.release_i32_local(tags, f);
+        slot1.release(f);
+        slot0.release(f);
         shape.clear(f);
         Ok(object)
     }
@@ -202,55 +173,54 @@ impl FunctionBuilder<'_> {
         Ok(shape)
     }
 
-    fn emit_descriptor_flag_scalar(
+    fn emit_pack_descriptor_flag(
+        schema: &RuntimeSchema,
         flag: crate::objects::DescriptorFlag,
-        destination: I64Local,
+        destination: &EqRefLocal,
         f: &mut Function,
     ) {
         match flag {
-            crate::objects::DescriptorFlag::Known(value) => {
-                f.instruction(&Instruction::I64Const(i64::from(value)));
+            crate::objects::DescriptorFlag::Known(true) => {
+                let _ = schema.packed_true(f);
+                destination.store(f);
+            }
+            crate::objects::DescriptorFlag::Known(false) => {
+                let _ = schema.packed_false(f);
                 destination.store(f);
             }
             crate::objects::DescriptorFlag::BooleanPayload(local) => {
                 local.load(f);
-                f.instruction(&Instruction::I32Eqz);
-                f.instruction(&Instruction::I32Eqz);
-                f.instruction(&Instruction::I64ExtendI32U);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                let _ = schema.packed_true(f);
                 destination.store(f);
+                f.instruction(&Instruction::Else);
+                let _ = schema.packed_false(f);
+                destination.store(f);
+                f.instruction(&Instruction::End);
             }
         }
     }
 
-    fn emit_alloc_object_header_for_optional_prototype(
+    fn emit_alloc_inline_compact_object_for_optional_prototype(
         &self,
         prototype: Option<&ValueLocals>,
-        storage: &GcLocal<ObjectPropertyStorage>,
+        shape: &GcLocal<CompactDataShape>,
+        slots: &[Option<&EqRefLocal>; 4],
         f: &mut Function,
-    ) -> GcLocal<OrdinaryObject> {
+    ) -> GcStackReference<OrdinaryObject> {
         let schema = self.runtime_schema();
         match prototype {
             Some(prototype) => {
-                let immutable = schema.reserve_i32_local(f);
-                immutable.set_constant(0, f);
-                let object = schema.reserve_gc_local(f).initialize(
-                    self.emit_alloc_object_header_with_storage(prototype, immutable, storage, f),
-                    f,
-                );
-                schema.release_i32_local(immutable, f);
-                object
+                self.emit_alloc_inline_compact_object_with_prototype(prototype, shape, slots, f)
             }
             None => {
                 let null_prototype = schema
                     .reserve_gc_local::<JavaScriptObject, Nullable>(f)
                     .initialize_null(schema, f);
-                let object = schema.reserve_gc_local(f).initialize(
-                    self.emit_alloc_object_header_with_prototype_reference(
-                        &null_prototype,
-                        GcOperand::boolean(false),
-                        storage,
-                        f,
-                    ),
+                let object = self.emit_alloc_inline_compact_object_with_prototype_reference(
+                    &null_prototype,
+                    shape,
+                    slots,
                     f,
                 );
                 null_prototype.clear(f);
@@ -259,8 +229,8 @@ impl FunctionBuilder<'_> {
         }
     }
 
-    /// Two-allocation complete data descriptor `{ value, writable, enumerable, configurable }`
-    /// using the shared `data_descriptor_shape` and `InlineCompactDataStorage`.
+    /// One-allocation complete data descriptor `{ value, writable, enumerable, configurable }`
+    /// using the shared `data_descriptor_shape` and inline `OrdinaryObject` slots.
     pub(in crate::objects) fn emit_alloc_compact_data_descriptor_object(
         &mut self,
         prototype: Option<&ValueLocals>,
@@ -277,64 +247,30 @@ impl FunctionBuilder<'_> {
             RuntimeSchema::publish_data_descriptor_shape,
             f,
         )?;
-        let tags = schema.reserve_i32_local(f);
-        let boolean_tag = WasmRuntimeValueTag::Boolean as i32;
-        value.tag().load(f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Const(
-            (boolean_tag << 8) | (boolean_tag << 16) | (boolean_tag << 24),
-        ));
-        f.instruction(&Instruction::I32Or);
-        tags.store(f);
-        let writable_scalar = schema.reserve_i64_local(f);
-        let enumerable_scalar = schema.reserve_i64_local(f);
-        let configurable_scalar = schema.reserve_i64_local(f);
-        Self::emit_descriptor_flag_scalar(writable, writable_scalar, f);
-        Self::emit_descriptor_flag_scalar(enumerable, enumerable_scalar, f);
-        Self::emit_descriptor_flag_scalar(configurable, configurable_scalar, f);
-        let inline = schema.reserve_gc_local(f).initialize(
-            schema.struct_type::<InlineCompactDataStorage>().construct(
-                (
-                    GcOperand::reference(&shape, schema),
-                    GcOperand::i32_local(tags),
-                    GcOperand::i64_local(value.scalar()),
-                    GcOperand::i64_local(writable_scalar),
-                    GcOperand::i64_local(enumerable_scalar),
-                    GcOperand::i64_local(configurable_scalar),
-                    GcOperand::eq_reference(value.reference()),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                ),
-                f,
-            ),
+        let slot0 = schema.reserve_eqref_local(f);
+        let slot1 = schema.reserve_eqref_local(f);
+        let slot2 = schema.reserve_eqref_local(f);
+        let slot3 = schema.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &slot0, f);
+        Self::emit_pack_descriptor_flag(schema, writable, &slot1, f);
+        Self::emit_pack_descriptor_flag(schema, enumerable, &slot2, f);
+        Self::emit_pack_descriptor_flag(schema, configurable, &slot3, f);
+        let result = self.emit_alloc_inline_compact_object_for_optional_prototype(
+            prototype,
+            &shape,
+            &[Some(&slot0), Some(&slot1), Some(&slot2), Some(&slot3)],
             f,
         );
-        let base = schema
-            .reserve_gc_local::<ObjectPropertyStorage, NonNullable>(f)
-            .initialize(
-                inline
-                    .load(schema, f)
-                    .upcast::<CompactDataStorage>()
-                    .upcast(),
-                f,
-            );
-        let object = self.emit_alloc_object_header_for_optional_prototype(prototype, &base, f);
-        base.clear(f);
-        inline.clear(f);
-        schema.release_i64_local(configurable_scalar, f);
-        schema.release_i64_local(enumerable_scalar, f);
-        schema.release_i64_local(writable_scalar, f);
-        schema.release_i32_local(tags, f);
+        slot3.release(f);
+        slot2.release(f);
+        slot1.release(f);
+        slot0.release(f);
         shape.clear(f);
-        let result = object.load(schema, f);
-        object.clear(f);
         Ok(result)
     }
 
-    /// Two-allocation complete accessor descriptor `{ get, set, enumerable, configurable }`
-    /// using the shared `accessor_descriptor_shape` and `InlineCompactDataStorage`.
+    /// One-allocation complete accessor descriptor `{ get, set, enumerable, configurable }`
+    /// using the shared `accessor_descriptor_shape` and inline `OrdinaryObject` slots.
     pub(in crate::objects) fn emit_alloc_compact_accessor_descriptor_object(
         &mut self,
         prototype: Option<&ValueLocals>,
@@ -351,67 +287,30 @@ impl FunctionBuilder<'_> {
             RuntimeSchema::publish_accessor_descriptor_shape,
             f,
         )?;
-        let tags = schema.reserve_i32_local(f);
-        let boolean_tag = WasmRuntimeValueTag::Boolean as i32;
-        get.tag().load(f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        set.tag().load(f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Const(8));
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Or);
-        f.instruction(&Instruction::I32Const(
-            (boolean_tag << 16) | (boolean_tag << 24),
-        ));
-        f.instruction(&Instruction::I32Or);
-        tags.store(f);
-        let enumerable_scalar = schema.reserve_i64_local(f);
-        let configurable_scalar = schema.reserve_i64_local(f);
-        Self::emit_descriptor_flag_scalar(enumerable, enumerable_scalar, f);
-        Self::emit_descriptor_flag_scalar(configurable, configurable_scalar, f);
-        let inline = schema.reserve_gc_local(f).initialize(
-            schema.struct_type::<InlineCompactDataStorage>().construct(
-                (
-                    GcOperand::reference(&shape, schema),
-                    GcOperand::i32_local(tags),
-                    GcOperand::i64_local(get.scalar()),
-                    GcOperand::i64_local(set.scalar()),
-                    GcOperand::i64_local(enumerable_scalar),
-                    GcOperand::i64_local(configurable_scalar),
-                    GcOperand::eq_reference(get.reference()),
-                    GcOperand::eq_reference(set.reference()),
-                    GcOperand::null_eq(),
-                    GcOperand::null_eq(),
-                ),
-                f,
-            ),
+        let slot0 = schema.reserve_eqref_local(f);
+        let slot1 = schema.reserve_eqref_local(f);
+        let slot2 = schema.reserve_eqref_local(f);
+        let slot3 = schema.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(get, &slot0, f);
+        self.emit_pack_value_to_eqref(set, &slot1, f);
+        Self::emit_pack_descriptor_flag(schema, enumerable, &slot2, f);
+        Self::emit_pack_descriptor_flag(schema, configurable, &slot3, f);
+        let result = self.emit_alloc_inline_compact_object_for_optional_prototype(
+            prototype,
+            &shape,
+            &[Some(&slot0), Some(&slot1), Some(&slot2), Some(&slot3)],
             f,
         );
-        let base = schema
-            .reserve_gc_local::<ObjectPropertyStorage, NonNullable>(f)
-            .initialize(
-                inline
-                    .load(schema, f)
-                    .upcast::<CompactDataStorage>()
-                    .upcast(),
-                f,
-            );
-        let object = self.emit_alloc_object_header_for_optional_prototype(prototype, &base, f);
-        base.clear(f);
-        inline.clear(f);
-        schema.release_i64_local(configurable_scalar, f);
-        schema.release_i64_local(enumerable_scalar, f);
-        schema.release_i32_local(tags, f);
+        slot3.release(f);
+        slot2.release(f);
+        slot1.release(f);
+        slot0.release(f);
         shape.clear(f);
-        let result = object.load(schema, f);
-        object.clear(f);
         Ok(result)
     }
 
     /// Direct own-data-descriptor probe for sealed `OrdinaryObject`s backed by
-    /// `CompactDataStorage` (`InlineCompactDataStorage` or `ArrayCompactDataStorage`)
+    /// compact data storage (inline `0..=4` keys or `ArrayCompactDataStorage`)
     /// when `key_value` is already a `String`. Branches to `fallback` for any
     /// non-string key, exotic/non-ordinary object, or non-compact storage.
     #[allow(clippy::too_many_arguments)]
@@ -438,38 +337,25 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let properties = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
+        let maybe_shape = schema
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(schema, f);
+        schema.emit_ordinary_compact_shape(&object, &maybe_shape, f);
+        let shape = schema.reserve_non_null_gc_local(f).initialize(
+            maybe_shape.non_null_or_branch(self.local_branch_label(fallback), f),
             f,
         );
-        let compact = schema.reserve_non_null_gc_local(f).initialize(
-            schema.emit_compact_storage_or_branch(
-                &properties,
-                self.local_branch_label(fallback),
-                f,
-            ),
-            f,
-        );
+        maybe_shape.clear(f);
         let name = schema
             .reserve_gc_local(f)
             .initialize(key_value.cast_reference::<StringValue>(schema, f), f);
         let hash = schema.reserve_i64_local(f);
         self.emit_string_key_hash(&name, hash, f);
-        let shape = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, schema, f)
-                .reference(),
-            f,
-        );
         let slot = schema.reserve_i32_local(f);
         self.emit_compact_shape_probe_prepared(&shape, &name, hash, slot, found, f);
         found.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        schema.emit_compact_recorded_value_at(&compact, slot, value_out, f);
+        self.emit_compact_value_at_object(&object, slot, value_out, f);
         schema
             .field(CompactDataShapeSchema::ATTRIBUTES)
             .read(&shape, schema, f)
@@ -477,11 +363,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         schema.release_i32_local(slot, f);
-        shape.clear(f);
         schema.release_i64_local(hash, f);
         name.clear(f);
-        compact.clear(f);
-        properties.clear(f);
+        shape.clear(f);
         object.clear(f);
     }
 }

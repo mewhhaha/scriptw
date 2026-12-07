@@ -148,13 +148,7 @@ impl NativeDirectEvalSignature {
                 &binding_cell,
             )?;
         }
-        for name in [
-            Field::BindingCellTag,
-            Field::BindingCellScalar,
-            Field::BindingCellReference,
-        ] {
-            schema::field(&binding_cell, name)?;
-        }
+        schema::field(&binding_cell, Field::BindingCellValue)?;
         Ok(Self {
             function,
             arguments,

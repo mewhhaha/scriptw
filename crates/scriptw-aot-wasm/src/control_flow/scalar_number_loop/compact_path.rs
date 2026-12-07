@@ -374,25 +374,21 @@ impl<'a> CompactPathBorrow<'a> {
             RowSetup::First => {
                 scratch.load_row_value(builder, declined, function);
                 scratch.load_function_or_ordinary_storage(builder, declined, function);
-                scratch.base.load(s, function);
-                function.instruction(&Instruction::RefTestNonNull(
-                    s.reference_type::<InlineCompactDataStorage>(
-                        crate::gc_types::GcNullability::NonNullable,
-                    )
-                    .heap_type,
-                ));
-                builder.open_frame(ControlFrameKind::If, function);
-                scratch.cast_inline(builder, function);
-                if let Some(first) = &first {
-                    self.storage_kind
-                        .set_constant(RowStorageKind::Inline as i32, function);
-                    self.shape.replace(
-                        s.field(InlineCompactDataStorageSchema::SHAPE)
-                            .read(&scratch.inline, s, function)
-                            .reference()
-                            .nullable(),
+                let inline_shape = s
+                    .reserve_gc_local::<CompactDataShape, Nullable>(function)
+                    .initialize(
+                        s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                            .read(&scratch.header, s, function)
+                            .reference(),
                         function,
                     );
+                inline_shape.load(s, function).is_null(function);
+                function.instruction(&Instruction::I32Eqz);
+                builder.open_frame(ControlFrameKind::If, function);
+                self.storage_kind
+                    .set_constant(RowStorageKind::Inline as i32, function);
+                self.shape.replace(inline_shape.load(s, function), function);
+                if let Some(first) = &first {
                     first.resolve(builder, declined, function);
                 }
                 function.instruction(&Instruction::Else);
@@ -413,15 +409,10 @@ impl<'a> CompactPathBorrow<'a> {
                 }
                 builder.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
+                inline_shape.clear(function);
             }
             RowSetup::Established(RowStorageKind::Inline) => {
-                scratch.load_inline_storage(builder, declined, function);
-                s.field(InlineCompactDataStorageSchema::SHAPE)
-                    .read(&scratch.inline, s, function);
-                self.shape.load(s, function);
-                function.instruction(&Instruction::RefEq);
-                function.instruction(&Instruction::I32Eqz);
-                builder.emit_branch_if_to_target(declined, function);
+                scratch.load_inline_row(&self.shape, builder, declined, function);
             }
             RowSetup::Established(RowStorageKind::Dictionary) => {
                 scratch.load_row_value(builder, declined, function);
@@ -441,107 +432,80 @@ impl<'a> CompactPathBorrow<'a> {
             .zip(&self.names)
         {
             match setup {
-                RowSetup::First => {
-                    self.storage_kind.load(function);
-                    builder.open_frame(ControlFrameKind::If, function);
+                RowSetup::First => match path {
+                    CompactReadPath::ArrayNumber(_, _) => {
+                        self.storage_kind.load(function);
+                        builder.open_frame(ControlFrameKind::If, function);
+                        dictionary
+                            .as_ref()
+                            .expect("first-row dictionary scratch")
+                            .read_slot(&scratch, *slot, name, builder, declined, function);
+                        scratch.value.tag().load(function);
+                        function.instruction(&Instruction::I32Const(path.tag().tag()));
+                        function.instruction(&Instruction::I32Ne);
+                        builder.emit_branch_if_to_target(declined, function);
+                        function.instruction(&Instruction::Else);
+                        scratch.read_inline_slot_eqref(*slot, builder, function);
+                        builder.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                        scratch.read_value_ref_array_number(
+                            column.expect("ArrayNumber path owns a column local"),
+                            *number,
+                            builder,
+                            declined,
+                            function,
+                        );
+                    }
+                    CompactReadPath::StringLength(_) => {
+                        self.storage_kind.load(function);
+                        builder.open_frame(ControlFrameKind::If, function);
+                        dictionary
+                            .as_ref()
+                            .expect("first-row dictionary scratch")
+                            .read_slot(&scratch, *slot, name, builder, declined, function);
+                        scratch.value.tag().load(function);
+                        function.instruction(&Instruction::I32Const(path.tag().tag()));
+                        function.instruction(&Instruction::I32Ne);
+                        builder.emit_branch_if_to_target(declined, function);
+                        function.instruction(&Instruction::Else);
+                        scratch.read_inline_slot_eqref(*slot, builder, function);
+                        builder.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                        scratch.read_value_ref_string_length(*number, builder, declined, function);
+                    }
+                    CompactReadPath::Number(_) | CompactReadPath::CyclicNumber(_) => {
+                        self.storage_kind.load(function);
+                        builder.open_frame(ControlFrameKind::If, function);
+                        dictionary
+                            .as_ref()
+                            .expect("first-row dictionary scratch")
+                            .read_slot(&scratch, *slot, name, builder, declined, function);
+                        scratch.read_dictionary_path_number(
+                            path, *column, *number, builder, declined, function,
+                        );
+                        function.instruction(&Instruction::Else);
+                        scratch.read_inline_path_number(
+                            path, *slot, *column, *number, builder, declined, function,
+                        );
+                        builder.pop_control(ControlFrameKind::If);
+                        function.instruction(&Instruction::End);
+                    }
+                },
+                RowSetup::Established(RowStorageKind::Inline) => {
+                    scratch.read_inline_path_number(
+                        path, *slot, *column, *number, builder, declined, function,
+                    );
+                }
+                RowSetup::Established(RowStorageKind::Dictionary) => {
                     dictionary
                         .as_ref()
-                        .expect("first-row dictionary scratch")
+                        .expect("dictionary-mode scratch")
                         .read_slot(&scratch, *slot, name, builder, declined, function);
-                    function.instruction(&Instruction::Else);
-                    scratch.read_inline_slot(path, *slot, builder, function);
-                    builder.pop_control(ControlFrameKind::If);
-                    function.instruction(&Instruction::End);
-                }
-                RowSetup::Established(RowStorageKind::Inline) => {
-                    scratch.read_inline_slot(path, *slot, builder, function)
-                }
-                RowSetup::Established(RowStorageKind::Dictionary) => dictionary
-                    .as_ref()
-                    .expect("dictionary-mode scratch")
-                    .read_slot(&scratch, *slot, name, builder, declined, function),
-            }
-            scratch.value.tag().load(function);
-            function.instruction(&Instruction::I32Const(path.tag().tag()));
-            function.instruction(&Instruction::I32Ne);
-            builder.emit_branch_if_to_target(declined, function);
-            if matches!(path, CompactReadPath::StringLength(_)) {
-                scratch.value.reference().load(function);
-                function.instruction(&Instruction::RefTestNonNull(
-                    s.reference_type::<StringValue>(crate::gc_types::GcNullability::NonNullable)
-                        .heap_type,
-                ));
-                function.instruction(&Instruction::I32Eqz);
-                builder.emit_branch_if_to_target(declined, function);
-                let string = s.reserve_gc_local(function).initialize(
-                    scratch.value.cast_reference::<StringValue>(s, function),
-                    function,
-                );
-                let units = s.reserve_gc_local(function).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&string, s, function)
-                        .reference(),
-                    function,
-                );
-                s.array_type::<CodeUnitArray>().length(&units, s, function);
-                function.instruction(&Instruction::F64ConvertI32U);
-                units.clear(function);
-                string.clear(function);
-            } else {
-                if let Some(column) = column {
-                    scratch.value.reference().load(function);
-                    function.instruction(&Instruction::RefTestNonNull(
-                        s.reference_type::<ArrayObject>(
-                            crate::gc_types::GcNullability::NonNullable,
-                        )
-                        .heap_type,
-                    ));
-                    function.instruction(&Instruction::I32Eqz);
-                    builder.emit_branch_if_to_target(declined, function);
-                    scratch.cast_array(builder, function);
-                    s.field(ArrayObjectSchema::MODE)
-                        .read(&scratch.array, s, function);
-                    function.instruction(&Instruction::I32Const(
-                        ArrayIndexedStorageMode::PackedNumbers.encode(),
-                    ));
-                    function.instruction(&Instruction::I32Ne);
-                    builder.emit_branch_if_to_target(declined, function);
-                    s.field(ArrayObjectSchema::LENGTH)
-                        .read(&scratch.array, s, function)
-                        .store_i64(scratch.length, function);
-                    scratch.length.load(function);
-                    function.instruction(&Instruction::I64Const(1 << 20));
-                    function.instruction(&Instruction::I64GtU);
-                    builder.emit_branch_if_to_target(declined, function);
-                    s.field(ArrayObjectSchema::COUNT)
-                        .read(&scratch.array, s, function);
-                    scratch.length.load(function);
-                    function.instruction(&Instruction::I64Ne);
-                    builder.emit_branch_if_to_target(declined, function);
-                    column.load(function);
-                    function.instruction(&Instruction::I64ExtendI32U);
-                    scratch.length.load(function);
-                    function.instruction(&Instruction::I64GeU);
-                    builder.emit_branch_if_to_target(declined, function);
-                    scratch.load_numbers(builder, function);
-                    s.array_type::<NumberBitsI64Array>()
-                        .length(&scratch.numbers, s, function);
-                    function.instruction(&Instruction::I64ExtendI32U);
-                    scratch.length.load(function);
-                    function.instruction(&Instruction::I64LtU);
-                    builder.emit_branch_if_to_target(declined, function);
-                    s.array_type::<NumberBitsI64Array>().read(
-                        &scratch.numbers,
-                        *column,
-                        s,
-                        function,
+                    scratch.read_dictionary_path_number(
+                        path, *column, *number, builder, declined, function,
                     );
-                } else {
-                    scratch.value.scalar().load(function);
                 }
-                function.instruction(&Instruction::F64ReinterpretI64);
             }
-            number.store(function);
         }
         accepted.set_constant(1, function);
         builder.pop_control(ControlFrameKind::Block);
@@ -842,7 +806,6 @@ struct RowScratch {
     stored: GcLocal<StoredValue, Nullable>,
     header: GcLocal<OrdinaryObject, Nullable>,
     base: GcLocal<ObjectPropertyStorage, Nullable>,
-    inline: GcLocal<InlineCompactDataStorage, Nullable>,
     array: GcLocal<ArrayObject, Nullable>,
     numbers: GcLocal<NumberBitsI64Array, Nullable>,
     length: I64Local,
@@ -856,7 +819,6 @@ impl RowScratch {
             stored: s.reserve_gc_local(function).initialize_null(s, function),
             header: s.reserve_gc_local(function).initialize_null(s, function),
             base: s.reserve_gc_local(function).initialize_null(s, function),
-            inline: s.reserve_gc_local(function).initialize_null(s, function),
             array: s.reserve_gc_local(function).initialize_null(s, function),
             numbers: s.reserve_gc_local(function).initialize_null(s, function),
             length: s.reserve_i64_local(function),
@@ -892,8 +854,9 @@ impl RowScratch {
         unpack_eqref_into_value(self.value.reference(), &self.value, s, function);
     }
 
-    fn load_inline_storage(
+    fn load_inline_row(
         &self,
+        expected_shape: &GcLocal<CompactDataShape, Nullable>,
         builder: &mut FunctionBuilder<'_>,
         declined: ControlTarget,
         function: &mut Function,
@@ -904,81 +867,243 @@ impl RowScratch {
             .value
             .reference()
             .sealed_reference_or_branch::<OrdinaryObject>(s, miss, function);
-        self.base.replace(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read_top(header, function)
-                .reference()
-                .nullable(),
-            function,
-        );
-        self.inline.replace(
-            self.base
-                .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                    s, miss, function,
-                )
-                .nullable(),
-            function,
-        );
+        self.header.replace(header.nullable(), function);
+        // `expected_shape` is proven non-null on row 0, so a null INLINE_SHAPE
+        // (out-of-line storage) never equals it.
+        s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&self.header, s, function);
+        expected_shape.load(s, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        builder.emit_branch_if_to_target(declined, function);
     }
 
-    fn cast_inline(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
-        let s = builder.runtime_schema();
-        self.inline.replace(
-            self.base
-                .load(s, function)
-                .cast_nested_subtype::<CompactDataStorage, InlineCompactDataStorage>(s, function)
-                .nullable(),
-            function,
-        );
-    }
-
-    fn read_inline_slot(
+    fn read_inline_slot_eqref(
         &self,
-        path: &CompactReadPath,
         slot: I32Local,
         builder: &mut FunctionBuilder<'_>,
         function: &mut Function,
     ) {
         let s = builder.runtime_schema();
-        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
-            .read(&self.inline, s, function);
-        slot.load(function);
-        function.instruction(&Instruction::I32Const(8));
-        function.instruction(&Instruction::I32Mul);
-        function.instruction(&Instruction::I32ShrU);
-        function.instruction(&Instruction::I32Const(255));
-        function.instruction(&Instruction::I32And);
-        self.value.tag().store(function);
         // FirstRowKeys resolves at most two keys. Established rows have the
-        // very same shape, so only slots 0 and 1 can reach this read.
-        let read_lane = |scalar, reference, function: &mut Function| match path {
-            CompactReadPath::Number(_) | CompactReadPath::CyclicNumber(_) => {
-                s.field(scalar)
-                    .read(&self.inline, s, function)
-                    .store_i64(self.value.scalar(), function);
-            }
-            CompactReadPath::StringLength(_) | CompactReadPath::ArrayNumber(_, _) => {
-                s.field(reference)
-                    .read(&self.inline, s, function)
-                    .store_eq(self.value.reference(), function);
-            }
-        };
+        // very same shape, so only SLOT0 and SLOT1 can reach this read.
         slot.load(function);
         function.instruction(&Instruction::I32Eqz);
         builder.open_frame(ControlFrameKind::If, function);
-        read_lane(
-            InlineCompactDataStorageSchema::SCALAR0,
-            InlineCompactDataStorageSchema::REFERENCE0,
-            function,
-        );
+        s.field(OrdinaryObjectSchema::SLOT0)
+            .read(&self.header, s, function)
+            .store_eq(self.value.reference(), function);
         function.instruction(&Instruction::Else);
-        read_lane(
-            InlineCompactDataStorageSchema::SCALAR1,
-            InlineCompactDataStorageSchema::REFERENCE1,
-            function,
-        );
+        s.field(OrdinaryObjectSchema::SLOT1)
+            .read(&self.header, s, function)
+            .store_eq(self.value.reference(), function);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_inline_path_number(
+        &self,
+        path: &CompactReadPath,
+        slot: I32Local,
+        column: Option<I32Local>,
+        number: F64Local,
+        builder: &mut FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
+        let s = builder.runtime_schema();
+        let miss = builder.local_branch_label(declined);
+        self.read_inline_slot_eqref(slot, builder, function);
+        match path {
+            CompactReadPath::Number(_) | CompactReadPath::CyclicNumber(_) => {
+                // Unbox packed i31ref (Smi) or BoxedNumber straight to f64.
+                let got = builder.open_frame(ControlFrameKind::Block, function);
+                let i31_ty = wasm_encoder::RefType {
+                    nullable: false,
+                    heap_type: wasm_encoder::HeapType::Abstract {
+                        shared: false,
+                        ty: wasm_encoder::AbstractHeapType::I31,
+                    },
+                };
+                function.instruction(&Instruction::Block(wasm_encoder::BlockType::Result(
+                    wasm_encoder::ValType::Ref(wasm_encoder::RefType::EQREF),
+                )));
+                self.value.reference().load(function);
+                function.instruction(&Instruction::BrOnCastFail {
+                    relative_depth: 0,
+                    from_ref_type: wasm_encoder::RefType::EQREF,
+                    to_ref_type: i31_ty,
+                });
+                function.instruction(&Instruction::I31GetS);
+                function.instruction(&Instruction::F64ConvertI32S);
+                number.store(function);
+                function.branch_to_label(builder.local_branch_label(got));
+                function.instruction(&Instruction::End);
+                function.instruction(&Instruction::Drop);
+                let boxed = self
+                    .value
+                    .reference()
+                    .cast_or_branch::<BoxedNumber>(s, miss, function);
+                s.field(BoxedNumberSchema::BITS).read_top(boxed, function);
+                function.instruction(&Instruction::F64ReinterpretI64);
+                number.store(function);
+                builder.pop_control(ControlFrameKind::Block);
+                function.instruction(&Instruction::End);
+            }
+            CompactReadPath::StringLength(_) => {
+                self.read_value_ref_string_length(number, builder, declined, function);
+            }
+            CompactReadPath::ArrayNumber(_, _) => {
+                self.read_value_ref_array_number(
+                    column.expect("ArrayNumber path owns a column local"),
+                    number,
+                    builder,
+                    declined,
+                    function,
+                );
+            }
+        }
+    }
+
+    fn read_value_ref_string_length(
+        &self,
+        number: F64Local,
+        builder: &mut FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
+        let s = builder.runtime_schema();
+        let miss = builder.local_branch_label(declined);
+        let string = self
+            .value
+            .reference()
+            .sealed_reference_or_branch::<StringValue>(s, miss, function);
+        let units = s
+            .field(StringValueSchema::CODE_UNITS)
+            .read_top(string, function)
+            .reference();
+        s.array_type::<CodeUnitArray>().length_top(units, function);
+        function.instruction(&Instruction::F64ConvertI32U);
+        number.store(function);
+    }
+
+    fn read_value_ref_array_number(
+        &self,
+        column: I32Local,
+        number: F64Local,
+        builder: &mut FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
+        let s = builder.runtime_schema();
+        let miss = builder.local_branch_label(declined);
+        let array = self
+            .value
+            .reference()
+            .sealed_reference_or_branch::<ArrayObject>(s, miss, function);
+        self.array.replace(array.nullable(), function);
+        self.read_packed_array_number(column, number, builder, declined, function);
+    }
+
+    fn read_dictionary_path_number(
+        &self,
+        path: &CompactReadPath,
+        column: Option<I32Local>,
+        number: F64Local,
+        builder: &mut FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
+        let s = builder.runtime_schema();
+        self.value.tag().load(function);
+        function.instruction(&Instruction::I32Const(path.tag().tag()));
+        function.instruction(&Instruction::I32Ne);
+        builder.emit_branch_if_to_target(declined, function);
+        if matches!(path, CompactReadPath::StringLength(_)) {
+            self.value.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                s.reference_type::<StringValue>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(declined, function);
+            let string = s.reserve_gc_local(function).initialize(
+                self.value.cast_reference::<StringValue>(s, function),
+                function,
+            );
+            let units = s.reserve_gc_local(function).initialize(
+                s.field(StringValueSchema::CODE_UNITS)
+                    .read(&string, s, function)
+                    .reference(),
+                function,
+            );
+            s.array_type::<CodeUnitArray>().length(&units, s, function);
+            function.instruction(&Instruction::F64ConvertI32U);
+            units.clear(function);
+            string.clear(function);
+            number.store(function);
+        } else if let Some(column) = column {
+            self.value.reference().load(function);
+            function.instruction(&Instruction::RefTestNonNull(
+                s.reference_type::<ArrayObject>(crate::gc_types::GcNullability::NonNullable)
+                    .heap_type,
+            ));
+            function.instruction(&Instruction::I32Eqz);
+            builder.emit_branch_if_to_target(declined, function);
+            self.cast_array(builder, function);
+            self.read_packed_array_number(column, number, builder, declined, function);
+        } else {
+            self.value.scalar().load(function);
+            function.instruction(&Instruction::F64ReinterpretI64);
+            number.store(function);
+        }
+    }
+
+    fn read_packed_array_number(
+        &self,
+        column: I32Local,
+        number: F64Local,
+        builder: &mut FunctionBuilder<'_>,
+        declined: ControlTarget,
+        function: &mut Function,
+    ) {
+        let s = builder.runtime_schema();
+        s.field(ArrayObjectSchema::MODE)
+            .read(&self.array, s, function);
+        function.instruction(&Instruction::I32Const(
+            ArrayIndexedStorageMode::PackedNumbers.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        builder.emit_branch_if_to_target(declined, function);
+        s.field(ArrayObjectSchema::LENGTH)
+            .read(&self.array, s, function)
+            .store_i64(self.length, function);
+        self.length.load(function);
+        function.instruction(&Instruction::I64Const(1 << 20));
+        function.instruction(&Instruction::I64GtU);
+        builder.emit_branch_if_to_target(declined, function);
+        s.field(ArrayObjectSchema::COUNT)
+            .read(&self.array, s, function);
+        self.length.load(function);
+        function.instruction(&Instruction::I64Ne);
+        builder.emit_branch_if_to_target(declined, function);
+        column.load(function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        self.length.load(function);
+        function.instruction(&Instruction::I64GeU);
+        builder.emit_branch_if_to_target(declined, function);
+        self.load_numbers(builder, function);
+        s.array_type::<NumberBitsI64Array>()
+            .length(&self.numbers, s, function);
+        function.instruction(&Instruction::I64ExtendI32U);
+        self.length.load(function);
+        function.instruction(&Instruction::I64LtU);
+        builder.emit_branch_if_to_target(declined, function);
+        s.array_type::<NumberBitsI64Array>()
+            .read(&self.numbers, column, s, function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        number.store(function);
     }
 
     fn cast_array(&self, builder: &FunctionBuilder<'_>, function: &mut Function) {
@@ -1007,7 +1132,6 @@ impl RowScratch {
         self.value.clear(function);
         self.numbers.clear(function);
         self.array.clear(function);
-        self.inline.clear(function);
         self.base.clear(function);
         self.header.clear(function);
         self.stored.clear(function);

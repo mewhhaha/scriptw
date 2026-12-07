@@ -102,7 +102,7 @@ impl<'a> FreshJsonArrayElement<'a> {
         f.instruction(&Instruction::I32WrapI64);
         slot.store(f);
         let packed = s.reserve_eqref_local(f);
-        builder.emit_pack_value_to_eqref(element, &packed, f);
+        crate::gc_types::pack_value_to_eqref(element, &packed, s, f);
         s.array_type::<PackedValueTable>().write(
             &values,
             slot,

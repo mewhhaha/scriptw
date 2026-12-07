@@ -524,45 +524,41 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(parsed, f);
 
         // Common one-property dictionary literals (`{stream: true}`) have an
-        // own Boolean data property in slot zero of inline compact storage.
+        // own Boolean data property in inline slot zero on the OrdinaryObject.
         let generic = self.open_frame(ControlFrameKind::Block, f);
-        let properties = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read_top(
-                    options.sealed_reference_or_branch::<OrdinaryObject>(
-                        s,
-                        self.local_branch_label(generic),
-                        f,
-                    ),
-                    f,
-                )
-                .reference(),
+        let object = s.reserve_gc_local(f).initialize(
+            options.sealed_reference_or_branch::<OrdinaryObject>(
+                s,
+                self.local_branch_label(generic),
+                f,
+            ),
             f,
         );
-        let inline = s.reserve_gc_local(f).initialize(
-            properties
-                .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                    s,
-                    self.local_branch_label(generic),
-                    f,
-                ),
+        let shape = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(&object, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(generic), f),
             f,
         );
-        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
-            .read(&inline, s, f);
-        f.instruction(&Instruction::I32Const(0xff));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Boolean.tag()));
-        f.instruction(&Instruction::I32Ne);
+        let slot0 = s.reserve_eqref_local(f);
+        s.emit_ordinary_inline_slot_read_const(&object, 0, &slot0, f);
+        let is_true = s.reserve_i32_local(f);
+        slot0.load(f);
+        let _ = s.packed_true(f);
+        f.instruction(&Instruction::RefEq);
+        is_true.store(f);
+        is_true.load(f);
+        slot0.load(f);
+        let _ = s.packed_false(f);
+        f.instruction(&Instruction::RefEq);
+        slot0.release(f);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(generic, f);
         let keys = s.reserve_gc_local(f).initialize(
             s.field(CompactDataShapeSchema::KEYS)
-                .read_top(
-                    s.field(InlineCompactDataStorageSchema::SHAPE)
-                        .read(&inline, s, f)
-                        .reference(),
-                    f,
-                )
+                .read(&shape, s, f)
                 .reference(),
             f,
         );
@@ -584,9 +580,7 @@ impl FunctionBuilder<'_> {
         self.emit_string_payload_equality_i32(&key, &name, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(generic, f);
-        s.field(InlineCompactDataStorageSchema::SCALAR0)
-            .read(&inline, s, f);
-        f.instruction(&Instruction::I32WrapI64);
+        is_true.load(f);
         stream.store(f);
         self.emit_branch_to_target(parsed, f);
         self.pop_control(ControlFrameKind::Block);
@@ -603,8 +597,9 @@ impl FunctionBuilder<'_> {
         name.clear(f);
         key.clear(f);
         keys.clear(f);
-        inline.clear(f);
-        properties.clear(f);
+        s.release_i32_local(is_true, f);
+        shape.clear(f);
+        object.clear(f);
         Ok(())
     }
 

@@ -4,7 +4,7 @@ use super::*;
 use crate::data::{RNamedDataProperty, RPropertyLayoutSpan};
 use crate::gc_types::{
     ArrayObject, ArrayObjectSchema, EqRefLocal, GcIndex, IntrinsicPropertyStorage,
-    IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
+    IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache, ObjectPropertyStorage,
 };
 use crate::intrinsics::IntrinsicPropertyLayoutId;
 use crate::planning::ProgramPropertyAccess;
@@ -175,12 +175,14 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let own = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        let own = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         let ordinary = s.reserve_gc_local(f).initialize(
             own.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, exit_label, f),
             f,
@@ -207,12 +209,14 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&prototype_header, s, f)
-                .reference(),
-            f,
-        );
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&prototype_header, s, f)
+                    .reference(),
+                f,
+            );
         let storage = s.reserve_gc_local(f).initialize(
             base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(s, exit_label, f),
             f,

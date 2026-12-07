@@ -56,7 +56,6 @@ fn for_in_reads_flags_without_cloning_descriptors_and_keeps_exotic_lookup() {
     );
     assert_scalar_array_and_exotic_lookup(&runtime, advance);
     let object = runtime.witness_type(GcSnapshotLayout::Object);
-    let compact = runtime.witness_type(GcSnapshotLayout::CompactStorage);
     let shape = runtime.witness_type(GcSnapshotLayout::CompactShape);
     let (find, _) = runtime.named("helper::ordinary_property_find");
     let (intrinsic_find, _) = runtime.named("helper::intrinsic_property_find");
@@ -87,18 +86,17 @@ fn for_in_reads_flags_without_cloning_descriptors_and_keeps_exotic_lookup() {
             _ => false,
         })
     };
-    for sealed in [
-        GcSnapshotLayout::InlineCompactStorage,
-        GcSnapshotLayout::ArrayCompactStorage,
-    ] {
-        assert!(
-            tests_layout(runtime.witness_type(sealed)),
-            "compact storage is queried directly through its sealed layouts"
-        );
-    }
     assert!(
-        !tests_layout(compact),
-        "a test against the open compact base would call the host subtype query"
+        arm.iter().any(|op| matches!(
+            op,
+            Operator::StructGet { struct_type_index, field_index }
+                if *struct_type_index == object && *field_index == GcSnapshotField::ObjectInlineShape.index()
+        )),
+        "inline compact storage is queried directly from OrdinaryObject.INLINE_SHAPE"
+    );
+    assert!(
+        tests_layout(runtime.witness_type(GcSnapshotLayout::ArrayCompactStorage)),
+        "out-of-line compact storage is queried directly through sealed ArrayCompactDataStorage"
     );
     assert!(arm.iter().any(|op| matches!(op,
         Operator::StructGet { struct_type_index, field_index }

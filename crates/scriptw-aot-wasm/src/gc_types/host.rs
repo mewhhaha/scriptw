@@ -121,9 +121,7 @@ pub enum GcHostField {
     DerivedThisStatusCell,
     DerivedNewTargetCell,
     DerivedActiveFunctionCell,
-    BindingCellTag,
-    BindingCellScalar,
-    BindingCellReference,
+    BindingCellValue,
     ContextActiveFunction,
     FunctionObjectContext,
     FunctionObjectDerivedConstructor,
@@ -249,14 +247,8 @@ impl GcHostField {
             Self::DerivedActiveFunctionCell => {
                 const { field_definition(schema::DirectEvalDerivedBindingsSchema::ACTIVE_FUNCTION_CELL) }
             }
-            Self::BindingCellTag => {
-                const { field_definition(schema::BindingCellSchema::VALUE_TAG) }
-            }
-            Self::BindingCellScalar => {
-                const { field_definition(schema::BindingCellSchema::VALUE_SCALAR) }
-            }
-            Self::BindingCellReference => {
-                const { field_definition(schema::BindingCellSchema::VALUE_REFERENCE) }
+            Self::BindingCellValue => {
+                const { field_definition(schema::BindingCellSchema::VALUE) }
             }
             Self::ContextActiveFunction => {
                 const { field_definition(schema::FunctionContextSchema::ACTIVE_FUNCTION) }

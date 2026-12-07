@@ -36,19 +36,14 @@ pub(super) fn validate(
         ] {
             let value = read(store, &derived, name)?;
             let cell = required_structure(store, &value, &signature.binding_cell)?;
-            let actual = binding_words(store, &cell)?;
-            require_same_value(store, &actual, words)?;
+            let packed = read(store, &cell, Field::BindingCellValue)?;
+            require_same_packed_value(store, &packed, words)?;
         }
         let status = read(store, &derived, Field::DerivedThisStatusCell)?;
         required_structure(store, &status, &signature.binding_cell)?;
         let active = read(store, &derived, Field::DerivedActiveFunctionCell)?;
         let cell = required_structure(store, &active, &signature.binding_cell)?;
-        let [Val::I32(tag), _, reference] = binding_words(store, &cell)? else {
-            unreachable!()
-        };
-        if tag != WasmRuntimeValueTag::Function.tag() {
-            return Err(abi_error("derived active function cell is not a Function"));
-        }
+        let reference = read(store, &cell, Field::BindingCellValue)?;
         let active = required_structure(store, &reference, &signature.function_object)?;
         if !matches!(
             read(store, &active, Field::FunctionObjectDerivedConstructor)?,
@@ -89,19 +84,70 @@ fn stored_words(
         ],
     )
 }
-fn binding_words(
+fn require_same_packed_value(
     store: &mut impl AsContextMut<Data = WasmHostState>,
-    value: &Rooted<StructRef>,
-) -> wasmtime::Result<[Val; 3]> {
-    value_words(
-        store,
-        value,
-        [
-            Field::BindingCellTag,
-            Field::BindingCellScalar,
-            Field::BindingCellReference,
-        ],
-    )
+    packed: &Val,
+    expected: &[Val],
+) -> wasmtime::Result<()> {
+    let [Val::I32(expected_tag), Val::I64(expected_scalar), Val::AnyRef(expected_ref)] = expected
+    else {
+        return Err(abi_error("caller snapshot has invalid value operands"));
+    };
+    let Val::AnyRef(Some(packed_any)) = packed else {
+        return Err(abi_error("derived binding cell value is null or non-anyref"));
+    };
+    if let Some(expected_gc) = expected_ref {
+        if !Rooted::ref_eq(&*store, packed_any, expected_gc)? {
+            return Err(abi_error(
+                "caller invocation snapshots differ from actual entry operands",
+            ));
+        }
+        return Ok(());
+    }
+    if *expected_tag == WasmRuntimeValueTag::Number.tag() {
+        let f = f64::from_bits(*expected_scalar as u64);
+        let i = f as i32;
+        let is_smi = (i as f64).to_bits() == (*expected_scalar as u64)
+            && *expected_scalar != i64::MIN
+            && i.wrapping_add(0x4000_0000) >= 0;
+        if is_smi {
+            let Some(i31) = packed_any.as_i31(&*store)? else {
+                return Err(abi_error(
+                    "caller invocation snapshots differ from actual entry operands",
+                ));
+            };
+            if i31.get_i32() != i {
+                return Err(abi_error(
+                    "caller invocation snapshots differ from actual entry operands",
+                ));
+            }
+            return Ok(());
+        }
+        let Some(boxed) = packed_any.as_struct(&*store)? else {
+            return Err(abi_error(
+                "caller invocation snapshots differ from actual entry operands",
+            ));
+        };
+        if !matches!(boxed.field(&mut *store, 0)?, Val::I64(bits) if bits == *expected_scalar) {
+            return Err(abi_error(
+                "caller invocation snapshots differ from actual entry operands",
+            ));
+        }
+        return Ok(());
+    }
+    let Some(prim) = packed_any.as_struct(&*store)? else {
+        return Err(abi_error(
+            "caller invocation snapshots differ from actual entry operands",
+        ));
+    };
+    if !matches!(prim.field(&mut *store, 0)?, Val::I32(tag) if tag == *expected_tag)
+        || !matches!(prim.field(&mut *store, 1)?, Val::I32(scalar) if i64::from(scalar) == *expected_scalar)
+    {
+        return Err(abi_error(
+            "caller invocation snapshots differ from actual entry operands",
+        ));
+    }
+    Ok(())
 }
 fn value_words(
     store: &mut impl AsContextMut<Data = WasmHostState>,

@@ -287,7 +287,7 @@ fn dense_number_body_budget_retains_scalar_admission() {
 struct CompactRegionTypes {
     array: u32,
     ordinary: u32,
-    inline: u32,
+    array_compact: u32,
     values: u32,
     numbers: u32,
     shape: u32,
@@ -312,7 +312,7 @@ impl CompactRegionTypes {
         Self {
             array: index::<crate::gc_types::ArrayObject>(schema),
             ordinary: index::<crate::gc_types::OrdinaryObject>(schema),
-            inline: index::<crate::gc_types::InlineCompactDataStorage>(schema),
+            array_compact: index::<crate::gc_types::ArrayCompactDataStorage>(schema),
             values: index::<crate::gc_types::PackedValueTable>(schema),
             numbers: index::<NumberBitsI64Array>(schema),
             shape: index::<crate::gc_types::CompactDataShape>(schema),
@@ -359,13 +359,13 @@ fn compact_payload_loop(operators: &[Operator<'_>], types: &CompactRegionTypes) 
     compact_readonly_operators(operators, None)
         && operators.iter().any(|op| {
             matches!(op,
-        Operator::StructGet { struct_type_index, field_index: 2..=3 | 6..=7 }
-            if *struct_type_index == types.inline)
+        Operator::StructGet { struct_type_index, field_index: 7..=10 }
+            if *struct_type_index == types.ordinary)
         })
         && operators.iter().any(|op| {
             matches!(op,
-            Operator::StructGet { struct_type_index, field_index: 0 }
-                if *struct_type_index == types.inline)
+            Operator::StructGet { struct_type_index, field_index: 3 }
+                if *struct_type_index == types.ordinary)
         })
         && operators.iter().any(|op| matches!(op, Operator::RefEq))
         && operators.iter().any(|op| matches!(op, Operator::F64Add))
@@ -441,9 +441,9 @@ fn original_object_checksums_have_one_guarded_compact_read_loop() {
                 .find_map(|ops| match ops {
                     [Operator::StructGet {
                         struct_type_index,
-                        field_index: 0,
+                        field_index: 3,
                     }, Operator::LocalGet { local_index }, Operator::RefEq]
-                        if *struct_type_index == types.inline =>
+                        if *struct_type_index == types.ordinary =>
                     {
                         Some(*local_index)
                     }
@@ -674,7 +674,7 @@ fn compact_row_misses_exit_before_body_effects_and_release_roots_before_resume()
         );
         let mut captured = Vec::new();
         for guard in [first_guard, next_guard] {
-            for index in [types.ordinary, types.inline, types.array] {
+            for index in [types.ordinary, types.array_compact, types.array] {
                 let heap = wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index));
                 assert!(
                     guard.iter().any(|op| matches!(op,

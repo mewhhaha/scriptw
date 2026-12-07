@@ -151,12 +151,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
-        let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         let symbols = s.reserve_non_null_gc_local(f).initialize(
             storage.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
                 s,
@@ -189,12 +191,8 @@ impl FunctionBuilder<'_> {
         expected.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(decline, f);
-        s.field(CompactDataStorageSchema::SHAPE)
-            .read(&record, s, f)
-            .reference();
-        s.field(CompactDataStorageSchema::SHAPE)
-            .read(&expected, s, f)
-            .reference();
+        let _ = record.load(s, f);
+        let _ = expected.load(s, f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(decline, f);
@@ -633,12 +631,14 @@ impl FunctionBuilder<'_> {
             target.sealed_reference_or_branch::<OrdinaryObject>(s, label, f),
             f,
         );
-        let own = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&receiver, s, f)
-                .reference(),
-            f,
-        );
+        let own = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&receiver, s, f)
+                    .reference(),
+                f,
+            );
         own.is_subtype::<InlineSymbolPropertyStorage>(s, f);
         own.clear(f);
         f.instruction(&Instruction::I32Eqz);
@@ -655,12 +655,14 @@ impl FunctionBuilder<'_> {
             f,
         );
         prototype.clear(f);
-        let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&parent, s, f)
-                .reference(),
-            f,
-        );
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&parent, s, f)
+                    .reference(),
+                f,
+            );
         storage.is_subtype::<OrdinaryPropertyStorage>(s, f);
         storage.clear(f);
         f.instruction(&Instruction::I32Eqz);
@@ -705,31 +707,42 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         probe.set_state(OrdinaryGetState::Absent, f);
-        let base = schema.reserve_gc_local(f).initialize(
+        let maybe_shape = schema
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(schema, f);
+        schema.emit_ordinary_compact_shape(object, &maybe_shape, f);
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize_null(schema, f);
+        let storage_done = self.open_frame(ControlFrameKind::Block, f);
+        maybe_shape.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let shape = schema
+            .reserve_gc_local(f)
+            .initialize(maybe_shape.load(schema, f).require_non_null(f), f);
+        let slot = schema.reserve_i32_local(f);
+        let found = schema.reserve_i32_local(f);
+        self.emit_compact_slot_probe(&shape, key, slot, found, f)?;
+        found.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_compact_value_at_object(object, slot, &probe.value, f);
+        probe.set_state(OrdinaryGetState::Data, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        schema.release_i32_local(found, f);
+        schema.release_i32_local(slot, f);
+        shape.clear(f);
+        self.emit_branch_to_target(storage_done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        base.replace(
             schema
                 .field(OrdinaryObjectSchema::PROPERTIES)
                 .read(object, schema, f)
                 .reference(),
             f,
         );
-        let storage_done = self.open_frame(ControlFrameKind::Block, f);
-        base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
-            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
-            let slot = schema.reserve_i32_local(f);
-            let found = schema.reserve_i32_local(f);
-            self.emit_compact_slot_probe(&compact, key, slot, found, f)?;
-            found.load(f);
-            self.open_frame(ControlFrameKind::If, f);
-            self.emit_compact_value_at(&compact, slot, &probe.value, f);
-            probe.set_state(OrdinaryGetState::Data, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            schema.release_i32_local(found, f);
-            schema.release_i32_local(slot, f);
-            compact.clear(f);
-            self.emit_branch_to_target(storage_done, f);
-            Ok(())
-        })?;
         base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
             let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
             // The layout's index usually proves absence without the complete
@@ -804,6 +817,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         base.clear(f);
+        maybe_shape.clear(f);
         Ok(())
     }
 

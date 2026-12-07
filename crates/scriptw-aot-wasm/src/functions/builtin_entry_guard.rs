@@ -43,9 +43,8 @@ use crate::environments::environment_reference::EnvironmentIdentifierRead;
 use crate::environments::GlobalDeclarativeNames;
 use crate::function_entry::PlannedBodyEntry;
 use crate::gc_types::{
-    BuiltinEntryProof, BuiltinEntryProofSchema, CompactDataStorage, Environment, EnvironmentSchema,
-    ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema, FunctionObject,
-    FunctionObjectSchema, GcFieldNullability, GcI32Constant, GcLocal, GcOperand,
+    BuiltinEntryProof, BuiltinEntryProofSchema, Environment, EnvironmentSchema, ExecutableCodeKind,
+    ExecutableCodeSchema, FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcFieldNullability, GcI32Constant, GcLocal, GcOperand,
     GlobalReadSiteRecord, GlobalReadSiteRecordSchema, I32Local, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, NamedBinding, NamedBindingTable, NonNullable, Nullable,
     ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage,
@@ -90,8 +89,8 @@ enum GuardedLayoutPrototype {
 #[derive(Clone, Copy)]
 enum GuardedBuiltinPlan {
     /// Non-constructor global native function (`parseInt`, `isNaN`, `encodeURI`,
-    /// host globals, etc.): keeps its initial `length`/`name` in a non-writable
-    /// `CompactDataStorage` until the first own-property mutation promotes it.
+    /// host globals, etc.): keeps its initial `length`/`name` in inline-compact
+    /// storage (`INLINE_SHAPE != null`) until the first own-property mutation promotes it.
     NonConstructorNative,
     /// Constructor allocated with a complete `IntrinsicPropertyLayoutId`.
     LayoutConstructor {
@@ -749,16 +748,11 @@ impl FunctionBuilder<'_> {
                 callable.clear(function);
                 match plan {
                     GuardedBuiltinPlan::NonConstructorNative => {
-                        let storage = schema.reserve_gc_local(function).initialize(
-                            schema
-                                .field(OrdinaryObjectSchema::PROPERTIES)
-                                .read(&header, schema, function)
-                                .reference(),
-                            function,
-                        );
-                        storage.is_subtype::<CompactDataStorage>(schema, function);
-                        storage.clear(function);
-                        function.instruction(&Instruction::I32Eqz);
+                        schema
+                            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+                            .read(&header, schema, function)
+                            .reference()
+                            .is_null(function);
                         self.emit_branch_if_to_target(miss, function);
                         self.emit_header_prototype_is_slot_or_branch(
                             &header,
@@ -1177,13 +1171,15 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        let base = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, schema, function)
-                .reference(),
-            function,
-        );
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, schema, function)
+                    .reference(),
+                function,
+            );
         let dict = schema.reserve_gc_local(function).initialize(
             base.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
                 schema,
@@ -1335,8 +1331,7 @@ impl FunctionBuilder<'_> {
                 schema
                     .field(OrdinaryObjectSchema::PROPERTIES)
                     .read(header, schema, function)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 function,
             );
         let rows = schema
@@ -1582,12 +1577,14 @@ impl FunctionBuilder<'_> {
             f,
         );
         map.clear(f);
-        let properties = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         let dictionary = s.reserve_non_null_gc_local(f).initialize(
             properties.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
             f,
@@ -1648,12 +1645,14 @@ impl FunctionBuilder<'_> {
             f,
         );
         array.clear(f);
-        let properties = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         let dictionary = s.reserve_non_null_gc_local(f).initialize(
             properties.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
             f,
@@ -1776,12 +1775,14 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let label = self.local_branch_label(miss);
-        let base = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, s, f)
-                .reference(),
-            f,
-        );
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, s, f)
+                    .reference(),
+                f,
+            );
         let rows = s.reserve_non_null_gc_local(f).initialize(
             base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(s, label, f),
             f,

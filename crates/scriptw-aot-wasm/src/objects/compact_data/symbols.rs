@@ -12,28 +12,23 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         self.emit_inline_symbol_identity(key, f);
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &packed, f);
         let storage = s.reserve_gc_local(f).initialize(
             s.struct_type::<InlineSymbolPropertyStorage>().construct(
                 (
                     GcOperand::reference(key, s),
                     GcOperand::null(s),
-                    GcOperand::i64_local(value.scalar()),
-                    GcOperand::i64(0),
-                    GcOperand::eq_reference(value.reference()),
+                    GcOperand::eq_reference(&packed),
                     GcOperand::null_eq(),
-                    GcOperand::i32_local(value.tag()),
-                    GcOperand::i32(0),
                 ),
                 f,
             ),
             f,
         );
-        s.field(OrdinaryObjectSchema::PROPERTIES).write(
-            object,
-            GcOperand::subtype_reference(&storage, s),
-            s,
-            f,
-        );
+        packed.release(f);
+        self.emit_store_ordinary_properties(object, &storage, f);
+        s.emit_clear_ordinary_inline_slots(object, f);
         storage.clear(f);
     }
 
@@ -59,20 +54,11 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         self.emit_branch_if_to_target(fallback, f);
         self.emit_inline_symbol_identity(key, f);
-        s.field(InlineSymbolPropertyStorageSchema::SCALAR1).write(
-            storage,
-            GcOperand::i64_local(value.scalar()),
-            s,
-            f,
-        );
-        s.field(InlineSymbolPropertyStorageSchema::REFERENCE1)
-            .write(storage, GcOperand::eq_reference(value.reference()), s, f);
-        s.field(InlineSymbolPropertyStorageSchema::TAG1).write(
-            storage,
-            GcOperand::i32_local(value.tag()),
-            s,
-            f,
-        );
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &packed, f);
+        s.field(InlineSymbolPropertyStorageSchema::VALUE1)
+            .write(storage, GcOperand::eq_reference(&packed), s, f);
+        packed.release(f);
         s.field(InlineSymbolPropertyStorageSchema::KEY1).write(
             storage,
             GcOperand::nullable_reference(key, s),
@@ -133,24 +119,18 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        macro_rules! fields {
-            ($tag:ident, $scalar:ident, $reference:ident) => {{
-                s.field(InlineSymbolPropertyStorageSchema::$tag)
-                    .read(storage, s, f)
-                    .store(value.tag(), f);
-                s.field(InlineSymbolPropertyStorageSchema::$scalar)
-                    .read(storage, s, f)
-                    .store_i64(value.scalar(), f);
-                s.field(InlineSymbolPropertyStorageSchema::$reference)
-                    .read(storage, s, f)
-                    .store_eq(value.reference(), f);
-            }};
-        }
+        let packed = s.reserve_eqref_local(f);
         if first {
-            fields!(TAG0, SCALAR0, REFERENCE0);
+            s.field(InlineSymbolPropertyStorageSchema::VALUE0)
+                .read(storage, s, f)
+                .store_eq(&packed, f);
         } else {
-            fields!(TAG1, SCALAR1, REFERENCE1);
+            s.field(InlineSymbolPropertyStorageSchema::VALUE1)
+                .read(storage, s, f)
+                .store_eq(&packed, f);
         }
+        self.emit_unpack_eqref_into_value(&packed, value, f);
+        packed.release(f);
     }
 
     pub(super) fn emit_promote_inline_symbols(
@@ -204,12 +184,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         second.clear(f);
-        s.field(OrdinaryObjectSchema::PROPERTIES).write(
-            object,
-            GcOperand::subtype_reference(&dictionary, s),
-            s,
-            f,
-        );
+        self.emit_store_ordinary_properties(object, &dictionary, f);
         dictionary
     }
 

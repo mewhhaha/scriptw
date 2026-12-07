@@ -427,13 +427,11 @@ fn ordinary_storage_subtypes_and_cache_metadata_are_encoded_in_the_single_core_g
     );
     for layout in [
         GcLayout::OrdinaryPropertyStorage,
-        GcLayout::CompactDataStorage,
+        GcLayout::ArrayCompactDataStorage,
+        GcLayout::InlineSymbolPropertyStorage,
     ] {
         let subtype = &types[index(layout) as usize];
-        assert_eq!(
-            subtype.is_final,
-            layout == GcLayout::OrdinaryPropertyStorage
-        );
+        assert!(subtype.is_final, "{layout:?} must stay sealed");
         assert_eq!(
             subtype.supertype_idx.map(|parent| parent.unpack()),
             Some(wasmparser::UnpackedIndex::Module(base))
@@ -854,27 +852,63 @@ fn dictionary_publication_refines_the_nullable_local_before_nonnull_base_storage
             ),
             &mut body,
         );
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, NonNullable>(&mut body)
+            .initialize(dictionary.load(schema, &mut body).upcast(), &mut body);
+        schema.field(OrdinaryObjectSchema::PROPERTIES).write(
+            &object,
+            GcOperand::nullable_reference(&base, schema),
+            schema,
+            &mut body,
+        );
+        base.clear(&mut body);
+        // Verify subtype-to-nonnull-base refinement on PropertyDescriptor.VALUE
+        // (GcRef<PropertyValue>, NonNullable) with StoredValue: PropertyValue.
+        let stored = schema
+            .reserve_gc_local(&mut body)
+            .initialize(schema.stored_undefined(&mut body), &mut body);
+        let descriptor = schema.reserve_gc_local(&mut body).initialize(
+            schema.struct_type::<PropertyDescriptor>().construct(
+                (
+                    GcOperand::descriptor_word(
+                        crate::heap::StoredPropertyAttributes::Data {
+                            writable: true,
+                            enumerable: true,
+                            configurable: true,
+                        }
+                        .descriptor_word(),
+                    ),
+                    GcOperand::subtype_reference(&stored, schema),
+                    GcOperand::reference(&stored, schema),
+                    GcOperand::reference(&stored, schema),
+                ),
+                &mut body,
+            ),
+            &mut body,
+        );
         if unrefined_control {
             // Deliberately emit the old invalid wire operand. The typed field
             // writer cannot accept a nullable-reference operand for this field.
             let nullable = schema
-                .reserve_gc_local::<OrdinaryPropertyStorage, Nullable>(&mut body)
-                .initialize(dictionary.load(schema, &mut body).nullable(), &mut body);
-            object.load(schema, &mut body);
+                .reserve_gc_local::<StoredValue, Nullable>(&mut body)
+                .initialize(stored.load(schema, &mut body).nullable(), &mut body);
+            descriptor.load(schema, &mut body);
             nullable.load(schema, &mut body);
             body.instruction(&Instruction::StructSet {
-                struct_type_index: schema.layouts().layout_index(GcLayout::OrdinaryObject),
-                field_index: OrdinaryObjectSchema::PROPERTIES.ordinal().raw(),
+                struct_type_index: schema.layouts().layout_index(GcLayout::PropertyDescriptor),
+                field_index: PropertyDescriptorSchema::VALUE.ordinal().raw(),
             });
             nullable.clear(&mut body);
         } else {
-            schema.field(OrdinaryObjectSchema::PROPERTIES).write(
-                &object,
-                GcOperand::subtype_reference(&dictionary, schema),
+            schema.field(PropertyDescriptorSchema::VALUE).write(
+                &descriptor,
+                GcOperand::subtype_reference(&stored, schema),
                 schema,
                 &mut body,
             );
         }
+        descriptor.clear(&mut body);
+        stored.clear(&mut body);
         dictionary.load(schema, &mut body);
         dictionary.clear(&mut body);
         buckets.clear(&mut body);

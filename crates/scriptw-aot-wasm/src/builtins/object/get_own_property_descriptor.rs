@@ -50,9 +50,10 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
-        // Direct fast path for sealed OrdinaryObjects with CompactDataStorage
-        // and an already-String key: avoids ToObject, PropertyKeyLocals,
-        // PropertyDescriptor allocation, and the ObjectGetOwnProperty helper.
+        // Direct fast path for sealed OrdinaryObjects with compact data storage
+        // (inline or ArrayCompactDataStorage) and an already-String key: avoids
+        // ToObject, PropertyKeyLocals, PropertyDescriptor allocation, and the
+        // ObjectGetOwnProperty helper.
         let compact_fallback = self.open_frame(ControlFrameKind::Block, function);
         let value = schema.reserve_value_local(function);
         let attributes = schema.reserve_i32_local(function);

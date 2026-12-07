@@ -360,17 +360,18 @@ pub(super) fn concrete_reference_type(value: ValType) -> u32 {
     index
 }
 
-fn own_data_cache_type(module: &Module<'_>, storage: u32) -> u32 {
-    let CompositeInnerType::Struct(storage) = &module.types[storage as usize].composite_type.inner
+fn own_data_cache_type(module: &Module<'_>, object: u32) -> u32 {
+    let CompositeInnerType::Struct(object_fields) =
+        &module.types[object as usize].composite_type.inner
     else {
-        panic!("the compact store helper accepts a GC record");
+        panic!("the compact store helper accepts an OrdinaryObject GC record");
     };
-    assert_eq!(
-        storage.fields.len(),
-        1,
-        "the compact base owns its immutable shape"
+    let inline_shape_index = scriptw_aot_wasm::GcSnapshotField::ObjectInlineShape.index() as usize;
+    assert!(
+        object_fields.fields.len() > inline_shape_index,
+        "OrdinaryObject owns its inline compact shape"
     );
-    let shape = concrete_reference_type(storage.fields[0].element_type.unpack());
+    let shape = concrete_reference_type(object_fields.fields[inline_shape_index].element_type.unpack());
     let CompositeInnerType::Struct(shape_fields) =
         &module.types[shape as usize].composite_type.inner
     else {
@@ -704,35 +705,33 @@ function repeatedRead(record, count, callback) {
                 "R's record helper alone allocates the canonical record");
             let (allocate, _) = runtime.named("helper::compact_literal_allocate");
             let object = concrete_reference_type(runtime.function_type(allocate).results()[0]);
-            let live_storage = cached_body.iter().position(|op| matches!(op,
+            let live_inline_shape = cached_body.iter().position(|op| matches!(op,
                 Operator::StructGet { struct_type_index, field_index }
-                    if *struct_type_index == object && *field_index == GcSnapshotField::ObjectProperties.index()))
-                .expect("every helper call reloads the lookup's current own storage");
+                    if *struct_type_index == object && *field_index == GcSnapshotField::ObjectInlineShape.index()))
+                .expect("every helper call reloads the lookup's current inline compact shape");
             let admission = cached_body.windows(3).position(|ops| matches!(ops,
                 [Operator::RefEq, Operator::I32And, Operator::If { .. }]))
                 .expect("actual key and shape identity admit the cached slot");
-            assert!(live_storage < admission);
-            for sealed in [GcSnapshotLayout::InlineCompactStorage, GcSnapshotLayout::ArrayCompactStorage] {
-                let sealed = runtime.witness_type(sealed);
-                assert!(cached_body[live_storage..admission].iter().any(|op| matches!(op,
-                    Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                        if *index == sealed)), "current compact storage is proven before using cache metadata");
-            }
-            assert!(!cached_body.iter().any(|op| matches!(op,
-                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                    if *index == storage)), "a test against the open compact base would call the host subtype query");
-            // The entry identifies each sealed storage with one cast test
-            // after loading the receiver's current storage, and only then
-            // compares the record's shape; it never tests the open base.
+            assert!(live_inline_shape < admission);
+            let array_storage = runtime.witness_type(GcSnapshotLayout::ArrayCompactStorage);
             let casts_to = |op: &Operator<'_>, layout: u32| matches!(op,
                 Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. }
                     if matches!(to_ref_type.heap_type(), HeapType::Concrete(index)
                         if index.as_module_index() == Some(layout)));
+            assert!(cached_body[live_inline_shape..admission].iter().any(|op| casts_to(op, array_storage) || matches!(op,
+                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
+                    if *index == array_storage)), "current ArrayCompactDataStorage is proven before using cache metadata");
+            // The hit entry checks inline compact storage directly via
+            // OrdinaryObject.INLINE_SHAPE and proves sealed ArrayCompactDataStorage
+            // by one cast test after loading nullable PROPERTIES.
+            assert!(entry_body.iter().any(|op| matches!(op,
+                Operator::StructGet { struct_type_index, field_index }
+                    if *struct_type_index == object && *field_index == GcSnapshotField::ObjectInlineShape.index())),
+                "the hit entry checks inline compact storage directly via OrdinaryObject.INLINE_SHAPE");
             let entry_storage = entry_body.iter().position(|op| matches!(op,
                 Operator::StructGet { struct_type_index, field_index }
                     if *struct_type_index == object && *field_index == GcSnapshotField::ObjectProperties.index()))
-                .expect("the hit entry reloads the receiver's current own storage");
-            let array_storage = runtime.witness_type(GcSnapshotLayout::ArrayCompactStorage);
+                .expect("the hit entry reloads the receiver's current out-of-line storage");
             let array_cast = entry_storage + entry_body[entry_storage..].iter()
                 .position(|op| casts_to(op, array_storage))
                 .expect("the hit entry proves sealed Array storage by one cast test");
@@ -742,14 +741,6 @@ function repeatedRead(record, count, callback) {
             assert!(entry_body[array_cast..shape_admission].iter().any(|op| matches!(op,
                 Operator::StructGet { struct_type_index, .. } if *struct_type_index == cache_type)),
                 "current storage, then its sealed layout, then the record's shape");
-            assert!(entry_body[entry_storage..].iter().any(|op| casts_to(
-                op, runtime.witness_type(GcSnapshotLayout::InlineCompactStorage))),
-                "the hit entry proves sealed inline storage by one cast test");
-            assert!(!entry_body.iter().any(|op| casts_to(op, storage) || matches!(op,
-                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                | Operator::RefCastNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(index)) }
-                    if *index == storage)),
-                "the hit entry never tests the open compact base");
             let cache_call = repeated.iter().position(|op| matches!(op,
                 Operator::Call { function_index } if *function_index == cache)).unwrap();
             let loop_start = repeated.iter().enumerate().find_map(|(start, op)| {

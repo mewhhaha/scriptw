@@ -343,11 +343,7 @@ impl FunctionBuilder<'_> {
         key.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        let storage = s
-            .reserve_gc_local(f)
-            .initialize(current.storage.load(s, f).require_non_null(f), f);
-        s.emit_compact_recorded_value_at(&storage, index, &entry, f);
-        storage.clear(f);
+        self.emit_json_snapshot_compact_value_at(&current, index, &entry, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         Self::emit_json_advance_member(index, f);

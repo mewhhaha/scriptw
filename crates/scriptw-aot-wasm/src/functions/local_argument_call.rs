@@ -13,6 +13,17 @@ use crate::gc_types::{
     LocalArgumentsCallable, StoredValue, ValueLocals, WideLocalArgumentsCallable,
 };
 
+#[derive(Clone, Copy)]
+enum LocalCallThrowMode {
+    /// Catch any `$t0` throw into `result: &CompletionLocals` so the caller can
+    /// inspect `result.kind()` and run cleanup (e.g. `Array.from` IteratorClose
+    /// or `Symbol.hasInstance`).
+    CatchIntoCompletion,
+    /// Allow `$t0` to propagate directly when `can_emit_throwing_js_call()` is
+    /// true (zero per-call `try_table` on JS source call sites).
+    PropagateIfAllowed,
+}
+
 impl FunctionBuilder<'_> {
     pub(super) fn try_emit_local_argument_call(
         &mut self,
@@ -272,6 +283,7 @@ impl FunctionBuilder<'_> {
             receiver,
             arguments,
             LocalCallSuccess::Branch(done),
+            LocalCallThrowMode::PropagateIfAllowed,
             continuation,
             result,
             function,
@@ -371,6 +383,7 @@ impl FunctionBuilder<'_> {
                         entry: planned,
                         strict: false,
                     },
+                    LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
                     result,
                     function,
@@ -383,6 +396,7 @@ impl FunctionBuilder<'_> {
                         entry: planned,
                         strict: meta.strict,
                     },
+                    LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
                     result,
                     function,
@@ -394,6 +408,7 @@ impl FunctionBuilder<'_> {
                         entry: planned,
                         strict: meta.strict,
                     },
+                    LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
                     result,
                     function,
@@ -405,6 +420,7 @@ impl FunctionBuilder<'_> {
                         entry: planned,
                         strict: meta.strict,
                     },
+                    LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
                     result,
                     function,
@@ -473,14 +489,19 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
-        self.emit_local_argument_call_values_for_count(
+        let handled = self.runtime_schema().reserve_i32_local(function);
+        handled.set_constant(0, function);
+        self.emit_local_argument_probe(
             callee,
             receiver,
             arguments,
+            LocalCallSuccess::SetFlag(handled),
+            LocalCallThrowMode::CatchIntoCompletion,
             &CallContinuation::Continue,
             result,
             function,
-        )
+        );
+        Ok(handled)
     }
 
     /// The argument count selects the typed role; over-width calls use argv.
@@ -500,6 +521,7 @@ impl FunctionBuilder<'_> {
             receiver,
             arguments,
             LocalCallSuccess::SetFlag(handled),
+            LocalCallThrowMode::PropagateIfAllowed,
             continuation,
             result,
             function,
@@ -507,12 +529,14 @@ impl FunctionBuilder<'_> {
         Ok(handled)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_local_argument_probe(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[&ValueLocals],
         success: LocalCallSuccess,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -524,6 +548,7 @@ impl FunctionBuilder<'_> {
                     receiver,
                     arguments,
                     success,
+                    throw_mode,
                     continuation,
                     result,
                     function,
@@ -534,6 +559,7 @@ impl FunctionBuilder<'_> {
                     receiver,
                     arguments,
                     success,
+                    throw_mode,
                     continuation,
                     result,
                     function,
@@ -544,6 +570,7 @@ impl FunctionBuilder<'_> {
                     receiver,
                     arguments,
                     success,
+                    throw_mode,
                     continuation,
                     result,
                     function,
@@ -552,12 +579,14 @@ impl FunctionBuilder<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_local_argument_call_values<R: LocalArgumentsCallableRole>(
         &mut self,
         callee: &ValueLocals,
         receiver: &ValueLocals,
         arguments: &[&ValueLocals],
         success: LocalCallSuccess,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -589,6 +618,7 @@ impl FunctionBuilder<'_> {
             &target,
             &code,
             success,
+            throw_mode,
             continuation,
             result,
             function,
@@ -719,6 +749,7 @@ impl FunctionBuilder<'_> {
                 &call_target,
                 &code,
                 LocalCallSuccess::Branch(done),
+                LocalCallThrowMode::CatchIntoCompletion,
                 &CallContinuation::Continue,
                 result,
                 function,
@@ -735,6 +766,7 @@ impl FunctionBuilder<'_> {
                 &call_target,
                 &code,
                 LocalCallSuccess::Branch(done),
+                LocalCallThrowMode::CatchIntoCompletion,
                 &CallContinuation::Continue,
                 result,
                 function,
@@ -775,6 +807,7 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
+                    LocalCallThrowMode::CatchIntoCompletion,
                     &CallContinuation::Continue,
                     result,
                     function,
@@ -791,6 +824,7 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
+                    LocalCallThrowMode::CatchIntoCompletion,
                     &CallContinuation::Continue,
                     result,
                     function,
@@ -849,6 +883,7 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
+                    LocalCallThrowMode::CatchIntoCompletion,
                     &CallContinuation::Continue,
                     result,
                     function,
@@ -859,6 +894,7 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
+                    LocalCallThrowMode::CatchIntoCompletion,
                     &CallContinuation::Continue,
                     result,
                     function,
@@ -917,11 +953,13 @@ impl FunctionBuilder<'_> {
     }
 
     /// The published typed entry is the guard for an unplanned actual callee.
+    #[allow(clippy::too_many_arguments)]
     fn emit_published_local_argument_call<R: LocalArgumentsCallableRole>(
         &mut self,
         target: &LocalCallTarget<'_>,
         code: &GcLocal<ExecutableCode>,
         success: LocalCallSuccess,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -940,6 +978,7 @@ impl FunctionBuilder<'_> {
                 entry: &entry,
                 code,
             },
+            throw_mode,
             continuation,
             result,
             function,
@@ -976,6 +1015,7 @@ impl FunctionBuilder<'_> {
                     entry: &narrow_entry,
                     code,
                 },
+                throw_mode,
                 continuation,
                 result,
                 function,
@@ -991,6 +1031,7 @@ impl FunctionBuilder<'_> {
                 target,
                 code,
                 success,
+                throw_mode,
                 continuation,
                 result,
                 function,
@@ -1001,11 +1042,13 @@ impl FunctionBuilder<'_> {
         optional.clear(function);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_published_counted_or_wide_call(
         &mut self,
         target: &LocalCallTarget<'_>,
         code: &GcLocal<ExecutableCode>,
         success: LocalCallSuccess,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -1030,6 +1073,7 @@ impl FunctionBuilder<'_> {
                 entry: &entry,
                 code,
             },
+            throw_mode,
             continuation,
             result,
             function,
@@ -1051,6 +1095,7 @@ impl FunctionBuilder<'_> {
                 entry: &entry,
                 code,
             },
+            throw_mode,
             continuation,
             result,
             function,
@@ -1079,10 +1124,12 @@ impl FunctionBuilder<'_> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_entered_local_argument_call<R: LocalArgumentsCallableRole>(
         &mut self,
         target: &LocalCallTarget<'_>,
         entry: LocalCallEntry<'_, R>,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         result: &CompletionLocals,
         function: &mut Function,
@@ -1109,7 +1156,8 @@ impl FunctionBuilder<'_> {
                     &caller_realm,
                     self.current_program(),
                 );
-                let throwing = self.can_emit_throwing_js_call();
+                let throwing = matches!(throw_mode, LocalCallThrowMode::PropagateIfAllowed)
+                    && self.can_emit_throwing_js_call();
                 function.instruction(&Instruction::Block(BlockType::Empty));
                 let unwind_done = function.label_depth();
                 function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(

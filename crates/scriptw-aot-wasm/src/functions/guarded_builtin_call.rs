@@ -167,62 +167,61 @@ impl FunctionBuilder<'_> {
             key.sealed_reference_or_branch::<StringValue>(s, label, f),
             f,
         );
-        let base = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
         let done = self.open_frame(ControlFrameKind::Block, f);
 
-        // Fast path 1: sealed InlineCompactDataStorage (1..=4 own keys).
-        // OrdinaryObject stores every own property (including array-index
-        // string keys) in PROPERTIES, so a scan miss proves absence without
-        // hashing, open base checks, or enumerability checks.
+        // Fast path 1: inline-compact OrdinaryObject (0..=4 own keys,
+        // INLINE_SHAPE != null). OrdinaryObject stores every own property
+        // (including array-index string keys) in inline slots or PROPERTIES,
+        // so a scan miss proves absence without hashing, open base checks,
+        // or enumerability checks.
         let not_inline = self.open_frame(ControlFrameKind::Block, f);
-        let inline = s.reserve_non_null_gc_local(f).initialize(
-            base.sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                s,
-                self.local_branch_label(not_inline),
-                f,
-            ),
+        let shape = s.reserve_non_null_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(&object, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(not_inline), f),
             f,
         );
         let slot = s.reserve_i32_local(f);
-        self.emit_inline_compact_string_key_scan(&inline, &string, slot, answer, f);
+        self.emit_inline_compact_string_key_scan(&shape, &string, slot, answer, f);
         s.release_i32_local(slot, f);
-        inline.clear(f);
+        shape.clear(f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        // Fast path 2: sealed ArrayCompactDataStorage (0 or 5..=64 own keys).
-        let not_array = self.open_frame(ControlFrameKind::Block, f);
-        let array = s.reserve_non_null_gc_local(f).initialize(
-            base.sealed_nested_subtype_or_branch::<CompactDataStorage, ArrayCompactDataStorage>(
-                s,
-                self.local_branch_label(not_array),
+        // Fast path 2: sealed ArrayCompactDataStorage (5..=64 own keys).
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, s, f)
+                    .reference(),
                 f,
-            ),
+            );
+        base.is_subtype::<ArrayCompactDataStorage>(s, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let array = s.reserve_non_null_gc_local(f).initialize(
+            base.load(s, f)
+                .cast_subtype::<ArrayCompactDataStorage>(s, f),
             f,
         );
         let slot = s.reserve_i32_local(f);
         self.emit_array_compact_string_key_probe(&array, &string, slot, answer, f);
         s.release_i32_local(slot, f);
         array.clear(f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-
+        f.instruction(&Instruction::Else);
         // Fallback: dictionaries, intrinsics, global builtins, inline symbols.
         let key = PropertyKeyLocals::from_string(s, &string, f);
         let enumerable = s.reserve_i32_local(f);
         self.emit_ordinary_own_property_enumerability(&object, &key, answer, enumerable, f)?;
         s.release_i32_local(enumerable, f);
         key.clear(f);
-        self.pop_control(ControlFrameKind::Block);
+        self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         base.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         string.clear(f);
         object.clear(f);
         Ok(())

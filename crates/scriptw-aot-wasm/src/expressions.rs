@@ -1,13 +1,11 @@
 use super::*;
 use crate::gc_types::{
     pack_value_to_eqref, ArrayCompactDataStorage, ArrayCompactDataStorageSchema,
-    ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, CompactDataShapeSchema,
-    CompactDataStorageSchema, CompactReferenceArray, CompactScalarArray, CompactShapeKeys,
-    CompactTagArray, GcLocal, GcOperand, I32Local, InlineCompactDataStorage,
-    InlineCompactDataStorageSchema, NonNullable, Nullable, NumberBitsI64Array,
-    NumberPresenceU64Array, OrdinaryObject, OrdinaryObjectSchema, PackedValueTable,
-    PooledStringTable, ScalarValue, SplitJoinPlanTable, StringValue, StringValueSchema,
-    ValueLocals,
+    ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, CompactDataShape,
+    CompactDataShapeSchema, CompactShapeKeys, GcLocal, GcOperand, I32Local, NonNullable, Nullable,
+    NumberBitsI64Array, NumberPresenceU64Array, ObjectPropertyStorage, OrdinaryObject,
+    OrdinaryObjectSchema, PackedValueTable, PooledStringTable, ScalarValue, SplitJoinPlanTable,
+    StringValue, StringValueSchema, ValueLocals,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -983,10 +981,10 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Inline PutValue fast path for a hinted existing writable own data
-    /// property on a sealed `OrdinaryObject` with `CompactDataStorage`.
+    /// property on a sealed `OrdinaryObject` with inline-compact or
+    /// `ArrayCompactDataStorage` storage.
     /// Branches to `done` on hit (succeeded = true) or falls through on miss
-    /// (stale hint, absent key, non-writable shape, or unallocated lazy
-    /// backing array) before any mutation.
+    /// (stale hint, absent key, or non-writable shape) before any mutation.
     fn emit_inline_computed_compact_write(
         &mut self,
         base: &ValueLocals,
@@ -1005,24 +1003,57 @@ impl<'a> FunctionBuilder<'a> {
             base.sealed_reference_or_branch::<OrdinaryObject>(s, self.local_branch_label(miss), f),
             f,
         );
-        let properties = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
-        object.clear(f);
-        let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.emit_compact_storage_or_branch(&properties, self.local_branch_label(miss), f),
+        let shape_opt = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                    .read(&object, s, f)
+                    .reference(),
+                f,
+            );
+        let array_values = s
+            .reserve_gc_local::<PackedValueTable, Nullable>(f)
+            .initialize_null(s, f);
+        shape_opt.load(s, f).is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, s, f)
+                    .reference(),
+                f,
+            );
+        let array = s.reserve_non_null_gc_local(f).initialize(
+            properties.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(miss),
+                f,
+            ),
             f,
         );
         properties.clear(f);
-        let shape = s.reserve_non_null_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&storage, s, f)
-                .reference(),
+        shape_opt.replace(
+            s.field(ArrayCompactDataStorageSchema::SHAPE)
+                .read(&array, s, f)
+                .reference()
+                .nullable(),
             f,
         );
+        array_values.replace(
+            s.field(ArrayCompactDataStorageSchema::VALUES)
+                .read(&array, s, f)
+                .reference()
+                .nullable(),
+            f,
+        );
+        array.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let shape = s
+            .reserve_non_null_gc_local(f)
+            .initialize(shape_opt.load(s, f).require_non_null(f), f);
+        shape_opt.clear(f);
         s.field(CompactDataShapeSchema::ATTRIBUTES)
             .read(&shape, s, f);
         f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
@@ -1061,177 +1092,30 @@ impl<'a> FunctionBuilder<'a> {
         name.clear(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
-        storage.is_subtype::<InlineCompactDataStorage>(s, f);
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(rhs, &packed, f);
+        array_values.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let inline = s.reserve_non_null_gc_local(f).initialize(
-            storage
-                .load(s, f)
-                .cast_subtype::<InlineCompactDataStorage>(s, f),
-            f,
-        );
-        let shift = s.reserve_i32_local(f);
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(8));
-        f.instruction(&Instruction::I32Mul);
-        shift.store(f);
-        let tags = s.reserve_i32_local(f);
-        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
-            .read(&inline, s, f)
-            .store(tags, f);
-        tags.load(f);
-        f.instruction(&Instruction::I32Const(255));
-        shift.load(f);
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Const(-1));
-        f.instruction(&Instruction::I32Xor);
-        f.instruction(&Instruction::I32And);
-        rhs.tag().load(f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        shift.load(f);
-        f.instruction(&Instruction::I32Shl);
-        f.instruction(&Instruction::I32Or);
-        tags.store(f);
-        s.field(InlineCompactDataStorageSchema::PACKED_TAGS).write(
-            &inline,
-            GcOperand::i32_local(tags),
-            s,
-            f,
-        );
-        s.release_i32_local(tags, f);
-        s.release_i32_local(shift, f);
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(2));
-        f.instruction(&Instruction::I32LtU);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        slot.load(f);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        s.field(InlineCompactDataStorageSchema::SCALAR0).write(
-            &inline,
-            GcOperand::i64_local(rhs.scalar()),
-            s,
-            f,
-        );
-        s.field(InlineCompactDataStorageSchema::REFERENCE0).write(
-            &inline,
-            GcOperand::eq_reference(rhs.reference()),
-            s,
-            f,
-        );
+        s.emit_ordinary_inline_slot_write_dynamic(&object, slot, &packed, f);
         f.instruction(&Instruction::Else);
-        s.field(InlineCompactDataStorageSchema::SCALAR1).write(
-            &inline,
-            GcOperand::i64_local(rhs.scalar()),
-            s,
-            f,
-        );
-        s.field(InlineCompactDataStorageSchema::REFERENCE1).write(
-            &inline,
-            GcOperand::eq_reference(rhs.reference()),
-            s,
-            f,
-        );
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::Else);
-        slot.load(f);
-        f.instruction(&Instruction::I32Const(2));
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        s.field(InlineCompactDataStorageSchema::SCALAR2).write(
-            &inline,
-            GcOperand::i64_local(rhs.scalar()),
-            s,
-            f,
-        );
-        s.field(InlineCompactDataStorageSchema::REFERENCE2).write(
-            &inline,
-            GcOperand::eq_reference(rhs.reference()),
-            s,
-            f,
-        );
-        f.instruction(&Instruction::Else);
-        s.field(InlineCompactDataStorageSchema::SCALAR3).write(
-            &inline,
-            GcOperand::i64_local(rhs.scalar()),
-            s,
-            f,
-        );
-        s.field(InlineCompactDataStorageSchema::REFERENCE3).write(
-            &inline,
-            GcOperand::eq_reference(rhs.reference()),
-            s,
-            f,
-        );
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::End);
-        inline.clear(f);
-        self.emit_branch_to_target(done, f);
-        f.instruction(&Instruction::Else);
-        let array = s.reserve_non_null_gc_local(f).initialize(
-            storage
-                .load(s, f)
-                .cast_subtype::<ArrayCompactDataStorage>(s, f),
-            f,
-        );
-        s.field(ArrayCompactDataStorageSchema::SCALARS)
-            .read(&array, s, f)
-            .reference()
-            .is_null(f);
-        rhs.scalar().load(f);
-        f.instruction(&Instruction::I64Eqz);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
-        s.field(ArrayCompactDataStorageSchema::REFERENCES)
-            .read(&array, s, f)
-            .reference()
-            .is_null(f);
-        rhs.reference().load(f);
-        f.instruction(&Instruction::RefIsNull);
-        f.instruction(&Instruction::I32Eqz);
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Or);
-        self.emit_branch_if_to_target(miss, f);
-        let tags = s
-            .field(ArrayCompactDataStorageSchema::TAGS)
-            .read(&array, s, f)
-            .reference();
-        s.array_type::<CompactTagArray>()
-            .write_top(tags, slot, GcOperand::i32_local(rhs.tag()), f);
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        let absent = f.label_depth();
-        let scalars = s
-            .field(ArrayCompactDataStorageSchema::SCALARS)
-            .read(&array, s, f)
-            .reference()
-            .non_null_or_branch(absent, f);
-        s.array_type::<CompactScalarArray>().write_top(
-            scalars,
+        let table = s
+            .reserve_non_null_gc_local(f)
+            .initialize(array_values.load(s, f).require_non_null(f), f);
+        s.array_type::<PackedValueTable>().write(
+            &table,
             slot,
-            GcOperand::i64_local(rhs.scalar()),
+            GcOperand::eq_reference(&packed),
+            s,
             f,
         );
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::Block(BlockType::Empty));
-        let absent = f.label_depth();
-        let references = s
-            .field(ArrayCompactDataStorageSchema::REFERENCES)
-            .read(&array, s, f)
-            .reference()
-            .non_null_or_branch(absent, f);
-        s.array_type::<CompactReferenceArray>().write_top(
-            references,
-            slot,
-            GcOperand::eq_reference(rhs.reference()),
-            f,
-        );
-        f.instruction(&Instruction::End);
-        array.clear(f);
-        self.emit_branch_to_target(done, f);
+        table.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        packed.release(f);
         s.release_i32_local(slot, f);
-        storage.clear(f);
+        array_values.clear(f);
+        object.clear(f);
+        self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
     }
@@ -2876,14 +2760,17 @@ impl<'a> FunctionBuilder<'a> {
         );
         realm.clear(function);
         // %Object.prototype% rows unchanged (immutable null [[Prototype]], no Symbol.split).
+        let _ = s
+            .field(RealmProtectorsSchema::OBJECT_PROTOTYPE_ROWS)
+            .read(&protectors, s, function)
+            .reference()
+            .non_null_or_branch(label, function);
         let object_proto = s
             .field(RealmProtectorsSchema::OBJECT_PROTOTYPE)
             .read(&protectors, s, function)
             .reference();
         s.field(OrdinaryObjectSchema::PROPERTIES)
             .read_top(object_proto, function);
-        s.field(RealmProtectorsSchema::OBJECT_PROTOTYPE_ROWS)
-            .read(&protectors, s, function);
         function.instruction(&Instruction::RefEq);
         function.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(fallback, function);

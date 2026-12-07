@@ -3,8 +3,9 @@ use super::named_environment::NamedEnvironmentKind;
 use super::*;
 use crate::gc_types::{
     GcNullability, GlobalBuiltinBacking, GlobalBuiltinBackingSchema, JavaScriptObject,
-    NamedBinding, NamedBindingSchema, ObjectEnvironmentSchema, OrdinaryObject,
-    OrdinaryObjectSchema, OrdinaryPropertyStorage, RealmRecordSchema, StringValueSchema,
+    NamedBinding, NamedBindingSchema, ObjectEnvironmentSchema, ObjectPropertyStorage,
+    OrdinaryObject, OrdinaryObjectSchema, OrdinaryPropertyStorage, RealmRecordSchema,
+    StringValueSchema,
 };
 use crate::objects::OwnDataProbe;
 use crate::operations::PropertyKeyLocals;
@@ -457,13 +458,15 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let storage = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, schema, function)
-                .reference(),
-            function,
-        );
+        let storage = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, schema, function)
+                    .reference(),
+                function,
+            );
         let append = schema
             .reserve_gc_local::<OrdinaryPropertyStorage, Nullable>(function)
             .initialize_null(schema, function);

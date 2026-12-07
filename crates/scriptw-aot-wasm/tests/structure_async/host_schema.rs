@@ -48,37 +48,31 @@ pub(super) struct BindingCellLayout<'a> {
 }
 
 impl<'a> BindingCellLayout<'a> {
-    pub(super) const ACCUMULATION_INDEX: u32 = 11;
-    pub(super) const IDENTIFIER_REFERENCE: u32 = 12;
-    pub(super) const ITERATOR_RECORD: u32 = 13;
-    pub(super) const FOR_IN_RECORD: u32 = 14;
+    pub(super) const ACCUMULATION_INDEX: u32 = 4;
+    pub(super) const IDENTIFIER_REFERENCE: u32 = 10;
+    pub(super) const ITERATOR_RECORD: u32 = 11;
+    pub(super) const FOR_IN_RECORD: u32 = 12;
 
     pub(super) fn new(index: u32, actual: &'a StructType) -> Option<Self> {
         let fields = &actual.fields;
         if fields.len() != GcHostLayout::BindingCell.field_count()? as usize {
             return None;
         }
-        for field in [
-            GcHostField::BindingCellScalar,
-            GcHostField::BindingCellTag,
-            GcHostField::BindingCellReference,
-        ] {
-            let expected = field.definition();
-            let actual = fields.get(expected.index() as usize)?;
-            if actual.mutable != expected.mutable()
-                || actual.element_type != stored_field_storage(expected.storage())
-            {
-                return None;
-            }
+        let expected = GcHostField::BindingCellValue.definition();
+        let value_field = fields.get(expected.index() as usize)?;
+        if value_field.mutable != expected.mutable()
+            || value_field.element_type != stored_field_storage(expected.storage())
+        {
+            return None;
         }
-        for (index, mutable) in [(3, true), (4, false), (5, false)] {
+        for (index, mutable) in [(1, true), (2, false), (3, false)] {
             if fields[index].mutable != mutable
                 || fields[index].element_type.unpack() != ValType::I32
             {
                 return None;
             }
         }
-        let target = fields[6];
+        let target = fields[5];
         let ValType::Ref(reference) = target.element_type.unpack() else {
             return None;
         };
@@ -88,7 +82,7 @@ impl<'a> BindingCellLayout<'a> {
         {
             return None;
         }
-        if fields[6..].iter().any(|field| !field.mutable)
+        if fields[4..].iter().any(|field| !field.mutable)
             || fields[Self::ACCUMULATION_INDEX as usize]
                 .element_type
                 .unpack()
@@ -114,19 +108,10 @@ impl<'a> BindingCellLayout<'a> {
 
     pub(super) fn matches_stored_value(&self, stored: &StructType) -> bool {
         is_stored_value(stored)
-            && [
-                (GcHostField::BindingCellScalar, GcHostField::StoredScalar),
-                (GcHostField::BindingCellTag, GcHostField::StoredTag),
-                (
-                    GcHostField::BindingCellReference,
-                    GcHostField::StoredReference,
-                ),
-            ]
-            .iter()
-            .all(|(cell, snapshot)| {
-                self.fields[cell.definition().index() as usize].element_type
-                    == stored.fields[snapshot.definition().index() as usize].element_type
-            })
+            && self.fields[GcHostField::BindingCellValue.definition().index() as usize]
+                .element_type
+                == stored.fields[GcHostField::StoredReference.definition().index() as usize]
+                    .element_type
     }
 }
 

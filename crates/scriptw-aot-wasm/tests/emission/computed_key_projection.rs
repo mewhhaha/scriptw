@@ -34,7 +34,7 @@ fn actual_computed_property_sources_prevalidate_both_tables_before_numeric_loops
             assert!(!hot[0].iter().any(|op|matches!(op,Operator::StructGet{..}|Operator::RefTestNonNull{..}|Operator::RefCastNonNull{..}|Operator::RefEq)),"no repeated key/row/value guard");
             let preflight=regions.iter().filter(|region|region.iter().any(|op|matches!(op,Operator::ArraySet{array_type_index} if *array_type_index==numbers))).collect::<Vec<_>>();
             assert_eq!(preflight.len(),1);
-            assert_eq!(preflight[0].iter().filter(|op|matches!(op,Operator::ArrayGet{array_type_index} if *array_type_index==values)).count(),2,"one original row and one aligned current String key");
+            assert_eq!(preflight[0].iter().filter(|op|matches!(op,Operator::ArrayGet{array_type_index} if *array_type_index==values)).count(),3,"one original row, one aligned current String key, and one out-of-line ArrayCompactDataStorage PackedValueTable fallback");
             assert!(preflight[0].iter().any(|op| match op {
                 Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => *ty == string,
                 Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {

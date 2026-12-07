@@ -868,8 +868,7 @@ impl FunctionBuilder<'_> {
                 schema
                     .field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&header, schema, function)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 function,
             );
         let dictionary =
@@ -897,15 +896,15 @@ impl FunctionBuilder<'_> {
                 schema
                     .field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&parent, schema, function)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 function,
             );
         let _ = parent_storage.load(schema, function);
         let _ = schema
             .field(GlobalAbsenceWitnessSchema::PARENT_STORAGE)
             .read(&witness, schema, function)
-            .reference();
+            .reference()
+            .non_null_or_branch(self.local_branch_label(unproved), function);
         function.instruction(&Instruction::RefEq);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::I32Or);
@@ -1120,8 +1119,7 @@ impl FunctionBuilder<'_> {
             .initialize(
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&header, s, f)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 f,
             );
         let key = PropertyKeyLocals::from_string(s, &p.name, f);
@@ -1226,8 +1224,7 @@ impl FunctionBuilder<'_> {
             .initialize(
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read(&parent, s, f)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 f,
             );
         let parent_dictionary =

@@ -9,20 +9,21 @@ use super::*;
 /// novel adds promote to dictionaries while existing transitions still apply.
 const COMPACT_SHAPE_BUDGET: i32 = 1 << 14;
 
-/// One immutable root per runtime: the canonical empty default-data shape and
-/// the zero-slot storage that every fresh shaped object shares until its first
-/// own property. A zero-length tag array has no valid slot, so no store can
-/// reach this storage; adding a property always publishes a new storage.
-/// The mutable budget counts down the shapes transitions may still create.
+/// One immutable root per runtime: the canonical empty default-data shape that
+/// every fresh inline-compact OrdinaryObject starts with (`PROPERTIES == null`,
+/// `INLINE_SHAPE == empty_shape`, `SLOT0..3 == null`). Adding the first 1..4
+/// properties transitions `INLINE_SHAPE` and writes `SLOT0..3` in place with
+/// zero heap allocation. The mutable budget counts down the shapes transitions
+/// may still create.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct CompactShapeGlobals {
-    empty_storage: u32,
+    empty_shape: u32,
     budget: u32,
 }
 
 impl CompactShapeGlobals {
     pub(super) fn declare(layouts: &GcLayoutRegistry, globals: &mut GlobalLedger) -> Self {
-        let empty_storage = globals.len();
+        let empty_shape = globals.len();
         let attributes = crate::heap::StoredPropertyAttributes::Data {
             writable: true,
             enumerable: true,
@@ -35,7 +36,7 @@ impl CompactShapeGlobals {
         globals.global(
             GlobalType {
                 val_type: ValType::Ref(
-                    layouts.reference(ArrayCompactDataStorage::LAYOUT, GcNullability::NonNullable),
+                    layouts.reference(CompactDataShape::LAYOUT, GcNullability::NonNullable),
                 ),
                 mutable: false,
                 shared: false,
@@ -54,18 +55,6 @@ impl CompactShapeGlobals {
                 Instruction::StructNew(
                     layouts.struct_type::<CompactDataShape>().type_index().raw(),
                 ),
-                Instruction::ArrayNewFixed {
-                    array_type_index: layouts.array_type::<CompactTagArray>().type_index().raw(),
-                    array_size: 0,
-                },
-                null(CompactScalarArray::LAYOUT),
-                null(CompactReferenceArray::LAYOUT),
-                Instruction::StructNew(
-                    layouts
-                        .struct_type::<ArrayCompactDataStorage>()
-                        .type_index()
-                        .raw(),
-                ),
             ]),
         );
         let budget = globals.len();
@@ -78,18 +67,18 @@ impl CompactShapeGlobals {
             &ConstExpr::i32_const(COMPACT_SHAPE_BUDGET),
         );
         Self {
-            empty_storage,
+            empty_shape,
             budget,
         }
     }
 }
 
 impl RuntimeSchema {
-    pub(crate) fn empty_compact_storage(
+    pub(crate) fn empty_compact_shape(
         &self,
         function: &mut Function,
-    ) -> GcStackReference<ArrayCompactDataStorage> {
-        function.instruction(&Instruction::GlobalGet(self.compact_shapes.empty_storage));
+    ) -> GcStackReference<CompactDataShape> {
+        function.instruction(&Instruction::GlobalGet(self.compact_shapes.empty_shape));
         GcStackReference::new()
     }
 

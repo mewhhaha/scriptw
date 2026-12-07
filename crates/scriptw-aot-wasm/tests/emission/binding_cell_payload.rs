@@ -24,27 +24,14 @@ fn captured_writes_publish_value_words_without_allocating_a_snapshot() {
         let ValType::Ref(cell) = r.function_type(get).params()[4] else { panic!("actual cell reference"); };
         let HeapType::Concrete(UnpackedIndex::Module(cell)) = cell.heap_type() else { panic!("canonical cell type"); };
         let CompositeInnerType::Struct(cell_type) = &r.types[cell as usize].composite_type.inner else { panic!("cell struct"); };
-        let fields = [GcHostField::BindingCellScalar, GcHostField::BindingCellTag, GcHostField::BindingCellReference];
-        assert!(fields.iter().all(|f| cell_type.fields[f.definition().index() as usize].mutable));
+        let value_field = GcHostField::BindingCellValue;
+        assert!(cell_type.fields[value_field.definition().index() as usize].mutable);
         let (_, body) = p.named("js::update#");
-        for field in fields {
-            assert!(body.iter().any(|op| matches!(op, Operator::StructSet {struct_type_index, field_index} if *struct_type_index == cell && *field_index == field.definition().index())));
-        }
-        let scalar = fields[0].definition().index();
-        let tag = fields[1].definition().index();
-        let reference = fields[2].definition().index();
-        // Non-null cell loads insert a type refinement before each field access.
-        let writes: Vec<_> = body.iter().filter(|op| !matches!(op, Operator::RefAsNonNull)).cloned().collect();
-        assert!(writes.windows(9).any(|ops| {
-            let [Operator::LocalGet {local_index: a}, Operator::LocalGet {..},
-                 Operator::StructSet {struct_type_index: sa, field_index: fa},
-                 Operator::LocalGet {local_index: b}, Operator::LocalGet {..},
-                 Operator::StructSet {struct_type_index: sb, field_index: fb},
-                 Operator::LocalGet {local_index: c}, Operator::LocalGet {..},
-                 Operator::StructSet {struct_type_index: sc, field_index: fc}] = ops else { return false; };
-            a == b && b == c && *sa == cell && *sb == cell && *sc == cell
-                && *fa == scalar && *fb == tag && *fc == reference
-        }), "the canonical cell write publishes all three words with no allocation or callback; other function work may allocate");
+        let value_index = value_field.definition().index();
+        assert!(
+            body.iter().any(|op| matches!(op, Operator::StructSet {struct_type_index, field_index} if *struct_type_index == cell && *field_index == value_index)),
+            "the canonical cell write publishes its packed eqref VALUE field"
+        );
     }).unwrap().join().unwrap();
 }
 

@@ -51,11 +51,11 @@ fn strict_proven_cell_calls_and_numeric_rows_keep_live_target_tdz_and_typed_disp
         assert!(!imports.values().any(|target| *target == get), "all identifier calls here resolve to a local or proven cell");
         let cell=concrete(r.function_type(get).params()[4]);
         let CompositeInnerType::Struct(layout)=&r.types[cell as usize].composite_type.inner else{panic!("binding cell")};
-        let tag=GcHostField::BindingCellTag.definition().index();
+        let value_field=GcHostField::BindingCellValue.definition().index();
         let initialized=layout.fields.iter().enumerate().filter_map(|(index,field)|
-            (field.mutable && field.element_type==StorageType::Val(ValType::I32) && index as u32!=tag).then_some(index as u32)
+            (field.mutable && field.element_type==StorageType::Val(ValType::I32)).then_some(index as u32)
         ).collect::<Vec<_>>();
-        assert_eq!(initialized.len(),1,"actual mutable initialization flag is distinct from tag");
+        assert_eq!(initialized.len(),1,"actual mutable initialization flag is the sole mutable I32 field");
         let target=layout.fields.iter().enumerate().filter_map(|(index,field)| match field.element_type {
             StorageType::Val(ValType::Ref(reference)) if field.mutable && reference.is_nullable() && reference.heap_type()==HeapType::Concrete(UnpackedIndex::Module(cell)) => Some(index as u32),
             _=>None,
@@ -65,9 +65,7 @@ fn strict_proven_cell_calls_and_numeric_rows_keep_live_target_tdz_and_typed_disp
         let tdz=p.imported_runtime_function(&r,tdz);
         for name in ["root","owned","captured","rows"] {
             let (_,body)=p.named(&format!("js::{name}#"));
-            for field in [GcHostField::BindingCellScalar.definition().index(),tag,GcHostField::BindingCellReference.definition().index()] {
-                assert!(body.iter().any(|op|matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==cell && *field_index==field)),"{name}: actual live field{field}");
-            }
+            assert!(body.iter().any(|op|matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==cell && *field_index==value_field)),"{name}: actual live packed VALUE field");
             // The module `let` callee keeps its TDZ test; a parameter of a
             // list without expressions (own cell or captured) has none.
             let lexical=matches!(name,"root"|"rows");

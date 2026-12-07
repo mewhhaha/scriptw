@@ -61,7 +61,7 @@ impl FunctionBuilder<'_> {
             .read(&values, slot, s, f)
             .store_eq(&packed, f);
         packed.non_null_or_branch(self.local_branch_label(retry), f);
-        self.emit_unpack_eqref_into_value(&packed, &value, f);
+        crate::gc_types::unpack_eqref_into_value(&packed, &value, s, f);
         packed.release(f);
         self.emit_json_serializable_primitive_i32(&value, f);
         f.instruction(&Instruction::I32Eqz);

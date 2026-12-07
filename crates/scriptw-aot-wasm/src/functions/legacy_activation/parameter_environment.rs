@@ -214,6 +214,9 @@ impl FunctionBuilder<'_> {
         );
         declarative.clear(f);
         environment.clear(f);
+        let undef = s.reserve_eqref_local(f);
+        let _ = s.packed_undefined(f);
+        undef.store(f);
         for slot in 0..slots.0 {
             let cell = s.reserve_gc_local::<BindingCell, _>(f).initialize(
                 s.array_type::<BindingCellTable>()
@@ -221,12 +224,13 @@ impl FunctionBuilder<'_> {
                     .reference(),
                 f,
             );
-            s.field(BindingCellSchema::VALUE_REFERENCE)
-                .write(&cell, GcOperand::null_eq(), s, f);
+            s.field(BindingCellSchema::VALUE)
+                .write(&cell, GcOperand::eq_reference(&undef), s, f);
             s.field(BindingCellSchema::INITIALIZED)
                 .write(&cell, GcOperand::boolean(false), s, f);
             cell.clear(f);
         }
+        undef.release(f);
         cells.clear(f);
     }
 

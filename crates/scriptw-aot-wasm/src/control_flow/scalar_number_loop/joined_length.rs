@@ -170,11 +170,18 @@ impl JoinedStringArrayLength {
                 .nullable(),
             function,
         );
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&header, s, function)
+            .reference();
+        let _ = s.empty_compact_shape(function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        builder.open_frame(ControlFrameKind::If, function);
         properties.replace(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(&header, s, function)
-                .reference()
-                .nullable(),
+                .reference(),
             function,
         );
         properties.is_subtype::<OrdinaryPropertyStorage>(s, function);
@@ -192,6 +199,8 @@ impl JoinedStringArrayLength {
         // An empty dictionary proves absence of an own join override. History
         // after deletion conservatively retains the ordinary call path.
         builder.emit_branch_if_to_target(decline, function);
+        builder.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         let realm = builder.load_current_realm(function);
         prototype.replace(
             builder

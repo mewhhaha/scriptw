@@ -259,16 +259,19 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
         ),
     )
     .finalize_globals(crate::gc_types::GlobalLedger::new(), false, 0);
-    let wasm_encoder::HeapType::Concrete(compact_storage) = registered
+    let wasm_encoder::HeapType::Concrete(ordinary_object) = registered
         .globals()
         .schema()
-        .reference_type::<crate::gc_types::CompactDataStorage>(
+        .reference_type::<crate::gc_types::OrdinaryObject>(
             crate::gc_types::GcNullability::NonNullable,
         )
         .heap_type
     else {
-        panic!("CompactDataStorage uses a concrete registered type");
+        panic!("OrdinaryObject uses a concrete registered type");
     };
+    let inline_shape_field = crate::gc_types::OrdinaryObjectSchema::INLINE_SHAPE
+        .ordinal()
+        .raw();
     let mut next = imported_function_count_in_bytes(runtime.bytes());
     let mut verified_runtime = false;
     for payload in (|mut p: wasmparser::Parser| {
@@ -288,11 +291,13 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
                     matches!(
                         op,
                         Operator::StructGet {
-                            struct_type_index, ..
-                        } if *struct_type_index == compact_storage
+                            struct_type_index,
+                            field_index,
+                        } if *struct_type_index == ordinary_object
+                            && *field_index == inline_shape_field
                     )
                 })
-                .expect("dynamic_property_read probes compact own storage inline");
+                .expect("dynamic_property_read probes inline-compact shape directly");
             let to_key_call = operators
                 .iter()
                 .position(|op| matches!(op, Operator::Call { function_index } if *function_index == to_key))
@@ -308,7 +313,7 @@ fn computed_getv_hits_leave_before_boxing_conversion_and_full_lookup() {
             assert!(
                 operators[compact_read..to_key_call]
                     .iter()
-                    .any(|op| matches!(op, Operator::Br { relative_depth: 1 })),
+                    .any(|op| matches!(op, Operator::Br { relative_depth: 1 | 2 })),
                 "compact raw-string own-data hit exits before key conversion"
             );
             verified_runtime = true;

@@ -6,7 +6,7 @@ use crate::operations::PropertyKeyLocals;
 
 pub(super) struct LocalCompactForInCursor {
     source: GcLocal<OrdinaryObject, Nullable>,
-    storage: GcLocal<CompactDataStorage, Nullable>,
+    shape: GcLocal<CompactDataShape, Nullable>,
     keys: GcLocal<CompactShapeKeys, Nullable>,
     index: I32Local,
     length: I32Local,
@@ -17,7 +17,7 @@ impl LocalCompactForInCursor {
         s.release_i32_local(self.length, f);
         s.release_i32_local(self.index, f);
         self.keys.clear(f);
-        self.storage.clear(f);
+        self.shape.clear(f);
         self.source.clear(f);
     }
 }
@@ -42,7 +42,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let cursor = LocalCompactForInCursor {
             source: s.reserve_gc_local(f).initialize_null(s, f),
-            storage: s.reserve_gc_local(f).initialize_null(s, f),
+            shape: s.reserve_gc_local(f).initialize_null(s, f),
             keys: s.reserve_gc_local(f).initialize_null(s, f),
             index: s.reserve_i32_local(f),
             length: s.reserve_i32_local(f),
@@ -58,23 +58,21 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&source, s, f)
+        let shape = self.emit_for_in_compact_shape_or_branch(&source, declined, f);
+        self.emit_for_in_local_tail_or_branch(&source, declined, f);
+        let keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&shape, s, f)
                 .reference(),
             f,
         );
-        let storage = self.emit_for_in_compact_storage_or_branch(&base, declined, f);
-        base.clear(f);
-        self.emit_for_in_local_tail_or_branch(&source, declined, f);
-        let keys = self.emit_compact_shape_keys(&storage, f);
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         cursor.length.store(f);
         cursor.keys.replace(keys.load(s, f).nullable(), f);
-        cursor.storage.replace(storage.load(s, f).nullable(), f);
+        cursor.shape.replace(shape.load(s, f).nullable(), f);
         cursor.source.replace(source.load(s, f).nullable(), f);
         keys.clear(f);
-        storage.clear(f);
+        shape.clear(f);
         source.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -92,9 +90,9 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let inactive = self.open_frame(ControlFrameKind::Block, f);
-        let storage = s.reserve_non_null_gc_local(f).initialize(
+        let shape = s.reserve_non_null_gc_local(f).initialize(
             cursor
-                .storage
+                .shape
                 .non_null_or_branch(self.local_branch_label(inactive), f),
             f,
         );
@@ -103,14 +101,10 @@ impl FunctionBuilder<'_> {
         let source = s
             .reserve_gc_local(f)
             .initialize(cursor.source.load(s, f).require_non_null(f), f);
-        s.field(OrdinaryObjectSchema::PROPERTIES)
-            .read(&source, s, f);
-        storage.load(s, f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::I32Eqz);
-        // Shape is immutable in a compact storage. Replacement, including a
-        // compact append, needs the original shape's unvisited key snapshot.
-        self.emit_branch_if_to_target(fallback, f);
+        // Shape is immutable; any structural mutation, including a compact
+        // append, changes the live shape or promotes to a dictionary and needs
+        // the original shape's unvisited key snapshot.
+        self.emit_for_in_live_shape_matches_or_branch(&source, &shape, fallback, f);
         cursor.index.load(f);
         cursor.length.load(f);
         f.instruction(&Instruction::I32LtU);
@@ -145,7 +139,7 @@ impl FunctionBuilder<'_> {
                     GcOperand::null(s),
                     GcOperand::i32_local(cursor.index),
                     GcOperand::null(s),
-                    GcOperand::nullable_reference(&storage, s),
+                    GcOperand::nullable_reference(&shape, s),
                     GcOperand::i64(0),
                 ),
                 f,
@@ -156,10 +150,10 @@ impl FunctionBuilder<'_> {
         allocated.clear(f);
         stored.clear(f);
         current.set_undefined(f);
-        cursor.storage.set_null(s, f);
+        cursor.shape.set_null(s, f);
         cursor.source.set_null(s, f);
         cursor.keys.set_null(s, f);
-        storage.clear(f);
+        shape.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
     }
@@ -186,23 +180,22 @@ impl FunctionBuilder<'_> {
         prototype.clear(f);
     }
 
-    fn emit_for_in_compact_storage_or_branch(
+    fn emit_for_in_compact_shape_or_branch(
         &mut self,
-        base: &GcLocal<ObjectPropertyStorage>,
+        object: &GcLocal<OrdinaryObject>,
         declined: ControlTarget,
         f: &mut Function,
-    ) -> GcLocal<CompactDataStorage> {
+    ) -> GcLocal<CompactDataShape> {
         let s = self.runtime_schema();
-        let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.emit_compact_storage_or_branch(base, self.local_branch_label(declined), f),
+        let shape_opt = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(object, &shape_opt, f);
+        let shape = s.reserve_non_null_gc_local(f).initialize(
+            shape_opt.non_null_or_branch(self.local_branch_label(declined), f),
             f,
         );
-        let shape = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&storage, s, f)
-                .reference(),
-            f,
-        );
+        shape_opt.clear(f);
         s.field(CompactDataShapeSchema::OWN_KEYS_ORDERED)
             .read(&shape, s, f);
         f.instruction(&Instruction::I32Eqz);
@@ -218,8 +211,49 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(attributes.as_i32()));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(declined, f);
-        shape.clear(f);
-        storage
+        shape
+    }
+
+    fn emit_for_in_live_shape_matches_or_branch(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        expected_shape: &GcLocal<CompactDataShape>,
+        mismatch: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let matched = self.open_frame(ControlFrameKind::Block, f);
+        let _ = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(object, s, f)
+            .reference();
+        let _ = expected_shape.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        self.emit_branch_if_to_target(matched, f);
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, s, f)
+                    .reference(),
+                f,
+            );
+        let array_compact = properties.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+            s,
+            self.local_branch_label(mismatch),
+            f,
+        );
+        let _ = s
+            .field(ArrayCompactDataStorageSchema::SHAPE)
+            .read_top(array_compact, f)
+            .reference();
+        let _ = expected_shape.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(mismatch, f);
+        properties.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
     }
 
     fn emit_for_in_compact_key(
@@ -352,16 +386,10 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
         let captured = s
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize(
-                s.field(ForInEnumerationRecordSchema::COMPACT_STORAGE)
+                s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE)
                     .read(record, s, f)
                     .reference(),
                 f,
@@ -382,17 +410,22 @@ impl FunctionBuilder<'_> {
             .is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(declined, f);
-        let candidate = self.emit_for_in_compact_storage_or_branch(&base, declined, f);
-        s.field(ForInEnumerationRecordSchema::COMPACT_STORAGE)
+        let candidate = self.emit_for_in_compact_shape_or_branch(&object, declined, f);
+        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE)
             .write(record, GcOperand::nullable_reference(&candidate, s), s, f);
         captured.replace(candidate.load(s, f).nullable(), f);
         candidate.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
             .initialize(captured.load(s, f).require_non_null(f), f);
-        let keys = self.emit_compact_shape_keys(&storage, f);
+        let keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&shape, s, f)
+                .reference(),
+            f,
+        );
         let length = s.reserve_i32_local(f);
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         length.store(f);
@@ -401,11 +434,7 @@ impl FunctionBuilder<'_> {
             .read(record, s, f)
             .store(index, f);
         let fallback = self.open_frame(ControlFrameKind::Block, f);
-        base.load(s, f);
-        storage.load(s, f);
-        f.instruction(&Instruction::RefEq);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(fallback, f);
+        self.emit_for_in_live_shape_matches_or_branch(&object, &shape, fallback, f);
         index.load(f);
         length.load(f);
         f.instruction(&Instruction::I32LtU);
@@ -472,7 +501,7 @@ impl FunctionBuilder<'_> {
             s,
             f,
         );
-        s.field(ForInEnumerationRecordSchema::COMPACT_STORAGE)
+        s.field(ForInEnumerationRecordSchema::COMPACT_SHAPE)
             .write(record, GcOperand::null(s), s, f);
         table.clear(f);
         s.release_i32_local(cursor, f);
@@ -482,9 +511,8 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(index, f);
         s.release_i32_local(length, f);
         keys.clear(f);
-        storage.clear(f);
+        shape.clear(f);
         captured.clear(f);
-        base.clear(f);
         object.clear(f);
         current.clear(f);
         stored.clear(f);

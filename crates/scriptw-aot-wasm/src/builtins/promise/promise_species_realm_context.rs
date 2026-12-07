@@ -73,13 +73,23 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let storage = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, function)
-                .reference(),
-            function,
-        );
+        let _ = schema
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&object, schema, function)
+            .reference();
+        let _ = schema.empty_compact_shape(function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        let storage = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, function)
+                    .reference(),
+                function,
+            );
         let dictionary = schema.reserve_gc_local(function).initialize(
             storage.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
                 schema,
@@ -94,6 +104,8 @@ impl FunctionBuilder<'_> {
             .read(&dictionary, schema, function);
         dictionary.clear(function);
         self.emit_branch_if_to_target(slow, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
 
         let prototype = self.emit_intrinsic_promise_prototype(realm, slow, function);
         schema
@@ -216,13 +228,15 @@ impl FunctionBuilder<'_> {
         }
         let span = self.strings.intrinsic_property_layout_span(layout)?;
         let schema = self.runtime_schema();
-        let properties = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(object, schema, function)
-                .reference(),
-            function,
-        );
+        let properties = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, schema, function)
+                    .reference(),
+                function,
+            );
         let rows = schema.reserve_gc_local(function).initialize(
             properties.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(
                 schema,

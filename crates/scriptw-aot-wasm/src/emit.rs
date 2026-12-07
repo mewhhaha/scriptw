@@ -533,6 +533,11 @@ pub(crate) struct FunctionBuilder<'a> {
     /// arithmetic expressions, so outlining it keeps user functions below
     /// Cranelift's per-function virtual-register limit.
     pub(crate) outline_value_to_numeric: bool,
+    /// When false, `emit_unpack_eqref_into_value` inlines the `BrOnCast`
+    /// unpack chain instead of calling `helper::packed_eq_unpack`. Set false
+    /// while compiling `PackedEqUnpack` and the call-free `CachedPropertyRead`
+    /// hit entry.
+    pub(crate) outline_packed_eq_unpack: bool,
     /// When true, a String comparison answers Strings of different lengths at
     /// its site, before the shared string-equality helper. True only for
     /// bodies compiled from source: their comparisons are mostly of unequal
@@ -2451,6 +2456,7 @@ impl<'a> FunctionBuilder<'a> {
             outline_value_to_string: true,
             outline_value_to_number: true,
             outline_value_to_numeric: true,
+            outline_packed_eq_unpack: true,
             compares_string_lengths_inline: false,
             object_write_strict_flag_local: None,
         }

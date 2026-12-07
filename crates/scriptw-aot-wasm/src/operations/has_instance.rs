@@ -2,7 +2,7 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, BoundFunction, BoundFunctionSchema, CompactDataStorage,
+    ArrayCompactDataStorage, ArrayObject, ArrayObjectSchema, BoundFunction, BoundFunctionSchema,
     CompletionLocals, EqRefLocal, ExecutableCodeKind, ExecutableCodeSchema, FunctionContextSchema,
     GcI32Constant, GcLayout, GcNullability, GcOperand, GcStackReference, GcSubtype,
     IntrinsicPropertyStorage, IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
@@ -660,8 +660,7 @@ impl FunctionBuilder<'_> {
             .initialize(
                 s.field(OrdinaryObjectSchema::PROPERTIES)
                     .read(header, s, f)
-                    .reference()
-                    .nullable(),
+                    .reference(),
                 f,
             );
         let read = self.open_frame(ControlFrameKind::Block, f);
@@ -935,14 +934,20 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let storage = s
             .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
-            .initialize(
-                s.field(OrdinaryObjectSchema::PROPERTIES)
-                    .read(header, s, f)
-                    .reference()
-                    .nullable(),
-                f,
-            );
+            .initialize_null(s, f);
         let lacks = self.open_frame(ControlFrameKind::Block, f);
+        s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(header, s, f)
+            .reference()
+            .is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(lacks, f);
+        storage.replace(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(header, s, f)
+                .reference(),
+            f,
+        );
         let other = self.open_frame(ControlFrameKind::Block, f);
         let intrinsic = s
             .reserve_gc_local::<IntrinsicPropertyStorage, Nullable>(f)
@@ -971,7 +976,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(lacks, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        storage.is_subtype::<CompactDataStorage>(s, f);
+        storage.is_subtype::<ArrayCompactDataStorage>(s, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
         self.pop_control(ControlFrameKind::Block);
@@ -1321,15 +1326,24 @@ impl FunctionBuilder<'_> {
     ) -> Result<crate::gc_types::I32Local, EmitError> {
         let schema = self.runtime_schema();
         let lacks = schema.reserve_i32_local(function);
-        let storage = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, schema, function)
-                .reference(),
-            function,
-        );
+        let storage = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, schema, function)
+                    .reference(),
+                function,
+            );
         let storage_done = self.open_frame(ControlFrameKind::Block, function);
-        storage.is_subtype::<CompactDataStorage>(schema, function);
+        schema
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(header, schema, function)
+            .reference()
+            .is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        storage.is_subtype::<ArrayCompactDataStorage>(schema, function);
+        function.instruction(&Instruction::I32Or);
         self.open_frame(ControlFrameKind::If, function);
         lacks.set_constant(1, function);
         self.emit_branch_to_target(storage_done, function);
@@ -1418,13 +1432,15 @@ impl FunctionBuilder<'_> {
         let key = PropertyKeyLocals::from_string(schema, &name, function);
         name.clear(function);
         let cache = self.emit_own_data_cache_site(site, key.value(), function);
-        let storage = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, schema, function)
-                .reference(),
-            function,
-        );
+        let storage = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, schema, function)
+                    .reference(),
+                function,
+            );
         let storage_done = self.open_frame(ControlFrameKind::Block, function);
         storage.try_if_subtype::<OrdinaryPropertyStorage>(
             schema,
@@ -2000,15 +2016,24 @@ impl FunctionBuilder<'_> {
             function,
         );
         callable.clear(function);
-        let storage = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
+        let storage = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, schema, function)
+                    .reference(),
+                function,
+            );
         let storage_done = self.open_frame(ControlFrameKind::Block, function);
-        storage.is_subtype::<CompactDataStorage>(schema, function);
+        schema
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&header, schema, function)
+            .reference()
+            .is_null(function);
+        function.instruction(&Instruction::I32Eqz);
+        storage.is_subtype::<ArrayCompactDataStorage>(schema, function);
+        function.instruction(&Instruction::I32Or);
         self.open_frame(ControlFrameKind::If, function);
         absent.set_constant(1, function);
         self.emit_branch_to_target(storage_done, function);

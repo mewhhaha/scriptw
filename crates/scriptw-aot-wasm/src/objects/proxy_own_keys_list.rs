@@ -5,8 +5,9 @@ use super::*;
 use crate::gc_types::{
     ArgumentsObject, ArgumentsObjectSchema, ArrayObject, CodeUnitArray, GlobalBuiltinBacking,
     GlobalBuiltinBackingSchema, I32Local, I64Local, IndexedTable, IntrinsicPropertyStorage,
-    IntrinsicPropertyStorageSchema, ModuleNamespaceObject, PrimitiveBox, PrimitiveBoxSchema,
-    PropertyKeyConstruction, PropertyKeyTable, StringValue, StringValueSchema, TypedArrayObject,
+    IntrinsicPropertyStorageSchema, ModuleNamespaceObject, ObjectPropertyStorage, PrimitiveBox,
+    PrimitiveBoxSchema, PropertyKeyConstruction, PropertyKeyTable, StringValue, StringValueSchema,
+    TypedArrayObject,
 };
 use crate::runtime_helpers::{
     HelperParameters, ObjectOwnKeysArguments, ObjectOwnKeysParameters, RuntimeHelperId,
@@ -391,23 +392,31 @@ impl FunctionBuilder<'_> {
             self.emit_object_header_projection(target, function),
             function,
         );
-        let base = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
-        base.is_subtype::<crate::gc_types::CompactDataStorage>(schema, function);
+        let compact_shape = schema
+            .reserve_gc_local::<crate::gc_types::CompactDataShape, Nullable>(function)
+            .initialize_null(schema, function);
+        schema.emit_ordinary_compact_shape(&header, &compact_shape, function);
+        compact_shape.load(schema, function).is_null(function);
+        function.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, function);
-        let compact = schema.reserve_gc_local(function).initialize(
-            base.load(schema, function)
-                .cast_subtype::<crate::gc_types::CompactDataStorage>(schema, function),
+        let shape = schema.reserve_gc_local(function).initialize(
+            compact_shape
+                .load(schema, function)
+                .require_non_null(function),
             function,
         );
-        self.emit_compact_own_keys(&compact, output, function)?;
-        compact.clear(function);
+        self.emit_compact_own_keys(&shape, output, function)?;
+        shape.clear(function);
         function.instruction(&Instruction::Else);
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, schema, function)
+                    .reference(),
+                function,
+            );
         let intrinsic = schema
             .reserve_gc_local::<IntrinsicPropertyStorage, Nullable>(function)
             .initialize_null(schema, function);
@@ -850,22 +859,29 @@ impl FunctionBuilder<'_> {
         properties.clear(function);
         global.clear(function);
         intrinsic.clear(function);
+        base.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        base.clear(function);
+        compact_shape.clear(function);
         header.clear(function);
         Ok(())
     }
 
     fn emit_compact_own_keys(
         &mut self,
-        storage: &GcLocal<crate::gc_types::CompactDataStorage>,
+        shape: &GcLocal<crate::gc_types::CompactDataShape>,
         output: &GcLocal<PropertyKeyTable>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         use crate::gc_types::*;
         let schema = self.runtime_schema();
-        let keys = self.emit_compact_shape_keys(storage, function);
+        let keys = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(CompactDataShapeSchema::KEYS)
+                .read(shape, schema, function)
+                .reference(),
+            function,
+        );
         let count = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         schema

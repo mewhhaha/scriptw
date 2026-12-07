@@ -71,7 +71,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         schema
             .struct_type::<BindingCell>()
-            .read_value(mapping, result, schema, function);
+            .read_value(mapping, result, schema, self.runtime_helper_base, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
     }
@@ -89,7 +89,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         schema
             .struct_type::<BindingCell>()
-            .write_value(mapping, value, schema, function);
+            .write_value(mapping, value, schema, self.runtime_helper_base, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
     }

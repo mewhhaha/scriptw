@@ -685,13 +685,15 @@ impl FunctionBuilder<'_> {
             self.emit_object_header_projection(value, function),
             function,
         );
-        let base = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, schema, function)
-                .reference(),
-            function,
-        );
+        let base = schema
+            .reserve_gc_local::<crate::gc_types::ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, schema, function)
+                    .reference(),
+                function,
+            );
         header.clear(function);
         base.is_subtype::<OrdinaryPropertyStorage>(schema, function);
         self.open_frame(ControlFrameKind::If, function);

@@ -1,9 +1,9 @@
 //! Inspect the actual native bootstrap path, including its shared allocator.
 use super::*;
 use crate::gc_types::{
-    ArrayCompactDataStorage, CompactDataStorage, FunctionObject, GcHeapType, GcNullability,
-    GcSnapshotField, GlobalLedger, InlineCompactDataStorage, OrdinaryPropertyStorage,
-    PropertyDescriptor, PropertyEntry, RuntimeModuleTypes, StoredValue,
+    ArrayCompactDataStorage, FunctionObject, GcHeapType, GcNullability, GcSnapshotField,
+    GlobalLedger, OrdinaryObject, OrdinaryPropertyStorage, PackedValueTable, PropertyDescriptor,
+    PropertyEntry, RuntimeModuleTypes, StoredValue,
 };
 
 fn type_index<T: GcHeapType>(schema: &crate::gc_types::RuntimeSchema) -> u32 {
@@ -116,16 +116,42 @@ fn native_bootstrap_uses_complete_constructor_layouts_and_compact_remaining_nati
                 |op| matches!(op, Operator::Call { function_index } if *function_index == compact)
             )
             .count(),
-        1
+        0,
+        "native_function_allocate constructs one inline-compact OrdinaryObject directly"
+    );
+    assert_eq!(
+        allocator
+            .iter()
+            .filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<OrdinaryObject>(schema)))
+            .count(),
+        1,
+        "native metadata allocates a single inline-compact OrdinaryObject"
+    );
+    assert_eq!(
+        allocator
+            .iter()
+            .filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<ArrayCompactDataStorage>(schema)))
+            .count(),
+        0,
+        "two native metadata fields never allocate out-of-line compact storage"
     );
     let compact_allocator = named_body(runtime.bytes(), compact);
-    for concrete in [
-        type_index::<ArrayCompactDataStorage>(schema),
-        type_index::<InlineCompactDataStorage>(schema),
-    ] {
-        assert_eq!(compact_allocator.iter().filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == concrete)).count(), 1, "each physical variant has one allocation site");
-    }
-    assert!(!compact_allocator.iter().any(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<CompactDataStorage>(schema))), "the SHAPE-only sum base is never allocated");
+    assert_eq!(
+        compact_allocator
+            .iter()
+            .filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<OrdinaryObject>(schema)))
+            .count(),
+        2,
+        "inline and out-of-line arms each allocate one OrdinaryObject"
+    );
+    assert_eq!(
+        compact_allocator
+            .iter()
+            .filter(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<ArrayCompactDataStorage>(schema)))
+            .count(),
+        1,
+        "only the >4-key arm allocates ArrayCompactDataStorage"
+    );
     for operators in [&allocator, &compact_allocator] {
         for dictionary_type in [
             type_index::<OrdinaryPropertyStorage>(schema),
@@ -191,12 +217,14 @@ fn native_bootstrap_uses_complete_constructor_layouts_and_compact_remaining_nati
             "fresh constructor metadata needs no compact allocation, promotion or absence probe"
         );
     }
-    for compact_type in [
-        type_index::<ArrayCompactDataStorage>(schema),
-        type_index::<InlineCompactDataStorage>(schema),
-    ] {
-        assert!(!dictionary_allocator.iter().any(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == compact_type)), "constructor metadata allocates no transient compact storage");
-    }
+    assert!(
+        !dictionary_allocator.iter().any(|op| matches!(
+            op,
+            Operator::StructNew { struct_type_index }
+                if *struct_type_index == type_index::<ArrayCompactDataStorage>(schema)
+        )),
+        "constructor metadata allocates no transient compact storage"
+    );
     expect_valid_module(&artifact, 0);
 }
 
@@ -330,7 +358,7 @@ fn native_bootstrap_defers_thrower_metadata_and_retains_source_publication() {
 }
 
 #[test]
-fn inline_compact_reads_and_stores_reject_indices_outside_shape_before_field_access() {
+fn inline_compact_reads_and_stores_use_ordinary_header_slots_and_packed_value_table() {
     let artifact = emit_script("var record={left:1,right:2}; record.left=3; Object.getOwnPropertyDescriptor(record,'right');").unwrap();
     let runtime = artifact.runtime().unwrap();
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
@@ -338,86 +366,109 @@ fn inline_compact_reads_and_stores_reject_indices_outside_shape_before_field_acc
     ))
     .finalize_globals(GlobalLedger::new(), false, 0);
     let schema = registered.globals().schema();
-    let inline = type_index::<InlineCompactDataStorage>(schema);
+    let ordinary = type_index::<OrdinaryObject>(schema);
+    let packed_values = type_index::<PackedValueTable>(schema);
+    let inline_shape = GcSnapshotField::ObjectInlineShape.index();
+    let inline_slots = [
+        GcSnapshotField::ObjectSlot0.index(),
+        GcSnapshotField::ObjectSlot1.index(),
+        GcSnapshotField::ObjectSlot2.index(),
+        GcSnapshotField::ObjectSlot3.index(),
+    ];
     let names = function_names_in_bytes(runtime.bytes());
-    let mut store = None;
-    for name in [
-        "helper::compact_data_store",
-        "helper::ordinary_own_descriptor",
-    ] {
+    let helper = |wanted| {
         let index = names
             .iter()
-            .find_map(|(index, actual)| (actual == name).then_some(*index))
+            .find_map(|(index, actual)| (actual == wanted).then_some(*index))
             .expect("actual registered inline path");
-        let body = named_body(runtime.bytes(), index);
-        let first_access = body.iter().position(|op| matches!(op, Operator::StructGet { struct_type_index, field_index } | Operator::StructSet { struct_type_index, field_index } if *struct_type_index == inline && *field_index != GcSnapshotField::InlineCompactShape.index())).expect("inline slot fields are used");
-        // Null refinement is unrelated to the integer bounds proof. Keep the
-        // actual slot local and both unsigned comparisons in the checked span.
-        let prefix = body[..first_access]
+        named_body(runtime.bytes(), index)
+    };
+    let store = helper("helper::compact_data_store");
+    let shape_check = store
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                Operator::StructGet { struct_type_index, field_index }
+                    if *struct_type_index == ordinary && *field_index == inline_shape
+            )
+        })
+        .expect("compact_data_store checks OrdinaryObject.INLINE_SHAPE before slot dispatch");
+    let mut written_locals = Vec::new();
+    for field in inline_slots {
+        let writes = store
             .iter()
-            .filter(|op| !matches!(op, Operator::RefAsNonNull))
+            .enumerate()
+            .filter_map(|(position, op)| {
+                matches!(
+                    op,
+                    Operator::StructSet { struct_type_index, field_index }
+                        if *struct_type_index == ordinary && *field_index == field
+                )
+                .then_some(position)
+            })
             .collect::<Vec<_>>();
-        assert!(prefix.windows(11).any(|ops| matches!(ops,
-            [Operator::LocalGet { local_index: slot }, Operator::LocalGet { .. }, Operator::ArrayLen,
-             Operator::I32GeU, Operator::LocalGet { local_index: same_slot }, Operator::I32Const { value: 4 },
-             Operator::I32GeU, Operator::I32Or, Operator::If { .. }, Operator::Unreachable, Operator::End]
-             if slot == same_slot)), "{name} must reject slot >= shape length or slot >= four before accessing fields");
-        if name == "helper::compact_data_store" {
-            store = Some(body);
-        }
-    }
-    let store = store.unwrap();
-    for (field, incoming_parameter) in [
-        (GcSnapshotField::InlineScalar0.index(), 3),
-        (GcSnapshotField::InlineScalar1.index(), 3),
-        (GcSnapshotField::InlineScalar2.index(), 3),
-        (GcSnapshotField::InlineScalar3.index(), 3),
-        (GcSnapshotField::InlineReference0.index(), 4),
-        (GcSnapshotField::InlineReference1.index(), 4),
-        (GcSnapshotField::InlineReference2.index(), 4),
-        (GcSnapshotField::InlineReference3.index(), 4),
-    ] {
-        let writes = store.iter().enumerate().filter_map(|(position, op)| matches!(op, Operator::StructSet { struct_type_index, field_index } if *struct_type_index == inline && *field_index == field).then_some(position)).collect::<Vec<_>>();
         assert_eq!(
             writes.len(),
             1,
-            "each selected slot has one complete tuple write"
+            "each inline slot has one complete packed eqref write"
         );
-        // ABI: storage, slot, then Value's i32 tag/i64 scalar/nullable eqref.
-        // The typed parameter acquisition roots the incoming tuple in locals.
-        let copied = store[..writes[0]]
-            .windows(2)
-            .find_map(|ops| match ops {
-                [Operator::LocalGet {
-                    local_index: source,
-                }, Operator::LocalSet {
-                    local_index: target,
-                }] if *source == incoming_parameter => Some(*target),
-                _ => None,
-            })
-            .expect("typed helper acquisition copies the incoming payload");
-        assert_eq!(
-            store[..writes[0]]
-                .iter()
-                .filter(
-                    |op| matches!(op, Operator::LocalSet { local_index } if *local_index == copied)
-                )
-                .count(),
-            1,
-            "incoming payload remains intact until its field write"
-        );
-        // A nullable reference is written even for scalar tags, so an object
-        // overwrite cannot retain its previous strong edge in either slot.
         assert!(
-            matches!(store[writes[0] - 1], Operator::LocalGet { local_index } if local_index == copied),
-            "field {field} is overwritten from its complete incoming payload"
+            writes[0] > shape_check,
+            "inline slot write follows the INLINE_SHAPE dispatch"
+        );
+        // Each inline slot is overwritten with the single packed eqref value,
+        // so overwriting an object slot with a scalar retires the old edge.
+        let Operator::LocalGet { local_index } = store[writes[0] - 1] else {
+            panic!("inline slot {field} must write the packed eqref local");
+        };
+        written_locals.push(local_index);
+    }
+    assert!(
+        written_locals.windows(2).all(|pair| pair[0] == pair[1]),
+        "all four inline slot arms write the same packed eqref payload local"
+    );
+    assert!(
+        store.iter().any(|op| matches!(
+            op,
+            Operator::ArraySet { array_type_index } if *array_type_index == packed_values
+        )),
+        "out-of-line arm writes through ArrayCompactDataStorage.VALUES"
+    );
+
+    let descriptor = helper("helper::ordinary_own_descriptor");
+    let desc_shape_check = descriptor
+        .iter()
+        .position(|op| {
+            matches!(
+                op,
+                Operator::StructGet { struct_type_index, field_index }
+                    if *struct_type_index == ordinary && *field_index == inline_shape
+            )
+        })
+        .expect("ordinary_own_descriptor inspects OrdinaryObject.INLINE_SHAPE");
+    for field in inline_slots {
+        assert!(
+            descriptor[desc_shape_check..].iter().any(|op| matches!(
+                op,
+                Operator::StructGet { struct_type_index, field_index }
+                    if *struct_type_index == ordinary && *field_index == field
+            )),
+            "ordinary_own_descriptor reads inline slot {field} after checking INLINE_SHAPE"
         );
     }
+    assert!(
+        descriptor[desc_shape_check..].iter().any(|op| matches!(
+            op,
+            Operator::ArrayGet { array_type_index } if *array_type_index == packed_values
+        )),
+        "ordinary_own_descriptor reads out-of-line values from PackedValueTable"
+    );
     expect_valid_module(&artifact, 0);
 }
 
 #[test]
-fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arrays() {
+fn compact_allocator_selects_inline_for_up_to_four_keys_without_backing_arrays() {
     let artifact = emit_script("({left:1,right:2});").unwrap();
     let runtime = artifact.runtime().unwrap();
     let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Runtime(
@@ -430,11 +481,16 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
         .find_map(|(index, name)| (name == "helper::compact_literal_allocate").then_some(*index))
         .unwrap();
     let body = named_body(runtime.bytes(), allocate);
-    let (start, length_local, lower, width) = body.windows(6).enumerate().find_map(|(start, ops)| match ops {
-        [Operator::LocalGet { local_index }, Operator::I32Const { value: lower }, Operator::I32Sub,
-         Operator::I32Const { value: width }, Operator::I32LtU, Operator::If { .. }] => Some((start, *local_index, *lower as u32, *width as u32)),
-        _ => None,
-    }).expect("actual allocator has an unsigned contiguous inline range predicate");
+    let (start, length_local, limit) = body
+        .windows(4)
+        .enumerate()
+        .find_map(|(start, ops)| match ops {
+            [Operator::LocalGet { local_index }, Operator::I32Const { value: limit }, Operator::I32LeU, Operator::If { .. }] => {
+                Some((start, *local_index, *limit as u32))
+            }
+            _ => None,
+        })
+        .expect("actual allocator selects inline storage for <= 4 keys");
     let length_assignment = body[..start]
         .iter()
         .rposition(
@@ -447,8 +503,8 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
     );
     for length in (0u32..=16).chain([u32::MAX]) {
         assert_eq!(
-            length.wrapping_sub(lower) < width,
-            (1..=4).contains(&length),
+            length <= limit,
+            (0..=4).contains(&length),
             "emitted predicate for length {length}"
         );
     }
@@ -457,7 +513,7 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
     let mut depth = 0;
     let mut otherwise = None;
     let mut end = None;
-    for (position, op) in body.iter().enumerate().skip(start + 6) {
+    for (position, op) in body.iter().enumerate().skip(start + 4) {
         match op {
             Operator::Block { .. } | Operator::Loop { .. } | Operator::If { .. } => depth += 1,
             Operator::Else if depth == 0 => otherwise = Some(position),
@@ -470,7 +526,7 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
         }
     }
     let otherwise = otherwise.unwrap();
-    let inline = &body[start + 6..otherwise];
+    let inline = &body[start + 4..otherwise];
     let array = &body[otherwise + 1..end.unwrap()];
     let allocations = |ops: &[Operator<'_>]| {
         ops.iter()
@@ -482,11 +538,16 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
     };
     assert_eq!(
         allocations(inline),
-        [type_index::<InlineCompactDataStorage>(schema)]
+        [type_index::<OrdinaryObject>(schema)],
+        "0..=4 keys allocate a single inline-compact OrdinaryObject"
     );
     assert_eq!(
         allocations(array),
-        [type_index::<ArrayCompactDataStorage>(schema)]
+        [
+            type_index::<ArrayCompactDataStorage>(schema),
+            type_index::<OrdinaryObject>(schema),
+        ],
+        ">4 keys allocate ArrayCompactDataStorage plus its owning OrdinaryObject"
     );
     assert!(
         !inline.iter().any(|op| matches!(
@@ -495,16 +556,19 @@ fn compact_allocator_selects_inline_only_for_one_or_two_keys_without_backing_arr
                 | Operator::ArrayNewDefault { .. }
                 | Operator::ArrayNewFixed { .. }
         )),
-        "inline objects allocate no tag, scalar or reference arrays"
+        "inline objects allocate no backing arrays"
     );
     assert_eq!(
         array
             .iter()
-            .filter(|op| matches!(op, Operator::ArrayNew { .. }))
+            .filter(|op| matches!(
+                op,
+                Operator::ArrayNew { array_type_index }
+                    if *array_type_index == type_index::<PackedValueTable>(schema)
+            ))
             .count(),
         1,
-        "other extents retain one tag backing and lazy scalar/reference backings"
+        ">4 keys allocate one PackedValueTable"
     );
-    assert!(!body.iter().any(|op| matches!(op, Operator::StructNew { struct_type_index } if *struct_type_index == type_index::<CompactDataStorage>(schema))), "no path can allocate the common base");
     expect_valid_module(&artifact, 0);
 }

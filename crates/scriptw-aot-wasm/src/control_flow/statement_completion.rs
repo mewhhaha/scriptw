@@ -361,7 +361,7 @@ impl FunctionBuilder<'_> {
         let cell = self.generator_statement_list_cell(binding, function);
         schema
             .struct_type::<BindingCell>()
-            .write_value(&cell, value, schema, function);
+            .write_value(&cell, value, schema, self.runtime_helper_base, function);
         schema.field(BindingCellSchema::INITIALIZED).write(
             &cell,
             GcOperand::boolean(true),
@@ -381,7 +381,7 @@ impl FunctionBuilder<'_> {
         let cell = self.generator_statement_list_cell(binding, function);
         schema
             .struct_type::<BindingCell>()
-            .read_value(&cell, value, schema, function);
+            .read_value(&cell, value, schema, self.runtime_helper_base, function);
         cell.clear(function);
     }
 

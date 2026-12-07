@@ -62,7 +62,7 @@ fn shared_layouts_keep_physical_instance_roots_and_live_object_reads() {
     assert!(LITERAL.contains("builder.has_source_execution_environment()"));
     assert!(LITERAL.contains("builder.emit_source_literal_prototype_to_value("));
     assert!(LITERAL.contains("CompactLiteralAllocateArguments::new(&prototype, &shape)"));
-    assert!(LITERAL.contains("builder.emit_compact_store_at(&storage, slot, &value, f)"));
+    assert!(LITERAL.contains("builder.emit_compact_value_store(&object, slot, &value, f)"));
 
     // Site identity is assigned before placement. Each record lives in
     // its own P global or its own slot in the ProgramInstance table.
@@ -109,9 +109,9 @@ fn shared_layouts_keep_physical_instance_roots_and_live_object_reads() {
     assert!(SITE.contains("CachedRuntimePropertyRecordArguments::new("));
     assert!(SITE.contains("CachedPropertyRecordArguments::new(&name)"));
     assert!(CACHE.contains(".field(OrdinaryObjectSchema::PROPERTIES)"));
-    assert!(HIT.contains(".field(CompactDataStorageSchema::SHAPE)"));
+    assert!(HIT.contains(".field(OwnDataReadCacheSchema::SHAPE)"));
     assert!(HIT.contains(".field(OwnDataReadCacheSchema::KEY)"));
-    assert!(HIT.contains("self.emit_compact_value_at(storage, slot, &value, f)"));
+    assert!(HIT.contains("self.emit_compact_value_at_object(object, slot, &value, f)"));
     assert!(CACHE.contains("self.emit_cached_compact_read_hit("));
-    assert!(HIT.contains("self.emit_cached_compact_identity(key, storage, cache, f)"));
+    assert!(HIT.contains("self.emit_cached_compact_identity(key, shape, cache, f)"));
 }

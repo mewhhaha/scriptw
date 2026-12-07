@@ -138,50 +138,19 @@ fn only_known_paths_replace_a_header_storage() {
     assert_eq!(
         non_read_uses(&sources, "OrdinaryObjectSchema::PROPERTIES"),
         expected(&[
-            // Compact storage becomes a dictionary; a dictionary is returned as is.
+            // Shared helper used by dictionary promotion, compact 4->5+ overflow,
+            // and inline-symbol transitions (never overwrites a dictionary header).
             (
-                "objects/compact_data.rs",
-                "compile_ordinary_property_storage_ensure_helper",
-                "write"
-            ),
-            // A cached inline shape-transition add replaces an InlineCompactDataStorage
-            // with an InlineCompactDataStorage one key longer (never a dictionary header).
-            (
-                "objects/compact_data/cache/site.rs",
-                "emit_inline_compact_record_append",
-                "write"
+                "objects/allocation.rs",
+                "emit_alloc_inline_compact_object_with_prototype",
+                "other"
             ),
             (
-                "objects/compact_data/cache/site.rs",
-                "emit_inline_compact_record_append",
+                "objects/allocation.rs",
+                "emit_store_ordinary_properties",
                 "write"
             ),
-            // A compact storage is replaced by a compact storage one key longer
-            // (inline or array-backed).
-            (
-                "objects/compact_data/transition.rs",
-                "emit_compact_storage_extend",
-                "write"
-            ),
-            (
-                "objects/compact_data/transition.rs",
-                "emit_compact_storage_extend",
-                "write"
-            ),
-            // Empty compact storage on a fresh object receives inline Symbol storage,
-            // or inline Symbol storage promotes to a fresh dictionary.
-            (
-                "objects/compact_data/symbols.rs",
-                "emit_first_inline_symbol",
-                "write"
-            ),
-            (
-                "objects/compact_data/symbols.rs",
-                "emit_promote_inline_symbols",
-                "write"
-            ),
-            // Empty compact storage on a fresh constructor receiver receives its
-            // initial compact record layout.
+            // Fresh constructor receiver receives its initial compact storage.
             (
                 "objects/constructor_record.rs",
                 "try_compile_constructor_record_body",
@@ -199,16 +168,13 @@ fn only_known_paths_replace_a_header_storage() {
                 "emit_intrinsic_unscopables",
                 "write"
             ),
-            // A freshly allocated JSON.parse object receives its initial inline compact storage.
-            (
-                "builtins/json/parse_object.rs",
-                "emit_json_publish_private_object",
-                "write"
-            ),
-            // Type registration tests only: the typed write and a deliberately
-            // invalid raw operand.
-            ("gc_types/type_registration_tests.rs", "module", "other"),
+            // Type registration tests only: the typed write and layout check.
             ("gc_types/type_registration_tests.rs", "module", "write"),
+            (
+                "gc_types/type_registration_tests/compact_records.rs",
+                "inline_ordinary_symbol_array_compact_and_binding_cell_fit_copying_collector_records",
+                "other"
+            ),
             // Read-only host snapshot projection.
             ("gc_types/snapshot.rs", "index", "other"),
         ]),

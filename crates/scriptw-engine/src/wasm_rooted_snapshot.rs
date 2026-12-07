@@ -15,22 +15,8 @@ struct NativeValue {
 }
 
 enum NativeCompactPayloads {
-    Arrays {
-        tags: Rooted<wasmtime::ArrayRef>,
-        scalars: Option<Rooted<wasmtime::ArrayRef>>,
-        references: Option<Rooted<wasmtime::ArrayRef>>,
-    },
-    Inline {
-        packed_tags: u32,
-        scalars: [i64; 4],
-        references: [Option<Rooted<EqRef>>; 4],
-    },
-}
-
-#[derive(Clone, Copy)]
-enum NativeCompactStorageKind {
-    Arrays,
-    Inline,
+    Array(Rooted<wasmtime::ArrayRef>),
+    Inline([Option<Rooted<EqRef>>; 4]),
 }
 
 fn invariant(detail: impl std::fmt::Display) -> SnapshotRejection {
@@ -1009,106 +995,123 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                 },
             ));
         }
-        let mut storage = self.required_reference(header, F::ObjectProperties)?;
-        let promote_count = if self.has_layout(storage, L::IntrinsicStorage)? {
-            match self.field(storage, F::IntrinsicCount)? {
-                WasmtimeVal::I32(count) => Some(count as u32 as usize),
-                _ => return Err(invariant("invalid intrinsic property extent")),
-            }
-        } else if self.has_layout(storage, L::InlineSymbolStorage)? {
-            Some(1 + usize::from(self.reference(storage, F::InlineSymbolSecondKey)?.is_some()))
-        } else {
-            None
-        };
-        if let Some(count) = promote_count {
-            if count > remaining.saturating_sub(ordered.len()) {
-                return Err(cap(SnapshotBudgetDimension::Properties));
-            }
-            budget.work(count)?;
-            let mut results = [WasmtimeVal::AnyRef(None)];
-            self.ensure_property_storage
-                .call(
-                    &mut *self.store,
-                    &[WasmtimeVal::AnyRef(Some(header.to_anyref()))],
-                    &mut results,
-                )
-                .map_err(invariant)?;
-            storage = eq_reference(self.store, results[0].clone())?
-                .ok_or_else(|| invariant("property storage resolver returned null"))?;
-        }
-        let mut ordinary_storage = Some(storage);
-        let mut ordinary_ordinal_offset = usize::from(array.is_some());
-        if self.has_layout(storage, L::GlobalBuiltinBacking)? {
-            if array.is_some() {
-                return Err(invariant("global builtin backing on Array header"));
-            }
-            let rows = self.required_reference(storage, F::GlobalBuiltinRows)?;
-            let count = u32::try_from(self.integer(rows, F::IntrinsicCount)?)
-                .map_err(|_| invariant("invalid global builtin row extent"))?;
-            if count > L::GLOBAL_BUILTIN_ROW_LIMIT {
-                return Err(invariant("global builtin row extent exceeds deletion mask"));
-            }
-            let low = self.integer(storage, F::GlobalBuiltinDeletedLow)? as u64;
-            let high = self.integer(storage, F::GlobalBuiltinDeletedHigh)? as u64;
-            let deleted = u128::from(low) | (u128::from(high) << 64);
-            if deleted.checked_shr(count).is_some_and(|bits| bits != 0) {
-                return Err(invariant("global builtin deletion outside row extent"));
-            }
-            if (count - deleted.count_ones()) as usize > remaining {
-                return Err(cap(SnapshotBudgetDimension::Properties));
-            }
-            budget.work(count as usize)?;
-            for ordinal in 0..count {
-                if deleted & (1_u128 << ordinal) != 0 {
-                    continue;
-                }
-                let mut results = [WasmtimeVal::AnyRef(None), WasmtimeVal::AnyRef(None)];
-                self.global_builtin_row
-                    .call(
-                        &mut *self.store,
-                        &[
-                            WasmtimeVal::AnyRef(Some(storage.to_anyref())),
-                            WasmtimeVal::I32(ordinal as i32),
-                        ],
-                        &mut results,
+        let storage_opt = self.reference(header, F::ObjectProperties)?;
+        let (compact_entry, ordinary_storage, ordinary_ordinal_offset) =
+            if let Some(mut storage) = storage_opt {
+                let promote_count = if self.has_layout(storage, L::IntrinsicStorage)? {
+                    match self.field(storage, F::IntrinsicCount)? {
+                        WasmtimeVal::I32(count) => Some(count as u32 as usize),
+                        _ => return Err(invariant("invalid intrinsic property extent")),
+                    }
+                } else if self.has_layout(storage, L::InlineSymbolStorage)? {
+                    Some(
+                        1 + usize::from(
+                            self.reference(storage, F::InlineSymbolSecondKey)?.is_some(),
+                        ),
                     )
-                    .map_err(invariant)?;
-                let [key, descriptor] = results;
-                let key = eq_reference(self.store, key)?
-                    .ok_or_else(|| invariant("missing global builtin key"))?;
-                let key = self.string(key, budget)?;
-                let index = array_index(key.units());
-                let descriptor = eq_reference(self.store, descriptor)?
-                    .ok_or_else(|| invariant("missing global builtin descriptor"))?;
-                ordered.push((
-                    if index.is_some() { 0 } else { 1 },
-                    index.unwrap_or(0),
-                    ordinal as usize,
-                    SnapshotRawProperty {
-                        key: SnapshotRawKey::String(key),
-                        descriptor: self.descriptor(descriptor, budget)?,
-                    },
-                ));
-            }
-            ordinary_storage = self.reference(storage, F::GlobalBuiltinAppend)?;
-            ordinary_ordinal_offset = count as usize;
-        }
-        let compact_kind = if self.has_layout(storage, L::ArrayCompactStorage)? {
-            Some(NativeCompactStorageKind::Arrays)
-        } else if self.has_layout(storage, L::InlineCompactStorage)? {
-            Some(NativeCompactStorageKind::Inline)
-        } else {
-            None
-        };
-        if let Some(kind) = compact_kind {
+                } else {
+                    None
+                };
+                if let Some(count) = promote_count {
+                    if count > remaining.saturating_sub(ordered.len()) {
+                        return Err(cap(SnapshotBudgetDimension::Properties));
+                    }
+                    budget.work(count)?;
+                    let mut results = [WasmtimeVal::AnyRef(None)];
+                    self.ensure_property_storage
+                        .call(
+                            &mut *self.store,
+                            &[WasmtimeVal::AnyRef(Some(header.to_anyref()))],
+                            &mut results,
+                        )
+                        .map_err(invariant)?;
+                    storage = eq_reference(self.store, results[0].clone())?
+                        .ok_or_else(|| invariant("property storage resolver returned null"))?;
+                }
+                let mut ordinary_storage = Some(storage);
+                let mut ordinary_ordinal_offset = usize::from(array.is_some());
+                if self.has_layout(storage, L::GlobalBuiltinBacking)? {
+                    if array.is_some() {
+                        return Err(invariant("global builtin backing on Array header"));
+                    }
+                    let rows = self.required_reference(storage, F::GlobalBuiltinRows)?;
+                    let count = u32::try_from(self.integer(rows, F::IntrinsicCount)?)
+                        .map_err(|_| invariant("invalid global builtin row extent"))?;
+                    if count > L::GLOBAL_BUILTIN_ROW_LIMIT {
+                        return Err(invariant("global builtin row extent exceeds deletion mask"));
+                    }
+                    let low = self.integer(storage, F::GlobalBuiltinDeletedLow)? as u64;
+                    let high = self.integer(storage, F::GlobalBuiltinDeletedHigh)? as u64;
+                    let deleted = u128::from(low) | (u128::from(high) << 64);
+                    if deleted.checked_shr(count).is_some_and(|bits| bits != 0) {
+                        return Err(invariant("global builtin deletion outside row extent"));
+                    }
+                    if (count - deleted.count_ones()) as usize > remaining {
+                        return Err(cap(SnapshotBudgetDimension::Properties));
+                    }
+                    budget.work(count as usize)?;
+                    for ordinal in 0..count {
+                        if deleted & (1_u128 << ordinal) != 0 {
+                            continue;
+                        }
+                        let mut results = [WasmtimeVal::AnyRef(None), WasmtimeVal::AnyRef(None)];
+                        self.global_builtin_row
+                            .call(
+                                &mut *self.store,
+                                &[
+                                    WasmtimeVal::AnyRef(Some(storage.to_anyref())),
+                                    WasmtimeVal::I32(ordinal as i32),
+                                ],
+                                &mut results,
+                            )
+                            .map_err(invariant)?;
+                        let [key, descriptor] = results;
+                        let key = eq_reference(self.store, key)?
+                            .ok_or_else(|| invariant("missing global builtin key"))?;
+                        let key = self.string(key, budget)?;
+                        let index = array_index(key.units());
+                        let descriptor = eq_reference(self.store, descriptor)?
+                            .ok_or_else(|| invariant("missing global builtin descriptor"))?;
+                        ordered.push((
+                            if index.is_some() { 0 } else { 1 },
+                            index.unwrap_or(0),
+                            ordinal as usize,
+                            SnapshotRawProperty {
+                                key: SnapshotRawKey::String(key),
+                                descriptor: self.descriptor(descriptor, budget)?,
+                            },
+                        ));
+                    }
+                    ordinary_storage = self.reference(storage, F::GlobalBuiltinAppend)?;
+                    ordinary_ordinal_offset = count as usize;
+                }
+                let compact = if self.has_layout(storage, L::ArrayCompactStorage)? {
+                    let shape = self.required_reference(storage, F::ArrayCompactShape)?;
+                    let values = self.required_reference(storage, F::ArrayCompactValues)?;
+                    let values = self.array(values, L::ArrayValues)?;
+                    Some((shape, NativeCompactPayloads::Array(values)))
+                } else {
+                    None
+                };
+                (compact, ordinary_storage, ordinary_ordinal_offset)
+            } else {
+                let shape = self.required_reference(header, F::ObjectInlineShape)?;
+                let slots = [
+                    self.reference(header, F::ObjectSlot0)?,
+                    self.reference(header, F::ObjectSlot1)?,
+                    self.reference(header, F::ObjectSlot2)?,
+                    self.reference(header, F::ObjectSlot3)?,
+                ];
+                (
+                    Some((shape, NativeCompactPayloads::Inline(slots))),
+                    None,
+                    usize::from(array.is_some()),
+                )
+            };
+        if let Some((shape, payloads)) = compact_entry {
             if array.is_some() {
                 return Err(invariant("compact literal storage on Array header"));
             }
-            let shape_field = match kind {
-                NativeCompactStorageKind::Arrays => F::ArrayCompactShape,
-                NativeCompactStorageKind::Inline => F::InlineCompactShape,
-            };
-            let shape = self.required_reference(storage, shape_field)?;
             let keys = self.required_reference(shape, F::CompactKeys)?;
             let attributes = u32::try_from(self.integer(shape, F::CompactAttributes)?)
                 .map_err(|_| invariant("compact attributes exceed their unsigned word"))?;
@@ -1120,63 +1123,21 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
             }
             let keys = self.array(keys, L::CompactKeys)?;
             let length = keys.len(&*self.store).map_err(invariant)?;
-            let payloads = match kind {
-                NativeCompactStorageKind::Arrays => {
-                    let tags = self.required_reference(storage, F::CompactTags)?;
-                    let scalars = self.reference(storage, F::CompactScalars)?;
-                    let references = self.reference(storage, F::CompactReferences)?;
-                    let tags = self.array(tags, L::CompactTags)?;
-                    let scalars = scalars
-                        .map(|value| self.array(value, L::CompactScalars))
-                        .transpose()?;
-                    let references = references
-                        .map(|value| self.array(value, L::CompactReferences))
-                        .transpose()?;
-                    // A growing object's arrays carry spare slots after the
-                    // shape's keys; all three backings share one capacity.
-                    let capacity = tags.len(&*self.store).map_err(invariant)?;
+            match &payloads {
+                NativeCompactPayloads::Array(values) => {
+                    let capacity = values.len(&*self.store).map_err(invariant)?;
                     if length > scriptw_aot_wasm::SNAPSHOT_COMPACT_PROPERTY_LIMIT
                         || capacity < length
-                        || scalars
-                            .as_ref()
-                            .map(|values| values.len(&*self.store).map_err(invariant))
-                            .transpose()?
-                            .is_some_and(|count| count != capacity)
-                        || references
-                            .as_ref()
-                            .map(|values| values.len(&*self.store).map_err(invariant))
-                            .transpose()?
-                            .is_some_and(|count| count != capacity)
                     {
                         return Err(invariant("invalid array compact property extent"));
                     }
-                    NativeCompactPayloads::Arrays {
-                        tags,
-                        scalars,
-                        references,
-                    }
                 }
-                NativeCompactStorageKind::Inline => {
-                    if !(1..=4).contains(&length) {
+                NativeCompactPayloads::Inline(_) => {
+                    if length > 4 {
                         return Err(invariant("invalid inline compact property extent"));
                     }
-                    NativeCompactPayloads::Inline {
-                        packed_tags: self.integer(storage, F::InlinePackedTags)? as u32,
-                        scalars: [
-                            self.integer(storage, F::InlineScalar0)?,
-                            self.integer(storage, F::InlineScalar1)?,
-                            self.integer(storage, F::InlineScalar2)?,
-                            self.integer(storage, F::InlineScalar3)?,
-                        ],
-                        references: [
-                            self.reference(storage, F::InlineReference0)?,
-                            self.reference(storage, F::InlineReference1)?,
-                            self.reference(storage, F::InlineReference2)?,
-                            self.reference(storage, F::InlineReference3)?,
-                        ],
-                    }
                 }
-            };
+            }
             budget.work(length as usize)?;
             for ordinal in 0..length {
                 if ordered.len() >= remaining {
@@ -1188,54 +1149,16 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                 self.require(key, L::String)?;
                 let key = self.string(key, budget)?;
                 let index = array_index(key.units());
-                let (tag, scalar, reference) = match &payloads {
-                    NativeCompactPayloads::Arrays {
-                        tags,
-                        scalars,
-                        references,
-                    } => {
-                        let WasmtimeVal::I32(tag) =
-                            tags.get(&mut *self.store, ordinal).map_err(invariant)?
-                        else {
-                            return Err(invariant("invalid compact value tag"));
-                        };
-                        let scalar = match scalars {
-                            Some(scalars) => {
-                                let WasmtimeVal::I64(value) =
-                                    scalars.get(&mut *self.store, ordinal).map_err(invariant)?
-                                else {
-                                    return Err(invariant("invalid compact value scalar"));
-                                };
-                                value
-                            }
-                            None => 0,
-                        };
-                        let reference = match references {
-                            Some(references) => {
-                                let raw = references
-                                    .get(&mut *self.store, ordinal)
-                                    .map_err(invariant)?;
-                                eq_reference(self.store, raw)?
-                            }
-                            None => None,
-                        };
-                        (tag, scalar, reference)
+                let packed = match &payloads {
+                    NativeCompactPayloads::Array(values) => {
+                        let raw = values.get(&mut *self.store, ordinal).map_err(invariant)?;
+                        eq_reference(self.store, raw)?
+                            .ok_or_else(|| invariant("null array compact value"))?
                     }
-                    NativeCompactPayloads::Inline {
-                        packed_tags,
-                        scalars,
-                        references,
-                    } => {
-                        let slot = ordinal as usize;
-                        (
-                            ((packed_tags >> (ordinal * 8)) & 0xff) as i32,
-                            scalars[slot],
-                            references[slot],
-                        )
-                    }
+                    NativeCompactPayloads::Inline(slots) => slots[ordinal as usize]
+                        .ok_or_else(|| invariant("null inline compact value"))?,
                 };
-                scriptw_aot_wasm::GcHostValue::check(tag, scalar, reference.is_some())
-                    .map_err(invariant)?;
+                let value = self.packed_eq_value(packed)?;
                 ordered.push((
                     if index.is_some() { 0 } else { 1 },
                     index.unwrap_or(0),
@@ -1243,11 +1166,7 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                     SnapshotRawProperty {
                         key: SnapshotRawKey::String(key),
                         descriptor: SnapshotRawDescriptor::Data {
-                            value: NativeValue {
-                                tag,
-                                scalar,
-                                reference,
-                            },
+                            value,
                             writable,
                             enumerable,
                             configurable,

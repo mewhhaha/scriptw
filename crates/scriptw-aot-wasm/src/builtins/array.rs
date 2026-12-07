@@ -3,9 +3,8 @@ use super::super::*;
 use crate::control_flow::SyncIteratorConsumer;
 use crate::gc_types::{
     ArrayObject, ArrayObjectSchema, BindingCell, BindingCellSchema, CompactDataShapeSchema,
-    CompactDataStorage, CompletionLocals, GcLocal, GcOperand, I32Local, I64Local,
-    InlineCompactDataStorage, InlineCompactDataStorageSchema, OrdinaryObject, OrdinaryObjectSchema,
-    ProxyObject, ScalarValue, StoredValue, ValueLocals,
+    CompletionLocals, GcLocal, GcOperand, I32Local, I64Local, OrdinaryObject,
+    OrdinaryObjectSchema, ProxyObject, ScalarValue, StoredValue, ValueLocals,
 };
 use scriptw_ir::{ArrayAccumulationElementIr, ArrayAccumulationIr, ArrayAccumulationTargetIr};
 
@@ -728,27 +727,15 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
-        let storage = base
-            .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                s,
-                self.local_branch_label(lookup),
-                f,
-            );
-        s.field(CompactDataShapeSchema::OWN_KEYS_ORDERED).read_top(
-            s.field(InlineCompactDataStorageSchema::SHAPE)
-                .read_top(storage, f)
-                .reference(),
-            f,
-        );
+        let shape = s
+            .field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .read(&object, s, f)
+            .reference()
+            .non_null_or_branch(self.local_branch_label(lookup), f);
+        s.field(CompactDataShapeSchema::OWN_KEYS_ORDERED)
+            .read_top(shape, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(lookup, f);
-        base.clear(f);
         let prototype = s.reserve_gc_local(f).initialize(
             s.field(OrdinaryObjectSchema::PROTOTYPE)
                 .read(&object, s, f)

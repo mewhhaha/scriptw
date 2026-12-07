@@ -605,44 +605,48 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let base = s.reserve_gc_local(f).initialize(
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize_null(s, f);
+        let absent = self.open_frame(ControlFrameKind::Block, f);
+        // Inline-compact storage (0..=4 keys). Shapes hold String keys only.
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let inline_shape = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(object, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(other), f),
+            f,
+        );
+        if let ChainKey::String { name, hash } = key {
+            let slot = s.reserve_i32_local(f);
+            self.emit_walk_shape_slot_or_branch(
+                &inline_shape,
+                name,
+                hash,
+                slot,
+                absent,
+                decline,
+                f,
+            );
+            self.emit_inline_compact_value_at(object, slot, value, f);
+            s.release_i32_local(slot, f);
+            self.emit_branch_to_target(found, f);
+        }
+        inline_shape.clear(f);
+        self.emit_branch_to_target(absent, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        base.replace(
             s.field(OrdinaryObjectSchema::PROPERTIES)
                 .read(object, s, f)
                 .reference(),
             f,
         );
-        let absent = self.open_frame(ControlFrameKind::Block, f);
-        // Compact storage, either sealed layout. Shapes hold String keys only.
-        let other = self.open_frame(ControlFrameKind::Block, f);
-        let inline = s.reserve_gc_local(f).initialize(
-            base.sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                s,
-                self.local_branch_label(other),
-                f,
-            ),
-            f,
-        );
-        if let ChainKey::String { name, hash } = key {
-            let shape = s.reserve_gc_local(f).initialize(
-                s.field(InlineCompactDataStorageSchema::SHAPE)
-                    .read(&inline, s, f)
-                    .reference(),
-                f,
-            );
-            let slot = s.reserve_i32_local(f);
-            self.emit_walk_shape_slot_or_branch(&shape, name, hash, slot, absent, decline, f);
-            shape.clear(f);
-            self.emit_inline_compact_value_at(&inline, slot, value, f);
-            s.release_i32_local(slot, f);
-            self.emit_branch_to_target(found, f);
-        }
-        inline.clear(f);
-        self.emit_branch_to_target(absent, f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
+        // Out-of-line ArrayCompactDataStorage (>4 keys). Shapes hold String keys only.
         let other = self.open_frame(ControlFrameKind::Block, f);
         let array = s.reserve_gc_local(f).initialize(
-            base.sealed_nested_subtype_or_branch::<CompactDataStorage, ArrayCompactDataStorage>(
+            base.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
                 s,
                 self.local_branch_label(other),
                 f,

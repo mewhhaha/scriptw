@@ -493,12 +493,16 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         // No callbacks occur during conversion. Commit the complete graph once.
+        let promoted = s
+            .reserve_gc_local::<ObjectPropertyStorage, NonNullable>(f)
+            .initialize(dictionary.load(s, f).upcast(), f);
         s.field(OrdinaryObjectSchema::PROPERTIES).write(
             object,
-            GcOperand::subtype_reference(&dictionary, s),
+            GcOperand::nullable_reference(&promoted, s),
             s,
             f,
         );
+        promoted.clear(f);
         // The header no longer holds the rows a builtin entry proof or a
         // Realm protector read: every such proof ends here.
         s.emit_advance_builtin_fact_epoch(f);

@@ -159,7 +159,7 @@ impl GcFieldOrdinal {
         Self(raw)
     }
 
-    const fn raw(self) -> u32 {
+    pub(crate) const fn raw(self) -> u32 {
         self.0
     }
 }
@@ -325,7 +325,7 @@ where
         }
     }
 
-    const fn ordinal(&self) -> GcFieldOrdinal {
+    pub(crate) const fn ordinal(&self) -> GcFieldOrdinal {
         self.ordinal
     }
 }
@@ -1272,6 +1272,167 @@ impl RuntimeSchema {
         thrown.release(function);
         destination.set_kind(crate::emit::CompletionKind::Throw, function);
         destination.target().set_constant(0, function);
+    }
+
+    /// Clears `INLINE_SHAPE` and `SLOT0..3` on `object` when transitioning from
+    /// inline-compact storage to out-of-line `PROPERTIES` so GC never retains
+    /// dead inline property values.
+    pub(crate) fn emit_clear_ordinary_inline_slots(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        function: &mut Function,
+    ) {
+        self.field(OrdinaryObjectSchema::INLINE_SHAPE)
+            .write(object, GcOperand::null(self), self, function);
+        self.field(OrdinaryObjectSchema::SLOT0)
+            .write(object, GcOperand::null_eq(), self, function);
+        self.field(OrdinaryObjectSchema::SLOT1)
+            .write(object, GcOperand::null_eq(), self, function);
+        self.field(OrdinaryObjectSchema::SLOT2)
+            .write(object, GcOperand::null_eq(), self, function);
+        self.field(OrdinaryObjectSchema::SLOT3)
+            .write(object, GcOperand::null_eq(), self, function);
+    }
+
+    /// Reads constant inline slot `0..=3` from `object` into `dest`.
+    pub(crate) fn emit_ordinary_inline_slot_read_const(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        slot: u32,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let field = match slot {
+            0 => OrdinaryObjectSchema::SLOT0,
+            1 => OrdinaryObjectSchema::SLOT1,
+            2 => OrdinaryObjectSchema::SLOT2,
+            3 => OrdinaryObjectSchema::SLOT3,
+            other => panic!("inline slot out of range: {other}"),
+        };
+        self.field(field)
+            .read(object, self, function)
+            .store_eq(dest, function);
+    }
+
+    /// Writes `src` into constant inline slot `0..=3` on `object`.
+    pub(crate) fn emit_ordinary_inline_slot_write_const(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        slot: u32,
+        src: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let field = match slot {
+            0 => OrdinaryObjectSchema::SLOT0,
+            1 => OrdinaryObjectSchema::SLOT1,
+            2 => OrdinaryObjectSchema::SLOT2,
+            3 => OrdinaryObjectSchema::SLOT3,
+            other => panic!("inline slot out of range: {other}"),
+        };
+        self.field(field)
+            .write(object, GcOperand::eq_reference(src), self, function);
+    }
+
+    /// Reads dynamic inline slot `0..=3` from `object` into `dest`.
+    pub(crate) fn emit_ordinary_inline_slot_read_dynamic(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        slot: I32Local,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        slot.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_read_const(object, 0, dest, function);
+        function.instruction(&Instruction::Else);
+        slot.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_read_const(object, 1, dest, function);
+        function.instruction(&Instruction::Else);
+        slot.load(function);
+        function.instruction(&Instruction::I32Const(2));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_read_const(object, 2, dest, function);
+        function.instruction(&Instruction::Else);
+        self.emit_ordinary_inline_slot_read_const(object, 3, dest, function);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+    }
+
+    /// Writes `src` into dynamic inline slot `0..=3` on `object`.
+    pub(crate) fn emit_ordinary_inline_slot_write_dynamic(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        slot: I32Local,
+        src: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        slot.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_write_const(object, 0, src, function);
+        function.instruction(&Instruction::Else);
+        slot.load(function);
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_write_const(object, 1, src, function);
+        function.instruction(&Instruction::Else);
+        slot.load(function);
+        function.instruction(&Instruction::I32Const(2));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_ordinary_inline_slot_write_const(object, 2, src, function);
+        function.instruction(&Instruction::Else);
+        self.emit_ordinary_inline_slot_write_const(object, 3, src, function);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::End);
+    }
+
+    /// Writes the active `CompactDataShape` of `object` (either `INLINE_SHAPE`
+    /// or `ArrayCompactDataStorage.SHAPE`) into `dest`, or `null` if `object`
+    /// is not using compact data storage.
+    pub(crate) fn emit_ordinary_compact_shape(
+        &self,
+        object: &GcLocal<OrdinaryObject>,
+        dest: &GcLocal<CompactDataShape, Nullable>,
+        function: &mut Function,
+    ) {
+        dest.replace(
+            self.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(object, self, function)
+                .reference(),
+            function,
+        );
+        dest.load(self, function).is_null(function);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let props = self.reserve_gc_local::<ObjectPropertyStorage, Nullable>(function).initialize(
+            self.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(object, self, function)
+                .reference(),
+            function,
+        );
+        props.if_subtype::<ArrayCompactDataStorage>(self, function, |arr_ref, function| {
+            let arr = self
+                .reserve_gc_local::<ArrayCompactDataStorage, NonNullable>(function)
+                .initialize(arr_ref, function);
+            dest.replace(
+                self.field(ArrayCompactDataStorageSchema::SHAPE)
+                    .read(&arr, self, function)
+                    .reference()
+                    .nullable(),
+                function,
+            );
+            arr.clear(function);
+        });
+        props.clear(function);
+        function.instruction(&Instruction::End);
     }
 
     fn throw_diagnostic_root(

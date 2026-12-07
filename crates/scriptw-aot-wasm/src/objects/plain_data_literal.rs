@@ -164,25 +164,21 @@ impl<'ir> PlainDataLiteral<'ir> {
             && !builder.in_builtin_fallback_region()
         {
             let prototype = self.prototype.reference(builder, function);
-            let storage = schema.reserve_non_null_gc_local(function).initialize(
-                schema
-                    .empty_compact_storage(function)
-                    .upcast::<CompactDataStorage>()
-                    .upcast(),
-                function,
-            );
+            let shape = schema
+                .reserve_non_null_gc_local(function)
+                .initialize(schema.empty_compact_shape(function), function);
             output
                 .tag()
                 .set_constant(WasmRuntimeValueTag::Object as i32, function);
             output.scalar().set_constant(0, function);
-            let _ = builder.emit_alloc_object_header_with_prototype_reference(
+            let _ = builder.emit_alloc_inline_compact_object_with_prototype_reference(
                 &prototype,
-                GcOperand::boolean(false),
-                &storage,
+                &shape,
+                &[None, None, None, None],
                 function,
             );
             output.reference().store(function);
-            storage.clear(function);
+            shape.clear(function);
             prototype.clear(function);
             return Ok(());
         }
@@ -232,121 +228,61 @@ impl<'ir> PlainDataLiteral<'ir> {
         if !cold && self.fields.len() <= DIRECT_ARRAY_COMPACT_FIELDS {
             // Evaluate every field value in source order before publishing
             // the complete record. The fresh header cannot escape during evaluation.
-            let mut values = Vec::with_capacity(self.fields.len());
-            let mut packed_tags = 0i32;
-            let mut dynamic_tags = Vec::new();
-            for (slot, field) in self.fields.into_iter().enumerate() {
-                let value = schema.reserve_value_local(f);
-                builder.compile_expr_to_value(field.value, &value, f)?;
-                let literal_tag = match &field.value.expr {
-                    ExprIr::Undefined => Some(WasmRuntimeValueTag::Undefined),
-                    ExprIr::Null => Some(WasmRuntimeValueTag::Null),
-                    ExprIr::Boolean(_) => Some(WasmRuntimeValueTag::Boolean),
-                    ExprIr::Number(_) => Some(WasmRuntimeValueTag::Number),
-                    ExprIr::String(_) => Some(WasmRuntimeValueTag::String),
-                    ExprIr::ObjectLiteral(_) => Some(WasmRuntimeValueTag::Object),
-                    ExprIr::ArrayLiteral(_) => Some(WasmRuntimeValueTag::Array),
-                    _ => None,
-                };
-                if !matches!(
-                    &field.value.expr,
-                    ExprIr::Undefined
-                        | ExprIr::Null
-                        | ExprIr::Boolean(_)
-                        | ExprIr::Number(_)
-                        | ExprIr::String(_)
-                ) {
-                    builder.emit_propagate_current_throw_if_needed(f);
-                }
-                if let Some(tag) = literal_tag {
-                    if slot < super::compact_data::INLINE_COMPACT_FIELDS {
-                        packed_tags |= tag.tag() << (slot * 8);
-                    }
-                } else {
-                    dynamic_tags.push((slot, value.tag()));
-                }
-                values.push(value);
+            let mut packed_slots = Vec::with_capacity(self.fields.len());
+            for field in self.fields {
+                let slot = schema.reserve_eqref_local(f);
+                builder.emit_compile_expr_to_packed_eq(field.value, &slot, f)?;
+                packed_slots.push(slot);
             }
             // The shape lookup is private. Resolve it after the field expressions
             // so their calls do not keep another live GC reference on the stack.
             let shape = builder.emit_compact_literal_shape(&names, f)?;
             let prototype = self.prototype.reference(builder, f);
-            let storage = if values.len() == DIRECT_ARRAY_COMPACT_FIELDS {
-                emit_fixed_array_compact_storage(schema, &shape, &values, f)
-            } else {
-                for slot in values.len()..super::compact_data::INLINE_COMPACT_FIELDS {
-                    packed_tags |= WasmRuntimeValueTag::Undefined.tag() << (slot * 8);
-                }
-                let tags = (!dynamic_tags.is_empty()).then(|| {
-                    let tags = schema.reserve_i32_local(f);
-                    let mut first = true;
-                    if packed_tags != 0 {
-                        f.instruction(&Instruction::I32Const(packed_tags));
-                        first = false;
-                    }
-                    // Each runtime tag is already a byte-sized discriminant.
-                    for (slot, tag) in dynamic_tags {
-                        tag.load(f);
-                        if slot > 0 {
-                            f.instruction(&Instruction::I32Const((slot * 8) as i32));
-                            f.instruction(&Instruction::I32Shl);
-                        }
-                        if !first {
-                            f.instruction(&Instruction::I32Or);
-                        }
-                        first = false;
-                    }
-                    tags.store(f);
-                    tags
-                });
-                let tags_operand =
-                    tags.map_or(GcOperand::i32(packed_tags), GcOperand::i32_local);
-                let scalar_operand = |index: usize| {
-                    values
-                        .get(index)
-                        .map_or(GcOperand::i64(0), |v| GcOperand::i64_local(v.scalar()))
-                };
-                let ref_operand = |index: usize| {
-                    values.get(index).map_or(GcOperand::null_eq(), |v| {
-                        GcOperand::eq_reference(v.reference())
-                    })
-                };
-                let inline = schema.struct_type::<InlineCompactDataStorage>().construct(
-                    (
-                        GcOperand::reference(&shape, schema),
-                        tags_operand,
-                        scalar_operand(0),
-                        scalar_operand(1),
-                        scalar_operand(2),
-                        scalar_operand(3),
-                        ref_operand(0),
-                        ref_operand(1),
-                        ref_operand(2),
-                        ref_operand(3),
-                    ),
-                    f,
-                );
-                if let Some(tags) = tags {
-                    schema.release_i32_local(tags, f);
-                }
-                inline.upcast::<CompactDataStorage>().upcast()
-            };
-            let base = schema.reserve_non_null_gc_local(f).initialize(storage, f);
             output
                 .tag()
                 .set_constant(WasmRuntimeValueTag::Object as i32, f);
             output.scalar().set_constant(0, f);
-            let _ = builder.emit_alloc_object_header_with_prototype_reference(
-                &prototype,
-                GcOperand::boolean(false),
-                &base,
-                f,
-            );
-            output.reference().store(f);
-            base.clear(f);
+            if packed_slots.len() <= super::compact_data::INLINE_COMPACT_FIELDS {
+                let slots = [
+                    packed_slots.first(),
+                    packed_slots.get(1),
+                    packed_slots.get(2),
+                    packed_slots.get(3),
+                ];
+                let _ = builder.emit_alloc_inline_compact_object_with_prototype_reference(
+                    &prototype, &shape, &slots, f,
+                );
+                output.reference().store(f);
+            } else {
+                let table = schema.reserve_non_null_gc_local(f).initialize(
+                    schema
+                        .array_type::<PackedValueTable>()
+                        .fixed(packed_slots.iter().map(GcOperand::eq_reference), f),
+                    f,
+                );
+                let array = schema.struct_type::<ArrayCompactDataStorage>().construct(
+                    (
+                        GcOperand::reference(&shape, schema),
+                        GcOperand::reference(&table, schema),
+                    ),
+                    f,
+                );
+                let base = schema
+                    .reserve_non_null_gc_local(f)
+                    .initialize(array.upcast(), f);
+                let _ = builder.emit_alloc_object_header_with_prototype_reference(
+                    &prototype,
+                    GcOperand::boolean(false),
+                    &base,
+                    f,
+                );
+                output.reference().store(f);
+                base.clear(f);
+                table.clear(f);
+            }
             prototype.clear(f);
-            for value in values.into_iter().rev() {
-                value.clear(f);
+            for slot in packed_slots.into_iter().rev() {
+                slot.release(f);
             }
             shape.clear(f);
             return Ok(());
@@ -364,136 +300,56 @@ impl<'ir> PlainDataLiteral<'ir> {
         let object = schema
             .reserve_non_null_gc_local(f)
             .initialize(object_reference, f);
-        let base = schema.reserve_non_null_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
-            f,
-        );
-        let storage = schema.reserve_non_null_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
         let value = schema.reserve_value_local(f);
-        let slot = schema.reserve_i32_local(f);
-        // Only a hot large literal proves this is array storage and
-        // specializes reference writes. The shared store handles both layouts.
-        let array = (!cold).then(|| {
-            schema
-                .reserve_non_null_gc_local::<ArrayCompactDataStorage>(f)
-                .initialize(storage.load(schema, f).cast_subtype(schema, f), f)
-        });
-        for (index, field) in self.fields.into_iter().enumerate() {
-            builder.compile_expr_to_value(field.value, &value, f)?;
-            builder.emit_propagate_current_throw_if_needed(f);
-            f.instruction(&Instruction::I32Const(index as i32));
-            slot.store(f);
-            let Some(array) = &array else {
-                builder.emit_compact_store_at(&storage, slot, &value, f);
-                continue;
-            };
-            f.instruction(&Instruction::Block(BlockType::Empty));
-            let stored = f.label_depth();
-            f.instruction(&Instruction::Block(BlockType::Empty));
-            let general = f.label_depth();
-            builder.emit_fresh_array_compact_store_or_branch(array, slot, &value, general, f);
-            f.branch_to_label(stored);
-            f.instruction(&Instruction::End);
-            builder.emit_compact_store_at(&storage, slot, &value, f);
-            f.instruction(&Instruction::End);
-        }
-        if let Some(array) = array {
+        if !cold {
+            // Hot literals with >5 fields always have ArrayCompactDataStorage
+            // allocated by CompactLiteralAllocate. Write directly into VALUES.
+            let array = schema.reserve_non_null_gc_local(f).initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, f)
+                    .reference()
+                    .cast_subtype::<ArrayCompactDataStorage>(schema, f),
+                f,
+            );
+            let values_table = schema.reserve_non_null_gc_local(f).initialize(
+                schema
+                    .field(ArrayCompactDataStorageSchema::VALUES)
+                    .read(&array, schema, f)
+                    .reference(),
+                f,
+            );
             array.clear(f);
+            let packed = schema.reserve_eqref_local(f);
+            for (index, field) in self.fields.into_iter().enumerate() {
+                builder.emit_compile_expr_to_packed_eq(field.value, &packed, f)?;
+                schema.array_type::<PackedValueTable>().write(
+                    &values_table,
+                    GcIndex::Constant(index as u32),
+                    GcOperand::eq_reference(&packed),
+                    schema,
+                    f,
+                );
+            }
+            packed.release(f);
+            values_table.clear(f);
+        } else {
+            let slot = schema.reserve_i32_local(f);
+            for (index, field) in self.fields.into_iter().enumerate() {
+                builder.compile_expr_to_value(field.value, &value, f)?;
+                builder.emit_propagate_current_throw_if_needed(f);
+                slot.set_constant(index as i32, f);
+                builder.emit_compact_value_store(&object, slot, &value, f)?;
+            }
+            schema.release_i32_local(slot, f);
         }
         output.set_reference(&object, schema, f);
-        schema.release_i32_local(slot, f);
         value.clear(f);
-        storage.clear(f);
-        base.clear(f);
         object.clear(f);
         prototype.clear(f);
         shape.clear(f);
         Ok(())
     }
-}
-
-/// Publish the existing snapshot-visible array layout in P using complete
-/// fixed-size backings. Omit the scalar/reference lanes when their default
-/// payloads reconstruct all values.
-pub(super) fn emit_fixed_array_compact_storage(
-    s: &RuntimeSchema,
-    shape: &GcLocal<CompactDataShape>,
-    values: &[ValueLocals],
-    f: &mut Function,
-) -> GcStackReference<ObjectPropertyStorage> {
-    let tags = s.reserve_non_null_gc_local(f).initialize(
-        s.array_type::<CompactTagArray>().fixed(
-            values.iter().map(|value| GcOperand::i32_local(value.tag())),
-            f,
-        ),
-        f,
-    );
-    let scalars = s
-        .reserve_gc_local::<CompactScalarArray, Nullable>(f)
-        .initialize_null(s, f);
-    f.instruction(&Instruction::I64Const(0));
-    for value in values {
-        value.scalar().load(f);
-        f.instruction(&Instruction::I64Or);
-    }
-    f.instruction(&Instruction::I64Eqz);
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    scalars.replace(
-        s.array_type::<CompactScalarArray>()
-            .fixed(
-                values
-                    .iter()
-                    .map(|value| GcOperand::i64_local(value.scalar())),
-                f,
-            )
-            .nullable(),
-        f,
-    );
-    f.instruction(&Instruction::End);
-    let references = s
-        .reserve_gc_local::<CompactReferenceArray, Nullable>(f)
-        .initialize_null(s, f);
-    f.instruction(&Instruction::I32Const(1));
-    for value in values {
-        value.reference().load(f);
-        f.instruction(&Instruction::RefIsNull);
-        f.instruction(&Instruction::I32And);
-    }
-    f.instruction(&Instruction::I32Eqz);
-    f.instruction(&Instruction::If(BlockType::Empty));
-    references.replace(
-        s.array_type::<CompactReferenceArray>()
-            .fixed(
-                values
-                    .iter()
-                    .map(|value| GcOperand::eq_reference(value.reference())),
-                f,
-            )
-            .nullable(),
-        f,
-    );
-    f.instruction(&Instruction::End);
-    let array = s.struct_type::<ArrayCompactDataStorage>().construct(
-        (
-            GcOperand::reference(shape, s),
-            GcOperand::reference(&tags, s),
-            GcOperand::reference(&scalars, s),
-            GcOperand::reference(&references, s),
-        ),
-        f,
-    );
-    references.clear(f);
-    scalars.clear(f);
-    tags.clear(f);
-    array.upcast::<CompactDataStorage>().upcast()
 }
 
 impl FunctionBuilder<'_> {
@@ -544,11 +400,11 @@ mod tests {
             wasm_encoder::HeapType::Concrete(index) => index,
             _ => panic!("expected a registered GC type"),
         };
-        let inline =
-            index(schema.reference_type::<InlineCompactDataStorage>(GcNullability::NonNullable));
+        let ordinary = index(schema.reference_type::<OrdinaryObject>(GcNullability::NonNullable));
         let array =
             index(schema.reference_type::<ArrayCompactDataStorage>(GcNullability::NonNullable));
-        let tags = index(schema.reference_type::<CompactTagArray>(GcNullability::NonNullable));
+        let packed_values =
+            index(schema.reference_type::<PackedValueTable>(GcNullability::NonNullable));
         let function_types: Vec<_> = crate::runtime_identity::wasm_parser_with_compact_imports()
             .parse_all(&artifact.bytes)
             .find_map(|payload| match payload.unwrap() {
@@ -584,9 +440,9 @@ mod tests {
             let cold = function.name.ends_with("$builtin-fallback");
             let mut allocations = 0;
             let mut shared_stores = 0;
-            let mut inline_birth = 0;
+            let mut ordinary_birth = 0;
             let mut array_birth = 0;
-            let mut tag_stores = 0;
+            let mut packed_stores = 0;
             for op in body.get_operators_reader().unwrap() {
                 match op.unwrap() {
                     Operator::Call { function_index } if function_index == allocate => {
@@ -595,14 +451,16 @@ mod tests {
                     Operator::Call { function_index } if function_index == store => {
                         shared_stores += 1
                     }
-                    Operator::StructNew { struct_type_index } if struct_type_index == inline => {
-                        inline_birth += 1
+                    Operator::StructNew { struct_type_index } if struct_type_index == ordinary => {
+                        ordinary_birth += 1
                     }
                     Operator::StructNew { struct_type_index } if struct_type_index == array => {
                         array_birth += 1
                     }
-                    Operator::ArraySet { array_type_index } if array_type_index == tags => {
-                        tag_stores += 1
+                    Operator::ArraySet { array_type_index }
+                        if array_type_index == packed_values =>
+                    {
+                        packed_stores += 1
                     }
                     _ => {}
                 }
@@ -611,14 +469,14 @@ mod tests {
                 (
                     allocations,
                     shared_stores,
-                    inline_birth,
+                    ordinary_birth,
                     array_birth,
-                    tag_stores
+                    packed_stores
                 ),
                 if cold {
                     (3, 13, 0, 0, 0)
                 } else {
-                    (1, 6, 1, 1, 6)
+                    (1, 0, 2, 1, 6)
                 }
             );
             seen[usize::from(cold)] = true;

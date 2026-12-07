@@ -38,6 +38,12 @@
 # directly, removing the StoredValue TAG and REFERENCE loads from the hot
 # inline row load; total drops from 155 to 147 operators (exit operator149
 # becomes operator141).
+# Layout 131 (Milestone 3A): OrdinaryObject embeds INLINE_SHAPE (field 3) and
+# packed eqref SLOT0..3 (fields 7..10) directly on the 64 B header, deleting
+# CompactDataStorage and InlineCompactDataStorage. The inline backedge drops
+# the PROPERTIES load, InlineCompactDataStorage BrOnCast, and PACKED_TAGS
+# shift/mask, unpacking Smi/BoxedNumber via BrOnCastFail; total drops from
+# 147 to 124 operators (exit operator141 becomes operator118).
 I32Const { value: 8 }
 I32Const { value: 0 }
 I32Store8 { memarg: MemArg { align: 0, max_align: 0, offset: 0, memory: 0 } }
@@ -79,100 +85,77 @@ RefNull { hty: Concrete(Module(75)) }
 LocalSet local11
 RefNull { hty: Concrete(Module(82)) }
 LocalSet local12
-RefNull { hty: Concrete(Module(89)) }
+RefNull { hty: Concrete(Module(162)) }
 LocalSet local13
-RefNull { hty: Concrete(Module(164)) }
+RefNull { hty: Concrete(Module(102)) }
 LocalSet local14
-RefNull { hty: Concrete(Module(104)) }
-LocalSet local15
 Block { blockty: Empty }
-LocalGet local16
+LocalGet local15
 LocalGet local8
-ArrayGet { array_type_index: 103 }
-LocalSet local17
+ArrayGet { array_type_index: 101 }
+LocalSet local16
 Block { blockty: Type(Ref((ref (module 75)))) }
-LocalGet local17
+LocalGet local16
 BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 75)) }
 Drop
-Br operator141
+Br operator118
 End
-StructGet { struct_type_index: 75, field_index: 1 }
-LocalSet local12
-Block { blockty: Type(Ref((ref (module 89)))) }
-LocalGet local12
-BrOnCast { relative_depth: 0, from_ref_type: (ref null (module 82)), to_ref_type: (ref (module 89)) }
-Drop
-Br operator141
-End
-LocalSet local13
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 0 }
-LocalGet local18
+LocalSet local11
+LocalGet local11
+StructGet { struct_type_index: 75, field_index: 3 }
+LocalGet local17
 RefEq
 I32Eqz
-BrIf operator141
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 1 }
-LocalGet local19
-I32Const { value: 8 }
-I32Mul
-I32ShrU
-I32Const { value: 255 }
-I32And
-LocalSet local20
-LocalGet local19
+BrIf operator118
+LocalGet local18
 I32Eqz
 If { blockty: Empty }
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 2 }
-LocalSet local21
+LocalGet local11
+StructGet { struct_type_index: 75, field_index: 7 }
+LocalSet local16
 Else
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 3 }
-LocalSet local21
+LocalGet local11
+StructGet { struct_type_index: 75, field_index: 8 }
+LocalSet local16
 End
-LocalGet local20
-I32Const { value: 3 }
-I32Ne
-BrIf operator141
-LocalGet local21
+Block { blockty: Empty }
+Block { blockty: Type(Ref(eqref)) }
+LocalGet local16
+BrOnCastFail { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref i31) }
+I31GetS
+F64ConvertI32S
+LocalSet local1
+Br operator94
+End
+Drop
+Block { blockty: Type(Ref((ref (module 322)))) }
+LocalGet local16
+BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 322)) }
+Drop
+Br operator118
+End
+StructGet { struct_type_index: 322, field_index: 0 }
 F64ReinterpretI64
 LocalSet local1
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 1 }
-LocalGet local22
-I32Const { value: 8 }
-I32Mul
-I32ShrU
-I32Const { value: 255 }
-I32And
-LocalSet local20
-LocalGet local22
+End
+LocalGet local19
 I32Eqz
 If { blockty: Empty }
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 6 }
-LocalSet local17
+LocalGet local11
+StructGet { struct_type_index: 75, field_index: 7 }
+LocalSet local16
 Else
-LocalGet local13
-StructGet { struct_type_index: 89, field_index: 7 }
-LocalSet local17
+LocalGet local11
+StructGet { struct_type_index: 75, field_index: 8 }
+LocalSet local16
 End
-LocalGet local20
-I32Const { value: 4 }
-I32Ne
-BrIf operator141
-LocalGet local17
-RefTestNonNull { hty: Concrete(Module(154)) }
-I32Eqz
-BrIf operator141
-LocalGet local17
-RefCastNonNull { hty: Concrete(Module(154)) }
-LocalSet local23
-LocalGet local23
-StructGet { struct_type_index: 154, field_index: 1 }
-LocalSet local24
-LocalGet local24
+Block { blockty: Type(Ref((ref (module 152)))) }
+LocalGet local16
+BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 152)) }
+Drop
+Br operator118
+End
+StructGet { struct_type_index: 152, field_index: 1 }
 ArrayLen
 F64ConvertI32U
 LocalSet local2
@@ -180,7 +163,7 @@ I32Const { value: 1 }
 LocalSet local9
 End
 RefNull { hty: Abstract { shared: false, ty: Eq } }
-LocalSet local17
+LocalSet local16
 LocalGet local9
 I32Eqz
 BrIf exit0

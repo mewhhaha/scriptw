@@ -5,7 +5,8 @@ impl FunctionBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn emit_json_single_string_root(
         &mut self,
-        storage: &GcLocal<CompactDataStorage>,
+        header: &GcLocal<OrdinaryObject>,
+        array_values: &GcLocal<PackedValueTable, Nullable>,
         key_cache: &GcLocal<CompactScalarArray>,
         count: I32Local,
         prefix: I64Local,
@@ -20,34 +21,20 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(other, f);
-        let inline = s.reserve_gc_local(f).initialize(
-            storage.sealed_subtype_or_branch::<InlineCompactDataStorage>(
-                s,
-                self.local_branch_label(other),
-                f,
-            ),
-            f,
-        );
-        s.field(InlineCompactDataStorageSchema::PACKED_TAGS)
-            .read(&inline, s, f);
-        f.instruction(&Instruction::I32Const(255));
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
-        f.instruction(&Instruction::I32Ne);
+        array_values.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(other, f);
-        let member = s.reserve_value_local(f);
-        s.field(InlineCompactDataStorageSchema::REFERENCE0)
-            .read(&inline, s, f)
-            .store_eq(member.reference(), f);
-        inline.clear(f);
-        let value = member.cast_reference::<StringValue>(s, f);
+        let slot0 = s.reserve_eqref_local(f);
+        s.emit_ordinary_inline_slot_read_const(header, 0, &slot0, f);
+        let value =
+            slot0.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(other), f);
         let value = s.reserve_gc_local(f).initialize(
             s.field(StringValueSchema::CODE_UNITS)
                 .read_top(value, f)
                 .reference(),
             f,
         );
-        member.clear(f);
+        slot0.release(f);
         let fragment = super::super::key_cache::JsonKeyFragment::for_single(prefix, s, f);
         let value_length = s.reserve_i32_local(f);
         s.array_type::<CodeUnitArray>().length(&value, s, f);

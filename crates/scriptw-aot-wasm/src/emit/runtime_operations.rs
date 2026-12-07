@@ -432,22 +432,24 @@ impl<'a> FunctionBuilder<'a> {
         destination: &ValueLocals,
         function: &mut Function,
     ) {
-        if let Some(base) = self.runtime_helper_base {
-            self.runtime_schema()
-                .call_helper(
-                    crate::runtime_helpers::PackedEqUnpackArguments::new(source),
-                    base,
-                    function,
-                )
-                .store(destination, function);
-        } else {
-            crate::gc_types::unpack_eqref_into_value(
-                source,
-                destination,
-                self.runtime_schema(),
-                function,
-            );
+        if self.outline_packed_eq_unpack {
+            if let Some(base) = self.runtime_helper_base {
+                self.runtime_schema()
+                    .call_helper(
+                        crate::runtime_helpers::PackedEqUnpackArguments::new(source),
+                        base,
+                        function,
+                    )
+                    .store(destination, function);
+                return;
+            }
         }
+        crate::gc_types::unpack_eqref_into_value(
+            source,
+            destination,
+            self.runtime_schema(),
+            function,
+        );
     }
 
     pub(crate) fn emit_unpack_eqref_to_stored_value(
@@ -463,6 +465,101 @@ impl<'a> FunctionBuilder<'a> {
             .from_value(&temp, function);
         temp.clear(function);
         stored
+    }
+
+    /// Evaluates `expr` directly into a non-null `PackedEqValue` (`eqref`)
+    /// local, bypassing 3-lane `Value` packing for literals and expressions
+    /// statically proven to produce a direct GC reference or Number.
+    pub(crate) fn emit_compile_expr_to_packed_eq(
+        &mut self,
+        expr: &scriptw_ir::TypedExpr,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        match &expr.expr {
+            scriptw_ir::ExprIr::Undefined => {
+                let _ = schema.packed_undefined(function);
+                destination.store(function);
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::Null => {
+                let _ = schema.packed_null(function);
+                destination.store(function);
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::Boolean(true) => {
+                let _ = schema.packed_true(function);
+                destination.store(function);
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::Boolean(false) => {
+                let _ = schema.packed_false(function);
+                destination.store(function);
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::Number(bits) => {
+                let value = f64::from_bits(*bits);
+                let smi = value as i32;
+                if *bits != (-0.0_f64).to_bits()
+                    && f64::from(smi) == value
+                    && (-(1 << 30)..(1 << 30)).contains(&smi)
+                {
+                    function.instruction(&Instruction::I32Const(smi));
+                    function.instruction(&Instruction::RefI31);
+                    destination.store(function);
+                } else {
+                    let _ = schema
+                        .struct_type::<crate::gc_types::BoxedNumber>()
+                        .construct((GcOperand::i64(*bits as i64),), function);
+                    destination.store(function);
+                }
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::String(text) => {
+                let _ = self.emit_interned_string_reference(text, function)?;
+                destination.store(function);
+                return Ok(());
+            }
+            _ => {}
+        }
+
+        let value = schema.reserve_value_local(function);
+        self.compile_expr_to_value(expr, &value, function)?;
+        self.emit_propagate_current_throw_if_needed(function);
+
+        let kinds = expr.possible_kinds;
+        let only_direct_gc_ref = kinds != scriptw_ir::KindSet::EMPTY
+            && !kinds.contains(scriptw_ir::ValueKind::Undefined)
+            && !kinds.contains(scriptw_ir::ValueKind::Null)
+            && !kinds.contains(scriptw_ir::ValueKind::Boolean)
+            && !kinds.contains(scriptw_ir::ValueKind::Number);
+        if only_direct_gc_ref {
+            value.reference().load(function);
+            destination.store(function);
+        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Number) {
+            self.emit_pack_number_bits_to_eqref(value.scalar(), destination, function);
+        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Boolean) {
+            value.scalar().load(function);
+            function.instruction(&Instruction::I64Eqz);
+            function.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
+            let _ = schema.packed_false(function);
+            destination.store(function);
+            function.instruction(&Instruction::Else);
+            let _ = schema.packed_true(function);
+            destination.store(function);
+            function.instruction(&Instruction::End);
+        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Undefined) {
+            let _ = schema.packed_undefined(function);
+            destination.store(function);
+        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Null) {
+            let _ = schema.packed_null(function);
+            destination.store(function);
+        } else {
+            self.emit_pack_value_to_eqref(&value, destination, function);
+        }
+        value.clear(function);
+        Ok(())
     }
 
     /// Compiles the shared Number-to-String helper.

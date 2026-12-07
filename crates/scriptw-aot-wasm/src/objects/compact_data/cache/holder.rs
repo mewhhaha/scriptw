@@ -298,9 +298,6 @@ impl FunctionBuilder<'_> {
         let shape = schema
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(schema, f);
-        let own_compact = schema
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
-            .initialize_null(schema, f);
         // The prototype's ordinary header, shared by the use and the record.
         // Only the prototype's layout is examined, so its edge needs no tag.
         let holder_header = schema
@@ -320,29 +317,24 @@ impl FunctionBuilder<'_> {
         let object = schema
             .reserve_gc_local(f)
             .initialize(header.load(schema, f).require_non_null(f), f);
-        let base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
-            f,
-        );
         let storage_done = self.open_frame(ControlFrameKind::Block, f);
-        base.if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
-            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
-            own_compact.replace(compact.load(schema, f).nullable(), f);
-            shape.replace(
+        schema.emit_ordinary_compact_shape(&object, &shape, f);
+        shape.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        live_kind.set_constant(HolderReceiverKind::Object.word(), f);
+        self.emit_branch_to_target(storage_done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
                 schema
-                    .field(CompactDataStorageSchema::SHAPE)
-                    .read(&compact, schema, f)
-                    .reference()
-                    .nullable(),
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&object, schema, f)
+                    .reference(),
                 f,
             );
-            compact.clear(f);
-            live_kind.set_constant(HolderReceiverKind::Object.word(), f);
-            self.emit_branch_to_target(storage_done, f);
-        });
         base.try_if_subtype::<OrdinaryPropertyStorage>(schema, f, |dictionary_ref, f| {
             let dictionary = schema.reserve_gc_local(f).initialize(dictionary_ref, f);
             let length = schema.reserve_i32_local(f);
@@ -371,6 +363,7 @@ impl FunctionBuilder<'_> {
             schema.release_i32_local(length, f);
             Ok(())
         })?;
+        base.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         let prototype = schema
@@ -386,7 +379,6 @@ impl FunctionBuilder<'_> {
         holder_header.replace(projected.load(schema, f), f);
         projected.clear(f);
         prototype.clear(f);
-        base.clear(f);
         object.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -478,16 +470,16 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(done, f);
 
         // A compact receiver proves absence by its shape; ask the shape once.
-        own_compact.load(schema, f).is_null(f);
+        shape.load(schema, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let compact = schema
+        let receiver_shape = schema
             .reserve_gc_local(f)
-            .initialize(own_compact.load(schema, f).require_non_null(f), f);
+            .initialize(shape.load(schema, f).require_non_null(f), f);
         let own_slot = schema.reserve_i32_local(f);
         let own_found = schema.reserve_i32_local(f);
-        self.emit_compact_slot_probe(&compact, key, own_slot, own_found, f)?;
-        compact.clear(f);
+        self.emit_compact_shape_slot_probe(&receiver_shape, key, own_slot, own_found, f);
+        receiver_shape.clear(f);
         own_found.load(f);
         schema.release_i32_local(own_found, f);
         schema.release_i32_local(own_slot, f);
@@ -495,13 +487,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
-        let holder_base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&holder, schema, f)
-                .reference(),
-            f,
-        );
         let holder_shape = schema
             .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(schema, f);
@@ -515,28 +500,34 @@ impl FunctionBuilder<'_> {
         absent.set_constant(0, f);
 
         let holder_done = self.open_frame(ControlFrameKind::Block, f);
-        holder_base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
-            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
-            self.emit_compact_slot_probe(&compact, key, holder_slot, found, f)?;
-            holder_shape.replace(
+        schema.emit_ordinary_compact_shape(&holder, &holder_shape, f);
+        holder_shape.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let present_holder_shape = schema
+            .reserve_gc_local(f)
+            .initialize(holder_shape.load(schema, f).require_non_null(f), f);
+        self.emit_compact_shape_slot_probe(&present_holder_shape, key, holder_slot, found, f);
+        present_holder_shape.clear(f);
+        found.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_compact_value_at_object(&holder, holder_slot, &value, f);
+        f.instruction(&Instruction::Else);
+        absent.set_constant(1, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(holder_done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let holder_base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
                 schema
-                    .field(CompactDataStorageSchema::SHAPE)
-                    .read(&compact, schema, f)
-                    .reference()
-                    .nullable(),
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&holder, schema, f)
+                    .reference(),
                 f,
             );
-            found.load(f);
-            self.open_frame(ControlFrameKind::If, f);
-            self.emit_compact_value_at(&compact, holder_slot, &value, f);
-            f.instruction(&Instruction::Else);
-            absent.set_constant(1, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            compact.clear(f);
-            self.emit_branch_to_target(holder_done, f);
-            Ok(())
-        })?;
         holder_base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
             let intrinsic = schema.reserve_gc_local(f).initialize(intrinsic_ref, f);
             // A found row records its value group, where the layout keeps the
@@ -568,6 +559,7 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
+        holder_base.clear(f);
         let entry = self.emit_ordinary_property_entry(&holder, key, f)?;
         entry.load(schema, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
@@ -650,14 +642,12 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(holder_slot, f);
         schema.release_i32_local(holder_layout, f);
         holder_shape.clear(f);
-        holder_base.clear(f);
         holder.clear(f);
         holder_header.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         schema.release_i32_local(found, f);
         value.clear(f);
-        own_compact.clear(f);
         shape.clear(f);
         schema.release_i32_local(live_kind, f);
         Ok(())
@@ -848,19 +838,49 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         found.set_constant(0, f);
-        let base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(holder, schema, f)
-                .reference(),
-            f,
-        );
         let slot = schema.reserve_i32_local(f);
         schema
             .field(OwnDataReadCacheSchema::HOLDER_SLOT)
             .read(cache, schema, f)
             .store(slot, f);
         let storage_done = self.open_frame(ControlFrameKind::Block, f);
+        let holder_shape = schema
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(schema, f);
+        schema.emit_ordinary_compact_shape(holder, &holder_shape, f);
+        holder_shape.load(schema, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        // A compact shape is immutable: the same shape has the key at the same slot.
+        let _ = holder_shape.load(schema, f);
+        schema
+            .field(OwnDataReadCacheSchema::HOLDER_SHAPE)
+            .read(cache, schema, f);
+        f.instruction(&Instruction::RefEq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        self.emit_compact_value_at_object(holder, slot, value, f);
+        found.set_constant(1, f);
+        f.instruction(&Instruction::Else);
+        self.emit_recorded_absence(holder, slot, value, found, f)?;
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(storage_done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        holder_shape.clear(f);
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(holder, schema, f)
+                    .reference(),
+                f,
+            );
         base.try_if_subtype::<IntrinsicPropertyStorage>(schema, f, |intrinsic_ref, f| {
             // An intrinsic layout is immutable: storage at the same layout
             // address has the same rows, and keeps each materialized value in
@@ -887,41 +907,16 @@ impl FunctionBuilder<'_> {
             self.emit_branch_to_target(storage_done, f);
             Ok(())
         })?;
-        base.try_if_subtype::<CompactDataStorage>(schema, f, |compact_ref, f| {
-            // A compact shape is immutable: the same shape has the key at the same slot.
-            let compact = schema.reserve_gc_local(f).initialize(compact_ref, f);
-            schema
-                .field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, schema, f);
-            schema
-                .field(OwnDataReadCacheSchema::HOLDER_SHAPE)
-                .read(cache, schema, f);
-            f.instruction(&Instruction::RefEq);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            slot.load(f);
-            f.instruction(&Instruction::I32Const(0));
-            f.instruction(&Instruction::I32GeS);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            self.emit_compact_value_at(&compact, slot, value, f);
-            found.set_constant(1, f);
-            f.instruction(&Instruction::Else);
-            self.emit_recorded_absence(holder, slot, value, found, f)?;
-            f.instruction(&Instruction::End);
-            f.instruction(&Instruction::End);
-            compact.clear(f);
-            self.emit_branch_to_target(storage_done, f);
-            Ok(())
-        })?;
         base.if_subtype::<OrdinaryPropertyStorage>(schema, f, |dictionary_ref, f| {
             // A dictionary entry is confirmed by its own key at the position.
             let dictionary = schema.reserve_gc_local(f).initialize(dictionary_ref, f);
             self.emit_dictionary_position_read(&dictionary, slot, key, value, found, f);
             dictionary.clear(f);
         });
+        base.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         schema.release_i32_local(slot, f);
-        base.clear(f);
         Ok(())
     }
 

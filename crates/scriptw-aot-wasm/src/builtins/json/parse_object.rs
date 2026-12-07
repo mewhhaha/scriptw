@@ -6,7 +6,7 @@ use super::*;
 
 impl FunctionBuilder<'_> {
     /// A fresh extensible ordinary object inheriting %Object.prototype%,
-    /// born on the shared empty compact storage like `{}`.
+    /// born on the shared empty compact shape like `{}`.
     pub(super) fn emit_json_fresh_object(
         &mut self,
         realm: &GcLocal<RealmRecord>,
@@ -137,16 +137,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        let root = s
+        let shape = s
             .reserve_gc_local(f)
-            .initialize(s.empty_compact_storage(f), f);
-        let shape = s.reserve_gc_local(f).initialize(
-            s.field(ArrayCompactDataStorageSchema::SHAPE)
-                .read(&root, s, f)
-                .reference(),
-            f,
-        );
-        root.clear(f);
+            .initialize(s.empty_compact_shape(f), f);
         let item = s.reserve_i32_local(f);
         let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
@@ -255,7 +248,7 @@ impl FunctionBuilder<'_> {
         result
     }
 
-    /// Builds every slot in the final inline record before publishing storage.
+    /// Populates the inline slots and shape directly on the fresh OrdinaryObject.
     fn emit_json_publish_private_object(
         &mut self,
         container: &ValueLocals,
@@ -264,65 +257,34 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let fields: [ValueLocals; JSON_OBJECT_FIELDS as usize] =
-            std::array::from_fn(|_| s.reserve_value_local(f));
+        let object = s
+            .reserve_gc_local(f)
+            .initialize(container.cast_reference::<OrdinaryObject>(s, f), f);
+        let value = s.reserve_value_local(f);
+        let packed = s.reserve_eqref_local(f);
         let ordinal = s.reserve_i32_local(f);
-        let packed = s.reserve_i32_local(f);
-        packed.set_constant(0, f);
-        for (slot, value) in fields.iter().enumerate() {
+        for slot in 0..(JSON_OBJECT_FIELDS as u32) {
             ordinal.set_constant(slot as i32, f);
-            value.set_undefined(f);
             ordinal.load(f);
             window.count.load(f);
             f.instruction(&Instruction::I32LtU);
             self.open_frame(ControlFrameKind::If, f);
-            window.read(ordinal, value, s, f);
+            window.read(ordinal, &value, s, f);
+            crate::gc_types::pack_value_to_eqref(&value, &packed, s, f);
+            s.emit_ordinary_inline_slot_write_const(&object, slot, &packed, f);
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            packed.load(f);
-            value.tag().load(f);
-            f.instruction(&Instruction::I32Const((8 * slot) as i32));
-            f.instruction(&Instruction::I32Shl);
-            f.instruction(&Instruction::I32Or);
-            packed.store(f);
         }
-        let [first, second, third, fourth] = &fields;
-        let published = s.reserve_gc_local(f).initialize(
-            s.struct_type::<InlineCompactDataStorage>()
-                .construct(
-                    (
-                        GcOperand::reference(shape, s),
-                        GcOperand::i32_local(packed),
-                        GcOperand::i64_local(first.scalar()),
-                        GcOperand::i64_local(second.scalar()),
-                        GcOperand::i64_local(third.scalar()),
-                        GcOperand::i64_local(fourth.scalar()),
-                        GcOperand::eq_reference(first.reference()),
-                        GcOperand::eq_reference(second.reference()),
-                        GcOperand::eq_reference(third.reference()),
-                        GcOperand::eq_reference(fourth.reference()),
-                    ),
-                    f,
-                )
-                .upcast::<CompactDataStorage>(),
-            f,
-        );
-        let object = s
-            .reserve_gc_local(f)
-            .initialize(container.cast_reference::<OrdinaryObject>(s, f), f);
-        s.field(OrdinaryObjectSchema::PROPERTIES).write(
+        s.field(OrdinaryObjectSchema::INLINE_SHAPE).write(
             &object,
-            GcOperand::subtype_reference(&published, s),
+            GcOperand::nullable_reference(shape, s),
             s,
             f,
         );
-        object.clear(f);
-        published.clear(f);
-        for value in fields {
-            value.clear(f);
-        }
-        s.release_i32_local(packed, f);
         s.release_i32_local(ordinal, f);
+        packed.release(f);
+        value.clear(f);
+        object.clear(f);
     }
 
     pub(super) fn emit_json_deliver_object_member(

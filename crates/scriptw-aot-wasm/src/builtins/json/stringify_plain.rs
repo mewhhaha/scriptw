@@ -236,7 +236,7 @@ impl FunctionBuilder<'_> {
             .initialize(selected_header.load(s, f).require_non_null(f), f);
         selected_header.clear(f);
         let captured_compact = s
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize_null(s, f);
         self.emit_json_plain_to_json_absent_or_branch(&header, &captured_compact, general, f)?;
         // SerializeJSONProperty steps 2 to 4 had no effect; step 10 serializes
@@ -283,13 +283,13 @@ impl FunctionBuilder<'_> {
     /// Array's header (and an Array prototype's) answers for it.
     ///
     /// When the fast compact path proves absence, `captured_compact` is
-    /// populated if the storage also satisfies plain-object enumeration
+    /// populated if the shape also satisfies plain-object enumeration
     /// (`OWN_KEYS_ORDERED` and default data attributes), avoiding a second
-    /// cast and shape check in `emit_json_plain_object_members`.
+    /// shape check in `emit_json_plain_object_members`.
     fn emit_json_plain_to_json_absent_or_branch(
         &mut self,
         header: &GcLocal<OrdinaryObject>,
-        captured_compact: &GcLocal<CompactDataStorage, Nullable>,
+        captured_compact: &GcLocal<CompactDataShape, Nullable>,
         decline: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -317,29 +317,15 @@ impl FunctionBuilder<'_> {
         // header: compact shapes carry an immutable LACKS_TO_JSON witness, and
         // empty dictionaries (nearly all Arrays) return absent in 2 loads
         // without interning or hashing "toJSON".
-        let storage = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(header, s, f)
-                .reference(),
-            f,
-        );
         let fast_absent = s.reserve_i32_local(f);
         fast_absent.set_constant(0, f);
         let fast_done = self.open_frame(ControlFrameKind::Block, f);
-        let try_array_compact = self.open_frame(ControlFrameKind::Block, f);
-        let inline_compact = s.reserve_gc_local(f).initialize(
-            storage
-                .sealed_nested_subtype_or_branch::<CompactDataStorage, InlineCompactDataStorage>(
-                    s,
-                    self.local_branch_label(try_array_compact),
-                    f,
-                ),
-            f,
-        );
+        let try_out_of_line = self.open_frame(ControlFrameKind::Block, f);
         let shape = s.reserve_gc_local(f).initialize(
-            s.field(InlineCompactDataStorageSchema::SHAPE)
-                .read(&inline_compact, s, f)
-                .reference(),
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(header, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(try_out_of_line), f),
             f,
         );
         s.field(CompactDataShapeSchema::LACKS_TO_JSON)
@@ -353,23 +339,25 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        captured_compact.replace(
-            inline_compact
-                .load(s, f)
-                .upcast::<CompactDataStorage>()
-                .nullable(),
-            f,
-        );
+        captured_compact.replace(shape.load(s, f).nullable(), f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        inline_compact.clear(f);
         shape.clear(f);
         self.emit_branch_to_target(fast_done, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, s, f)
+                    .reference(),
+                f,
+            );
         let try_empty_dict = self.open_frame(ControlFrameKind::Block, f);
         let array_compact = s.reserve_gc_local(f).initialize(
-            storage.sealed_nested_subtype_or_branch::<CompactDataStorage, ArrayCompactDataStorage>(
+            storage.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
                 s,
                 self.local_branch_label(try_empty_dict),
                 f,
@@ -393,13 +381,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        captured_compact.replace(
-            array_compact
-                .load(s, f)
-                .upcast::<CompactDataStorage>()
-                .nullable(),
-            f,
-        );
+        captured_compact.replace(shape.load(s, f).nullable(), f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         array_compact.clear(f);
@@ -420,9 +402,9 @@ impl FunctionBuilder<'_> {
         dict.clear(f);
         f.instruction(&Instruction::I32Eqz);
         fast_absent.store(f);
+        storage.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        storage.clear(f);
         fast_absent.load(f);
         s.release_i32_local(fast_absent, f);
         self.emit_branch_if_to_target(proved, f);
@@ -604,8 +586,7 @@ impl FunctionBuilder<'_> {
         );
         self.emit_unchanged_object_prototype_or_branch(&prototype, general, f);
         prototype.clear(f);
-        let (storage, shape) = self.emit_json_ordered_compact_storage(&header, general, f);
-        header.clear(f);
+        let (shape, array_values) = self.emit_json_ordered_compact_storage(&header, general, f);
         let cache = self.emit_json_key_cache_or_branch(&shape, general, f);
         shape.clear(f);
         let prefix = s.reserve_i64_local(f);
@@ -626,7 +607,15 @@ impl FunctionBuilder<'_> {
         let done = self.open_frame(ControlFrameKind::Block, f);
         let growable = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_exact_compact_root(
-            &storage, &cache, count, prefix, result, growable, general, f,
+            &header,
+            &array_values,
+            &cache,
+            count,
+            prefix,
+            result,
+            growable,
+            general,
+            f,
         );
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::Block);
@@ -654,7 +643,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(finished, f);
         // The snapshot is current throughout this path: even Number and
         // String serialization only use their primitive payloads.
-        s.emit_compact_recorded_value_at(&storage, index, &member, f);
+        self.emit_json_compact_value_at(&header, &array_values, index, &member, f);
         let omit = self.open_frame(ControlFrameKind::Block, f);
         self.emit_json_tag_test(&member, WasmRuntimeValueTag::Undefined, f);
         self.emit_json_tag_test(&member, WasmRuntimeValueTag::Symbol, f);
@@ -723,7 +712,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         cache.clear(f);
         s.release_i64_local(prefix, f);
-        storage.clear(f);
+        array_values.clear(f);
+        header.clear(f);
         s.release_i32_local(count, f);
         Ok(())
     }
@@ -848,31 +838,50 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let storage = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
+        let proved = self.open_frame(ControlFrameKind::Block, f);
+        let out_of_line = self.open_frame(ControlFrameKind::Block, f);
+        let inline_shape = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
                 .read(header, s, f)
-                .reference(),
+                .reference()
+                .non_null_or_branch(self.local_branch_label(out_of_line), f),
             f,
         );
-        let proved = self.open_frame(ControlFrameKind::Block, f);
+        s.field(CompactDataShapeSchema::LACKS_TO_JSON)
+            .read(&inline_shape, s, f);
+        inline_shape.clear(f);
+        self.emit_branch_if_to_target(proved, f);
+        self.emit_branch_to_target(decline, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(header, s, f)
+                    .reference(),
+                f,
+            );
         let other = self.open_frame(ControlFrameKind::Block, f);
-        storage.is_subtype::<CompactDataStorage>(s, f);
-        f.instruction(&Instruction::I32Eqz);
-        self.emit_branch_if_to_target(other, f);
-        let compact = s.reserve_gc_local(f).initialize(
-            storage.load(s, f).cast_subtype::<CompactDataStorage>(s, f),
+        let array_compact = s.reserve_gc_local(f).initialize(
+            storage.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
             f,
         );
         let shape = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, s, f)
+            s.field(ArrayCompactDataStorageSchema::SHAPE)
+                .read(&array_compact, s, f)
                 .reference(),
             f,
         );
         s.field(CompactDataShapeSchema::LACKS_TO_JSON)
             .read(&shape, s, f);
         shape.clear(f);
-        compact.clear(f);
+        array_compact.clear(f);
         self.emit_branch_if_to_target(proved, f);
         self.emit_branch_to_target(decline, f);
         self.pop_control(ControlFrameKind::Block);
@@ -905,10 +914,10 @@ impl FunctionBuilder<'_> {
         s.field(OrdinaryPropertyStorageSchema::LENGTH)
             .read(&dictionary, s, f);
         dictionary.clear(f);
+        storage.clear(f);
         self.emit_branch_if_to_target(decline, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        storage.clear(f);
     }
 
     /// Snapshot the keys before reading any member. A live run keeps a
@@ -919,7 +928,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         value: &ValueLocals,
         header: &GcLocal<OrdinaryObject>,
-        captured: &GcLocal<CompactDataStorage, Nullable>,
+        captured: &GcLocal<CompactDataShape, Nullable>,
         context: &GcLocal<JsonStringifyContext>,
         indent: I64Local,
         overflow: crate::LabelDepth,
@@ -941,13 +950,13 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local::<CompactShapeKeys, Nullable>(f)
             .initialize_null(s, f);
         let plain = s
-            .reserve_gc_local::<CompactDataStorage, Nullable>(f)
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
             .initialize(captured.load(s, f), f);
         // A slow toJSON proof might leave an ordinary object without
         // its compact enumeration proof.
         plain.load(s, f).is_null(f);
         self.open_frame(ControlFrameKind::If, f);
-        let probed = self.emit_plain_data_object_storage(value, f);
+        let probed = self.emit_json_plain_data_object_shape(value, f);
         plain.replace(probed.load(s, f), f);
         probed.clear(f);
         self.pop_control(ControlFrameKind::If);
@@ -958,15 +967,20 @@ impl FunctionBuilder<'_> {
         keys.replace(snapshot.load(s, f).nullable(), f);
         snapshot.clear(f);
         f.instruction(&Instruction::Else);
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
             .initialize(plain.load(s, f).require_non_null(f), f);
-        let shape_keys = self.emit_compact_shape_keys(&storage, f);
+        let shape_keys = s.reserve_gc_local(f).initialize(
+            s.field(CompactDataShapeSchema::KEYS)
+                .read(&shape, s, f)
+                .reference(),
+            f,
+        );
         s.array_type::<CompactShapeKeys>().length(&shape_keys, s, f);
         count.store(f);
         plain_keys.replace(shape_keys.load(s, f).nullable(), f);
         shape_keys.clear(f);
-        storage.clear(f);
+        shape.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
@@ -1027,11 +1041,11 @@ impl FunctionBuilder<'_> {
         let changed = self.open_frame(ControlFrameKind::Block, f);
         plain.load(s, f).is_null(f);
         self.emit_branch_if_to_target(changed, f);
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
             .initialize(plain.load(s, f).require_non_null(f), f);
-        self.emit_plain_data_header_value_or_branch(header, &storage, item, &entry, changed, f);
-        storage.clear(f);
+        self.emit_json_plain_data_header_value_or_branch(header, &shape, item, &entry, changed, f);
+        shape.clear(f);
         self.emit_branch_to_target(got, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);

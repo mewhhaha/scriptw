@@ -2,7 +2,9 @@
 //! descriptors; ForIn reads its two scalar predicates before further work.
 
 use super::*;
-use crate::gc_types::{GlobalBuiltinBacking, I32Local, RuntimeSchema};
+use crate::gc_types::{
+    GlobalBuiltinBacking, I32Local, ObjectPropertyStorage, RuntimeSchema,
+};
 
 #[must_use = "a completed descriptor root must be consumed and cleared"]
 pub(crate) struct CompletedProxyTargetDescriptor {
@@ -398,13 +400,15 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let base = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(object, schema, function)
-                .reference(),
-            function,
-        );
+        let base = schema
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(function)
+            .initialize(
+                schema
+                    .field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, schema, function)
+                    .reference(),
+                function,
+            );
         base.is_subtype::<GlobalBuiltinBacking>(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         let backing = schema.reserve_gc_local(function).initialize(

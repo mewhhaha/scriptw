@@ -193,23 +193,16 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, s, f)
-                .reference(),
-            f,
-        );
-        base.is_subtype::<CompactDataStorage>(s, f);
+        let live_shape = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(&object, &live_shape, f);
+        live_shape.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let storage = s
+        let shape = s
             .reserve_gc_local(f)
-            .initialize(base.load(s, f).cast_subtype::<CompactDataStorage>(s, f), f);
-        let shape = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&storage, s, f)
-                .reference(),
-            f,
-        );
+            .initialize(live_shape.load(s, f).require_non_null(f), f);
         // Existing own data: the shape has the key at the recorded slot and
         // its one attribute word is writable data, so OrdinarySet performs
         // [[DefineOwnProperty]] with only [[Value]] on O itself.
@@ -221,7 +214,7 @@ impl FunctionBuilder<'_> {
         s.field(OwnDataReadCacheSchema::SLOT)
             .read(cache, s, f)
             .store(slot, f);
-        self.emit_compact_store_at(&storage, slot, value, f);
+        self.emit_compact_value_store(&object, slot, value, f)?;
         s.release_i32_local(slot, f);
         handled.set_constant(1, f);
         f.instruction(&Instruction::Else);
@@ -264,7 +257,7 @@ impl FunctionBuilder<'_> {
         s.array_type::<CompactShapeKeys>().length(&keys, s, f);
         count.store(f);
         keys.clear(f);
-        self.emit_compact_storage_extend(&object, &storage, &child, count, value, f);
+        self.emit_compact_transition_with_shape(&object, &child, count, value, f);
         s.release_i32_local(count, f);
         child.clear(f);
         handled.set_constant(1, f);
@@ -282,10 +275,9 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         shape.clear(f);
-        storage.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        base.clear(f);
+        live_shape.clear(f);
         object.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -325,20 +317,15 @@ impl FunctionBuilder<'_> {
             .initialize(holder.load(s, f).require_non_null(f), f);
         let lacks = s.reserve_i32_local(f);
         lacks.set_constant(0, f);
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&present, s, f)
-                .reference(),
-            f,
-        );
         rule.load(f);
         f.instruction(&Instruction::I32Const(AddHolder::Compact.word()));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         // An immutable shape lacks the key for as long as the holder has it.
-        // Its shape is read through the sealed layouts: a cast to the open
-        // compact base would keep a host subtype query in this path.
-        let shape = self.emit_compact_storage_shape(&base, f);
+        let shape = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(&present, &shape, f);
         shape.load(s, f).is_null(f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
@@ -352,27 +339,36 @@ impl FunctionBuilder<'_> {
         shape.clear(f);
         f.instruction(&Instruction::Else);
         // A dictionary holder answers by a live lookup of its own entries.
-        base.is_subtype::<OrdinaryPropertyStorage>(s, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let name = s.reserve_gc_local(f).initialize(
-            s.field(OwnDataReadCacheSchema::KEY)
-                .read(cache, s, f)
-                .reference(),
-            f,
-        );
-        let key = PropertyKeyLocals::from_string(s, &name, f);
-        let absent =
-            self.emit_dictionary_holder_lacks_key_i32(&present, &base, &key, absence, f)?;
-        key.clear(f);
-        name.clear(f);
-        absent.load(f);
-        lacks.store(f);
-        s.release_i32_local(absent, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&present, s, f)
+                    .reference(),
+                f,
+            );
+        base.try_if_subtype::<OrdinaryPropertyStorage>(s, f, |dictionary_ref, f| {
+            let dictionary = s.reserve_gc_local(f).initialize(dictionary_ref, f);
+            let name = s.reserve_gc_local(f).initialize(
+                s.field(OwnDataReadCacheSchema::KEY)
+                    .read(cache, s, f)
+                    .reference(),
+                f,
+            );
+            let key = PropertyKeyLocals::from_string(s, &name, f);
+            let absent =
+                self.emit_dictionary_holder_lacks_key_i32(&present, &dictionary, &key, absence, f)?;
+            key.clear(f);
+            name.clear(f);
+            absent.load(f);
+            lacks.store(f);
+            s.release_i32_local(absent, f);
+            dictionary.clear(f);
+            Ok(())
+        })?;
         base.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         lacks.load(f);
         self.open_frame(ControlFrameKind::If, f);
         terminal.replace(present.load(s, f).nullable(), f);
@@ -405,27 +401,21 @@ impl FunctionBuilder<'_> {
         Ok(matches)
     }
 
-    /// Whether `holder`, whose storage `base` is a dictionary, has no own
+    /// Whether `holder`, whose storage is `dictionary`, has no own
     /// entry for `key`. An empty index bucket proves it without the call;
     /// otherwise the complete lookup decides, unless `absence` declines it.
     fn emit_dictionary_holder_lacks_key_i32(
         &mut self,
         holder: &GcLocal<OrdinaryObject>,
-        base: &GcLocal<ObjectPropertyStorage>,
+        dictionary: &GcLocal<OrdinaryPropertyStorage>,
         key: &PropertyKeyLocals,
         absence: DictionaryAbsence,
         f: &mut Function,
     ) -> Result<I32Local, EmitError> {
         let s = self.runtime_schema();
         let absent = s.reserve_i32_local(f);
-        let dictionary = s.reserve_gc_local(f).initialize(
-            base.load(s, f)
-                .cast_subtype::<OrdinaryPropertyStorage>(s, f),
-            f,
-        );
-        self.emit_ordinary_property_index_lacks_key_i32(&dictionary, key, f);
+        self.emit_ordinary_property_index_lacks_key_i32(dictionary, key, f);
         absent.store(f);
-        dictionary.clear(f);
         match absence {
             DictionaryAbsence::IndexOnly => {}
             DictionaryAbsence::Lookup => {
@@ -500,24 +490,16 @@ impl FunctionBuilder<'_> {
         self.emit_string_key_hash(&name, hash, f);
         let slot = s.reserve_i32_local(f);
         let found = s.reserve_i32_local(f);
-        let base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(object, s, f)
-                .reference(),
-            f,
-        );
-        base.is_subtype::<CompactDataStorage>(s, f);
+        let current_opt = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(object, &current_opt, f);
+        current_opt.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let storage = s
+        let current = s
             .reserve_gc_local(f)
-            .initialize(base.load(s, f).cast_subtype::<CompactDataStorage>(s, f), f);
-        let current = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&storage, s, f)
-                .reference(),
-            f,
-        );
-        storage.clear(f);
+            .initialize(current_opt.load(s, f).require_non_null(f), f);
         s.field(CompactDataShapeSchema::ATTRIBUTES)
             .read(&current, s, f);
         f.instruction(&Instruction::I32Const(DescriptorMask::WRITABLE.as_i32()));
@@ -541,7 +523,7 @@ impl FunctionBuilder<'_> {
         current.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        base.clear(f);
+        current_opt.clear(f);
 
         let rule = s.reserve_i32_local(f);
         rule.set_constant(AddHolder::None.word(), f);
@@ -590,27 +572,16 @@ impl FunctionBuilder<'_> {
         let present = s
             .reserve_gc_local(f)
             .initialize(holder.load(s, f).require_non_null(f), f);
-        let holder_base = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&present, s, f)
-                .reference(),
-            f,
-        );
-        holder_base.is_subtype::<CompactDataStorage>(s, f);
+        let present_shape = s
+            .reserve_gc_local::<CompactDataShape, Nullable>(f)
+            .initialize_null(s, f);
+        s.emit_ordinary_compact_shape(&present, &present_shape, f);
+        present_shape.load(s, f).is_null(f);
+        f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let compact = s.reserve_gc_local(f).initialize(
-            holder_base
-                .load(s, f)
-                .cast_subtype::<CompactDataStorage>(s, f),
-            f,
-        );
-        let shape = s.reserve_gc_local(f).initialize(
-            s.field(CompactDataStorageSchema::SHAPE)
-                .read(&compact, s, f)
-                .reference(),
-            f,
-        );
-        compact.clear(f);
+        let shape = s
+            .reserve_gc_local(f)
+            .initialize(present_shape.load(s, f).require_non_null(f), f);
         self.emit_compact_shape_probe_prepared(&shape, &name, hash, slot, found, f);
         found.load(f);
         f.instruction(&Instruction::I32Eqz);
@@ -621,26 +592,36 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         shape.clear(f);
         f.instruction(&Instruction::Else);
-        holder_base.is_subtype::<OrdinaryPropertyStorage>(s, f);
-        self.open_frame(ControlFrameKind::If, f);
-        let absent = self.emit_dictionary_holder_lacks_key_i32(
-            &present,
-            &holder_base,
-            key,
-            DictionaryAbsence::Lookup,
-            f,
-        )?;
-        absent.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        rule.set_constant(AddHolder::Dictionary.word(), f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        s.release_i32_local(absent, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        let holder_base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&present, s, f)
+                    .reference(),
+                f,
+            );
+        holder_base.try_if_subtype::<OrdinaryPropertyStorage>(s, f, |dictionary_ref, f| {
+            let dictionary = s.reserve_gc_local(f).initialize(dictionary_ref, f);
+            let absent = self.emit_dictionary_holder_lacks_key_i32(
+                &present,
+                &dictionary,
+                key,
+                DictionaryAbsence::Lookup,
+                f,
+            )?;
+            absent.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            rule.set_constant(AddHolder::Dictionary.word(), f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(absent, f);
+            dictionary.clear(f);
+            Ok(())
+        })?;
         holder_base.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        present_shape.clear(f);
         rule.load(f);
         f.instruction(&Instruction::I32Const(AddHolder::None.word()));
         f.instruction(&Instruction::I32Ne);

@@ -240,6 +240,68 @@ fn compact_records_preserve_the_emitted_host_schema_and_scalar_widths() {
     }
 }
 
+fn copying_struct_layout(types: &[SubType], index: u32) -> wasmtime_environ::GcStructLayout {
+    let CompositeInnerType::Struct(record) = &types[index as usize].composite_type.inner else {
+        panic!("the actual declaration must be a GC struct");
+    };
+    // Use the pinned product collector's implementation, preserving the
+    // actual encoded field widths, nullability and reference edge kinds.
+    let fields = record
+        .fields
+        .iter()
+        .map(|field| {
+            let element_type = match field.element_type {
+                wasmparser::StorageType::Val(wasmparser::ValType::I32) => {
+                    WasmStorageType::Val(WasmValType::I32)
+                }
+                wasmparser::StorageType::Val(wasmparser::ValType::I64) => {
+                    WasmStorageType::Val(WasmValType::I64)
+                }
+                wasmparser::StorageType::Val(wasmparser::ValType::Ref(reference)) => {
+                    let heap_type = match reference.heap_type() {
+                        wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(
+                            index,
+                        )) => {
+                            let index_type = EngineOrModuleTypeIndex::Module(
+                                ModuleInternedTypeIndex::from_u32(index),
+                            );
+                            match &types[index as usize].composite_type.inner {
+                                CompositeInnerType::Struct(_) => {
+                                    WasmHeapType::ConcreteStruct(index_type)
+                                }
+                                CompositeInnerType::Array(_) => {
+                                    WasmHeapType::ConcreteArray(index_type)
+                                }
+                                unexpected => {
+                                    panic!("unexpected concrete GC edge type: {unexpected:?}")
+                                }
+                            }
+                        }
+                        wasmparser::HeapType::Abstract {
+                            ty: wasmparser::AbstractHeapType::Eq,
+                            ..
+                        } => WasmHeapType::Eq,
+                        unexpected => panic!("unexpected GC heap type: {unexpected:?}"),
+                    };
+                    WasmStorageType::Val(WasmValType::Ref(WasmRefType {
+                        nullable: reference.is_nullable(),
+                        heap_type,
+                    }))
+                }
+                unexpected => panic!("unexpected GC struct field: {unexpected:?}"),
+            };
+            WasmFieldType {
+                element_type,
+                mutable: field.mutable,
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_boxed_slice();
+    CopyingTypeLayouts
+        .struct_layout(&WasmStructType { fields })
+        .unwrap()
+}
+
 #[test]
 fn date_recipe_and_realm_fit_the_actual_copying_collector_records() {
     let (runtime, bytes) = encoded(ModuleKind::Runtime(
@@ -247,59 +309,8 @@ fn date_recipe_and_realm_fit_the_actual_copying_collector_records() {
     ));
     let (types, _, _) = declarations(&bytes);
     let schema = runtime.globals().schema();
-    let collector_layout = |index: u32| {
-        let CompositeInnerType::Struct(record) = &types[index as usize].composite_type.inner else {
-            panic!("the actual declaration must be a GC struct");
-        };
-        // Use the pinned product collector's implementation, preserving the
-        // actual encoded field widths, nullability and concrete edge kinds.
-        let fields = record
-            .fields
-            .iter()
-            .map(|field| {
-                let element_type = match field.element_type {
-                    wasmparser::StorageType::Val(wasmparser::ValType::I32) => {
-                        WasmStorageType::Val(WasmValType::I32)
-                    }
-                    wasmparser::StorageType::Val(wasmparser::ValType::I64) => {
-                        WasmStorageType::Val(WasmValType::I64)
-                    }
-                    wasmparser::StorageType::Val(wasmparser::ValType::Ref(reference)) => {
-                        let wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(
-                            index,
-                        )) = reference.heap_type()
-                        else {
-                            panic!("the Date recipe and Realm retain concrete reference types");
-                        };
-                        let index_type = EngineOrModuleTypeIndex::Module(
-                            ModuleInternedTypeIndex::from_u32(index),
-                        );
-                        let heap_type = match &types[index as usize].composite_type.inner {
-                            CompositeInnerType::Struct(_) => {
-                                WasmHeapType::ConcreteStruct(index_type)
-                            }
-                            CompositeInnerType::Array(_) => WasmHeapType::ConcreteArray(index_type),
-                            unexpected => panic!("unexpected Date/Realm edge type: {unexpected:?}"),
-                        };
-                        WasmStorageType::Val(WasmValType::Ref(WasmRefType {
-                            nullable: reference.is_nullable(),
-                            heap_type,
-                        }))
-                    }
-                    unexpected => panic!("unexpected Date/Realm field: {unexpected:?}"),
-                };
-                WasmFieldType {
-                    element_type,
-                    mutable: field.mutable,
-                }
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        CopyingTypeLayouts
-            .struct_layout(&WasmStructType { fields })
-            .unwrap()
-    };
-    let recipe = collector_layout(
+    let recipe = copying_struct_layout(
+        &types,
         schema
             .struct_type::<DeferredDateConstructor>()
             .type_index()
@@ -311,7 +322,7 @@ fn date_recipe_and_realm_fit_the_actual_copying_collector_records() {
     assert_eq!(recipe.fields[0].offset, 16);
     assert!(recipe.fields[0].is_gc_ref);
 
-    let realm = collector_layout(schema.struct_type::<RealmRecord>().type_index().raw());
+    let realm = copying_struct_layout(&types, schema.struct_type::<RealmRecord>().type_index().raw());
     assert_eq!(realm.size, 112);
     assert_eq!(realm.align, 16);
     assert_eq!(realm.fields.len(), 19);
@@ -405,56 +416,47 @@ fn prototype_edges_accept_only_the_sealed_actual_object_payload_family() {
     else {
         panic!("array compact storage retains its backing fields");
     };
-    let scalar_index = schema.array_type::<CompactScalarArray>().type_index().raw();
+    assert_eq!(compact.fields.len(), 2);
+    let shape_index = schema.struct_type::<CompactDataShape>().type_index().raw();
     assert_eq!(
-        compact.fields[2].element_type,
+        compact.fields[0].element_type,
         wasmparser::StorageType::Val(wasmparser::ValType::Ref(
             wasmparser::RefType::new(
-                true,
-                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(scalar_index))
+                false,
+                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(shape_index))
             )
             .unwrap()
         ))
     );
-    assert!(
-        compact.fields[2].mutable,
-        "first scalar write publishes its backing"
-    );
-    let references_index = schema
-        .array_type::<CompactReferenceArray>()
-        .type_index()
-        .raw();
+    assert!(!compact.fields[0].mutable);
+    let values_index = schema.array_type::<PackedValueTable>().type_index().raw();
     assert_eq!(
-        compact.fields[3].element_type,
+        compact.fields[1].element_type,
         wasmparser::StorageType::Val(wasmparser::ValType::Ref(
             wasmparser::RefType::new(
-                true,
-                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(references_index))
+                false,
+                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(values_index))
             )
             .unwrap()
         ))
     );
-    assert!(
-        compact.fields[3].mutable,
-        "first nonnull reference write publishes its backing"
-    );
-    let CompositeInnerType::Array(references) =
-        &types[references_index as usize].composite_type.inner
+    assert!(!compact.fields[1].mutable);
+    let CompositeInnerType::Array(values) = &types[values_index as usize].composite_type.inner
     else {
-        panic!("compact references must retain their exact registered array type");
+        panic!("packed value table must retain its exact registered array type");
     };
     assert_eq!(
-        references.0.element_type,
+        values.0.element_type,
         wasmparser::StorageType::Val(wasmparser::ValType::Ref(wasmparser::RefType::EQREF))
     );
     assert!(
-        references.0.mutable,
-        "null overwrites must retire strong edges"
+        values.0.mutable,
+        "packed eqref overwrites must retire strong edges"
     );
 }
 
 #[test]
-fn compact_storage_has_a_shape_only_base_and_two_sealed_physical_variants() {
+fn inline_ordinary_symbol_array_compact_and_binding_cell_fit_copying_collector_records() {
     let (runtime, bytes) = encoded(ModuleKind::Runtime(
         crate::RuntimeSourceCompilationProfile::Portable,
     ));
@@ -463,7 +465,7 @@ fn compact_storage_has_a_shape_only_base_and_two_sealed_physical_variants() {
     let index = |layout| schema.layouts().layout_index(layout);
     let fields = |layout| match &types[index(layout) as usize].composite_type.inner {
         CompositeInnerType::Struct(record) => record.fields.as_ref(),
-        _ => panic!("compact storage is a GC struct"),
+        _ => panic!("{layout:?} is a GC struct"),
     };
     let reference = |layout, nullable| {
         wasmparser::StorageType::Val(wasmparser::ValType::Ref(
@@ -474,107 +476,168 @@ fn compact_storage_has_a_shape_only_base_and_two_sealed_physical_variants() {
             .unwrap(),
         ))
     };
-    let base = index(GcLayout::CompactDataStorage);
-    assert!(!types[base as usize].is_final);
-    let base_fields = fields(GcLayout::CompactDataStorage);
-    assert_eq!(base_fields.len(), 1);
+    let eqref = wasmparser::StorageType::Val(wasmparser::ValType::Ref(wasmparser::RefType::EQREF));
+    let storage_base = index(GcLayout::ObjectPropertyStorage);
+
+    // 1. OrdinaryObject: 64 B inline-compact header with nullable PROPERTIES,
+    //    nullable INLINE_SHAPE, and 4 mutable packed eqref slots SLOT0..3.
+    let ordinary = fields(GcLayout::OrdinaryObject);
+    assert_eq!(ordinary.len(), 11);
+    assert_eq!(OrdinaryObjectSchema::PROTOTYPE.ordinal().raw(), 0);
+    assert_eq!(OrdinaryObjectSchema::PROPERTIES.ordinal().raw(), 1);
+    assert_eq!(OrdinaryObjectSchema::PRIVATE_ELEMENTS.ordinal().raw(), 2);
+    assert_eq!(OrdinaryObjectSchema::INLINE_SHAPE.ordinal().raw(), 3);
+    assert_eq!(OrdinaryObjectSchema::KEY_HASH_ID.ordinal().raw(), 4);
+    assert_eq!(OrdinaryObjectSchema::EXTENSIBLE.ordinal().raw(), 5);
+    assert_eq!(OrdinaryObjectSchema::IMMUTABLE_PROTOTYPE.ordinal().raw(), 6);
+    assert_eq!(OrdinaryObjectSchema::SLOT0.ordinal().raw(), 7);
+    assert_eq!(OrdinaryObjectSchema::SLOT1.ordinal().raw(), 8);
+    assert_eq!(OrdinaryObjectSchema::SLOT2.ordinal().raw(), 9);
+    assert_eq!(OrdinaryObjectSchema::SLOT3.ordinal().raw(), 10);
     assert_eq!(
-        base_fields[0].element_type,
-        reference(GcLayout::CompactDataShape, false)
+        ordinary[0].element_type,
+        reference(GcLayout::JavaScriptObject, true)
     );
-    assert!(!base_fields[0].mutable);
-    let mut alternatives = types
-        .iter()
-        .enumerate()
-        .filter_map(|(ordinal, ty)| {
-            (ty.supertype_idx.map(|parent| parent.unpack())
-                == Some(wasmparser::UnpackedIndex::Module(base)))
-            .then(|| {
-                assert!(ty.is_final, "physical storage alternatives are sealed");
-                ordinal as u32
-            })
-        })
-        .collect::<Vec<_>>();
-    alternatives.sort_unstable();
-    let mut expected = vec![
-        index(GcLayout::ArrayCompactDataStorage),
-        index(GcLayout::InlineCompactDataStorage),
-    ];
-    expected.sort_unstable();
-    assert_eq!(alternatives, expected);
-    for layout in [
-        GcLayout::ArrayCompactDataStorage,
-        GcLayout::InlineCompactDataStorage,
-    ] {
-        assert_eq!(
-            fields(layout)[0],
-            base_fields[0],
-            "{layout:?} repeats the inherited SHAPE prefix"
-        );
-    }
-    let array = fields(GcLayout::ArrayCompactDataStorage);
-    assert_eq!(array.len(), 4);
+    assert!(ordinary[0].mutable);
     assert_eq!(
-        array[1].element_type,
-        reference(GcLayout::CompactTagArray, false)
+        ordinary[1].element_type,
+        reference(GcLayout::ObjectPropertyStorage, true)
     );
-    assert!(!array[1].mutable);
+    assert!(ordinary[1].mutable);
     assert_eq!(
-        array[2].element_type,
-        reference(GcLayout::CompactScalarArray, true)
+        ordinary[2].element_type,
+        reference(GcLayout::PrivateElementTable, false)
     );
+    assert!(ordinary[2].mutable);
     assert_eq!(
-        array[3].element_type,
-        reference(GcLayout::CompactReferenceArray, true)
+        ordinary[3].element_type,
+        reference(GcLayout::CompactDataShape, true)
     );
-    assert!(array[2..].iter().all(|field| field.mutable));
-    let inline = fields(GcLayout::InlineCompactDataStorage);
-    assert_eq!(inline.len(), 10);
+    assert!(ordinary[3].mutable);
     assert_eq!(
-        inline[1].element_type,
+        ordinary[4].element_type,
+        wasmparser::StorageType::Val(wasmparser::ValType::I64)
+    );
+    assert!(ordinary[4].mutable);
+    assert_eq!(
+        ordinary[5].element_type,
         wasmparser::StorageType::Val(wasmparser::ValType::I32)
     );
-    for field in &inline[2..6] {
-        assert_eq!(
-            field.element_type,
-            wasmparser::StorageType::Val(wasmparser::ValType::I64)
-        );
+    assert!(ordinary[5].mutable);
+    assert_eq!(
+        ordinary[6].element_type,
+        wasmparser::StorageType::Val(wasmparser::ValType::I32)
+    );
+    assert!(!ordinary[6].mutable);
+    for slot in &ordinary[7..11] {
+        assert_eq!(slot.element_type, eqref);
+        assert!(slot.mutable);
     }
-    for field in &inline[6..] {
-        assert_eq!(
-            field.element_type,
-            wasmparser::StorageType::Val(wasmparser::ValType::Ref(wasmparser::RefType::EQREF))
-        );
-    }
-    assert!(inline[1..].iter().all(|field| field.mutable));
-    assert_eq!(CompactDataStorageSchema::SHAPE.ordinal().raw(), 0);
-    assert_eq!(ArrayCompactDataStorageSchema::SHAPE.ordinal().raw(), 0);
-    assert_eq!(ArrayCompactDataStorageSchema::TAGS.ordinal().raw(), 1);
-    assert_eq!(ArrayCompactDataStorageSchema::SCALARS.ordinal().raw(), 2);
-    assert_eq!(ArrayCompactDataStorageSchema::REFERENCES.ordinal().raw(), 3);
-    assert_eq!(InlineCompactDataStorageSchema::SHAPE.ordinal().raw(), 0);
+    let ordinary_layout = copying_struct_layout(&types, index(GcLayout::OrdinaryObject));
+    assert_eq!(ordinary_layout.size, 64);
+    assert_eq!(ordinary_layout.align, 16);
+    assert_eq!(ordinary_layout.fields.len(), 11);
     assert_eq!(
-        InlineCompactDataStorageSchema::PACKED_TAGS.ordinal().raw(),
-        1
-    );
-    assert_eq!(InlineCompactDataStorageSchema::SCALAR0.ordinal().raw(), 2);
-    assert_eq!(InlineCompactDataStorageSchema::SCALAR1.ordinal().raw(), 3);
-    assert_eq!(InlineCompactDataStorageSchema::SCALAR2.ordinal().raw(), 4);
-    assert_eq!(InlineCompactDataStorageSchema::SCALAR3.ordinal().raw(), 5);
-    assert_eq!(
-        InlineCompactDataStorageSchema::REFERENCE0.ordinal().raw(),
-        6
-    );
-    assert_eq!(
-        InlineCompactDataStorageSchema::REFERENCE1.ordinal().raw(),
-        7
-    );
-    assert_eq!(
-        InlineCompactDataStorageSchema::REFERENCE2.ordinal().raw(),
+        ordinary_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
         8
     );
+
+    // 2. InlineSymbolPropertyStorage: 32 B sealed direct subtype of ObjectPropertyStorage.
+    let inline_sym_ty = &types[index(GcLayout::InlineSymbolPropertyStorage) as usize];
+    assert!(inline_sym_ty.is_final);
     assert_eq!(
-        InlineCompactDataStorageSchema::REFERENCE3.ordinal().raw(),
+        inline_sym_ty.supertype_idx.map(|parent| parent.unpack()),
+        Some(wasmparser::UnpackedIndex::Module(storage_base))
+    );
+    let inline_sym = fields(GcLayout::InlineSymbolPropertyStorage);
+    assert_eq!(inline_sym.len(), 4);
+    assert_eq!(InlineSymbolPropertyStorageSchema::KEY0.ordinal().raw(), 0);
+    assert_eq!(InlineSymbolPropertyStorageSchema::KEY1.ordinal().raw(), 1);
+    assert_eq!(InlineSymbolPropertyStorageSchema::VALUE0.ordinal().raw(), 2);
+    assert_eq!(InlineSymbolPropertyStorageSchema::VALUE1.ordinal().raw(), 3);
+    assert_eq!(
+        inline_sym[0].element_type,
+        reference(GcLayout::SymbolValue, false)
+    );
+    assert!(!inline_sym[0].mutable);
+    assert_eq!(
+        inline_sym[1].element_type,
+        reference(GcLayout::SymbolValue, true)
+    );
+    assert!(inline_sym[1].mutable);
+    assert_eq!(inline_sym[2].element_type, eqref);
+    assert!(!inline_sym[2].mutable);
+    assert_eq!(inline_sym[3].element_type, eqref);
+    assert!(inline_sym[3].mutable);
+    let inline_sym_layout =
+        copying_struct_layout(&types, index(GcLayout::InlineSymbolPropertyStorage));
+    assert_eq!(inline_sym_layout.size, 32);
+    assert_eq!(inline_sym_layout.align, 16);
+    assert_eq!(inline_sym_layout.fields.len(), 4);
+    assert_eq!(
+        inline_sym_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
+        4
+    );
+
+    // 3. ArrayCompactDataStorage: 32 B sealed direct subtype of ObjectPropertyStorage
+    //    holding (SHAPE, VALUES: PackedValueTable).
+    let array_ty = &types[index(GcLayout::ArrayCompactDataStorage) as usize];
+    assert!(array_ty.is_final);
+    assert_eq!(
+        array_ty.supertype_idx.map(|parent| parent.unpack()),
+        Some(wasmparser::UnpackedIndex::Module(storage_base))
+    );
+    let array = fields(GcLayout::ArrayCompactDataStorage);
+    assert_eq!(array.len(), 2);
+    assert_eq!(ArrayCompactDataStorageSchema::SHAPE.ordinal().raw(), 0);
+    assert_eq!(ArrayCompactDataStorageSchema::VALUES.ordinal().raw(), 1);
+    assert_eq!(
+        array[0].element_type,
+        reference(GcLayout::CompactDataShape, false)
+    );
+    assert!(!array[0].mutable);
+    assert_eq!(
+        array[1].element_type,
+        reference(GcLayout::PackedValueTable, false)
+    );
+    assert!(!array[1].mutable);
+    let array_layout = copying_struct_layout(&types, index(GcLayout::ArrayCompactDataStorage));
+    assert_eq!(array_layout.size, 32);
+    assert_eq!(array_layout.align, 16);
+    assert_eq!(array_layout.fields.len(), 2);
+    assert_eq!(
+        array_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
+        2
+    );
+
+    // 4. BindingCell: 80 B record with packed eqref VALUE at ordinal 0.
+    let binding = fields(GcLayout::BindingCell);
+    assert_eq!(binding.len(), 13);
+    assert_eq!(BindingCellSchema::VALUE.ordinal().raw(), 0);
+    assert_eq!(binding[0].element_type, eqref);
+    assert!(binding[0].mutable);
+    let binding_layout = copying_struct_layout(&types, index(GcLayout::BindingCell));
+    assert_eq!(binding_layout.size, 80);
+    assert_eq!(binding_layout.align, 16);
+    assert_eq!(binding_layout.fields.len(), 13);
+    assert_eq!(
+        binding_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
         9
     );
 }

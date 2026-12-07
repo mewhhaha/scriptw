@@ -423,6 +423,9 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0xff));
         f.instruction(&Instruction::I32And);
         slots.store(&mut f);
+        let undef = s.reserve_eqref_local(&mut f);
+        let _ = s.packed_undefined(&mut f);
+        undef.store(&mut f);
         let cursor = s.reserve_i32_local(&mut f);
         cursor.set_constant(0, &mut f);
         f.instruction(&Instruction::Block(BlockType::Empty));
@@ -439,8 +442,8 @@ impl FunctionBuilder<'_> {
                 .reference(),
             &mut f,
         );
-        s.field(BindingCellSchema::VALUE_REFERENCE)
-            .write(&cell, GcOperand::null_eq(), s, &mut f);
+        s.field(BindingCellSchema::VALUE)
+            .write(&cell, GcOperand::eq_reference(&undef), s, &mut f);
         s.field(BindingCellSchema::INITIALIZED)
             .write(&cell, GcOperand::boolean(false), s, &mut f);
         cell.clear(&mut f);
@@ -452,6 +455,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::End);
         s.release_i32_local(cursor, &mut f);
+        undef.release(&mut f);
         s.release_i32_local(slots, &mut f);
         cells.clear(&mut f);
 

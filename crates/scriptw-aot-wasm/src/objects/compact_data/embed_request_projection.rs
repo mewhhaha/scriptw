@@ -66,12 +66,14 @@ impl FunctionBuilder<'_> {
         .clear(f);
         request_parent.clear(f);
 
-        let storage = s.reserve_non_null_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&request, s, f)
-                .reference(),
-            f,
-        );
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&request, s, f)
+                    .reference(),
+                f,
+            );
         let dictionary = s.reserve_non_null_gc_local(f).initialize(
             storage.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(s, label, f),
             f,

@@ -315,31 +315,28 @@ impl FunctionBuilder<'_> {
         );
         let count = s.reserve_i32_local(f);
         count.set_constant(extent, f);
-        let tags = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactTagArray>().filled(
-                GcOperand::i32(WasmRuntimeValueTag::Boolean.tag()),
+        let packed_true = s.reserve_eqref_local(f);
+        let _ = s.packed_true(f);
+        packed_true.store(f);
+        let values = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>().filled(
+                GcOperand::eq_reference(&packed_true),
                 count,
                 f,
             ),
             f,
         );
-        let scalars = s.reserve_gc_local(f).initialize(
-            s.array_type::<CompactScalarArray>()
-                .filled(GcOperand::i64(1), count, f),
-            f,
-        );
+        packed_true.release(f);
         let storage = s.reserve_gc_local(f).initialize(
             s.struct_type::<ArrayCompactDataStorage>()
                 .construct(
                     (
                         GcOperand::reference(&shape, s),
-                        GcOperand::reference(&tags, s),
-                        GcOperand::nullable_reference(&scalars, s),
-                        GcOperand::null(s),
+                        GcOperand::reference(&values, s),
                     ),
                     f,
                 )
-                .upcast::<CompactDataStorage>(),
+                .upcast::<ObjectPropertyStorage>(),
             f,
         );
         let object = s
@@ -347,13 +344,12 @@ impl FunctionBuilder<'_> {
             .initialize(self.emit_alloc_plain_object_with_prototype(None, f)?, f);
         s.field(OrdinaryObjectSchema::PROPERTIES).write(
             &object,
-            GcOperand::subtype_reference(&storage, s),
+            GcOperand::nullable_reference(&storage, s),
             s,
             f,
         );
         storage.clear(f);
-        scalars.clear(f);
-        tags.clear(f);
+        values.clear(f);
         s.release_i32_local(count, f);
         shape.clear(f);
         key_table.clear(f);

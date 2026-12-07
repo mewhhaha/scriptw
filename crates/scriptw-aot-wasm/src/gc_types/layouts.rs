@@ -662,7 +662,7 @@ macro_rules! gc_layout_registry {
             /// Open layouts are the declared sums. Their schemas have no
             /// allocating constructor, so every instance has a sealed layout.
             const fn is_final(self) -> bool {
-                !matches!(self, Self::ObjectPropertyStorage | Self::CompactDataStorage | Self::PropertyValue | Self::JavaScriptObject | Self::PendingJob)
+                !matches!(self, Self::ObjectPropertyStorage | Self::PropertyValue | Self::JavaScriptObject | Self::PendingJob)
             }
             const fn parent(self) -> Option<Self> {
                 match self { $(Self::$owner => gc_layout_registry!(@parent $($parent)?)),+ }
@@ -757,18 +757,6 @@ macro_rules! gc_layout_registry {
         pub(crate) type PendingJobSchema = GcStructType<PendingJob>;
         impl GcStructType<PendingJob> {
             gc_layout_registry!(@fields PendingJob 0; $($fields)+);
-        }
-    };
-    (@schema struct CompactDataStorage CompactDataStorageSchema; $($fields:tt)+) => {
-        impl sealed::Struct for CompactDataStorage {}
-        impl GcStructHeapType for CompactDataStorage {
-            #[cfg(test)]
-            const FIELD_COUNT: u32 = gc_layout_registry!(@field_count $($fields)+);
-        }
-        // The common shape-bearing sum has fields but no allocating constructor.
-        pub(crate) type CompactDataStorageSchema = GcStructType<CompactDataStorage>;
-        impl GcStructType<CompactDataStorage> {
-            gc_layout_registry!(@fields CompactDataStorage 0; $($fields)+);
         }
     };
     (@schema struct $owner:ident $schema:ident; $($fields:tt)+) => {

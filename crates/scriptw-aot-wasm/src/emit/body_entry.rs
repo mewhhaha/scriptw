@@ -443,10 +443,23 @@ impl<'a> FunctionBuilder<'a> {
         let mut f = self.begin_helper_body(RuntimeHelperId::ActivationEnvironment2);
         let params = self.helper_parameters::<ActivationEnvironment2Parameters>(&mut f);
         let schema = self.runtime_schema();
-        let undefined = schema.reserve_value_local(&mut f);
-        undefined.set_undefined(&mut f);
-        let first = self.emit_allocate_environment_cell(&undefined, false, true, true, &mut f);
-        let second = self.emit_allocate_environment_cell(&undefined, false, true, true, &mut f);
+        let packed_undefined = schema.reserve_eqref_local(&mut f);
+        let _ = schema.packed_undefined(&mut f);
+        packed_undefined.store(&mut f);
+        let first = self.emit_allocate_environment_cell_with_packed(
+            &packed_undefined,
+            false,
+            true,
+            true,
+            &mut f,
+        );
+        let second = self.emit_allocate_environment_cell_with_packed(
+            &packed_undefined,
+            false,
+            true,
+            true,
+            &mut f,
+        );
         let cells = schema.reserve_gc_local(&mut f).initialize(
             schema.array_type::<BindingCellTable>().fixed(
                 [
@@ -459,7 +472,7 @@ impl<'a> FunctionBuilder<'a> {
         );
         first.clear(&mut f);
         second.clear(&mut f);
-        undefined.clear(&mut f);
+        packed_undefined.release(&mut f);
         let record =
             self.emit_initialize_named_environment_header(&params.parent, &cells, None, &mut f)?;
         record.load(schema, &mut f);
@@ -485,8 +498,9 @@ impl<'a> FunctionBuilder<'a> {
             .initialize_null(schema, &mut f);
         params.count.load(&mut f);
         self.open_frame(ControlFrameKind::If, &mut f);
-        let undefined = schema.reserve_value_local(&mut f);
-        undefined.set_undefined(&mut f);
+        let packed_undefined = schema.reserve_eqref_local(&mut f);
+        let _ = schema.packed_undefined(&mut f);
+        packed_undefined.store(&mut f);
         let index = schema.reserve_i32_local(&mut f);
         let mutable = schema.reserve_i32_local(&mut f);
         let immutable_strict = schema.reserve_i32_local(&mut f);
@@ -518,18 +532,16 @@ impl<'a> FunctionBuilder<'a> {
             .initialize(
                 schema.struct_type::<BindingCell>().construct(
                     (
-                        GcOperand::i64_local(undefined.scalar()),
-                        GcOperand::i32_local(undefined.tag()),
-                        GcOperand::eq_reference(undefined.reference()),
+                        GcOperand::eq_reference(&packed_undefined),
                         GcOperand::boolean(false),
                         GcOperand::boolean_local(mutable),
                         GcOperand::boolean_local(immutable_strict),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
-                        GcOperand::null(schema),
                         GcOperand::i64(0),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
+                        GcOperand::null(schema),
                         GcOperand::null(schema),
                         GcOperand::null(schema),
                         GcOperand::null(schema),
@@ -571,7 +583,7 @@ impl<'a> FunctionBuilder<'a> {
         schema.release_i32_local(immutable_strict, &mut f);
         schema.release_i32_local(mutable, &mut f);
         schema.release_i32_local(index, &mut f);
-        undefined.clear(&mut f);
+        packed_undefined.release(&mut f);
         f.instruction(&Instruction::Else);
         cells_slot.replace(
             schema

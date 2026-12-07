@@ -104,39 +104,22 @@ impl FunctionBuilder<'_> {
         let f = &mut body;
         let schema = self.runtime_schema();
         let shape = self.emit_native_function_metadata_shape(p.configurable, f)?;
-        let reference = schema.helper_reference_on_stack(schema.call_helper(
-            crate::runtime_helpers::CompactLiteralAllocateArguments::new(&p.prototype, &shape),
-            self.runtime_helper_base()?,
-            f,
-        ));
-        let object = schema.reserve_gc_local(f).initialize(reference, f);
-        let base = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&object, schema, f)
-                .reference(),
+        let slot0 = schema.reserve_eqref_local(f);
+        self.emit_pack_number_bits_to_eqref(p.length_bits, &slot0, f);
+        let slot1 = schema.reserve_eqref_local(f);
+        let _ = p.name.load(schema, f);
+        slot1.store(f);
+        let object = self.emit_alloc_inline_compact_object_with_prototype(
+            &p.prototype,
+            &shape,
+            &[Some(&slot0), Some(&slot1), None, None],
             f,
         );
-        let storage = schema.reserve_gc_local(f).initialize(
-            base.load(schema, f)
-                .cast_subtype::<CompactDataStorage>(schema, f),
-            f,
-        );
-        let slot = schema.reserve_i32_local(f);
-        let value = schema.reserve_value_local(f);
-        slot.set_constant(0, f);
-        value.set_number(p.length_bits, f);
-        self.emit_compact_store_at(&storage, slot, &value, f);
-        slot.set_constant(1, f);
-        value.set_reference(&p.name, schema, f);
-        self.emit_compact_store_at(&storage, slot, &value, f);
-        value.clear(f);
-        schema.release_i32_local(slot, f);
-        storage.clear(f);
-        base.clear(f);
+        slot1.release(f);
+        slot0.release(f);
         shape.clear(f);
-        object.load(schema, f);
-        object.clear(f);
+        // Keep the allocated OrdinaryObject on the stack through parameter release.
+        let _ = object;
         p.release(f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(body))

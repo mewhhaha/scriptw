@@ -84,14 +84,14 @@ fn transition_kernel_guards_precede_every_mutation() {
         kernel,
         &[
             "WasmRuntimeValueTag::String as i32",
-            "base.is_subtype::<CompactDataStorage>(s, f);",
+            "s.emit_ordinary_compact_shape(&p.object, &maybe_shape, f);",
             "CompactDataShapeSchema::ATTRIBUTES",
             "default_data_attributes().as_i32()",
-            "self.emit_compact_slot_probe_prepared(&compact, &name, hash, slot, found, f);",
-            "self.emit_compact_store_at(&compact, slot, &p.value, f);",
+            "self.emit_compact_shape_probe_prepared(&shape, &name, hash, slot, found, f);",
+            "self.emit_compact_value_store(&p.object, slot, &p.value, f)?;",
             "OrdinaryObjectSchema::EXTENSIBLE",
             "self.emit_compact_shape_child(",
-            "self.emit_compact_storage_extend(",
+            "self.emit_compact_transition_with_shape(",
         ],
     );
     let child = between(
@@ -117,7 +117,7 @@ fn transition_kernel_guards_precede_every_mutation() {
     let scan = between(
         TRANSITION,
         "fn emit_compact_transition_scan(",
-        "fn emit_inline_second_property(",
+        "pub(super) fn emit_compact_transition_with_shape(",
     );
     assert!(scan.contains("self.emit_compact_key_matches_i32(&candidate_key, name, hash, f);"));
     let lookup = between(
@@ -147,29 +147,26 @@ fn transition_kernel_guards_precede_every_mutation() {
     assert_eq!(scan.matches(".write(").count(), 2);
     assert_eq!(scan.matches("table_type.write(").count(), 2);
     // Storage is published only after every branch writes the new value directly.
-    let extend = between(
-        TRANSITION,
-        "fn emit_compact_storage_extend(",
-        "fn emit_alloc_compact_array_storage(",
-    );
+    let extend = TRANSITION
+        .split_once("pub(super) fn emit_compact_transition_with_shape(")
+        .expect("missing emit_compact_transition_with_shape")
+        .1;
     ordered(
         extend,
         &[
-            "self.emit_inline_second_property(&inline, child, value, f)",
-            "OrdinaryObjectSchema::PROPERTIES",
-            "self.emit_branch_to_target(done, f);",
-            "self.emit_inline_compact_recorded_store_at(&grown, count, value, f);",
-            "self.emit_array_compact_store_at(&array, count, value, f);",
-            "GcOperand::i32_local(packed_tags)",
-            "GcOperand::i64_local(value.scalar())",
-            "GcOperand::eq_reference(value.reference())",
-            "self.emit_array_compact_store_at(&shared, count, value, f);",
-            "self.emit_array_compact_store_at(&grown, count, value, f);",
-            "OrdinaryObjectSchema::PROPERTIES",
+            "self.emit_pack_value_to_eqref(value, &packed, f);",
+            "s.emit_ordinary_inline_slot_write_dynamic(object, count, &packed, f);",
+            "OrdinaryObjectSchema::INLINE_SHAPE",
+            "s.emit_ordinary_inline_slot_read_const(object, ordinal, &moved, f);",
+            "self.emit_store_ordinary_properties(object, &array, f);",
+            "s.emit_clear_ordinary_inline_slots(object, f);",
+            "values_type.copy_prefix_from(&grown, &values, count, s, f);",
+            "values_type.write(&target_values, count, GcOperand::eq_reference(&packed), s, f);",
+            "self.emit_store_ordinary_properties(object, &next, f);",
         ],
     );
     assert_eq!(
-        extend.matches("OrdinaryObjectSchema::PROPERTIES").count(),
+        extend.matches("self.emit_store_ordinary_properties(").count(),
         2
     );
 }
@@ -199,7 +196,7 @@ fn shapes_hold_only_strings_and_further_shapes() {
 fn only_fresh_plain_objects_start_on_the_empty_shape() {
     let allocator = "emit_alloc_compact_object_with_prototype(";
     assert_eq!(ALLOCATION.matches(allocator).count(), 1);
-    assert!(ALLOCATION.contains("schema\n                .empty_compact_storage(&mut function)"));
+    assert!(ALLOCATION.contains("schema.empty_compact_shape(&mut function)"));
     // Object literals, ordinary [[Construct]] receivers and rest objects.
     assert_eq!(LITERAL.matches(allocator).count(), 1);
     assert!(LITERAL.contains("if self.fields.is_empty() {"));

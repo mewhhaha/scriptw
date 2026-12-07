@@ -4,8 +4,8 @@ use super::*;
 use crate::gc_types::{
     pack_number_bits_to_eqref, pack_stored_value_to_eqref, unpack_eqref_to_stored_value,
     ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, IntrinsicPropertyStorage,
-    JavaScriptObject, NumberBitsI64Array, NumberPresenceU64Array, PackedValueTable,
-    StoredValueSchema, ValueArray,
+    JavaScriptObject, NumberBitsI64Array, NumberPresenceU64Array, ObjectPropertyStorage,
+    PackedValueTable, StoredValueSchema, ValueArray,
 };
 
 mod fixed_push;
@@ -403,12 +403,14 @@ impl FunctionBuilder<'_> {
         );
         // The validated layout constructor excludes canonical Array-index keys.
         // Read the actual storage each time: any property mutation promotes it.
-        let properties = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(&header, s, f)
-                .reference(),
-            f,
-        );
+        let properties = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(&header, s, f)
+                    .reference(),
+                f,
+            );
         properties.is_subtype::<IntrinsicPropertyStorage>(s, f);
         properties.clear(f);
         f.instruction(&Instruction::I32Eqz);

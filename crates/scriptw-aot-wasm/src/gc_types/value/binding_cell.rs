@@ -1,4 +1,4 @@
-//! The cell owns its mutable value. Immutable snapshots remain StoredValue.
+//! The cell owns its mutable single-word `PackedEqValue` (`eqref`). Immutable snapshots remain StoredValue.
 use super::*;
 
 impl GcStructType<BindingCell> {
@@ -7,17 +7,25 @@ impl GcStructType<BindingCell> {
         cell: &GcLocal<BindingCell, N>,
         value: &ValueLocals,
         schema: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) {
-        self.field(BindingCellSchema::VALUE_TAG)
+        let packed = schema.reserve_eqref_local(function);
+        self.field(BindingCellSchema::VALUE)
             .read(cell, schema, function)
-            .store(value.tag(), function);
-        self.field(BindingCellSchema::VALUE_SCALAR)
-            .read(cell, schema, function)
-            .store_i64(value.scalar(), function);
-        self.field(BindingCellSchema::VALUE_REFERENCE)
-            .read(cell, schema, function)
-            .store_eq(value.reference(), function);
+            .store_eq(&packed, function);
+        if let Some(base) = helper_base {
+            schema
+                .call_helper(
+                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
+                    base,
+                    function,
+                )
+                .store(value, function);
+        } else {
+            unpack_eqref_into_value(&packed, value, schema, function);
+        }
+        packed.release(function);
     }
 
     pub(crate) fn write_value<N: GcFieldNullability>(
@@ -25,26 +33,27 @@ impl GcStructType<BindingCell> {
         cell: &GcLocal<BindingCell, N>,
         value: &ValueLocals,
         schema: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) {
-        self.field(BindingCellSchema::VALUE_SCALAR).write(
+        let packed = schema.reserve_eqref_local(function);
+        if let Some(base) = helper_base {
+            schema
+                .call_helper(
+                    crate::runtime_helpers::PackedEqPackArguments::new(value),
+                    base,
+                    function,
+                )
+                .store(&packed, function);
+        } else {
+            pack_value_to_eqref(value, &packed, schema, function);
+        }
+        self.field(BindingCellSchema::VALUE).write(
             cell,
-            GcOperand::i64_local(value.scalar()),
+            GcOperand::eq_reference(&packed),
             schema,
             function,
         );
-        self.field(BindingCellSchema::VALUE_TAG).write(
-            cell,
-            GcOperand::i32_local(value.tag()),
-            schema,
-            function,
-        );
-        // Also overwrite null: scalar assignments must retire the old GC edge.
-        self.field(BindingCellSchema::VALUE_REFERENCE).write(
-            cell,
-            GcOperand::eq_reference(value.reference()),
-            schema,
-            function,
-        );
+        packed.release(function);
     }
 }

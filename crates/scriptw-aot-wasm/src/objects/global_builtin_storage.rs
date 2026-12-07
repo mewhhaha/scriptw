@@ -50,12 +50,14 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> GcLocal<GlobalBuiltinBacking, Nullable> {
         let s = self.runtime_schema();
-        let storage = s.reserve_gc_local(f).initialize(
-            s.field(OrdinaryObjectSchema::PROPERTIES)
-                .read(object, s, f)
-                .reference(),
-            f,
-        );
+        let storage = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize(
+                s.field(OrdinaryObjectSchema::PROPERTIES)
+                    .read(object, s, f)
+                    .reference(),
+                f,
+            );
         let backing = s
             .reserve_gc_local::<GlobalBuiltinBacking, Nullable>(f)
             .initialize_null(s, f);
