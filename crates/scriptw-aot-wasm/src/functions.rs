@@ -66,6 +66,7 @@ pub(crate) use function_name::FunctionNamePrefix;
 use generator_instance_prototype::GeneratorInstanceFamily;
 mod constructability;
 mod indirect_call;
+pub(crate) mod inlined_call;
 mod instance_elements_hook;
 mod iterator_close;
 mod legacy_activation;

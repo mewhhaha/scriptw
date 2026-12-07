@@ -11113,6 +11113,47 @@ impl<'a> LocalPreDeclarationCheck<'a> {
             ExprIr::Symbol { description } => description
                 .as_ref()
                 .is_none_or(|value| self.expression(value, depth)),
+            ExprIr::GuardedInlineCall(inline) => {
+                self.expression(&inline.callee, depth)
+                    && inline.parameters.iter().all(|param| {
+                        param.binding != self.target && self.expression(&param.arg, depth)
+                    })
+                    && inline
+                        .local_bindings
+                        .iter()
+                        .all(|local| local.name != self.target)
+                    && inline
+                        .fallback_args
+                        .iter()
+                        .all(|arg| self.expression(arg, depth))
+                    && inline.body.iter().all(|stmt| self.statement(stmt, depth))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                self.expression(&json.callee, depth)
+                    && self.expression(&json.json_receiver, depth)
+                    && json
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, depth))
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                lookup.table_binding != self.target
+                    && self.expression(&lookup.key, depth)
+                    && lookup
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, depth))
+                    && match &lookup.kind {
+                        scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                            callee,
+                            object_receiver,
+                        } => {
+                            self.expression(callee, depth)
+                                && self.expression(object_receiver, depth)
+                        }
+                        scriptw_ir::ConstantTableLookupKindIr::Get => true,
+                    }
+            }
             _ => false,
         }
     }

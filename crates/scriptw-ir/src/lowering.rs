@@ -1420,6 +1420,7 @@ fn lower_script_program_with_allocations(
         );
     });
 
+    crate::optimize::optimize_program(&mut program);
     program
 }
 
@@ -16647,6 +16648,8 @@ impl<'a> ScriptLowerer<'a> {
                     initialization: self
                         .analysis
                         .captured_binding_initialization(environment_id, name),
+                    immutable_before_use: false,
+                    dead_after_folding: false,
                 })
             })
             .collect()

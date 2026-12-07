@@ -5,7 +5,7 @@ use super::*;
 
 mod single_string;
 
-pub(super) enum JsonIntegerPass<W> {
+pub(crate) enum JsonIntegerPass<W> {
     Measure,
     WriteMeasured(W),
     WriteChecked(W),
@@ -261,7 +261,7 @@ impl FunctionBuilder<'_> {
         cursor.literal(b"\"", s, f);
     }
 
-    pub(super) fn emit_json_integer_decimal(
+    pub(crate) fn emit_json_integer_decimal(
         &mut self,
         offset: I32Local,
         value: &ValueLocals,

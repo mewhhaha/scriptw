@@ -2264,6 +2264,24 @@ impl<'a> FunctionBuilder<'a> {
                 output,
                 function,
             )?,
+            ExprIr::GuardedInlineCall(inline) => self.emit_guarded_inline_call(
+                inline,
+                &crate::functions::CallContinuation::Continue,
+                output,
+                function,
+            )?,
+            ExprIr::JsonStringifyPlainObject(json) => self.emit_json_stringify_plain_object(
+                json,
+                &crate::functions::CallContinuation::Continue,
+                output,
+                function,
+            )?,
+            ExprIr::ConstantTableLookup(lookup) => self.emit_constant_table_lookup(
+                lookup,
+                &crate::functions::CallContinuation::Continue,
+                output,
+                function,
+            )?,
             ExprIr::Construct {
                 callee,
                 args,

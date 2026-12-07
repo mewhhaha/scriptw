@@ -1773,6 +1773,9 @@ impl<'a> FunctionBuilder<'a> {
     pub(crate) fn has_body_chunk_plan(&self) -> bool {
         self.body_chunk_plan.is_some()
     }
+    pub(crate) fn is_body_chunk(&self) -> bool {
+        self.body_chunk.is_some()
+    }
     pub(crate) fn current_program(&self) -> &crate::gc_types::ProgramInstanceLocals {
         self.body_entry_locals()
             .map(crate::function_entry::BodyEntryLocals::program)

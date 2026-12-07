@@ -49,6 +49,58 @@ pub(super) fn namespace_call(e: &TypedExpr) -> Option<(&str, &str, &[TypedExpr])
         .then_some((namespace,key,args))
 }
 
+pub(super) fn constant_table_has_own_guard(e: &TypedExpr) -> Option<(&str, &str)> {
+    let lookup = match &e.expr {
+        ExprIr::MaterializeBinding { name, value, body } => {
+            if global(value) != Some("Object") {
+                return None;
+            }
+            let ExprIr::ConstantTableLookup(lookup) = &body.expr else {
+                return None;
+            };
+            let ConstantTableLookupKindIr::HasOwn {
+                callee,
+                object_receiver,
+            } = &lookup.kind
+            else {
+                return None;
+            };
+            let (base, key) = member(callee)?;
+            if key != "hasOwn"
+                || !matches!(
+                    (&base.expr, &object_receiver.expr),
+                    (ExprIr::Identifier(a), ExprIr::Identifier(b)) if a == name && b == name
+                )
+            {
+                return None;
+            }
+            lookup
+        }
+        ExprIr::ConstantTableLookup(lookup) => {
+            let ConstantTableLookupKindIr::HasOwn {
+                callee,
+                object_receiver,
+            } = &lookup.kind
+            else {
+                return None;
+            };
+            let (base, key) = member(callee)?;
+            if key != "hasOwn"
+                || global(base) != Some("Object")
+                || global(object_receiver) != Some("Object")
+            {
+                return None;
+            }
+            lookup
+        }
+        _ => return None,
+    };
+    let ExprIr::Identifier(key_name) = &lookup.key.expr else {
+        return None;
+    };
+    Some((lookup.table_binding.as_str(), key_name.as_str()))
+}
+
 #[derive(Copy, Clone)]
 enum ReadUse {
     Value,
@@ -87,6 +139,7 @@ impl Audit<'_> {
                         && self.value(key)
                 }
                 ("Array", "isArray", [_])
+                | ("Date", "now", [])
                 | ("JSON", "parse" | "stringify", [_])
                 | ("Number", "isInteger" | "isFinite", [_])
                 | ("Math", "floor", [_])
@@ -169,6 +222,15 @@ impl Audit<'_> {
             }
             ExprIr::PropertyRead { target, key } => {
                 self.read_property(target, key, ReadUse::PrimitiveConsumer)
+            }
+            ExprIr::ConstantTableLookup(lookup)
+                if matches!(lookup.kind, ConstantTableLookupKindIr::Get) =>
+            {
+                lookup
+                    .entries
+                    .iter()
+                    .all(|(k, v)| self.definition_key(k) && self.value(v))
+                    && self.value(&lookup.key)
             }
             _ => self.value(e),
         }
@@ -253,6 +315,48 @@ impl Audit<'_> {
                 self.record(name, Origin::Other);
                 if let Some((namespace, key, args)) = namespace_call(e) {
                     self.namespace(namespace, key, args)
+                } else if let ExprIr::JsonStringifyPlainObject(json) = &body.expr {
+                    global(value) == Some("JSON")
+                        && member(&json.callee).is_some_and(|(base, key)| {
+                            key == "stringify"
+                                && matches!(
+                                    (&base.expr, &json.json_receiver.expr),
+                                    (ExprIr::Identifier(a), ExprIr::Identifier(b))
+                                        if a == name && b == name
+                                )
+                        })
+                        && self.intact_global("JSON")
+                        && json
+                            .entries
+                            .iter()
+                            .all(|(k, v)| self.definition_key(k) && self.value(v))
+                } else if let ExprIr::ConstantTableLookup(lookup) = &body.expr {
+                    let ConstantTableLookupKindIr::HasOwn {
+                        callee,
+                        object_receiver,
+                    } = &lookup.kind
+                    else {
+                        return false;
+                    };
+                    global(value) == Some("Object")
+                        && member(callee).is_some_and(|(base, key)| {
+                            key == "hasOwn"
+                                && matches!(
+                                    (&base.expr, &object_receiver.expr),
+                                    (ExprIr::Identifier(a), ExprIr::Identifier(b))
+                                        if a == name && b == name
+                                )
+                        })
+                        && self.intact_global("Object")
+                        && !matches!(
+                            &lookup.key.expr,
+                            ExprIr::String(s) if matches!(s.as_str(), "caller" | "arguments")
+                        )
+                        && self.value(&lookup.key)
+                        && lookup
+                            .entries
+                            .iter()
+                            .all(|(k, v)| self.definition_key(k) && self.value(v))
                 } else {
                     self.value(value) && self.value(body)
                 }
@@ -324,6 +428,73 @@ impl Audit<'_> {
                 then_expr,
                 else_expr,
             } => self.value(condition) && self.value(then_expr) && self.value(else_expr),
+            E::GuardedInlineCall(inline) => {
+                self.record(&inline.result_binding, Origin::Other);
+                ((inline.direct && matches!(inline.callee.expr, ExprIr::Undefined))
+                    || self.value(&inline.callee))
+                    && inline.parameters.iter().all(|param| {
+                        self.record(&param.binding, Origin::Other);
+                        self.value(&param.arg)
+                    })
+                    && inline.fallback_args.iter().all(|arg| self.value(arg))
+                    && inline.body.iter().all(|stmt| self.statement(stmt))
+            }
+            E::JsonStringifyPlainObject(json) => {
+                member(&json.callee).is_some_and(|(base, key)| {
+                    key == "stringify"
+                        && global(base) == Some("JSON")
+                        && global(&json.json_receiver) == Some("JSON")
+                }) && self.intact_global("JSON")
+                    && json
+                        .entries
+                        .iter()
+                        .all(|(k, v)| self.definition_key(k) && self.value(v))
+            }
+            E::ConstantTableLookup(lookup) => {
+                let entries_ok = lookup
+                    .entries
+                    .iter()
+                    .all(|(k, v)| self.definition_key(k) && self.value(v));
+                if !entries_ok {
+                    return false;
+                }
+                match &lookup.kind {
+                    ConstantTableLookupKindIr::HasOwn {
+                        callee,
+                        object_receiver,
+                    } => {
+                        member(callee).is_some_and(|(base, key)| {
+                            key == "hasOwn"
+                                && global(base) == Some("Object")
+                                && global(object_receiver) == Some("Object")
+                        }) && self.intact_global("Object")
+                            && !matches!(
+                                &lookup.key.expr,
+                                ExprIr::String(s) if matches!(s.as_str(), "caller" | "arguments")
+                            )
+                            && self.value(&lookup.key)
+                    }
+                    ConstantTableLookupKindIr::Get => match &lookup.key.expr {
+                        ExprIr::String(name) => self.data_key(name),
+                        ExprIr::Identifier(key_name)
+                            if self
+                                .guarded_table_keys
+                                .iter()
+                                .any(|(t, k)| t == &lookup.table_binding && k == key_name) =>
+                        {
+                            self.unwritten_guarded_keys.insert(key_name.clone());
+                            self.value(&lookup.key)
+                        }
+                        ExprIr::Identifier(key_name) => {
+                            self.require(key_name, Origin::Numeric) && self.value(&lookup.key)
+                        }
+                        ExprIr::Number(_)
+                        | ExprIr::UnaryPlus { .. }
+                        | ExprIr::UnaryMinusNumeric { .. } => self.value(&lookup.key),
+                        _ => false,
+                    },
+                }
+            }
             E::ForeignCall(..)
             | E::BigInt(..)
             | E::WellKnownSymbol(..)

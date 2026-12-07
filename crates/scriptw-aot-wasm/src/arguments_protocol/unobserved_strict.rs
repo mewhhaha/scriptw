@@ -658,6 +658,45 @@ impl BodyWalk {
             // and nothing else of the invocation, and that environment has
             // no slot for the binding.
             ExprIr::FunctionValue(_) => self.environment == EnvironmentUse::CannotNameArguments,
+            ExprIr::GuardedInlineCall(inline) => {
+                self.expression(&inline.callee)
+                    && inline
+                        .parameters
+                        .iter()
+                        .all(|param| unobserved_name(&param.binding) && self.expression(&param.arg))
+                    && inline
+                        .local_bindings
+                        .iter()
+                        .all(|local| unobserved_name(&local.name))
+                    && inline
+                        .fallback_args
+                        .iter()
+                        .all(|arg| self.expression(arg))
+                    && inline.body.iter().all(|stmt| self.statement(stmt))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                self.expression(&json.callee)
+                    && self.expression(&json.json_receiver)
+                    && json
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value))
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                unobserved_name(&lookup.table_binding)
+                    && self.expression(&lookup.key)
+                    && lookup
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value))
+                    && match &lookup.kind {
+                        scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                            callee,
+                            object_receiver,
+                        } => self.expression(callee) && self.expression(object_receiver),
+                        scriptw_ir::ConstantTableLookupKindIr::Get => true,
+                    }
+            }
             // No source arguments reads, direct eval, class execution or
             // uninspected child plan may authorize elision.
             _ => false,

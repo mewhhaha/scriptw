@@ -3649,6 +3649,49 @@ pub(crate) fn expr_references_function(expr: &TypedExpr, target: &FunctionId) ->
                     .is_some_and(|this_arg| expr_references_function(this_arg, target))
                 || args.iter().any(|arg| expr_references_function(arg, target))
         }
+        ExprIr::GuardedInlineCall(inline) => {
+            (!inline.direct && inline.target_id == *target)
+                || expr_references_function(&inline.callee, target)
+                || inline
+                    .parameters
+                    .iter()
+                    .any(|param| expr_references_function(&param.arg, target))
+                || inline
+                    .fallback_args
+                    .iter()
+                    .any(|arg| expr_references_function(arg, target))
+                || inline
+                    .body
+                    .iter()
+                    .any(|stmt| statement_references_function(stmt, target))
+        }
+        ExprIr::JsonStringifyPlainObject(json) => {
+            *target == StandardBuiltinId::JsonStringify.function_id()
+                || expr_references_function(&json.callee, target)
+                || expr_references_function(&json.json_receiver, target)
+                || json
+                    .entries
+                    .iter()
+                    .any(|(_, value)| expr_references_function(value, target))
+        }
+        ExprIr::ConstantTableLookup(lookup) => {
+            expr_references_function(&lookup.key, target)
+                || lookup
+                    .entries
+                    .iter()
+                    .any(|(_, value)| expr_references_function(value, target))
+                || match &lookup.kind {
+                    scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                        callee,
+                        object_receiver,
+                    } => {
+                        *target == StandardBuiltinId::ObjectHasOwn.function_id()
+                            || expr_references_function(callee, target)
+                            || expr_references_function(object_receiver, target)
+                    }
+                    scriptw_ir::ConstantTableLookupKindIr::Get => false,
+                }
+        }
         ExprIr::Construct { callee, args, .. } => {
             expr_references_function(callee, target)
                 || args.iter().any(|arg| expr_references_function(arg, target))
@@ -4231,6 +4274,17 @@ impl FunctionMetaRegistry {
     ) -> Self {
         self.closed_script = script;
         self
+    }
+
+    pub(crate) fn stable_global_target_matches(&self, name: &str, target_id: &FunctionId) -> bool {
+        self.closed_script
+            .as_ref()
+            .and_then(|script| script.stable_global(name))
+            == Some(target_id)
+    }
+
+    pub(crate) fn program_omits_legacy_reflection(&self) -> bool {
+        self.closed_script.is_some()
     }
 
     pub(crate) fn stable_global_entry(

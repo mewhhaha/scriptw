@@ -4431,6 +4431,52 @@ impl StringPool {
                     self.intern_string(name);
                 }
             }
+            ExprIr::GuardedInlineCall(inline) => {
+                self.uses_heap = true;
+                self.collect_expr(&inline.callee);
+                for param in &inline.parameters {
+                    self.collect_expr(&param.arg);
+                }
+                for arg in &inline.fallback_args {
+                    self.collect_expr(arg);
+                }
+                for stmt in &inline.body {
+                    self.collect_statement(stmt);
+                }
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                self.uses_heap = true;
+                self.collect_expr(&json.callee);
+                self.collect_expr(&json.json_receiver);
+                for (key, value) in &json.entries {
+                    self.intern_string(key);
+                    self.collect_expr(value);
+                }
+                if let Some(const_json) = &json.const_json {
+                    self.intern_string(const_json);
+                } else {
+                    crate::functions::inlined_call::for_each_json_plain_static_fragment(
+                        &json.entries,
+                        |fragment| self.intern_string(fragment),
+                    );
+                }
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                self.uses_heap = true;
+                if let scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                    callee,
+                    object_receiver,
+                } = &lookup.kind
+                {
+                    self.collect_expr(callee);
+                    self.collect_expr(object_receiver);
+                }
+                self.collect_expr(&lookup.key);
+                for (key, value) in &lookup.entries {
+                    self.intern_string(key);
+                    self.collect_expr(value);
+                }
+            }
             ExprIr::Undefined
             | ExprIr::ArrayHole
             | ExprIr::Null

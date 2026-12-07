@@ -219,7 +219,11 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // ABI 128 adds GlobalReadSiteMiss, CountedNarrowUnpack, LegacyActivationEnterMapped,
 // LegacyActivationLeaveMapped, AsyncFromSyncIteratorMethod, and AsyncGeneratorYieldStarStep,
 // plus per-name global read, per-shape CompactDataShape, and stable-global FunctionObject P globals.
-pub(crate) const LAYOUT_VERSION: u32 = 128;
+// ABI 129 adds pre-classified BoundFunction fast-call metadata (FAST_CALL_KIND, DIRECT_TARGET),
+// cached data/accessor property descriptor shapes, JsonParseEscapedString, JsonStringifyDynamic1..2,
+// LocalCall3, BoundLocalCall0..3 helpers, and local-argument entries for DataView getUint32/getFloat64,
+// TypedArray.prototype.buffer, and Object.getOwnPropertyDescriptor.
+pub(crate) const LAYOUT_VERSION: u32 = 129;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

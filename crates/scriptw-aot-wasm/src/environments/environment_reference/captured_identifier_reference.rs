@@ -64,6 +64,24 @@ impl FunctionBuilder<'_> {
             .ok_or_else(invalid)?;
         match storage {
             BindingStorage::EnvSlot { slot, .. } if slot == proof.slot() => Ok(storage),
+            BindingStorage::Local(_) => match proof.origin() {
+                scriptw_ir::ProvenBindingCellOrigin::Captured { entry_hops } => self
+                    .captured_bindings
+                    .iter()
+                    .find(|binding| {
+                        binding.name == proof.storage_name()
+                            && binding.source_name == source_name
+                            && binding.slot == proof.slot()
+                            && binding.hops == entry_hops
+                            && binding.immutable_before_use
+                    })
+                    .map(|binding| BindingStorage::EnvSlot {
+                        slot: binding.slot,
+                        hops: self.captured_binding_hops(binding),
+                    })
+                    .ok_or_else(invalid),
+                scriptw_ir::ProvenBindingCellOrigin::Owned => Err(invalid()),
+            },
             _ => Err(invalid()),
         }
     }
@@ -253,6 +271,19 @@ impl FunctionBuilder<'_> {
                 let storage = self
                     .lookup_binding(storage_name)
                     .or_else(|| self.activation_owned_binding_storage(storage_name))
+                    .map(|storage| match storage {
+                        BindingStorage::Local(_) => self
+                            .captured_bindings
+                            .iter()
+                            .find(|capture| {
+                                capture.name == *storage_name && capture.immutable_before_use
+                            })
+                            .map_or(storage, |capture| BindingStorage::EnvSlot {
+                                slot: capture.slot,
+                                hops: self.captured_binding_hops(capture),
+                            }),
+                        other => other,
+                    })
                     .ok_or_else(|| EmitError::unsupported(
                         "compiler invariant: suspended declarative Reference has no real BindingCell",
                     ))?;

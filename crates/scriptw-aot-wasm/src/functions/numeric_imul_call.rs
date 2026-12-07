@@ -161,12 +161,24 @@ impl FunctionBuilder<'_> {
         } else {
             self.emit_current_native_builtin_or_branch(callee, builtin, fallback, function);
         }
-        let bits = schema.reserve_i64_local(function);
         if let Some(constant_bits) = literal_bits {
-            function.instruction(&Instruction::F64Const(Ieee64::from(f64::from_bits(
-                constant_bits,
-            ))));
+            let input = f64::from_bits(constant_bits);
+            let folded = match builtin {
+                StandardBuiltinId::MathFloor => input.floor(),
+                StandardBuiltinId::MathCeil => input.ceil(),
+                StandardBuiltinId::MathTrunc => input.trunc(),
+                StandardBuiltinId::MathAbs => input.abs(),
+                StandardBuiltinId::MathSqrt => input.sqrt(),
+                _ => unreachable!("unary math builtin validated above"),
+            };
+            let folded_bits = if folded.is_nan() {
+                0x7ff8_0000_0000_0000u64
+            } else {
+                folded.to_bits()
+            };
+            output.set_scalar(ScalarValue::NumberBits(folded_bits as i64), function);
         } else {
+            let bits = schema.reserve_i64_local(function);
             let arg = arg.as_ref().expect("non-literal operand evaluated");
             arg.tag().load(function);
             function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
@@ -174,12 +186,12 @@ impl FunctionBuilder<'_> {
             self.emit_branch_if_to_target(fallback, function);
             arg.scalar().load(function);
             function.instruction(&Instruction::F64ReinterpretI64);
+            function.instruction(&op);
+            function.instruction(&Instruction::I64ReinterpretF64);
+            bits.store(function);
+            output.set_number(bits, function);
+            schema.release_i64_local(bits, function);
         }
-        function.instruction(&op);
-        function.instruction(&Instruction::I64ReinterpretF64);
-        bits.store(function);
-        output.set_number(bits, function);
-        schema.release_i64_local(bits, function);
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);

@@ -21,6 +21,7 @@ mod quote;
 mod reviver;
 mod stringify;
 mod stringify_plain;
+pub(crate) use stringify_plain::JsonIntegerPass;
 mod stringify_replacer;
 use stringify_replacer::{
     JsonStringifyReplacerFunctionLocals, JsonStringifyReplacerInvocationLocals,

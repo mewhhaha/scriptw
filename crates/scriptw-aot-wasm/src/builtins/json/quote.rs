@@ -568,7 +568,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
     }
 
-    pub(super) fn emit_json_quote_stop_latin1(
+    pub(crate) fn emit_json_quote_stop_latin1(
         &mut self,
         unit: I32Local,
         stop: ControlTarget,

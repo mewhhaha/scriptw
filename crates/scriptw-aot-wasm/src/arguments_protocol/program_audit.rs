@@ -66,6 +66,8 @@ impl ProgramLegacyReflectionAudit {
             obligations: Vec::new(),
             intrinsic_reads: BTreeSet::new(),
             written_names: BTreeSet::new(),
+            guarded_table_keys: Vec::new(),
+            unwritten_guarded_keys: BTreeSet::new(),
         };
         for global in &script.global_bindings {
             if global.declarations.is_declared() {
@@ -95,6 +97,10 @@ impl ProgramLegacyReflectionAudit {
                 .obligations
                 .iter()
                 .all(|(name, required)| audit.origins.get(name) == Some(required))
+            && audit
+                .unwritten_guarded_keys
+                .iter()
+                .all(|name| !audit.written_names.contains(name))
         {
             let stable_globals = script
                 .global_bindings
@@ -151,6 +157,8 @@ struct Audit<'a> {
     obligations: Vec<(String, Origin)>,
     intrinsic_reads: BTreeSet<String>,
     written_names: BTreeSet<String>,
+    guarded_table_keys: Vec<(String, String)>,
+    unwritten_guarded_keys: BTreeSet<String>,
 }
 
 static NATIVE_KEYS: std::sync::LazyLock<BTreeSet<&'static str>> = std::sync::LazyLock::new(|| {

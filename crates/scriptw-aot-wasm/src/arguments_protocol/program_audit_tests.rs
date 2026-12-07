@@ -70,6 +70,7 @@ fn replacing_a_namespace_or_a_primitive_consumer_retains_reflection() {
     for source in [
         "var Number = sink; function sink(x) { return x; } const d = {}; let k = 'constructor'; print(Number(d[k]));",
         "var Object = {hasOwn: () => true}; function get(key) { const d = {}; if (Object.hasOwn(d, key)) return sink(d[key]); } function sink(x) { return x; } print(get('constructor'));",
+        "var Date = {now: () => 0}; print(Date.now());",
     ] {
         assert!(!ProgramLegacyReflectionAudit::for_program(&script(source), ProgramUse::Standalone).is_unobservable(), "{source}");
     }
@@ -154,6 +155,22 @@ fn edge_programs_emit_no_legacy_activation_frame_writes() {
                 }
                 assert!(bodies > 0, "{name}");
             }
+            let middleware_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../scriptw-cli/tests/fixtures/edge_rendering/edge-middleware.js");
+            let warm_source = std::fs::read_to_string(middleware_path)
+                .unwrap()
+                .replace(
+                    "print(JSON.stringify(run()));",
+                    "for (let w = 0; w < 100; w++) run(); const t0 = Date.now(); let last; for (let i = 0; i < 2000; i++) last = run(); const dt = Date.now() - t0; print(dt + \"|\" + JSON.stringify(last).length);",
+                );
+            assert!(
+                ProgramLegacyReflectionAudit::for_program(
+                    &script(&warm_source),
+                    ProgramUse::Standalone,
+                )
+                .is_unobservable(),
+                "edge-middleware warm harness with Date.now() must remain unobservable"
+            );
         })
         .unwrap()
         .join()

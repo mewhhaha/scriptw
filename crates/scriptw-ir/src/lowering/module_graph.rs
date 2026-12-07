@@ -213,6 +213,7 @@ fn lower_graph(
     }
     if let Some(prelude) = prelude {
         compile_module_prelude(&mut program, prelude, host_surface_policy, &mut allocations);
+        crate::optimize::optimize_program(&mut program);
     }
     program
 }

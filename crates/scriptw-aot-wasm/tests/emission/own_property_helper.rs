@@ -122,9 +122,14 @@ fn recursive_own_property_returns_whole_completion_and_actual_private_descriptor
             1,
             "{name} acquires a private snapshot"
         );
+        // Complete 4-field public descriptors now construct directly into a
+        // cached InlineCompactDataStorage shape without dictionary property
+        // appends; verify each public builtin still allocates a GC descriptor
+        // object rather than leaking the private PropertyDescriptor struct.
         assert!(
-            call_count(body, append) > 0,
-            "{name} publishes fresh observable fields"
+            body.iter()
+                .any(|op| matches!(op, Operator::StructNew { .. })),
+            "{name} publishes a fresh public descriptor object"
         );
         for consumer in [kernel, read_body, advance_body] {
             assert!(

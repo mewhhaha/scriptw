@@ -1,15 +1,16 @@
 //! The actual callable's published typed entry is the guard, including across P.
 //! A planned source target's code identity proves its entry without reading it.
+use super::bound_function_allocation::BoundFastCallKind;
 use super::*;
 use crate::function_entry::{
     LocalArgumentCallInputs, LocalArgumentsArity, LocalArgumentsCallableRole,
     PlannedLocalArgumentsEntry,
 };
 use crate::gc_types::{
-    CompletionLocals, CountedNarrowCallable, ExecutableCode, ExecutableCodeSchema,
-    ExtendedLocalArgumentsCallable, FunctionContextSchema, FunctionLocal, FunctionObject,
-    FunctionObjectSchema, GcI32Constant, GcLocal, I32Local, LocalArgumentsCallable, ValueLocals,
-    WideLocalArgumentsCallable,
+    BoundFunction, BoundFunctionSchema, CompletionLocals, CountedNarrowCallable, ExecutableCode,
+    ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionContextSchema, FunctionLocal,
+    FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
+    LocalArgumentsCallable, StoredValue, ValueLocals, WideLocalArgumentsCallable,
 };
 
 impl FunctionBuilder<'_> {
@@ -278,7 +279,7 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<bool, EmitError> {
         use crate::runtime_helpers::{
-            LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
+            LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments, LocalCall3Arguments,
         };
 
         if !matches!(continuation, CallContinuation::Continue) {
@@ -300,6 +301,7 @@ impl FunctionBuilder<'_> {
             [] => call!(LocalCall0Arguments),
             [first] => call!(LocalCall1Arguments, first),
             [first, second] => call!(LocalCall2Arguments, first, second),
+            [first, second, third] => call!(LocalCall3Arguments, first, second, third),
             _ => return Ok(false),
         }
         Ok(true)
@@ -538,9 +540,17 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) {
+        let try_bound = matches!(continuation, CallContinuation::Continue)
+            && arguments.len() <= 3
+            && self.runtime_helper_base.is_some();
         let schema = self.runtime_schema();
         let fallback = self.open_frame(ControlFrameKind::Block, function);
-        let callable = self.emit_local_argument_callable_or_branch(callee, fallback, function);
+        let not_function = if try_bound {
+            self.open_frame(ControlFrameKind::Block, function)
+        } else {
+            fallback
+        };
+        let callable = self.emit_local_argument_callable_or_branch(callee, not_function, function);
         let code = schema.reserve_gc_local(function).initialize(
             schema
                 .field(FunctionObjectSchema::CODE)
@@ -563,8 +573,306 @@ impl FunctionBuilder<'_> {
         );
         code.clear(function);
         callable.clear(function);
+        if try_bound {
+            self.emit_branch_to_target(fallback, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            self.emit_bound_local_call_or_branch(
+                callee,
+                arguments,
+                success,
+                continuation,
+                fallback,
+                result,
+                function,
+            );
+        }
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+    }
+
+    fn emit_bound_local_call_or_branch(
+        &mut self,
+        callee: &ValueLocals,
+        arguments: &[&ValueLocals],
+        success: LocalCallSuccess,
+        continuation: &CallContinuation,
+        fallback: ControlTarget,
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        use crate::runtime_helpers::{
+            BoundLocalCall0Arguments, BoundLocalCall1Arguments, BoundLocalCall2Arguments,
+            BoundLocalCall3Arguments,
+        };
+        let Some(base) = self.runtime_helper_base else {
+            return;
+        };
+        let schema = self.runtime_schema();
+        let bound = schema.reserve_non_null_gc_local(function).initialize(
+            callee.sealed_reference_or_branch::<BoundFunction>(
+                schema,
+                self.local_branch_label(fallback),
+                function,
+            ),
+            function,
+        );
+        let realm = self.load_current_realm(function);
+        macro_rules! call_bound {
+            ($row:ident $(, $arg:ident)*) => {{
+                schema
+                    .call_helper(
+                        $row::new(
+                            &bound,
+                            $($arg,)*
+                            &realm,
+                            self.current_environment(),
+                            self.current_program(),
+                        ),
+                        base,
+                        function,
+                    )
+                    .store(result, function);
+            }};
+        }
+        match arguments {
+            [] => call_bound!(BoundLocalCall0Arguments),
+            [first] => call_bound!(BoundLocalCall1Arguments, first),
+            [first, second] => call_bound!(BoundLocalCall2Arguments, first, second),
+            [first, second, third] => call_bound!(BoundLocalCall3Arguments, first, second, third),
+            _ => unreachable!("bound local call helper handles 0..=3 arguments"),
+        }
+        realm.clear(function);
+        bound.clear(function);
+        self.emit_local_call_success(success, continuation, function);
+    }
+
+    /// Zero-allocation local-arguments dispatch for pre-classified `BoundFunction`
+    /// callables (`Uncurry`, `CallForward`, `DirectBind`) with 0..=3 arguments.
+    /// Generic bound functions, non-`FunctionObject` `CallForward` callees, and
+    /// targets without a local-arguments entry fall back to `ProxyCall`.
+    fn emit_bound_local_call_dispatch(
+        &mut self,
+        bound: &GcLocal<BoundFunction>,
+        arguments: &[&ValueLocals],
+        result: &CompletionLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        let fallback = self.open_frame(ControlFrameKind::Block, function);
+        let kind = schema.reserve_i32_local(function);
+        schema
+            .field(BoundFunctionSchema::FAST_CALL_KIND)
+            .read(bound, schema, function)
+            .store(kind, function);
+
+        // Uncurry: `Function.prototype.call.bind(fn)` -> `fn.call(arg0, arg1...)`.
+        kind.load(function);
+        function.instruction(&Instruction::I32Const(BoundFastCallKind::Uncurry.code()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let target = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(BoundFunctionSchema::DIRECT_TARGET)
+                .read(bound, schema, function)
+                .reference()
+                .require_non_null(function),
+            function,
+        );
+        let code = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&target, schema, function)
+                .reference(),
+            function,
+        );
+        if let Some((first, rest)) = arguments.split_first() {
+            let call_target = LocalCallTarget {
+                callable: &target,
+                receiver: first,
+                arguments: rest,
+            };
+            self.emit_published_local_argument_call::<LocalArgumentsCallable>(
+                &call_target,
+                &code,
+                LocalCallSuccess::Branch(done),
+                &CallContinuation::Continue,
+                result,
+                function,
+            );
+        } else {
+            let undefined = schema.reserve_value_local(function);
+            undefined.set_undefined(function);
+            let call_target = LocalCallTarget {
+                callable: &target,
+                receiver: &undefined,
+                arguments: &[],
+            };
+            self.emit_published_local_argument_call::<LocalArgumentsCallable>(
+                &call_target,
+                &code,
+                LocalCallSuccess::Branch(done),
+                &CallContinuation::Continue,
+                result,
+                function,
+            );
+            undefined.clear(function);
+        }
+        code.clear(function);
+        target.clear(function);
+        self.emit_branch_to_target(fallback, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // CallForward: `Function.prototype.call.bind(Function.prototype.call)`
+        // -> `arg0.call(arg1, arg2...)` when `arg0` is a concrete `FunctionObject`.
+        if let Some((callee_arg, after_callee)) = arguments.split_first() {
+            kind.load(function);
+            function.instruction(&Instruction::I32Const(
+                BoundFastCallKind::CallForward.code(),
+            ));
+            function.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, function);
+            let target =
+                self.emit_local_argument_callable_or_branch(callee_arg, fallback, function);
+            let code = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(FunctionObjectSchema::CODE)
+                    .read(&target, schema, function)
+                    .reference(),
+                function,
+            );
+            if let Some((receiver_arg, rest)) = after_callee.split_first() {
+                let call_target = LocalCallTarget {
+                    callable: &target,
+                    receiver: receiver_arg,
+                    arguments: rest,
+                };
+                self.emit_published_local_argument_call::<LocalArgumentsCallable>(
+                    &call_target,
+                    &code,
+                    LocalCallSuccess::Branch(done),
+                    &CallContinuation::Continue,
+                    result,
+                    function,
+                );
+            } else {
+                let undefined = schema.reserve_value_local(function);
+                undefined.set_undefined(function);
+                let call_target = LocalCallTarget {
+                    callable: &target,
+                    receiver: &undefined,
+                    arguments: &[],
+                };
+                self.emit_published_local_argument_call::<LocalArgumentsCallable>(
+                    &call_target,
+                    &code,
+                    LocalCallSuccess::Branch(done),
+                    &CallContinuation::Continue,
+                    result,
+                    function,
+                );
+                undefined.clear(function);
+            }
+            code.clear(function);
+            target.clear(function);
+            self.emit_branch_to_target(fallback, function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+        }
+
+        // DirectBind: `fn.bind(thisArg)` with empty bound arguments.
+        kind.load(function);
+        function.instruction(&Instruction::I32Const(
+            BoundFastCallKind::DirectBind.code(),
+        ));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        let target = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(BoundFunctionSchema::DIRECT_TARGET)
+                .read(bound, schema, function)
+                .reference()
+                .require_non_null(function),
+            function,
+        );
+        let code = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&target, schema, function)
+                .reference(),
+            function,
+        );
+        let stored_this = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(BoundFunctionSchema::THIS_VALUE)
+                .read(bound, schema, function)
+                .reference(),
+            function,
+        );
+        let bound_this = schema.reserve_value_local(function);
+        schema
+            .struct_type::<StoredValue>()
+            .read_into(&stored_this, &bound_this, schema, function);
+        stored_this.clear(function);
+        let call_target = LocalCallTarget {
+            callable: &target,
+            receiver: &bound_this,
+            arguments,
+        };
+        match LocalArgumentsArity::for_actuals(arguments.len()) {
+            Some(LocalArgumentsArity::Narrow) => {
+                self.emit_published_local_argument_call::<LocalArgumentsCallable>(
+                    &call_target,
+                    &code,
+                    LocalCallSuccess::Branch(done),
+                    &CallContinuation::Continue,
+                    result,
+                    function,
+                );
+            }
+            Some(LocalArgumentsArity::Wide) => {
+                self.emit_published_local_argument_call::<WideLocalArgumentsCallable>(
+                    &call_target,
+                    &code,
+                    LocalCallSuccess::Branch(done),
+                    &CallContinuation::Continue,
+                    result,
+                    function,
+                );
+            }
+            _ => unreachable!("bound local call helper handles 0..=3 arguments"),
+        }
+        bound_this.clear(function);
+        code.clear(function);
+        target.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        schema.release_i32_local(kind, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+
+        function.rarely_reached();
+        let callee = schema.reserve_value_local(function);
+        callee.set_reference(bound, schema, function);
+        let undefined_this = schema.reserve_value_local(function);
+        undefined_this.set_undefined(function);
+        self.emit_local_argument_call_fallback(
+            &callee,
+            &undefined_this,
+            arguments,
+            &CallContinuation::Continue,
+            result,
+            function,
+        )?;
+        undefined_this.clear(function);
+        callee.clear(function);
+
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        Ok(())
     }
 
     pub(crate) fn emit_local_argument_callable_or_branch(
@@ -914,4 +1222,59 @@ local_call_helper!(
     LocalCall2Parameters,
     first,
     second
+);
+local_call_helper!(
+    compile_local_call_3_helper,
+    LocalCall3Parameters,
+    first,
+    second,
+    third
+);
+
+macro_rules! bound_local_call_helper {
+    ($compile:ident, $parameters:ident $(, $argument:ident)*) => {
+        impl FunctionBuilder<'_> {
+            pub(crate) fn $compile(&mut self) -> Result<Function, EmitError> {
+                use crate::runtime_helpers::{HelperParameters, $parameters};
+
+                let mut function = self.begin_helper_body($parameters::ID);
+                let parameters = self.helper_parameters::<$parameters>(&mut function);
+                let result = self.runtime_schema().reserve_completion(&mut function);
+                self.emit_native_recursion_guard(&result, &mut function, |builder, function| {
+                    builder.emit_bound_local_call_dispatch(
+                        &parameters.bound,
+                        &[$(&parameters.$argument),*],
+                        &result,
+                        function,
+                    )
+                })?;
+                result.emit(&mut function);
+                result.clear(&mut function);
+                self.clear_helper_execution_realm(&mut function);
+                parameters.release(&mut function);
+                function.instruction(&Instruction::End);
+                Ok(self.finish_function(function))
+            }
+        }
+    };
+}
+
+bound_local_call_helper!(compile_bound_local_call_0_helper, BoundLocalCall0Parameters);
+bound_local_call_helper!(
+    compile_bound_local_call_1_helper,
+    BoundLocalCall1Parameters,
+    first
+);
+bound_local_call_helper!(
+    compile_bound_local_call_2_helper,
+    BoundLocalCall2Parameters,
+    first,
+    second
+);
+bound_local_call_helper!(
+    compile_bound_local_call_3_helper,
+    BoundLocalCall3Parameters,
+    first,
+    second,
+    third
 );

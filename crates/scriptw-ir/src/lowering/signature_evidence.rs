@@ -115,6 +115,25 @@ impl ScriptLowerer<'_> {
         }
     }
 
+    fn captures_are_immutable_const(&self, plan: &FunctionPlan<'_>) -> bool {
+        plan.captures.iter().all(|(storage_name, capture)| {
+            capture.mode == BindingMode::Const
+                && !matches!(
+                    storage_name.as_str(),
+                    LEXICAL_THIS_NAME | LEXICAL_ARGUMENTS_NAME | LEXICAL_NEW_TARGET_NAME
+                )
+                && self
+                    .analysis
+                    .environment_plans
+                    .get(&capture.environment_id)
+                    .is_some_and(|env| !env.eval_visible)
+                && self
+                    .analysis
+                    .captured_binding_initialization(capture.environment_id, storage_name)
+                    == CapturedBindingInitializationIr::BeforeAnyReference
+        })
+    }
+
     fn can_specialize_function_body(&self, function_id: &FunctionId) -> bool {
         // Cloning an outer body does not clone its class execution owners or
         // remap the constructors, fields and accessors that reference them.
@@ -129,7 +148,7 @@ impl ScriptLowerer<'_> {
             .function_plans
             .get(function_id)
             .is_some_and(|plan| {
-                plan.captures.is_empty()
+                self.captures_are_immutable_const(plan)
                     && match &plan.to_string_representation {
                         CallableToStringRepresentation::ExactSource(source) => {
                             source.len() <= MAX_SPECIALIZED_SOURCE_BYTES
@@ -707,7 +726,7 @@ impl ScriptLowerer<'_> {
         self.analysis
             .function_plans
             .get(function_id)
-            .is_some_and(|plan| !plan.captures.is_empty())
+            .is_some_and(|plan| !self.captures_are_immutable_const(plan))
     }
 
     fn function_captures_current_script_activation(&self, function_id: &FunctionId) -> bool {

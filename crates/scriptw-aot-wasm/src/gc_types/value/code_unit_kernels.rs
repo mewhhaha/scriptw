@@ -635,36 +635,13 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     end.load(function);
     start.load(function);
     function.instruction(&Instruction::I32Sub);
-    function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
     function.instruction(&Instruction::I32LtU);
     function.instruction(&Instruction::BrIf(0));
-
-    // Short keys and runs between escapes often end in the first chunk.
-    // Prove there is a longer run before assembling a vector.
-    let prefix_end = schema.reserve_i32_local(function);
-    start.load(function);
-    function.instruction(&Instruction::I32Const(I16X8_LANES));
-    function.instruction(&Instruction::I32Add);
-    prefix_end.store(function);
-    emit_json_parse_scalar_run(source, start, prefix_end, schema, function);
-    prefix_end.load(function);
-    function.instruction(&Instruction::I32Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    start.load(function);
-    function.instruction(&Instruction::Return);
-    function.instruction(&Instruction::End);
-    schema.release_i32_local(prefix_end, function);
 
     let vector = function.reserve_typed_local(ValType::V128);
     let stops = schema.reserve_i32_local(function);
     function.instruction(&Instruction::Loop(BlockType::Empty));
-    end.load(function);
-    start.load(function);
-    function.instruction(&Instruction::I32Sub);
-    function.instruction(&Instruction::I32Const(I16X8_LANES));
-    function.instruction(&Instruction::I32LtU);
-    function.instruction(&Instruction::BrIf(1));
-
     emit_load_code_unit_x8(source, start, vector, schema, function);
     function.instruction(&Instruction::LocalGet(vector));
     function.instruction(&Instruction::V128Const(splat_u16(0x0020)));
@@ -686,7 +663,12 @@ pub(crate) fn emit_json_parse_plain_run_kernel(
     function.instruction(&Instruction::Return);
     function.instruction(&Instruction::End);
     add_const(start, I16X8_LANES, function);
-    function.instruction(&Instruction::Br(0));
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I16X8_LANES));
+    function.instruction(&Instruction::I32GeU);
+    function.instruction(&Instruction::BrIf(0));
     function.instruction(&Instruction::End);
     function.instruction(&Instruction::End);
     schema.release_i32_local(stops, function);
@@ -856,6 +838,37 @@ impl StringConstruction {
             .store(stopped, function);
         advance(written, start, stopped, function);
         schema.release_i32_local(stopped, function);
+    }
+
+    /// Copies `source[0..length]` into `self.units[at..]` while every unit is
+    /// plain for QuoteJSONString, returning the stopped source index.
+    pub(crate) fn copy_json_plain_run(
+        &self,
+        at: I32Local,
+        source: &GcLocal<CodeUnitArray>,
+        length: I32Local,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> I32Local {
+        let start = schema.reserve_i32_local(function);
+        start.set_constant(0, function);
+        let stopped = schema.reserve_i32_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::JsonPlainRunArguments::new(
+                    source,
+                    start,
+                    length,
+                    &self.units,
+                    at,
+                ),
+                base,
+                function,
+            )
+            .store(stopped, function);
+        schema.release_i32_local(start, function);
+        stopped
     }
 }
 

@@ -1,9 +1,28 @@
 use super::*;
 use crate::emit::AccessorThrowRouting;
 use crate::gc_types::{
-    BoundFunction, CompletionLocals, GcLocal, GcOperand, I32Local, Nullable, ProxyObject,
+    BoundFunction, CompletionLocals, ExecutableCodeKind, ExecutableCodeSchema, FunctionObject,
+    FunctionObjectSchema, GcI32Constant, GcLocal, GcOperand, I32Local, Nullable, ProxyObject,
     StoredValue, StringValue, ValueArray, ValueLocals,
 };
+
+/// Immutable fast-call classification stored on each `BoundFunction` at `bind`
+/// time when `[[BoundArguments]]` is empty, enabling zero-allocation local-entry
+/// dispatch without inspecting `[[BoundTargetFunction]]` on every call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i32)]
+pub(crate) enum BoundFastCallKind {
+    Generic = 0,
+    DirectBind = 1,
+    Uncurry = 2,
+    CallForward = 3,
+}
+
+impl BoundFastCallKind {
+    pub(crate) const fn code(self) -> i32 {
+        self as i32
+    }
+}
 
 /// The deepest chain of nested bound functions `bind` creates, counting the
 /// callable Proxies between them, which forward the name.
@@ -90,6 +109,90 @@ impl FunctionBuilder<'_> {
                 .from_value(&bound_this, function),
             function,
         );
+        let fast_call_kind = schema.reserve_i32_local(function);
+        fast_call_kind.set_constant(BoundFastCallKind::Generic.code(), function);
+        let direct_target = schema
+            .reserve_gc_local::<FunctionObject, Nullable>(function)
+            .initialize_null(schema, function);
+        schema
+            .array_type::<ValueArray>()
+            .length(arguments, schema, function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        target.if_sealed_reference::<FunctionObject>(schema, function, |target_ref, function| {
+            let target_fn = schema
+                .reserve_gc_local(function)
+                .initialize(target_ref, function);
+            let code = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(FunctionObjectSchema::CODE)
+                    .read(&target_fn, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(ExecutableCodeSchema::KIND)
+                .read(&code, schema, function);
+            function.instruction(&Instruction::I32Const(
+                ExecutableCodeKind::StandardBuiltin.encode(),
+            ));
+            function.instruction(&Instruction::I32Eq);
+            schema
+                .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+                .read(&code, schema, function);
+            function.instruction(&Instruction::I32Const(
+                StandardBuiltinId::FunctionPrototypeCall.encode(),
+            ));
+            function.instruction(&Instruction::I32Eq);
+            function.instruction(&Instruction::I32And);
+            code.clear(function);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            bound_this.if_sealed_reference::<FunctionObject>(
+                schema,
+                function,
+                |bound_this_ref, function| {
+                    let bound_this_fn = schema
+                        .reserve_gc_local(function)
+                        .initialize(bound_this_ref, function);
+                    let bt_code = schema.reserve_gc_local(function).initialize(
+                        schema
+                            .field(FunctionObjectSchema::CODE)
+                            .read(&bound_this_fn, schema, function)
+                            .reference(),
+                        function,
+                    );
+                    schema
+                        .field(ExecutableCodeSchema::KIND)
+                        .read(&bt_code, schema, function);
+                    function.instruction(&Instruction::I32Const(
+                        ExecutableCodeKind::StandardBuiltin.encode(),
+                    ));
+                    function.instruction(&Instruction::I32Eq);
+                    schema
+                        .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+                        .read(&bt_code, schema, function);
+                    function.instruction(&Instruction::I32Const(
+                        StandardBuiltinId::FunctionPrototypeCall.encode(),
+                    ));
+                    function.instruction(&Instruction::I32Eq);
+                    function.instruction(&Instruction::I32And);
+                    bt_code.clear(function);
+                    function.instruction(&Instruction::If(BlockType::Empty));
+                    fast_call_kind.set_constant(BoundFastCallKind::CallForward.code(), function);
+                    function.instruction(&Instruction::Else);
+                    fast_call_kind.set_constant(BoundFastCallKind::Uncurry.code(), function);
+                    direct_target.replace(bound_this_fn.load(schema, function).nullable(), function);
+                    function.instruction(&Instruction::End);
+                    bound_this_fn.clear(function);
+                },
+            );
+            function.instruction(&Instruction::Else);
+            fast_call_kind.set_constant(BoundFastCallKind::DirectBind.code(), function);
+            direct_target.replace(target_fn.load(schema, function).nullable(), function);
+            function.instruction(&Instruction::End);
+            target_fn.clear(function);
+        });
+        function.instruction(&Instruction::End);
         let bound = schema.reserve_gc_local(function).initialize(
             schema.struct_type::<BoundFunction>().construct(
                 (
@@ -98,11 +201,15 @@ impl FunctionBuilder<'_> {
                     GcOperand::reference(&stored_this, schema),
                     GcOperand::reference(arguments, schema),
                     GcOperand::boolean_local(constructable),
+                    GcOperand::i32_local(fast_call_kind),
+                    GcOperand::reference(&direct_target, schema),
                 ),
                 function,
             ),
             function,
         );
+        direct_target.clear(function);
+        schema.release_i32_local(fast_call_kind, function);
         stored_this.clear(function);
         stored_target.clear(function);
 

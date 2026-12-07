@@ -57,7 +57,9 @@ pub(crate) use intl_numberformat::intl_number_format_pool_strings;
 pub(crate) use intl_pluralrules::intl_plural_rules_pool_strings;
 mod iterators;
 mod json;
-pub(crate) use json::{JsonParseFrameState, JsonReviverFrameState, JsonReviverPropertyRole};
+pub(crate) use json::{
+    JsonIntegerPass, JsonParseFrameState, JsonReviverFrameState, JsonReviverPropertyRole,
+};
 mod math;
 mod number;
 mod object;

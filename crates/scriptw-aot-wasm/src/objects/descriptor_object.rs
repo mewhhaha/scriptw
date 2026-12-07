@@ -50,6 +50,67 @@ impl FunctionBuilder<'_> {
         fields: &DescriptorObjectFields<'_>,
         function: &mut Function,
     ) -> Result<GcStackReference<OrdinaryObject>, EmitError> {
+        if let (
+            Presence::Present(value),
+            Presence::Present(writable),
+            Presence::Absent,
+            Presence::Absent,
+            Presence::Present(enumerable),
+            Presence::Present(configurable),
+        ) = (
+            &fields.value,
+            &fields.writable,
+            &fields.get,
+            &fields.set,
+            &fields.enumerable,
+            &fields.configurable,
+        ) {
+            return self.emit_compact_descriptor_with_prototype(
+                prototype,
+                |builder, proto, f| {
+                    builder.emit_alloc_compact_data_descriptor_object(
+                        proto,
+                        value,
+                        *writable,
+                        *enumerable,
+                        *configurable,
+                        f,
+                    )
+                },
+                function,
+            );
+        }
+        if let (
+            Presence::Absent,
+            Presence::Absent,
+            Presence::Present(get),
+            Presence::Present(set),
+            Presence::Present(enumerable),
+            Presence::Present(configurable),
+        ) = (
+            &fields.value,
+            &fields.writable,
+            &fields.get,
+            &fields.set,
+            &fields.enumerable,
+            &fields.configurable,
+        ) {
+            return self.emit_compact_descriptor_with_prototype(
+                prototype,
+                |builder, proto, f| {
+                    builder.emit_alloc_compact_accessor_descriptor_object(
+                        proto,
+                        get,
+                        set,
+                        *enumerable,
+                        *configurable,
+                        f,
+                    )
+                },
+                function,
+            );
+        }
+
         let schema = self.runtime_schema();
         let object = match prototype {
             DescriptorObjectPrototype::CurrentExecutionRealmObjectPrototype => {
@@ -120,6 +181,43 @@ impl FunctionBuilder<'_> {
         let result = object.load(schema, function);
         object.clear(function);
         Ok(result)
+    }
+
+    fn emit_compact_descriptor_with_prototype(
+        &mut self,
+        prototype: DescriptorObjectPrototype<'_>,
+        allocate: impl FnOnce(
+            &mut Self,
+            Option<&ValueLocals>,
+            &mut Function,
+        ) -> Result<GcStackReference<OrdinaryObject>, EmitError>,
+        function: &mut Function,
+    ) -> Result<GcStackReference<OrdinaryObject>, EmitError> {
+        match prototype {
+            DescriptorObjectPrototype::CurrentExecutionRealmObjectPrototype => {
+                let schema = self.runtime_schema();
+                let realm = self.load_current_realm(function);
+                let proto = schema.reserve_value_local(function);
+                self.emit_load_non_array_realm_intrinsic(
+                    &realm,
+                    crate::functions::NonArrayRealmIntrinsicSlot::ObjectPrototype,
+                    &proto,
+                    function,
+                );
+                let object = schema
+                    .reserve_gc_local(function)
+                    .initialize(allocate(self, Some(&proto), function)?, function);
+                proto.clear(function);
+                realm.clear(function);
+                let result = object.load(schema, function);
+                object.clear(function);
+                Ok(result)
+            }
+            DescriptorObjectPrototype::ObjectPrototypeLocal(proto) => {
+                allocate(self, Some(proto), function)
+            }
+            DescriptorObjectPrototype::PrivateCarrier => allocate(self, None, function),
+        }
     }
 
     fn emit_descriptor_object_field(

@@ -2571,6 +2571,114 @@ pub enum ExprIr {
         lhs: Box<TypedExpr>,
         rhs: Box<TypedExpr>,
     },
+    /// A call site whose target function body has been inlined with a runtime
+    /// identity guard (or proven direct when `direct == true`).
+    GuardedInlineCall(Box<GuardedInlineCallIr>),
+    /// Fused `JSON.stringify({ k1: v1, ... })` on a plain object literal with
+    /// at most 6 distinct static non-index data properties (none `"toJSON"` or
+    /// `"__proto__"`, no getters, spreads, or computed keys).
+    JsonStringifyPlainObject(Box<JsonStringifyPlainObjectIr>),
+    /// Scalar-replaced lookup (`Object.hasOwn(table, key)` or `table[key]`) on
+    /// a non-escaping `const` plain object literal with pure primitive values.
+    ConstantTableLookup(Box<ConstantTableLookupIr>),
+}
+
+/// Observable call-activation effects of an inlined body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InlineCallEffects {
+    /// Pure closed computation: no throw, no nested call, no observable
+    /// source activation or stack depth.
+    Closed,
+    /// May throw or invoke other code inside a strict inlined body.
+    StrictActivation,
+    /// May throw or invoke other code inside a sloppy inlined body.
+    SloppyActivation,
+}
+
+/// One argument-to-local binding evaluated on the guarded-inline fast path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlinedParameterIr {
+    pub binding: String,
+    pub arg: TypedExpr,
+}
+
+/// One freshly renamed local binding owned by an inlined call's scope
+/// (parameters, inlined body locals, and the result binding).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalBindingIr {
+    pub name: String,
+    pub mode: BindingMode,
+    pub kind: ValueKind,
+}
+
+/// A call site whose target function body has been inlined with a runtime
+/// identity guard (or proven direct when `direct == true`).
+///
+/// Evaluation order (ECMA-262 13.3.6.2):
+/// 1. Evaluate `callee` ONCE first.
+/// 2. If `!direct`, check that `callee` is the current Realm's `FunctionObject`
+///    for `target_id`. On guard miss, evaluate `fallback_args` left-to-right
+///    and invoke `callee` normally (never evaluating `parameters` or `body`).
+/// 3. On guard hit (or when `direct == true`), bind `local_bindings` in a fresh
+///    local scope (defaulting to `undefined`), evaluate `parameters` left to
+///    right into each `param.binding`, then execute `body` inside a labelled
+///    breakable region named `return_label`. Every `Return(e)` in `body` has
+///    been rewritten to assign `result_binding` and break to `return_label`.
+/// 4. Yield `result_binding`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardedInlineCallIr {
+    pub callee: TypedExpr,
+    pub target_id: FunctionId,
+    pub direct: bool,
+    pub parameters: Vec<InlinedParameterIr>,
+    pub local_bindings: Vec<LocalBindingIr>,
+    pub body: Vec<StatementIr>,
+    pub return_label: String,
+    pub result_binding: String,
+    pub strict: bool,
+    pub effects: InlineCallEffects,
+    pub fallback_args: Vec<TypedExpr>,
+    pub value_info: ValueInfo,
+}
+
+/// Fused `JSON.stringify({ k1: v1, ... })` on a plain object literal with at
+/// most 6 distinct static non-index data properties (none `"toJSON"` or
+/// `"__proto__"`, no getters, spreads, or computed keys).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JsonStringifyPlainObjectIr {
+    pub callee: TypedExpr,
+    pub json_receiver: TypedExpr,
+    pub entries: Vec<(String, TypedExpr)>,
+    pub const_json: Option<String>,
+}
+
+/// Operation kind for a scalar-replaced constant object literal lookup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstantTableLookupKindIr {
+    /// `Object.hasOwn(table, key)` preserving `callee` and `object_receiver`
+    /// so AOT guards `%Object.hasOwn%` and lazily materializes `table_binding`
+    /// on guard miss (preserving mutation & identity semantics).
+    HasOwn {
+        callee: TypedExpr,
+        object_receiver: TypedExpr,
+    },
+    /// `table[key]` / `table.staticKey` returning the matching literal when
+    /// `table_binding` has not been materialized and `key` is a matching String,
+    /// falling back to lazy materialization + ordinary `Get` otherwise.
+    Get,
+}
+
+/// Scalar-replaced lookup against a non-escaping `const` plain object literal
+/// (`<= 8` distinct static non-index string keys, none `"__proto__"`, pure
+/// primitive literal values). `table_binding` names the lazily materialized
+/// local slot (initialized to `undefined` until a cold fallback materializes
+/// the object).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConstantTableLookupIr {
+    pub table_binding: String,
+    pub kind: ConstantTableLookupKindIr,
+    pub key: TypedExpr,
+    pub entries: Vec<(String, TypedExpr)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3441,6 +3549,14 @@ pub struct CapturedBindingIr {
     pub slot: u32,
     pub hops: u32,
     pub initialization: CapturedBindingInitializationIr,
+    /// Proven immutable before any closure reference (`!eval_visible`,
+    /// `BeforeAnyReference`, and either `Const` or whole-program write scan
+    /// proves zero post-initialization writes).
+    pub immutable_before_use: bool,
+    /// True when this `BeforeAnyReference` `Const` capture had all of its reads
+    /// in the function body folded away by constant propagation (so AOT may
+    /// skip loading its cell at entry while preserving the lexical capture graph).
+    pub dead_after_folding: bool,
 }
 
 /// Whether a capturing body can observe its captured cell uninitialized.
@@ -4808,6 +4924,15 @@ pub(crate) fn statement_contains_async_for_in(statement: &StatementIr) -> bool {
     let mut counts = IrSummaryCounts::default();
     counts.visit_statement(statement);
     counts.async_for_in_owners != 0
+}
+
+pub(crate) fn function_references_storage(function: &FunctionIr, storage_name: &str) -> bool {
+    let mut counts = IrSummaryCounts {
+        tracked_storage: Some(storage_name.to_string()),
+        ..Default::default()
+    };
+    counts.visit_function(function);
+    counts.storage_seen
 }
 
 impl ProgramIr {
@@ -6822,6 +6947,73 @@ impl IrSummaryCounts {
             ExprIr::Symbol { description } => {
                 if let Some(description) = description {
                     self.visit_expr(description);
+                }
+            }
+            ExprIr::GuardedInlineCall(inline) => {
+                // For historical source-program summary counts, treat an
+                // inlined call as one call evaluating its callee and source
+                // arguments; storage and scalar-exponentiation queries visit
+                // the full inlined body, locals, and fallback arguments.
+                self.calls += 1;
+                self.indirect_calls += 1;
+                self.global_default_this_calls += 1;
+                self.visit_expr(&inline.callee);
+                if self.tracked_storage.is_some() || self.scalar_exponentiation.is_some() {
+                    for binding in &inline.local_bindings {
+                        self.track_storage(&binding.name);
+                    }
+                    self.track_storage(&inline.result_binding);
+                    for param in &inline.parameters {
+                        self.track_storage(&param.binding);
+                        self.visit_expr(&param.arg);
+                    }
+                    for statement in &inline.body {
+                        self.visit_statement(statement);
+                    }
+                    for arg in &inline.fallback_args {
+                        self.visit_expr(arg);
+                    }
+                } else {
+                    for param in &inline.parameters {
+                        self.visit_expr(&param.arg);
+                    }
+                }
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                if self.tracked_storage.is_some() || self.scalar_exponentiation.is_some() {
+                    self.visit_expr(&json.json_receiver);
+                }
+                self.calls += 1;
+                self.indirect_calls += 1;
+                self.global_default_this_calls += 1;
+                self.objects += 1;
+                self.visit_expr(&json.callee);
+                for (_, value) in &json.entries {
+                    self.visit_expr(value);
+                }
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                self.track_storage(&lookup.table_binding);
+                match &lookup.kind {
+                    ConstantTableLookupKindIr::HasOwn {
+                        callee,
+                        object_receiver,
+                    } => {
+                        if self.tracked_storage.is_some() || self.scalar_exponentiation.is_some() {
+                            self.visit_expr(object_receiver);
+                        }
+                        self.calls += 1;
+                        self.indirect_calls += 1;
+                        self.global_default_this_calls += 1;
+                        self.visit_expr(callee);
+                    }
+                    ConstantTableLookupKindIr::Get => {
+                        self.property_reads += 1;
+                    }
+                }
+                self.visit_expr(&lookup.key);
+                for (_, value) in &lookup.entries {
+                    self.visit_expr(value);
                 }
             }
             ExprIr::Undefined

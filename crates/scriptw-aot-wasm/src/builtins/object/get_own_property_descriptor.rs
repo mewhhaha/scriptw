@@ -50,6 +50,62 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
+        // Direct fast path for sealed OrdinaryObjects with CompactDataStorage
+        // and an already-String key: avoids ToObject, PropertyKeyLocals,
+        // PropertyDescriptor allocation, and the ObjectGetOwnProperty helper.
+        let compact_fallback = self.open_frame(ControlFrameKind::Block, function);
+        let value = schema.reserve_value_local(function);
+        let attributes = schema.reserve_i32_local(function);
+        let found = schema.reserve_i32_local(function);
+        self.emit_compact_ordinary_own_data_descriptor_or_branch(
+            &input,
+            &key_value,
+            &value,
+            attributes,
+            found,
+            compact_fallback,
+            function,
+        );
+        output.initialize(function);
+        found.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        let writable = schema.reserve_i32_local(function);
+        let enumerable = schema.reserve_i32_local(function);
+        let configurable = schema.reserve_i32_local(function);
+        for (mask, destination) in [
+            (DescriptorMask::WRITABLE, writable),
+            (DescriptorMask::ENUMERABLE, enumerable),
+            (DescriptorMask::CONFIGURABLE, configurable),
+        ] {
+            attributes.load(function);
+            function.instruction(&Instruction::I32Const(mask.as_i32()));
+            function.instruction(&Instruction::I32And);
+            destination.store(function);
+        }
+        self.emit_native_descriptor_object(
+            &DescriptorObjectFields {
+                value: Presence::Present(&value),
+                writable: Presence::Present(DescriptorFlag::BooleanPayload(writable)),
+                get: Presence::Absent,
+                set: Presence::Absent,
+                enumerable: Presence::Present(DescriptorFlag::BooleanPayload(enumerable)),
+                configurable: Presence::Present(DescriptorFlag::BooleanPayload(configurable)),
+            },
+            &output,
+            function,
+        )?;
+        for local in [configurable, enumerable, writable] {
+            schema.release_i32_local(local, function);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        schema.release_i32_local(found, function);
+        schema.release_i32_local(attributes, function);
+        value.clear(function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+
         // ToObject precedes ToPropertyKey, including the null/undefined throw.
         self.emit_value_to_object_locals(&input, &pending, function)?;
         output.copy_from(&pending, function);
@@ -153,7 +209,6 @@ impl FunctionBuilder<'_> {
             .read(record, schema, function)
             .store(flags, function);
         let accessor = schema.reserve_i32_local(function);
-        let data = schema.reserve_i32_local(function);
         let writable = schema.reserve_i32_local(function);
         let enumerable = schema.reserve_i32_local(function);
         let configurable = schema.reserve_i32_local(function);
@@ -166,25 +221,12 @@ impl FunctionBuilder<'_> {
             flags.load(function);
             function.instruction(&Instruction::I32Const(mask.as_i32()));
             function.instruction(&Instruction::I32And);
-            function.instruction(&Instruction::I32Eqz);
-            function.instruction(&Instruction::I32Eqz);
             destination.store(function);
         }
         accessor.load(function);
-        function.instruction(&Instruction::I32Eqz);
-        data.store(function);
-        let value = schema.reserve_value_local(function);
+        self.open_frame(ControlFrameKind::If, function);
         let getter = schema.reserve_value_local(function);
         let setter = schema.reserve_value_local(function);
-        let property_value = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(PropertyDescriptorSchema::VALUE)
-                .read(record, schema, function)
-                .reference(),
-            function,
-        );
-        self.emit_property_value_into(&property_value, &value, function);
-        property_value.clear(function);
         for (field, destination) in [
             (PropertyDescriptorSchema::GETTER, &getter),
             (PropertyDescriptorSchema::SETTER, &setter),
@@ -204,22 +246,10 @@ impl FunctionBuilder<'_> {
         }
         self.emit_native_descriptor_object(
             &DescriptorObjectFields {
-                value: Presence::Runtime {
-                    present: data,
-                    value: &value,
-                },
-                writable: Presence::Runtime {
-                    present: data,
-                    value: DescriptorFlag::BooleanPayload(writable),
-                },
-                get: Presence::Runtime {
-                    present: accessor,
-                    value: &getter,
-                },
-                set: Presence::Runtime {
-                    present: accessor,
-                    value: &setter,
-                },
+                value: Presence::Absent,
+                writable: Presence::Absent,
+                get: Presence::Present(&getter),
+                set: Presence::Present(&setter),
                 enumerable: Presence::Present(DescriptorFlag::BooleanPayload(enumerable)),
                 configurable: Presence::Present(DescriptorFlag::BooleanPayload(configurable)),
             },
@@ -228,8 +258,33 @@ impl FunctionBuilder<'_> {
         )?;
         setter.clear(function);
         getter.clear(function);
+        function.instruction(&Instruction::Else);
+        let value = schema.reserve_value_local(function);
+        let property_value = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(PropertyDescriptorSchema::VALUE)
+                .read(record, schema, function)
+                .reference(),
+            function,
+        );
+        self.emit_property_value_into(&property_value, &value, function);
+        property_value.clear(function);
+        self.emit_native_descriptor_object(
+            &DescriptorObjectFields {
+                value: Presence::Present(&value),
+                writable: Presence::Present(DescriptorFlag::BooleanPayload(writable)),
+                get: Presence::Absent,
+                set: Presence::Absent,
+                enumerable: Presence::Present(DescriptorFlag::BooleanPayload(enumerable)),
+                configurable: Presence::Present(DescriptorFlag::BooleanPayload(configurable)),
+            },
+            output,
+            function,
+        )?;
         value.clear(function);
-        for local in [configurable, enumerable, writable, data, accessor] {
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        for local in [configurable, enumerable, writable, accessor] {
             schema.release_i32_local(local, function);
         }
         schema.release_i32_local(flags, function);

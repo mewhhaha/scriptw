@@ -2101,6 +2101,7 @@ runtime_helper_domain! {
     StringSplitJoin / StringSplitJoinArguments / StringSplitJoinParameters / "string_split_join" { input:(Ref StringValue NonNullable),separator:(Ref StringValue NonNullable),replacement:(Ref StringValue NonNullable),chain:(Ref PooledStringTable Nullable) } => (Ref StringValue Nullable);
     JsonPlainRun / JsonPlainRunArguments / JsonPlainRunParameters / "json_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32,target:(Ref CodeUnitArray NonNullable),at:I32 } => I32;
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
+    JsonParseEscapedString / JsonParseEscapedStringArguments / JsonParseEscapedStringParameters / "json_parse_escaped_string" { source:(Ref CodeUnitArray NonNullable),start:I32,first_backslash:I32,end:I32 } => Value;
     CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
     PackedEqPack / PackedEqPackArguments / PackedEqPackParameters / "packed_eq_pack" { value:Value } => EqRef;
     PackedEqPackNumber / PackedEqPackNumberArguments / PackedEqPackNumberParameters / "packed_eq_pack_number" { bits:I64 } => EqRef;
@@ -2112,6 +2113,11 @@ runtime_helper_domain! {
     LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall3 / LocalCall3Arguments / LocalCall3Parameters / "local_call_3" { callee:Value,this_value:Value,first:Value,second:Value,third:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    BoundLocalCall0 / BoundLocalCall0Arguments / BoundLocalCall0Parameters / "bound_local_call_0" { bound:(Ref BoundFunction NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    BoundLocalCall1 / BoundLocalCall1Arguments / BoundLocalCall1Parameters / "bound_local_call_1" { bound:(Ref BoundFunction NonNullable),first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    BoundLocalCall2 / BoundLocalCall2Arguments / BoundLocalCall2Parameters / "bound_local_call_2" { bound:(Ref BoundFunction NonNullable),first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    BoundLocalCall3 / BoundLocalCall3Arguments / BoundLocalCall3Parameters / "bound_local_call_3" { bound:(Ref BoundFunction NonNullable),first:Value,second:Value,third:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     LiteralAccessProgram / LiteralAccessProgramArguments / LiteralAccessProgramParameters / "literal_access_program" { caller_program:Program,ordinal:I32 } => (Ref StringValue NonNullable);
     LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
     EmbeddingHttpRequestAdmission / EmbeddingHttpRequestAdmissionArguments / EmbeddingHttpRequestAdmissionParameters / "embedding_http_request_admission" { callee:Value,entry_realm:(Ref RealmRecord NonNullable),entry_program:(Ref ProgramInstance NonNullable) } => I32;
@@ -2168,6 +2174,8 @@ runtime_helper_domain! {
     AsyncGeneratorYieldStarStep / AsyncGeneratorYieldStarStepArguments / AsyncGeneratorYieldStarStepParameters / "async_generator_yield_star_step" { activation:(Ref AsyncGeneratorActivation NonNullable),resume_point:I32,is_entry:I32,delegation_kind:I32,initial_source:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
+    JsonStringifyDynamic1 / JsonStringifyDynamic1Arguments / JsonStringifyDynamic1Parameters / "json_stringify_dynamic1" { prefix0:(Ref StringValue NonNullable),value0:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
+    JsonStringifyDynamic2 / JsonStringifyDynamic2Arguments / JsonStringifyDynamic2Parameters / "json_stringify_dynamic2" { prefix0:(Ref StringValue NonNullable),value0:Value,prefix1:(Ref StringValue NonNullable),value1:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
 }
 
 impl RuntimeHelperId {
@@ -2288,9 +2296,15 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => HelperOwner::Runtime,
-            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => {
-                HelperOwner::Runtime
-            }
+            Self::ProxyCall
+            | Self::LocalCall0
+            | Self::LocalCall1
+            | Self::LocalCall2
+            | Self::LocalCall3
+            | Self::BoundLocalCall0
+            | Self::BoundLocalCall1
+            | Self::BoundLocalCall2
+            | Self::BoundLocalCall3 => HelperOwner::Runtime,
             Self::ProxyConstruct => HelperOwner::Runtime,
             Self::StringEquality => HelperOwner::Runtime,
             Self::IntegerDecimalString => HelperOwner::Runtime,
@@ -2472,6 +2486,7 @@ impl RuntimeHelperId {
             | Self::StringSplitJoin
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun
+            | Self::JsonParseEscapedString
             | Self::PackedEqPack
             | Self::PackedEqPackNumber
             | Self::PackedEqUnpack => HelperOwner::Runtime,
@@ -2512,7 +2527,10 @@ impl RuntimeHelperId {
             | Self::LegacyActivationLeaveMapped
             | Self::AsyncFromSyncIteratorMethod
             | Self::AsyncGeneratorYieldStarStep => HelperOwner::Runtime,
-            Self::JsonStringifyValue | Self::JsonStringifyPlainValue => HelperOwner::Runtime,
+            Self::JsonStringifyValue
+            | Self::JsonStringifyPlainValue
+            | Self::JsonStringifyDynamic1
+            | Self::JsonStringifyDynamic2 => HelperOwner::Runtime,
             Self::CompactArrayLiteral => HelperOwner::Program,
             Self::InitializeInstanceElements => HelperOwner::ContextHook,
         }
@@ -2616,7 +2634,15 @@ impl RuntimeHelperId {
             | Self::ArrayIteratorElision
             | Self::ArrayIteratorClose
             | Self::ArrayAccumulationStepValue => true,
-            Self::ProxyCall | Self::LocalCall0 | Self::LocalCall1 | Self::LocalCall2 => true,
+            Self::ProxyCall
+            | Self::LocalCall0
+            | Self::LocalCall1
+            | Self::LocalCall2
+            | Self::LocalCall3
+            | Self::BoundLocalCall0
+            | Self::BoundLocalCall1
+            | Self::BoundLocalCall2
+            | Self::BoundLocalCall3 => true,
             Self::ProxyConstruct => true,
             Self::StringEquality => true,
             Self::IntegerDecimalString => true,
@@ -2793,6 +2819,7 @@ impl RuntimeHelperId {
             | Self::StringSplitJoin
             | Self::JsonPlainRun
             | Self::JsonParsePlainRun
+            | Self::JsonParseEscapedString
             | Self::PackedEqPack
             | Self::PackedEqPackNumber
             | Self::PackedEqUnpack => true,
@@ -2833,7 +2860,10 @@ impl RuntimeHelperId {
             | Self::LegacyActivationLeaveMapped
             | Self::AsyncFromSyncIteratorMethod
             | Self::AsyncGeneratorYieldStarStep => true,
-            Self::JsonStringifyValue | Self::JsonStringifyPlainValue => {
+            Self::JsonStringifyValue
+            | Self::JsonStringifyPlainValue
+            | Self::JsonStringifyDynamic1
+            | Self::JsonStringifyDynamic2 => {
                 emission.holds(RuntimeHelperFact::UsesJsonStringify)
             }
             Self::CompactArrayLiteral => true,
@@ -3112,7 +3142,9 @@ mod tests {
             conditional,
             vec![
                 RuntimeHelperId::JsonStringifyValue,
-                RuntimeHelperId::JsonStringifyPlainValue
+                RuntimeHelperId::JsonStringifyPlainValue,
+                RuntimeHelperId::JsonStringifyDynamic1,
+                RuntimeHelperId::JsonStringifyDynamic2,
             ]
         );
     }

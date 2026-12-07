@@ -1050,6 +1050,34 @@ fn emit_script_module_with_factory(
             builder.compile_json_stringify_plain_value_helper()
         })
         .transpose()?;
+    let json_stringify_dynamic1_helper_function = (compile_runtime && uses_json_stringify)
+        .then(|| {
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                module_package.schema(),
+                RuntimeHelperId::JsonStringifyDynamic1,
+                string_pool,
+                &function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            );
+            builder.compile_json_stringify_dynamic1_helper()
+        })
+        .transpose()?;
+    let json_stringify_dynamic2_helper_function = (compile_runtime && uses_json_stringify)
+        .then(|| {
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                module_package.schema(),
+                RuntimeHelperId::JsonStringifyDynamic2,
+                string_pool,
+                &function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            );
+            builder.compile_json_stringify_dynamic2_helper()
+        })
+        .transpose()?;
     let object_has_property_helper_function = compile_runtime
         .then(|| {
             let mut builder = FunctionBuilder::new_runtime_operation_helper(
@@ -1925,8 +1953,50 @@ fn emit_script_module_with_factory(
         );
         register_runtime_helper_if!(
             uses_json_stringify,
-            JsonPlainRun, compile_json_plain_run_helper;
+            JsonPlainRun, compile_json_plain_run_helper
+        );
+        let uses_json_parse = uses_json_stringify
+            || compiled_standard_builtins.contains(&StandardBuiltinId::JsonParse)
+            || compiled_standard_builtins.contains(&StandardBuiltinId::JsonRawJson);
+        register_runtime_helper_if!(
+            uses_json_parse,
             JsonParsePlainRun, compile_json_parse_plain_run_helper
+        );
+        if uses_json_parse {
+            use crate::runtime_helpers::HelperParameters as _;
+            let mut builder = FunctionBuilder::new_runtime_operation_helper(
+                module_package.schema(),
+                RuntimeHelperId::JsonParseEscapedString,
+                string_pool,
+                &function_metas,
+                uses_heap,
+                runtime_bootstrap_plan.clone(),
+                runtime_helper_base,
+            );
+            let mut function = builder.begin_helper_body(RuntimeHelperId::JsonParseEscapedString);
+            let parameters = builder
+                .helper_parameters::<crate::runtime_helpers::JsonParseEscapedStringParameters>(
+                    &mut function,
+                );
+            builder.compile_json_parse_escaped_string_helper(&parameters, &mut function)?;
+            parameters.release(&mut function);
+            function.instruction(&Instruction::End);
+            helper_bodies.insert(
+                RuntimeHelperId::JsonParseEscapedString,
+                builder.finish_function(function),
+            );
+        } else {
+            helper_bodies.insert(
+                RuntimeHelperId::JsonParseEscapedString,
+                stub_unreachable_helper(),
+            );
+        }
+        register_runtime_helper!(
+            LocalCall3, compile_local_call_3_helper;
+            BoundLocalCall0, compile_bound_local_call_0_helper;
+            BoundLocalCall1, compile_bound_local_call_1_helper;
+            BoundLocalCall2, compile_bound_local_call_2_helper;
+            BoundLocalCall3, compile_bound_local_call_3_helper
         );
         register_runtime_helper!(
             IntegerDecimalString, compile_integer_decimal_string_helper;
@@ -2104,6 +2174,22 @@ fn emit_script_module_with_factory(
             helper_bodies.insert(
                 RuntimeHelperId::JsonStringifyPlainValue,
                 json_stringify_plain_value_helper_function,
+            );
+        }
+        if let Some(json_stringify_dynamic1_helper_function) =
+            json_stringify_dynamic1_helper_function
+        {
+            helper_bodies.insert(
+                RuntimeHelperId::JsonStringifyDynamic1,
+                json_stringify_dynamic1_helper_function,
+            );
+        }
+        if let Some(json_stringify_dynamic2_helper_function) =
+            json_stringify_dynamic2_helper_function
+        {
+            helper_bodies.insert(
+                RuntimeHelperId::JsonStringifyDynamic2,
+                json_stringify_dynamic2_helper_function,
             );
         }
     }

@@ -605,6 +605,8 @@ fn prepared_identifier_head_rejects_capture_and_owned_environment_registration()
         slot: 0,
         hops: 0,
         initialization: crate::CapturedBindingInitializationIr::Checked,
+        immutable_before_use: false,
+        dead_after_folding: false,
     });
     assert_eq!(
         GeneratorForOfAssignmentIr::identifier(

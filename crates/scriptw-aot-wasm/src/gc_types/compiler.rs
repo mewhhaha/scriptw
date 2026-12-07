@@ -591,6 +591,8 @@ impl RuntimeGcTypes {
         let configurable_native_metadata = GcRootGlobal::declare(&self.layouts, &mut globals);
         let fixed_native_metadata = GcRootGlobal::declare(&self.layouts, &mut globals);
         let iterator_result_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
+        let data_descriptor_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
+        let accessor_descriptor_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
         let compact_shapes = CompactShapeGlobals::declare(&self.layouts, &mut globals);
         let snapshot =
             snapshot.then(|| snapshot::SnapshotRoots::declare(&self.layouts, &mut globals));
@@ -639,6 +641,8 @@ impl RuntimeGcTypes {
             configurable_native_metadata,
             fixed_native_metadata,
             iterator_result_shape,
+            data_descriptor_shape,
+            accessor_descriptor_shape,
             compact_shapes,
             snapshot,
             module_guards: ModuleGuardGlobals {
@@ -983,6 +987,8 @@ pub(crate) struct RuntimeSchema {
     configurable_native_metadata: GcRootGlobal<CompactDataShape>,
     fixed_native_metadata: GcRootGlobal<CompactDataShape>,
     iterator_result_shape: GcRootGlobal<CompactDataShape>,
+    data_descriptor_shape: GcRootGlobal<CompactDataShape>,
+    accessor_descriptor_shape: GcRootGlobal<CompactDataShape>,
     compact_shapes: CompactShapeGlobals,
     snapshot: Option<snapshot::SnapshotRoots>,
     module_guards: ModuleGuardGlobals,
@@ -997,6 +1003,43 @@ struct ModuleGuardGlobals {
 }
 
 impl RuntimeSchema {
+    pub(crate) fn load_data_descriptor_shape(
+        &self,
+        output: &GcLocal<CompactDataShape, Nullable>,
+        function: &mut Function,
+    ) {
+        output.replace(self.data_descriptor_shape.load_nullable(function), function);
+    }
+
+    pub(crate) fn publish_data_descriptor_shape(
+        &self,
+        shape: &GcLocal<CompactDataShape>,
+        function: &mut Function,
+    ) {
+        shape.load(self, function);
+        emit_root_set(function, self.data_descriptor_shape);
+    }
+
+    pub(crate) fn load_accessor_descriptor_shape(
+        &self,
+        output: &GcLocal<CompactDataShape, Nullable>,
+        function: &mut Function,
+    ) {
+        output.replace(
+            self.accessor_descriptor_shape.load_nullable(function),
+            function,
+        );
+    }
+
+    pub(crate) fn publish_accessor_descriptor_shape(
+        &self,
+        shape: &GcLocal<CompactDataShape>,
+        function: &mut Function,
+    ) {
+        shape.load(self, function);
+        emit_root_set(function, self.accessor_descriptor_shape);
+    }
+
     pub(crate) fn module_unit_guard(
         &self,
         unit: u32,

@@ -441,6 +441,8 @@ macro_rules! with_gc_layout_schema {
             THIS_VALUE: GcRef<StoredValue>, Immutable, NonNullable;
             ARGUMENTS: GcRef<ValueArray>, Immutable, NonNullable;
             CONSTRUCTABLE: bool, Immutable, NonNullable;
+            FAST_CALL_KIND: I32Value, Immutable, NonNullable;
+            DIRECT_TARGET: GcRef<FunctionObject>, Immutable, Nullable;
         }
         struct ProxyObject: JavaScriptObject => ProxyObjectSchema {
             OBJECT: GcRef<OrdinaryObject>, Immutable, NonNullable;

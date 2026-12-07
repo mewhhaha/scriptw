@@ -1032,6 +1032,39 @@ fn collect_function_value_borrows_expr<'a>(expr: &'a TypedExpr, out: &mut Vec<&'
                 collect_function_value_borrows_expr(arg, out);
             }
         }
+        ExprIr::GuardedInlineCall(inline) => {
+            collect_function_value_borrows_expr(&inline.callee, out);
+            for param in &inline.parameters {
+                collect_function_value_borrows_expr(&param.arg, out);
+            }
+            for arg in &inline.fallback_args {
+                collect_function_value_borrows_expr(arg, out);
+            }
+            for stmt in &inline.body {
+                collect_function_value_borrows_statement(stmt, out);
+            }
+        }
+        ExprIr::JsonStringifyPlainObject(json) => {
+            collect_function_value_borrows_expr(&json.callee, out);
+            collect_function_value_borrows_expr(&json.json_receiver, out);
+            for (_, value) in &json.entries {
+                collect_function_value_borrows_expr(value, out);
+            }
+        }
+        ExprIr::ConstantTableLookup(lookup) => {
+            if let scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                callee,
+                object_receiver,
+            } = &lookup.kind
+            {
+                collect_function_value_borrows_expr(callee, out);
+                collect_function_value_borrows_expr(object_receiver, out);
+            }
+            collect_function_value_borrows_expr(&lookup.key, out);
+            for (_, value) in &lookup.entries {
+                collect_function_value_borrows_expr(value, out);
+            }
+        }
         ExprIr::CallMethod {
             receiver,
             key,
@@ -1861,6 +1894,44 @@ pub(super) fn estimate_expr_wasm_weight(value: &TypedExpr) -> usize {
                 .saturating_add(this_arg.as_deref().map_or(0, estimate_expr_wasm_weight));
             args.iter().fold(base, |acc, arg| {
                 acc.saturating_add(estimate_expr_wasm_weight(arg))
+            })
+        }
+        ExprIr::GuardedInlineCall(inline) => {
+            let mut total = 160usize.saturating_add(estimate_expr_wasm_weight(&inline.callee));
+            for param in &inline.parameters {
+                total = total.saturating_add(estimate_expr_wasm_weight(&param.arg));
+            }
+            for arg in &inline.fallback_args {
+                total = total.saturating_add(estimate_expr_wasm_weight(arg));
+            }
+            for stmt in &inline.body {
+                total = total.saturating_add(estimate_statement_wasm_weight(stmt));
+            }
+            total
+        }
+        ExprIr::JsonStringifyPlainObject(json) => {
+            let base = 128usize
+                .saturating_add(estimate_expr_wasm_weight(&json.callee))
+                .saturating_add(estimate_expr_wasm_weight(&json.json_receiver));
+            json.entries.iter().fold(base, |acc, (_, value)| {
+                acc.saturating_add(48)
+                    .saturating_add(estimate_expr_wasm_weight(value))
+            })
+        }
+        ExprIr::ConstantTableLookup(lookup) => {
+            let mut total = 96usize.saturating_add(estimate_expr_wasm_weight(&lookup.key));
+            if let scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                callee,
+                object_receiver,
+            } = &lookup.kind
+            {
+                total = total
+                    .saturating_add(estimate_expr_wasm_weight(callee))
+                    .saturating_add(estimate_expr_wasm_weight(object_receiver));
+            }
+            lookup.entries.iter().fold(total, |acc, (_, value)| {
+                acc.saturating_add(32)
+                    .saturating_add(estimate_expr_wasm_weight(value))
             })
         }
         ExprIr::CallMethod {

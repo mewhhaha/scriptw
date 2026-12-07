@@ -158,7 +158,8 @@ fn observable_intrinsics_keep_callable_bodies_and_provider_imports() {
 fn unproven_ir_retains_ordinary_realm_bootstrap() {
     for source in [
         // The scalar proof excludes observable or non-Number conversion.
-        "1 + '2';",
+        // (`1 + '2'` now constant-folds to `"12"`; keep a runtime non-Number addition.)
+        "[1] + '2';",
         "1n + 2n;",
         "1 < 2;",
         "+(null ?? 7);",

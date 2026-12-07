@@ -1,7 +1,315 @@
 //! JSON Strings: unescaped tokens copy straight from the source backing.
-//! Escaped tokens decode into one backing, sized by the raw span.
+//! Escaped tokens decode via the shared runtime helper into an exact-length
+//! backing with zero over-allocation or prefix trimming.
 use super::parse_cursor::JsonCursor;
 use super::*;
+
+const JSON_ESCAPED_ERROR_UNTERMINATED: i64 = 1;
+const JSON_ESCAPED_ERROR_CONTROL: i64 = 2;
+const JSON_ESCAPED_ERROR_INVALID_ESCAPE: i64 = 3;
+const JSON_ESCAPED_ERROR_INVALID_UNICODE: i64 = 4;
+
+/// For `'b'` through `'t'`, three bits per ASCII position encode the five
+/// control escapes (`\b`, `\f`, `\n`, `\r`, `\t`) as `(decoded - 7)`. A zero
+/// entry is invalid. Range-check `(unit - b'b') <= (b't' - b'b')` before
+/// shifting modulo 64.
+const JSON_CONTROL_ESCAPES: i64 = 1
+    | (5 << ((b'f' - b'b') * 3))
+    | (3 << ((b'n' - b'b') * 3))
+    | (6 << ((b'r' - b'b') * 3))
+    | (2 << ((b't' - b'b') * 3));
+
+/// Single-bit validity mask for `'b'..='t'` control escapes in Pass 1
+/// (`\b`=0, `\f`=4, `\n`=12, `\r`=16, `\t`=18). Range-check
+/// `(unit - b'b') <= (b't' - b'b')` before shifting modulo 32.
+const JSON_CONTROL_ESCAPE_MASK: i32 = (1 << 0)
+    | (1 << (b'f' - b'b'))
+    | (1 << (b'n' - b'b'))
+    | (1 << (b'r' - b'b'))
+    | (1 << (b't' - b'b'));
+
+fn emit_json_escaped_error(
+    out: &ValueLocals,
+    error_code: i64,
+    done: crate::LabelDepth,
+    f: &mut Function,
+) {
+    out.tag()
+        .set_constant(WasmRuntimeValueTag::Undefined.tag(), f);
+    out.scalar().set_constant(error_code, f);
+    out.reference().clear(f);
+    f.branch_to_label(done);
+}
+
+fn emit_json_escaped_success(
+    out: &ValueLocals,
+    closing_quote: I32Local,
+    construction: StringConstruction,
+    s: &RuntimeSchema,
+    f: &mut Function,
+) {
+    out.tag()
+        .set_constant(WasmRuntimeValueTag::String.tag(), f);
+    closing_quote.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    f.instruction(&Instruction::I64ExtendI32U);
+    out.scalar().store(f);
+    let _ = construction.publish(s, f);
+    out.reference().store(f);
+}
+
+/// Validates and decodes the escape starting at `bs` (`source[bs] == '\\'`).
+/// On success, writes the decoded UTF-16 code unit to `decoded` and the index
+/// immediately after the escape (`bs + 2` or `bs + 6`) to `after`. On syntax
+/// error, writes the error status into `out` and branches to `done`.
+#[allow(clippy::too_many_arguments)]
+fn emit_decode_checked_escape(
+    source: &GcLocal<CodeUnitArray>,
+    bs: I32Local,
+    end: I32Local,
+    decoded: I32Local,
+    after: I32Local,
+    out: &ValueLocals,
+    done: crate::LabelDepth,
+    s: &RuntimeSchema,
+    f: &mut Function,
+) {
+    bs.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    after.store(f);
+    after.load(f);
+    end.load(f);
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    emit_json_escaped_error(out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+    f.instruction(&Instruction::End);
+
+    let esc = s.reserve_i32_local(f);
+    s.array_type::<CodeUnitArray>()
+        .read(source, after, s, f)
+        .store(esc, f);
+
+    f.instruction(&Instruction::Block(BlockType::Empty));
+    let escape_done = f.label_depth();
+
+    // `\"`, `\\`, and `\/` decode to themselves.
+    esc.load(f);
+    f.instruction(&Instruction::I32Const(34));
+    f.instruction(&Instruction::I32Eq);
+    esc.load(f);
+    f.instruction(&Instruction::I32Const(92));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32Or);
+    esc.load(f);
+    f.instruction(&Instruction::I32Const(47));
+    f.instruction(&Instruction::I32Eq);
+    f.instruction(&Instruction::I32Or);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    esc.load(f);
+    decoded.store(f);
+    after.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    after.store(f);
+    f.branch_to_label(escape_done);
+    f.instruction(&Instruction::End);
+
+    let index = s.reserve_i32_local(f);
+    esc.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b'b')));
+    f.instruction(&Instruction::I32Sub);
+    index.store(f);
+    index.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b't' - b'b')));
+    f.instruction(&Instruction::I32LeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    f.instruction(&Instruction::I64Const(JSON_CONTROL_ESCAPES));
+    index.load(f);
+    f.instruction(&Instruction::I32Const(3));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::I64ExtendI32U);
+    f.instruction(&Instruction::I64ShrU);
+    f.instruction(&Instruction::I32WrapI64);
+    f.instruction(&Instruction::I32Const(7));
+    f.instruction(&Instruction::I32And);
+    decoded.store(f);
+    decoded.load(f);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    decoded.load(f);
+    f.instruction(&Instruction::I32Const(7));
+    f.instruction(&Instruction::I32Add);
+    decoded.store(f);
+    after.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    after.store(f);
+    f.branch_to_label(escape_done);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+    s.release_i32_local(index, f);
+
+    esc.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b'u')));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    emit_json_escaped_error(out, JSON_ESCAPED_ERROR_INVALID_ESCAPE, done, f);
+    f.instruction(&Instruction::End);
+
+    // Advance past `'u'` (`bs + 2 <= end`) and require four hex digits.
+    after.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    after.store(f);
+    end.load(f);
+    after.load(f);
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(4));
+    f.instruction(&Instruction::I32LtU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    emit_json_escaped_error(out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+    f.instruction(&Instruction::End);
+
+    let numeric = s.reserve_i32_local(f);
+    let alpha = s.reserve_i32_local(f);
+    let is_numeric = s.reserve_i32_local(f);
+    let invalid = s.reserve_i32_local(f);
+    invalid.set_constant(0, f);
+    decoded.set_constant(0, f);
+    for _ in 0..4 {
+        s.array_type::<CodeUnitArray>()
+            .read(source, after, s, f)
+            .store(esc, f);
+        after.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        after.store(f);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b'0')));
+        f.instruction(&Instruction::I32Sub);
+        numeric.store(f);
+        numeric.load(f);
+        f.instruction(&Instruction::I32Const(9));
+        f.instruction(&Instruction::I32LeU);
+        is_numeric.store(f);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(0x20));
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Const(i32::from(b'a')));
+        f.instruction(&Instruction::I32Sub);
+        alpha.store(f);
+        alpha.load(f);
+        f.instruction(&Instruction::I32Const(5));
+        f.instruction(&Instruction::I32LeU);
+        is_numeric.load(f);
+        f.instruction(&Instruction::I32Or);
+        f.instruction(&Instruction::I32Eqz);
+        invalid.load(f);
+        f.instruction(&Instruction::I32Or);
+        invalid.store(f);
+
+        decoded.load(f);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Shl);
+        numeric.load(f);
+        alpha.load(f);
+        f.instruction(&Instruction::I32Const(10));
+        f.instruction(&Instruction::I32Add);
+        is_numeric.load(f);
+        f.instruction(&Instruction::Select);
+        f.instruction(&Instruction::I32Or);
+        decoded.store(f);
+    }
+    invalid.load(f);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    emit_json_escaped_error(out, JSON_ESCAPED_ERROR_INVALID_UNICODE, done, f);
+    f.instruction(&Instruction::End);
+    for local in [invalid, is_numeric, alpha, numeric] {
+        s.release_i32_local(local, f);
+    }
+    f.instruction(&Instruction::End);
+    s.release_i32_local(esc, f);
+}
+
+/// Decodes a Pass-1-validated escape whose backslash was already consumed:
+/// `pos` points at the escape character (`bs + 1`) and advances past the escape
+/// (`bs + 2` or `bs + 6`). Writes the decoded UTF-16 code unit into `out_unit`.
+fn emit_decode_valid_escape_after_backslash(
+    source: &GcLocal<CodeUnitArray>,
+    pos: I32Local,
+    out_unit: I32Local,
+    s: &RuntimeSchema,
+    f: &mut Function,
+) {
+    s.array_type::<CodeUnitArray>()
+        .read(source, pos, s, f)
+        .store(out_unit, f);
+    pos.load(f);
+    f.instruction(&Instruction::I32Const(1));
+    f.instruction(&Instruction::I32Add);
+    pos.store(f);
+
+    // Valid escapes below `'b'` (98) are `"` (34), `/` (47), and `\` (92),
+    // which decode to themselves.
+    out_unit.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b'b')));
+    f.instruction(&Instruction::I32GeU);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    out_unit.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b'u')));
+    f.instruction(&Instruction::I32Ne);
+    f.instruction(&Instruction::If(BlockType::Empty));
+    // Valid escapes in `'b'..='t'` are `b`, `f`, `n`, `r`, `t`.
+    f.instruction(&Instruction::I64Const(JSON_CONTROL_ESCAPES));
+    out_unit.load(f);
+    f.instruction(&Instruction::I32Const(i32::from(b'b')));
+    f.instruction(&Instruction::I32Sub);
+    f.instruction(&Instruction::I32Const(3));
+    f.instruction(&Instruction::I32Mul);
+    f.instruction(&Instruction::I64ExtendI32U);
+    f.instruction(&Instruction::I64ShrU);
+    f.instruction(&Instruction::I32WrapI64);
+    f.instruction(&Instruction::I32Const(7));
+    f.instruction(&Instruction::I32And);
+    f.instruction(&Instruction::I32Const(7));
+    f.instruction(&Instruction::I32Add);
+    out_unit.store(f);
+    f.instruction(&Instruction::Else);
+    // Valid `\uXXXX`: four verified ASCII hex digits at `pos..pos + 4`.
+    // For `[0-9A-Fa-f]`, `(d & 0xF) + ((d >> 6) * 9)` yields the exact nibble.
+    let digit = s.reserve_i32_local(f);
+    for first in [true, false, false, false] {
+        s.array_type::<CodeUnitArray>()
+            .read(source, pos, s, f)
+            .store(digit, f);
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        pos.store(f);
+        if !first {
+            out_unit.load(f);
+            f.instruction(&Instruction::I32Const(4));
+            f.instruction(&Instruction::I32Shl);
+        }
+        digit.load(f);
+        f.instruction(&Instruction::I32Const(0x0F));
+        f.instruction(&Instruction::I32And);
+        digit.load(f);
+        f.instruction(&Instruction::I32Const(6));
+        f.instruction(&Instruction::I32ShrU);
+        f.instruction(&Instruction::I32Const(9));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        if !first {
+            f.instruction(&Instruction::I32Or);
+        }
+        out_unit.store(f);
+    }
+    s.release_i32_local(digit, f);
+    f.instruction(&Instruction::End);
+    f.instruction(&Instruction::End);
+}
 
 pub(super) fn emit_json_string_run_stop(unit: I32Local, f: &mut Function) {
     unit.load(f);
@@ -145,11 +453,509 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(limit, f);
     }
 
+    /// Shared runtime helper body for decoding an escaped JSON string whose
+    /// leading plain span `start..first_backslash` is already validated and
+    /// where `source[first_backslash] == '\\'`.
+    ///
+    /// Leaves a `Value` (`[tag: I32, scalar: I64, reference: EqRef]`) on the
+    /// stack:
+    /// - Success: `tag = WasmRuntimeValueTag::String.tag()`,
+    ///   `scalar = i64.extend_i32_u(closing_quote + 1)`,
+    ///   `reference = StringValue`.
+    /// - Syntax error: `tag = WasmRuntimeValueTag::Undefined.tag()`,
+    ///   `scalar = error_code` (1 = unterminated, 2 = unescaped control `< 0x20`,
+    ///   3 = invalid escape character, 4 = invalid `\uXXXX` hex escape),
+    ///   `reference = ref.null eq`.
+    pub(crate) fn compile_json_parse_escaped_string_helper(
+        &mut self,
+        parameters: &crate::runtime_helpers::JsonParseEscapedStringParameters,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base.ok_or_else(|| {
+            EmitError::unsupported("json_parse_escaped_string helper requires runtime helpers")
+        })?;
+        let s = self.runtime_schema();
+        let source = &parameters.source;
+        let start = parameters.start;
+        let first_backslash = parameters.first_backslash;
+        let end = parameters.end;
+
+        let out = s.reserve_value_local(f);
+        let decoded1 = s.reserve_i32_local(f);
+        let after1 = s.reserve_i32_local(f);
+        let p1 = s.reserve_i32_local(f);
+        let stop_unit = s.reserve_i32_local(f);
+
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let done = f.label_depth();
+
+        // Decode and validate escape #1 immediately at `first_backslash`.
+        emit_decode_checked_escape(
+            source,
+            first_backslash,
+            end,
+            decoded1,
+            after1,
+            &out,
+            done,
+            s,
+            f,
+        );
+
+        // Scan the plain span after escape #1 (`INLINE_PREFIX = 8` then at most
+        // one call to `JsonParsePlainRun`).
+        after1.load(f);
+        p1.store(f);
+        self.emit_json_plain_run_from(source, p1, end, stop_unit, f);
+
+        // Single-escape exact-length fast path: `p1 < end && source[p1] == '"'`.
+        // Allocates the exact final backing once and publishes directly.
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(34));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+            let prefix_len = s.reserve_i32_local(f);
+            let tail_len = s.reserve_i32_local(f);
+            let exact_len = s.reserve_i32_local(f);
+            first_backslash.load(f);
+            start.load(f);
+            f.instruction(&Instruction::I32Sub);
+            prefix_len.store(f);
+            p1.load(f);
+            after1.load(f);
+            f.instruction(&Instruction::I32Sub);
+            tail_len.store(f);
+            prefix_len.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            tail_len.load(f);
+            f.instruction(&Instruction::I32Add);
+            exact_len.store(f);
+
+            let construction =
+                StringConstruction::allocate(s, s.reserve_gc_local(f), exact_len, f);
+            prefix_len.load(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            let zero = s.reserve_i32_local(f);
+            zero.set_constant(0, f);
+            construction.copy_units_range_from(zero, source, start, prefix_len, s, f);
+            s.release_i32_local(zero, f);
+            f.instruction(&Instruction::End);
+            construction.write(prefix_len, decoded1, s, f);
+            tail_len.load(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            let tail_dst = s.reserve_i32_local(f);
+            prefix_len.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            tail_dst.store(f);
+            construction.copy_units_range_from(tail_dst, source, after1, tail_len, s, f);
+            s.release_i32_local(tail_dst, f);
+            f.instruction(&Instruction::End);
+
+            emit_json_escaped_success(&out, p1, construction, s, f);
+            for local in [exact_len, tail_len, prefix_len] {
+                s.release_i32_local(local, f);
+            }
+            f.branch_to_label(done);
+        }
+        f.instruction(&Instruction::End);
+
+        // Anything other than `\\` here is EOF (-1) or an unescaped control unit (< 0x20).
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(92));
+        f.instruction(&Instruction::I32Ne);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(-1));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+        f.instruction(&Instruction::Else);
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_CONTROL, done, f);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+
+        // Multi-escape path (`p1 < end && source[p1] == '\\'`).
+        // Pass 1 validates every remaining escape and plain span to obtain the
+        // exact closing quote, decoded length (`raw_len - reduction`), and
+        // escape count before allocating once.
+        let reduction = s.reserve_i32_local(f);
+        after1.load(f);
+        first_backslash.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        reduction.store(f);
+
+        let escape_count = s.reserve_i32_local(f);
+        escape_count.set_constant(1, f);
+
+        let scan = s.reserve_i32_local(f);
+        p1.load(f);
+        scan.store(f);
+
+        let esc = s.reserve_i32_local(f);
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let pass1_done = f.label_depth();
+        f.instruction(&Instruction::Loop(BlockType::Empty));
+        let pass1_loop = f.label_depth();
+
+        // Precondition: `scan < end && source[scan] == '\\'`.
+        escape_count.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        escape_count.store(f);
+
+        // Advance to `bs + 1` and validate the escape.
+        scan.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        scan.store(f);
+        scan.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+        f.instruction(&Instruction::End);
+
+        s.array_type::<CodeUnitArray>()
+            .read(source, scan, s, f)
+            .store(esc, f);
+
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b'u')));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        // `\uXXXX`: advance past `'u'` (`bs + 2 <= end`), require 4 hex digits.
+        scan.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        scan.store(f);
+        end.load(f);
+        scan.load(f);
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32LtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+        f.instruction(&Instruction::End);
+        let invalid = s.reserve_i32_local(f);
+        invalid.set_constant(0, f);
+        for _ in 0..4 {
+            s.array_type::<CodeUnitArray>()
+                .read(source, scan, s, f)
+                .store(esc, f);
+            scan.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            scan.store(f);
+            esc.load(f);
+            f.instruction(&Instruction::I32Const(i32::from(b'0')));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(9));
+            f.instruction(&Instruction::I32LeU);
+            esc.load(f);
+            f.instruction(&Instruction::I32Const(0x20));
+            f.instruction(&Instruction::I32Or);
+            f.instruction(&Instruction::I32Const(i32::from(b'a')));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(5));
+            f.instruction(&Instruction::I32LeU);
+            f.instruction(&Instruction::I32Or);
+            f.instruction(&Instruction::I32Eqz);
+            invalid.load(f);
+            f.instruction(&Instruction::I32Or);
+            invalid.store(f);
+        }
+        invalid.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_INVALID_UNICODE, done, f);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(invalid, f);
+        reduction.load(f);
+        f.instruction(&Instruction::I32Const(5));
+        f.instruction(&Instruction::I32Add);
+        reduction.store(f);
+        f.instruction(&Instruction::Else);
+        // Simple escape: must be `"`, `\`, `/`, `b`, `f`, `n`, `r`, or `t`.
+        let valid = s.reserve_i32_local(f);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(34));
+        f.instruction(&Instruction::I32Eq);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(92));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32Or);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(47));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::I32Or);
+        valid.store(f);
+        valid.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let index = s.reserve_i32_local(f);
+        esc.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b'b')));
+        f.instruction(&Instruction::I32Sub);
+        index.store(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b't' - b'b')));
+        f.instruction(&Instruction::I32LeU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        f.instruction(&Instruction::I32Const(JSON_CONTROL_ESCAPE_MASK));
+        index.load(f);
+        f.instruction(&Instruction::I32ShrU);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32And);
+        valid.store(f);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(index, f);
+        valid.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_INVALID_ESCAPE, done, f);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(valid, f);
+        scan.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        scan.store(f);
+        reduction.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        reduction.store(f);
+        f.instruction(&Instruction::End);
+
+        // Scan the plain span after this escape.
+        self.emit_json_plain_run_from(source, scan, end, stop_unit, f);
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(92));
+        f.instruction(&Instruction::I32Eq);
+        f.branch_if_to_label(pass1_loop);
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(34));
+        f.instruction(&Instruction::I32Eq);
+        f.branch_if_to_label(pass1_done);
+        stop_unit.load(f);
+        f.instruction(&Instruction::I32Const(-1));
+        f.instruction(&Instruction::I32Eq);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_UNTERMINATED, done, f);
+        f.instruction(&Instruction::Else);
+        emit_json_escaped_error(&out, JSON_ESCAPED_ERROR_CONTROL, done, f);
+        f.instruction(&Instruction::End);
+
+        f.instruction(&Instruction::End); // end pass1_loop
+        f.instruction(&Instruction::End); // end pass1_done
+        s.release_i32_local(esc, f);
+
+        // Pass 2: `start..closing_quote` (`scan == closing_quote`) is fully
+        // validated. Allocate exact final length and fill with zero error, EOF,
+        // control, or quote checks.
+        let closing_quote = scan;
+        let raw_len = s.reserve_i32_local(f);
+        closing_quote.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        raw_len.store(f);
+
+        let exact_len = s.reserve_i32_local(f);
+        raw_len.load(f);
+        reduction.load(f);
+        f.instruction(&Instruction::I32Sub);
+        exact_len.store(f);
+        s.release_i32_local(reduction, f);
+
+        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), exact_len, f);
+        s.release_i32_local(exact_len, f);
+
+        // Copy validated prefix `source[start..first_backslash]`, write
+        // `decoded1`, and copy the already-scanned span `source[after1..p1]`.
+        let out_pos = s.reserve_i32_local(f);
+        first_backslash.load(f);
+        start.load(f);
+        f.instruction(&Instruction::I32Sub);
+        out_pos.store(f);
+        out_pos.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        let zero = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        construction.copy_units_range_from(zero, source, start, out_pos, s, f);
+        s.release_i32_local(zero, f);
+        f.instruction(&Instruction::End);
+        construction.write(out_pos, decoded1, s, f);
+        out_pos.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        out_pos.store(f);
+
+        let mid_len = s.reserve_i32_local(f);
+        p1.load(f);
+        after1.load(f);
+        f.instruction(&Instruction::I32Sub);
+        mid_len.store(f);
+        mid_len.load(f);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        construction.copy_units_range_from(out_pos, source, after1, mid_len, s, f);
+        out_pos.load(f);
+        mid_len.load(f);
+        f.instruction(&Instruction::I32Add);
+        out_pos.store(f);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(mid_len, f);
+
+        // Pass 2 starts at `pos = p1` (`pos < closing_quote && source[pos] == '\\'`).
+        let pos = p1;
+        let unit = stop_unit;
+
+        // Sparse (`(raw_len >> 4) > escape_count`): locate each subsequent `\`
+        // with `CodeUnitFind` and bulk-copy plain spans.
+        // Dense: tight register-resident loop with one branch per plain unit.
+        raw_len.load(f);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32ShrU);
+        escape_count.load(f);
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::If(BlockType::Empty));
+        {
+            let remaining_escapes = escape_count;
+            remaining_escapes.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Sub);
+            remaining_escapes.store(f);
+
+            let next_bs = s.reserve_i32_local(f);
+            let span = s.reserve_i32_local(f);
+            f.instruction(&Instruction::Block(BlockType::Empty));
+            let sparse_done = f.label_depth();
+            f.instruction(&Instruction::Loop(BlockType::Empty));
+            let sparse_loop = f.label_depth();
+
+            // Precondition: `pos < closing_quote && source[pos] == '\\'` and
+            // `remaining_escapes >= 1`.
+            pos.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            pos.store(f);
+            emit_decode_valid_escape_after_backslash(source, pos, unit, s, f);
+            construction.write(out_pos, unit, s, f);
+            out_pos.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            out_pos.store(f);
+
+            remaining_escapes.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Sub);
+            remaining_escapes.store(f);
+            remaining_escapes.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            // Final escape decoded: remaining `pos..closing_quote` is plain.
+            closing_quote.load(f);
+            pos.load(f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(f);
+            span.load(f);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            construction.copy_units_range_from(out_pos, source, pos, span, s, f);
+            f.instruction(&Instruction::End);
+            f.branch_to_label(sparse_done);
+            f.instruction(&Instruction::End);
+
+            // Another escape exists in `pos..closing_quote`. Skip `CodeUnitFind`
+            // on adjacent escapes (e.g. `\r\n`, `\uD83D\uDCA7`).
+            s.array_type::<CodeUnitArray>()
+                .read(source, pos, s, f)
+                .store(unit, f);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x5C));
+            f.instruction(&Instruction::I32Ne);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(
+                    source,
+                    pos,
+                    closing_quote,
+                    GcIndex::Constant(0x5C),
+                ),
+                base,
+                f,
+            )
+            .store(next_bs, f);
+            next_bs.load(f);
+            pos.load(f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(f);
+            construction.copy_units_range_from(out_pos, source, pos, span, s, f);
+            out_pos.load(f);
+            span.load(f);
+            f.instruction(&Instruction::I32Add);
+            out_pos.store(f);
+            next_bs.load(f);
+            pos.store(f);
+            f.instruction(&Instruction::End);
+            f.branch_to_label(sparse_loop);
+
+            f.instruction(&Instruction::End); // end sparse_loop
+            f.instruction(&Instruction::End); // end sparse_done
+            s.release_i32_local(span, f);
+            s.release_i32_local(next_bs, f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            // Dense Pass 2: tight register-resident loop with one branch per
+            // plain unit (`pos < closing_quote` holds at entry).
+            f.instruction(&Instruction::Loop(BlockType::Empty));
+            let dense_loop = f.label_depth();
+            s.array_type::<CodeUnitArray>()
+                .read(source, pos, s, f)
+                .store(unit, f);
+            pos.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            pos.store(f);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x5C));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::If(BlockType::Empty));
+            emit_decode_valid_escape_after_backslash(source, pos, unit, s, f);
+            f.instruction(&Instruction::End);
+            construction.write(out_pos, unit, s, f);
+            out_pos.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            out_pos.store(f);
+            pos.load(f);
+            closing_quote.load(f);
+            f.instruction(&Instruction::I32LtU);
+            f.branch_if_to_label(dense_loop);
+            f.instruction(&Instruction::End); // end dense_loop
+        }
+        f.instruction(&Instruction::End);
+
+        emit_json_escaped_success(&out, closing_quote, construction, s, f);
+        for local in [out_pos, raw_len, closing_quote, escape_count] {
+            s.release_i32_local(local, f);
+        }
+
+        f.instruction(&Instruction::End); // end done
+        out.emit(f);
+        out.clear(f);
+        for local in [stop_unit, p1, after1, decoded1] {
+            s.release_i32_local(local, f);
+        }
+        Ok(())
+    }
+
     /// Decodes a token whose first run, `start..at`, stopped at `unit`, which
-    /// is not `"`. Every escape spans at least two raw units and decodes to
-    /// one, so the raw span up to the first `"` or unescaped control unit
-    /// outside a backslash pair bounds the units written before the closing
-    /// quote or the first error.
+    /// is not `"`. When runtime helpers are available, dispatches to the shared
+    /// exact-length escaped-string helper; otherwise falls back to the inline
+    /// decoder.
     fn emit_json_escaped_string(
         &mut self,
         cursor: &JsonCursor<'_>,
@@ -169,6 +975,35 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let s = self.runtime_schema();
+        if let Some(base) = self.runtime_helper_base {
+            let parsed = s.reserve_value_local(f);
+            s.call_helper(
+                crate::runtime_helpers::JsonParseEscapedStringArguments::new(
+                    &cursor.units,
+                    start,
+                    cursor.at,
+                    cursor.end,
+                ),
+                base,
+                f,
+            )
+            .store(&parsed, f);
+            parsed.tag().load(f);
+            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_json_bad_text(realm, message, f)?;
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            parsed.scalar().load(f);
+            f.instruction(&Instruction::I32WrapI64);
+            cursor.at.store(f);
+            let string = s
+                .reserve_gc_local(f)
+                .initialize(parsed.cast_reference::<StringValue>(s, f), f);
+            parsed.clear(f);
+            return Ok(string);
+        }
         let scan = s.reserve_i32_local(f);
         let probe = s.reserve_i32_local(f);
         let escape_count = s.reserve_i32_local(f);
@@ -344,14 +1179,6 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::End);
         }
 
-        // For 'b' through 't', three bits per ASCII position are enough to
-        // encode the five control characters as (decoded - 7). A zero
-        // entry is invalid. Range-check before shifting modulo 64.
-        const CONTROL_ESCAPES: i64 = 1
-            | (5 << ((b'f' - b'b') * 3))
-            | (3 << ((b'n' - b'b') * 3))
-            | (6 << ((b'r' - b'b') * 3))
-            | (2 << ((b't' - b'b') * 3));
         let index = s.reserve_i32_local(f);
         unit.load(f);
         f.instruction(&Instruction::I32Const(i32::from(b'b')));
@@ -361,7 +1188,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(i32::from(b't' - b'b')));
         f.instruction(&Instruction::I32LeU);
         self.open_frame(ControlFrameKind::If, f);
-        f.instruction(&Instruction::I64Const(CONTROL_ESCAPES));
+        f.instruction(&Instruction::I64Const(JSON_CONTROL_ESCAPES));
         index.load(f);
         f.instruction(&Instruction::I32Const(3));
         f.instruction(&Instruction::I32Mul);

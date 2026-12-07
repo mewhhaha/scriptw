@@ -1,3 +1,4 @@
+use super::binary_data::BufferAccess;
 use super::super::*;
 use crate::gc_types::*;
 
@@ -131,61 +132,86 @@ impl FunctionBuilder<'_> {
         s.field(BufferViewSchema::BYTE_OFFSET)
             .read(&view, s, f)
             .store_i64(offset, f);
-        if matches!(operation, DataViewAccess::Get(_)) {
-            f.instruction(&Instruction::I64Const(0));
-            word.store(f);
-        }
-        f.instruction(&Instruction::I64Const(0));
-        cursor.store(f);
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let next = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.load(f);
-        f.instruction(&Instruction::I64Const(operation.element().byte_width()));
-        f.instruction(&Instruction::I64GeU);
-        self.emit_branch_if_to_target(done, f);
-        offset.load(f);
-        index.load(f);
-        f.instruction(&Instruction::I64Add);
-        cursor.load(f);
-        f.instruction(&Instruction::I64Add);
-        address.store(f);
-        little.load(f);
-        f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
-        cursor.load(f);
-        f.instruction(&Instruction::Else);
-        f.instruction(&Instruction::I64Const(operation.element().byte_width() - 1));
-        cursor.load(f);
-        f.instruction(&Instruction::I64Sub);
-        f.instruction(&Instruction::End);
-        f.instruction(&Instruction::I64Const(3));
-        f.instruction(&Instruction::I64Shl);
-        shift.store(f);
-        match operation {
-            DataViewAccess::Get(_) => {
-                access.read_byte(address, byte, self, f)?;
-                word.load(f);
-                byte.load(f);
-                f.instruction(&Instruction::I64ExtendI32U);
-                shift.load(f);
-                f.instruction(&Instruction::I64Shl);
-                f.instruction(&Instruction::I64Or);
+        if matches!(
+            operation,
+            DataViewAccess::Get(
+                DataViewElement::Int32
+                    | DataViewElement::Uint32
+                    | DataViewElement::Float32
+                    | DataViewElement::Float64
+                    | DataViewElement::BigInt64
+                    | DataViewElement::BigUint64
+            )
+        ) {
+            offset.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I64Add);
+            address.store(f);
+            self.emit_data_view_unrolled_read(
+                &access,
+                address,
+                little,
+                operation.element().byte_width() as usize,
+                word,
+                f,
+            );
+        } else {
+            if matches!(operation, DataViewAccess::Get(_)) {
+                f.instruction(&Instruction::I64Const(0));
                 word.store(f);
             }
-            DataViewAccess::Set(_) => {
-                word.load(f);
-                shift.load(f);
-                f.instruction(&Instruction::I64ShrU);
-                f.instruction(&Instruction::I32WrapI64);
-                byte.store(f);
-                access.write_byte(address, byte, self, f)?;
+            f.instruction(&Instruction::I64Const(0));
+            cursor.store(f);
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            cursor.load(f);
+            f.instruction(&Instruction::I64Const(operation.element().byte_width()));
+            f.instruction(&Instruction::I64GeU);
+            self.emit_branch_if_to_target(done, f);
+            offset.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I64Add);
+            cursor.load(f);
+            f.instruction(&Instruction::I64Add);
+            address.store(f);
+            little.load(f);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+            cursor.load(f);
+            f.instruction(&Instruction::Else);
+            f.instruction(&Instruction::I64Const(operation.element().byte_width() - 1));
+            cursor.load(f);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I64Const(3));
+            f.instruction(&Instruction::I64Shl);
+            shift.store(f);
+            match operation {
+                DataViewAccess::Get(_) => {
+                    access.read_byte(address, byte, self, f)?;
+                    word.load(f);
+                    byte.load(f);
+                    f.instruction(&Instruction::I64ExtendI32U);
+                    shift.load(f);
+                    f.instruction(&Instruction::I64Shl);
+                    f.instruction(&Instruction::I64Or);
+                    word.store(f);
+                }
+                DataViewAccess::Set(_) => {
+                    word.load(f);
+                    shift.load(f);
+                    f.instruction(&Instruction::I64ShrU);
+                    f.instruction(&Instruction::I32WrapI64);
+                    byte.store(f);
+                    access.write_byte(address, byte, self, f)?;
+                }
             }
+            self.emit_increment_local(cursor, 1, f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
         }
-        self.emit_increment_local(cursor, 1, f);
-        self.emit_branch_to_target(next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
         if matches!(operation, DataViewAccess::Get(_)) {
             self.emit_data_view_word_to_value(operation.element(), word, out.value(), f);
         }
@@ -213,6 +239,124 @@ impl FunctionBuilder<'_> {
         pending.clear(f);
         out.clear(f);
         Ok(())
+    }
+
+    /// Unrolled 4-byte or 8-byte read with `access.linear` and `little`
+    /// endianness branches hoisted outside byte loading and word assembly.
+    fn emit_data_view_unrolled_read(
+        &mut self,
+        access: &BufferAccess,
+        base: I64Local,
+        little: I32Local,
+        width: usize,
+        word: I64Local,
+        f: &mut Function,
+    ) {
+        debug_assert!(width == 4 || width == 8);
+        let s = self.runtime_schema();
+        let bytes: Vec<I32Local> = (0..width).map(|_| s.reserve_i32_local(f)).collect();
+
+        access.linear.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        if let Some(import) = self
+            .functions
+            .gc_host_imports()
+            .get(GcHostImport::SharedBufferBase)
+        {
+            let ptr = s.reserve_i32_local(f);
+            let _ = s
+                .field(HostResourceSchema::RESOURCE)
+                .read(&access.resource, s, f);
+            import.emit_call_instruction(f);
+            base.load(f);
+            f.instruction(&Instruction::I64Add);
+            f.instruction(&Instruction::I32WrapI64);
+            ptr.store(f);
+            for (k, &slot) in bytes.iter().enumerate() {
+                ptr.load(f);
+                f.instruction(&Instruction::I32Load8U(FunctionBuilder::shared_memarg8(
+                    k as u64,
+                )));
+                slot.store(f);
+            }
+            s.release_i32_local(ptr, f);
+        } else {
+            f.instruction(&Instruction::Unreachable);
+        }
+        f.instruction(&Instruction::Else);
+        let backing = s
+            .reserve_gc_local(f)
+            .initialize(access.bytes.load(s, f).require_non_null(f), f);
+        let idx = s.reserve_i32_local(f);
+        base.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        idx.store(f);
+        for (k, &slot) in bytes.iter().enumerate() {
+            if k > 0 {
+                idx.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                idx.store(f);
+            }
+            s.array_type::<ByteArray>()
+                .read(&backing, idx, s, f)
+                .store(slot, f);
+        }
+        s.release_i32_local(idx, f);
+        backing.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        let emit_pack4 = |b: [I32Local; 4], f: &mut Function| {
+            b[0].load(f);
+            b[1].load(f);
+            f.instruction(&Instruction::I32Const(8));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Or);
+            b[2].load(f);
+            f.instruction(&Instruction::I32Const(16));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Or);
+            b[3].load(f);
+            f.instruction(&Instruction::I32Const(24));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Or);
+        };
+
+        if width == 4 {
+            little.load(f);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            emit_pack4([bytes[0], bytes[1], bytes[2], bytes[3]], f);
+            f.instruction(&Instruction::Else);
+            emit_pack4([bytes[3], bytes[2], bytes[1], bytes[0]], f);
+            f.instruction(&Instruction::End);
+            f.instruction(&Instruction::I64ExtendI32U);
+            word.store(f);
+        } else {
+            little.load(f);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::I64)));
+            emit_pack4([bytes[0], bytes[1], bytes[2], bytes[3]], f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            emit_pack4([bytes[4], bytes[5], bytes[6], bytes[7]], f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Const(32));
+            f.instruction(&Instruction::I64Shl);
+            f.instruction(&Instruction::I64Or);
+            f.instruction(&Instruction::Else);
+            emit_pack4([bytes[7], bytes[6], bytes[5], bytes[4]], f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            emit_pack4([bytes[3], bytes[2], bytes[1], bytes[0]], f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            f.instruction(&Instruction::I64Const(32));
+            f.instruction(&Instruction::I64Shl);
+            f.instruction(&Instruction::I64Or);
+            f.instruction(&Instruction::End);
+            word.store(f);
+        }
+
+        for slot in bytes.into_iter().rev() {
+            s.release_i32_local(slot, f);
+        }
     }
 
     fn emit_data_view_value_to_word(

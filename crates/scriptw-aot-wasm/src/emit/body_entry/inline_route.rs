@@ -116,6 +116,11 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::LocalCall0
             | RuntimeHelperId::LocalCall1
             | RuntimeHelperId::LocalCall2
+            | RuntimeHelperId::LocalCall3
+            | RuntimeHelperId::BoundLocalCall0
+            | RuntimeHelperId::BoundLocalCall1
+            | RuntimeHelperId::BoundLocalCall2
+            | RuntimeHelperId::BoundLocalCall3
             | RuntimeHelperId::JsonStringifyGuarded1
             | RuntimeHelperId::JsonParseGuarded1
             | RuntimeHelperId::StringCoerceGuarded1
@@ -306,6 +311,8 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::GlobalVarDeclarationInstall
             | RuntimeHelperId::JsonStringifyValue
             | RuntimeHelperId::JsonStringifyPlainValue
+            | RuntimeHelperId::JsonStringifyDynamic1
+            | RuntimeHelperId::JsonStringifyDynamic2
             | RuntimeHelperId::AsciiNarrow
             | RuntimeHelperId::AsciiWiden
             | RuntimeHelperId::CodeUnitEqual
@@ -313,6 +320,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::StringSplitJoin
             | RuntimeHelperId::JsonPlainRun
             | RuntimeHelperId::JsonParsePlainRun
+            | RuntimeHelperId::JsonParseEscapedString
             | RuntimeHelperId::PackedEqPack
             | RuntimeHelperId::PackedEqPackNumber
             | RuntimeHelperId::PackedEqUnpack

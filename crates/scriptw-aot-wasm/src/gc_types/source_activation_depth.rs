@@ -314,6 +314,26 @@ impl RuntimeSchema {
         self.source_activation_depth.enter(function, emit_overflow)
     }
 
+    /// Increments the source activation depth after the caller has already
+    /// verified `emit_source_activation_admission_test` and routed overflow
+    /// through its active completion/throw handler.
+    pub(crate) fn enter_admitted_source_activation_depth(
+        &self,
+        function: &mut Function,
+    ) -> SourceActivationDepth {
+        let previous = function.reserve_typed_local(ValType::I32);
+        function.instruction(&Instruction::GlobalGet(self.source_activation_depth.index));
+        function.instruction(&Instruction::LocalSet(previous));
+        function.instruction(&Instruction::LocalGet(previous));
+        function.instruction(&Instruction::I32Const(1));
+        function.instruction(&Instruction::I32Add);
+        function.instruction(&Instruction::GlobalSet(self.source_activation_depth.index));
+        SourceActivationDepth {
+            global: self.source_activation_depth.index,
+            previous,
+        }
+    }
+
     /// Ends a rejected source entry: the program-owned helper builds the
     /// RangeError of `realm` (the rejected body's execution Realm) and its
     /// Throw completion becomes this body's result. Source bodies return the

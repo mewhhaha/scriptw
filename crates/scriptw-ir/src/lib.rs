@@ -251,6 +251,8 @@ mod native_error;
 #[cfg(feature = "compiler")]
 mod operations;
 #[cfg(feature = "compiler")]
+mod optimize;
+#[cfg(feature = "compiler")]
 mod prepared_function;
 #[cfg(feature = "compiler")]
 mod runtime_direct_eval;

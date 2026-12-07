@@ -376,6 +376,47 @@ impl PreservesCounter<'_> {
                         .is_none_or(|arg| self.expression(arg, depth))
                     && args.iter().all(|arg| self.expression(arg, depth))
             }
+            ExprIr::GuardedInlineCall(inline) => {
+                self.expression(&inline.callee, depth)
+                    && inline.parameters.iter().all(|param| {
+                        param.binding != self.name && self.expression(&param.arg, depth)
+                    })
+                    && inline
+                        .local_bindings
+                        .iter()
+                        .all(|local| local.name != self.name)
+                    && inline
+                        .fallback_args
+                        .iter()
+                        .all(|arg| self.expression(arg, depth))
+                    && inline.body.iter().all(|stmt| self.statement(stmt, depth))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                self.expression(&json.callee, depth)
+                    && self.expression(&json.json_receiver, depth)
+                    && json
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, depth))
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                lookup.table_binding != self.name
+                    && self.expression(&lookup.key, depth)
+                    && lookup
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, depth))
+                    && match &lookup.kind {
+                        scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                            callee,
+                            object_receiver,
+                        } => {
+                            self.expression(callee, depth)
+                                && self.expression(object_receiver, depth)
+                        }
+                        scriptw_ir::ConstantTableLookupKindIr::Get => true,
+                    }
+            }
             ExprIr::Construct { callee, args, .. } => {
                 self.expression(callee, depth) && args.iter().all(|arg| self.expression(arg, depth))
             }

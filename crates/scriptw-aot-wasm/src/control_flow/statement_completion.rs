@@ -611,6 +611,23 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    pub(crate) fn restore_statement_list_value_without_propagating(
+        &self,
+        saved: SavedStatementListValue,
+        function: &mut Function,
+    ) {
+        let Some(value) = saved.value else {
+            return;
+        };
+        self.completion().kind().load(function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Normal.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        self.completion().value().copy_from(&value, function);
+        function.instruction(&Instruction::End);
+        value.clear(function);
+    }
+
     pub(super) fn compile_iteration_condition(
         &mut self,
         condition: &TypedExpr,

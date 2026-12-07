@@ -570,6 +570,9 @@ fn expr_preserves_caller_flow(expr: &TypedExpr) -> bool {
             args: _args,
             static_regexp_compilation: _static_regexp_compilation,
         } => false,
+        ExprIr::GuardedInlineCall(_)
+        | ExprIr::JsonStringifyPlainObject(_)
+        | ExprIr::ConstantTableLookup(_) => false,
         ExprIr::Construct {
             callee: _callee,
             args: _args,

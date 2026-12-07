@@ -479,6 +479,47 @@ impl<'a> ScriptLowerer<'a> {
                 }
                 info
             }
+            ExprIr::GuardedInlineCall(inline) => {
+                let mut info = self.infer_expr_throw_info(&inline.callee);
+                for param in &inline.parameters {
+                    info = self
+                        .merge_optional_value_info(info, self.infer_expr_throw_info(&param.arg));
+                }
+                for statement in &inline.body {
+                    info = self
+                        .merge_optional_value_info(info, self.infer_statement_throw_info(statement));
+                }
+                for arg in &inline.fallback_args {
+                    info = self.merge_optional_value_info(info, self.infer_expr_throw_info(arg));
+                }
+                info
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                let mut info = self.infer_expr_throw_info(&json.callee);
+                info = self
+                    .merge_optional_value_info(info, self.infer_expr_throw_info(&json.json_receiver));
+                for (_, value) in &json.entries {
+                    info = self.merge_optional_value_info(info, self.infer_expr_throw_info(value));
+                }
+                info
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                let mut info = None;
+                if let ConstantTableLookupKindIr::HasOwn {
+                    callee,
+                    object_receiver,
+                } = &lookup.kind
+                {
+                    info = self.merge_optional_value_info(info, self.infer_expr_throw_info(callee));
+                    info = self
+                        .merge_optional_value_info(info, self.infer_expr_throw_info(object_receiver));
+                }
+                info = self.merge_optional_value_info(info, self.infer_expr_throw_info(&lookup.key));
+                for (_, value) in &lookup.entries {
+                    info = self.merge_optional_value_info(info, self.infer_expr_throw_info(value));
+                }
+                info
+            }
             // [[Construct]] can throw any value via its body, prototype lookup or Proxy construct trap,
             // independently of operands; later throws must not narrow away these catch values.
             ExprIr::Construct { .. } => Some(unknown_runtime_value_info()),

@@ -22,7 +22,11 @@ fn guarded_builtin_calls_reach_the_shared_runtime_from_the_edge_programs() {
                     &["map_get_guarded", "map_set_guarded"][..],
                     true,
                 ),
-                (edge!("router"), &["object_has_own_guarded2"][..], true),
+                // edge-router's `const prices = { tea: 350, cake: 450 }` is
+                // now scalar-replaced via ConstantTableLookup without calling
+                // helper::object_has_own_guarded2 (still covered by edge-json-api
+                // and guarded_map_and_predicates.js below).
+                (edge!("router"), &[][..], true),
                 (
                     edge!("json-api"),
                     &["object_has_own_guarded2", "number_is_integer_guarded1"][..],

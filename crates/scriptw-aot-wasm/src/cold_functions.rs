@@ -557,9 +557,8 @@ fn is_cold_binary_data_builtin(builtin: StandardBuiltinId) -> bool {
 
     matches!(
         builtin,
-        // All DataView builtins.
-        B::DataViewConstructor
-            | B::DataViewPrototypeBufferGetter
+        // Cold DataView builtins (keep constructor, getUint32, and getFloat64 hot).
+        B::DataViewPrototypeBufferGetter
             | B::DataViewPrototypeByteLengthGetter
             | B::DataViewPrototypeByteOffsetGetter
             | B::DataViewPrototypeGetUint8
@@ -570,7 +569,6 @@ fn is_cold_binary_data_builtin(builtin: StandardBuiltinId) -> bool {
             | B::DataViewPrototypeSetUint16
             | B::DataViewPrototypeGetInt16
             | B::DataViewPrototypeSetInt16
-            | B::DataViewPrototypeGetUint32
             | B::DataViewPrototypeSetUint32
             | B::DataViewPrototypeGetInt32
             | B::DataViewPrototypeSetInt32
@@ -578,7 +576,6 @@ fn is_cold_binary_data_builtin(builtin: StandardBuiltinId) -> bool {
             | B::DataViewPrototypeSetFloat16
             | B::DataViewPrototypeGetFloat32
             | B::DataViewPrototypeSetFloat32
-            | B::DataViewPrototypeGetFloat64
             | B::DataViewPrototypeSetFloat64
             | B::DataViewPrototypeGetBigInt64
             | B::DataViewPrototypeSetBigInt64
@@ -950,7 +947,7 @@ mod tests {
             StandardBuiltinId::TemporalPlainDateConstructor,
             StandardBuiltinId::IntlDateTimeFormatConstructor,
             StandardBuiltinId::DatePrototypeToIsoString,
-            StandardBuiltinId::DataViewPrototypeGetUint32,
+            StandardBuiltinId::DataViewPrototypeGetFloat16,
             StandardBuiltinId::BigIntConstructor,
             StandardBuiltinId::AtomicsLoad,
             StandardBuiltinId::ReflectApply,
@@ -979,6 +976,7 @@ mod tests {
 
         for builtin in [
             StandardBuiltinId::ObjectKeys,
+            StandardBuiltinId::ObjectGetOwnPropertyDescriptor,
             StandardBuiltinId::ArrayPrototypeMap,
             StandardBuiltinId::StringPrototypeSplit,
             StandardBuiltinId::MapPrototypeGet,
@@ -992,6 +990,10 @@ mod tests {
             StandardBuiltinId::MapIteratorNext,
             StandardBuiltinId::SetIteratorNext,
             StandardBuiltinId::Uint8ArrayConstructor,
+            StandardBuiltinId::DataViewConstructor,
+            StandardBuiltinId::DataViewPrototypeGetUint32,
+            StandardBuiltinId::DataViewPrototypeGetFloat64,
+            StandardBuiltinId::TypedArrayPrototypeBufferGetter,
             StandardBuiltinId::TypedArrayPrototypeSubarray,
             StandardBuiltinId::TypedArrayPrototypeSet,
             StandardBuiltinId::TypedArrayPrototypeSlice,
@@ -1037,6 +1039,10 @@ mod tests {
             RuntimeHelperId::MapSetGuarded,
             RuntimeHelperId::ForOfArrayAcquire,
             RuntimeHelperId::LocalCall1,
+            RuntimeHelperId::LocalCall3,
+            RuntimeHelperId::BoundLocalCall0,
+            RuntimeHelperId::BoundLocalCall3,
+            RuntimeHelperId::JsonParseEscapedString,
         ] {
             assert!(
                 !is_cold(&FunctionIdentity::RuntimeHelper(helper)),

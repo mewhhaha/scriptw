@@ -202,6 +202,25 @@ impl FunctionBuilder<'_> {
                             &value,
                             function,
                         )?,
+                    ExprIr::GuardedInlineCall(inline) => self.emit_guarded_inline_call(
+                        inline,
+                        &CallContinuation::Return,
+                        &value,
+                        function,
+                    )?,
+                    ExprIr::JsonStringifyPlainObject(json) => self
+                        .emit_json_stringify_plain_object(
+                            json,
+                            &CallContinuation::Return,
+                            &value,
+                            function,
+                        )?,
+                    ExprIr::ConstantTableLookup(lookup) => self.emit_constant_table_lookup(
+                        lookup,
+                        &CallContinuation::Return,
+                        &value,
+                        function,
+                    )?,
                     _ => self.compile_expr_to_value(expression, &value, function)?,
                 }
                 // Genuine eval and shorted optional calls keep this Return;

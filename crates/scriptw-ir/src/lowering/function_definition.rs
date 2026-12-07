@@ -420,6 +420,7 @@ impl<'a> ScriptLowerer<'a> {
                 },
             );
         }
+        let mut folded_const_storage_names = BTreeSet::new();
         for (name, capture) in &function.captures {
             if lowerer.is_script_global_object_capture(
                 name,
@@ -430,7 +431,7 @@ impl<'a> ScriptLowerer<'a> {
             }
             let source_name = capture.source_name.as_str();
             let mode = capture.mode;
-            let info = if mode != BindingMode::Const {
+            let mut info = if mode != BindingMode::Const {
                 let mut info = unknown_runtime_value_info();
                 if let Some(target) = captured_declaration_target(lowerer.analysis, name, capture) {
                     info.function_targets = FunctionTargetKnowledge::Open(BTreeSet::from([target]));
@@ -443,7 +444,7 @@ impl<'a> ScriptLowerer<'a> {
                     heap_shape: None,
                     function_targets: FunctionTargetKnowledge::unknown(),
                 }
-            } else if capture.owner_id == self.current_owner_id {
+            } else if context_key_override.is_none() && capture.owner_id == self.current_owner_id {
                 let binding_info = self.lookup_binding(source_name).map(|binding| ValueInfo {
                     kind: binding.kind,
                     possible_kinds: binding.possible_kinds,
@@ -503,6 +504,11 @@ impl<'a> ScriptLowerer<'a> {
             } else {
                 lowerer.capture_value_info(capture.owner_id.as_str(), source_name)
             };
+            if context_key_override.is_some() {
+                // Keep specialized bodies strictly flow-independent: never rely
+                // on a mutable heap shape from a captured binding.
+                info.heap_shape = None;
+            }
             if mode == BindingMode::Const
                 && self
                     .analysis
@@ -534,6 +540,7 @@ impl<'a> ScriptLowerer<'a> {
             );
             if let Some(constant) = lowerer.captured_const_primitive_for_capture(name, capture) {
                 lowerer.install_captured_const_primitive(&capture.source_name, name, constant);
+                folded_const_storage_names.insert(name.clone());
             }
         }
 
@@ -875,7 +882,7 @@ impl<'a> ScriptLowerer<'a> {
         let body = body.expect("emission retains the body");
         let body_uses_super = summarize_block(&body).super_uses > 0;
 
-        Some(FunctionIr {
+        let mut function_ir = FunctionIr {
             template_source: self.analysis.template_source,
             eval_environment: self.analysis.owner_eval_environment(&function.id),
             id: output_id,
@@ -952,9 +959,16 @@ impl<'a> ScriptLowerer<'a> {
                     initialization: self
                         .analysis
                         .captured_binding_initialization(capture.environment_id, name),
+                    immutable_before_use: false,
+                    dead_after_folding: false,
                 })
                 .collect(),
             builtin_entry: None,
-        })
+        };
+        captured_const_propagation::mark_dead_folded_const_captures(
+            &mut function_ir,
+            &folded_const_storage_names,
+        );
+        Some(function_ir)
     }
 }

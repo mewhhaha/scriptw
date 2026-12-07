@@ -661,7 +661,9 @@ impl<'a> FunctionBuilder<'a> {
         let mut root_hops = self
             .captured_bindings
             .iter()
-            .filter(|binding| binding.name != DIRECT_EVAL_EXECUTION_CONTEXT_NAME)
+            .filter(|binding| {
+                binding.name != DIRECT_EVAL_EXECUTION_CONTEXT_NAME && !binding.dead_after_folding
+            })
             .map(|binding| self.captured_binding_hops(binding))
             .collect::<std::collections::BTreeSet<_>>();
         if !self.owned_env_bindings.is_empty() {
@@ -1632,10 +1634,13 @@ impl<'a> FunctionBuilder<'a> {
     pub(crate) fn bind_captured_bindings(&mut self, function: &mut Function) {
         self.reserve_root_cell_tables(function);
         let schema = self.runtime_schema();
+        let can_promote_immutable = !self.cells_may_be_linked()
+            && !self.has_eval_environment()
+            && self.direct_eval_execution_context_local().is_none();
         for binding in self.captured_bindings {
             // The retained direct-eval context is a strong typed Environment
             // edge cached by the entry owner, never a JavaScript binding value.
-            if binding.name == DIRECT_EVAL_EXECUTION_CONTEXT_NAME {
+            if binding.name == DIRECT_EVAL_EXECUTION_CONTEXT_NAME || binding.dead_after_folding {
                 continue;
             }
             let hops = self.captured_binding_hops(binding);
@@ -1654,6 +1659,19 @@ impl<'a> FunctionBuilder<'a> {
                     self.clear_definitely_initialized_local(id);
                 }
                 schema.release_i32_local(initialized, function);
+                value.clear(function);
+                storage
+            } else if can_promote_immutable
+                && binding.immutable_before_use
+                && binding.initialization
+                    == scriptw_ir::CapturedBindingInitializationIr::BeforeAnyReference
+            {
+                let storage = self.allocate_unchecked_lexical_binding(function);
+                let value = schema.reserve_value_local(function);
+                let cell = self.emit_binding_cell_local(binding.slot, hops, function);
+                self.emit_read_environment_cell_value(&cell, &value, function);
+                cell.clear(function);
+                self.write_binding_from_locals(storage, &value, function);
                 value.clear(function);
                 storage
             } else {
@@ -2066,10 +2084,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     pub(crate) fn is_current_function_strict(&self) -> bool {
-        self.function_id
-            .as_ref()
-            .and_then(|function_id| self.functions.get(function_id))
-            .map_or(self.strict, |meta| meta.strict)
+        self.strict
     }
 
     pub(crate) fn read_argument_at_index(

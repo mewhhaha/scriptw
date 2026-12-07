@@ -209,6 +209,37 @@ impl ScriptLowerer<'_> {
     }
 }
 
+/// Marks `BeforeAnyReference` `Const` captures whose reads were 100% eliminated
+/// by constant propagation with `dead_after_folding = true`, provided this
+/// function is not eval-visible (so direct `eval` cannot dynamically look up
+/// the binding). Preserves the lexical capture graph in `captured_bindings`.
+pub(super) fn mark_dead_folded_const_captures(
+    function: &mut FunctionIr,
+    folded_storage_names: &BTreeSet<String>,
+) {
+    if function.eval_environment.is_some() || folded_storage_names.is_empty() {
+        return;
+    }
+    let dead_names: BTreeSet<String> = function
+        .captured_bindings
+        .iter()
+        .filter(|capture| {
+            capture.mode == BindingMode::Const
+                && capture.initialization == CapturedBindingInitializationIr::BeforeAnyReference
+                && folded_storage_names.contains(&capture.name)
+                && !crate::ir::function_references_storage(function, &capture.name)
+        })
+        .map(|capture| capture.name.clone())
+        .collect();
+    if !dead_names.is_empty() {
+        for capture in &mut function.captured_bindings {
+            if dead_names.contains(&capture.name) {
+                capture.dead_after_folding = true;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,6 +356,47 @@ mod tests {
             ExprIr::SpecOperation { operands, .. } => {
                 operands.iter().any(|o| expr_contains_identifier(o, target))
             }
+            ExprIr::GuardedInlineCall(inline) => {
+                expr_contains_identifier(&inline.callee, target)
+                    || inline
+                        .parameters
+                        .iter()
+                        .any(|p| expr_contains_identifier(&p.arg, target))
+                    || inline
+                        .body
+                        .iter()
+                        .any(|s| stmt_contains_identifier(s, target))
+                    || inline
+                        .fallback_args
+                        .iter()
+                        .any(|a| expr_contains_identifier(a, target))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                expr_contains_identifier(&json.callee, target)
+                    || expr_contains_identifier(&json.json_receiver, target)
+                    || json
+                        .entries
+                        .iter()
+                        .any(|(_, v)| expr_contains_identifier(v, target))
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                lookup.table_binding == target
+                    || expr_contains_identifier(&lookup.key, target)
+                    || match &lookup.kind {
+                        ConstantTableLookupKindIr::HasOwn {
+                            callee,
+                            object_receiver,
+                        } => {
+                            expr_contains_identifier(callee, target)
+                                || expr_contains_identifier(object_receiver, target)
+                        }
+                        ConstantTableLookupKindIr::Get => false,
+                    }
+                    || lookup
+                        .entries
+                        .iter()
+                        .any(|(_, v)| expr_contains_identifier(v, target))
+            }
             _ => false,
         }
     }
@@ -418,6 +490,47 @@ mod tests {
             ExprIr::ArrayLiteral(elements) => elements
                 .iter()
                 .any(|e| expr_contains_number_bits(e, expected_bits)),
+            ExprIr::GuardedInlineCall(inline) => {
+                expr_contains_number_bits(&inline.callee, expected_bits)
+                    || inline
+                        .parameters
+                        .iter()
+                        .any(|p| expr_contains_number_bits(&p.arg, expected_bits))
+                    || inline.body.iter().any(|s| match s {
+                        StatementIr::Expression(e)
+                        | StatementIr::DeclarationEvaluation(e)
+                        | StatementIr::Return(e)
+                        | StatementIr::Throw(e) => expr_contains_number_bits(e, expected_bits),
+                        StatementIr::Lexical { init, .. } => {
+                            expr_contains_number_bits(init, expected_bits)
+                        }
+                        StatementIr::Block(b) => b.statements.iter().any(|st| match st {
+                            StatementIr::Expression(e) | StatementIr::Return(e) => {
+                                expr_contains_number_bits(e, expected_bits)
+                            }
+                            _ => false,
+                        }),
+                        _ => false,
+                    })
+                    || inline
+                        .fallback_args
+                        .iter()
+                        .any(|a| expr_contains_number_bits(a, expected_bits))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => json
+                .entries
+                .iter()
+                .any(|(_, v)| expr_contains_number_bits(v, expected_bits)),
+            ExprIr::ConstantTableLookup(lookup) => {
+                expr_contains_number_bits(&lookup.key, expected_bits)
+                    || lookup
+                        .entries
+                        .iter()
+                        .any(|(_, v)| expr_contains_number_bits(v, expected_bits))
+            }
+            ExprIr::AssignIdentifier { value, .. } => {
+                expr_contains_number_bits(value, expected_bits)
+            }
             _ => false,
         }
     }
@@ -436,6 +549,15 @@ mod tests {
                 .any(|stmt| stmt_contains_identifier(stmt, "now")),
             "edge-middleware handle() should no longer read captured `now` from its env: {:#?}",
             handle.body.statements
+        );
+        let now_capture = handle
+            .captured_bindings
+            .iter()
+            .find(|c| c.source_name == "now")
+            .expect("edge-middleware handle() keeps lexical capture record for `now`");
+        assert!(
+            now_capture.dead_after_folding,
+            "edge-middleware handle() should mark folded capture `now` dead_after_folding: {now_capture:?}"
         );
         let folded_bits = (1700000000000.0_f64 / 60000.0_f64).to_bits();
         assert!(

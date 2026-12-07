@@ -17,6 +17,7 @@ use crate::objects::{ChainAnswer, ChainKey};
 use crate::runtime_helpers::{JsonStringifyPlainValueArguments, JsonStringifyPlainValueParameters};
 
 mod compact_root;
+pub(crate) use compact_root::JsonIntegerPass;
 mod key_cache;
 mod key_output;
 mod traversal;

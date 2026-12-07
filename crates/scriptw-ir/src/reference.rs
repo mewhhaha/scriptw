@@ -352,6 +352,30 @@ impl OrdinaryPropertyAssignmentIr {
     pub fn possible_setters(&self) -> &PropertyHookTargets {
         &self.possible_setters
     }
+
+    pub(crate) fn with_rewritten(
+        &self,
+        base_and_receiver: TypedExpr,
+        referenced_name: PropertyKeyIr,
+        rhs: TypedExpr,
+    ) -> Self {
+        Self {
+            base_and_receiver: Box::new(base_and_receiver),
+            referenced_name,
+            rhs: Box::new(rhs),
+            strictness: self.strictness,
+            possible_setters: self.possible_setters.clone(),
+        }
+    }
+
+    pub(crate) fn map_expressions_mut(&mut self, on_expr: &mut impl FnMut(&mut TypedExpr)) {
+        on_expr(&mut self.base_and_receiver);
+        match &mut self.referenced_name {
+            PropertyKeyIr::StaticString(_) | PropertyKeyIr::ArrayLength => {}
+            PropertyKeyIr::StringExpr(expr) | PropertyKeyIr::ArrayIndex(expr) => on_expr(expr),
+        }
+        on_expr(&mut self.rhs);
+    }
 }
 
 /// One logical assignment through an ordinary property Reference.
@@ -2958,6 +2982,9 @@ pub fn carried_put_value_failure(expr: &ExprIr) -> Option<(Strictness, PutValueF
         | ExprIr::AssertSameValue { .. }
         | ExprIr::RuntimeThrow { .. }
         | ExprIr::CallIndirect { .. }
+        | ExprIr::GuardedInlineCall(_)
+        | ExprIr::JsonStringifyPlainObject(_)
+        | ExprIr::ConstantTableLookup(_)
         | ExprIr::Construct { .. }
         | ExprIr::CallMethod { .. }
         | ExprIr::SuperConstruct { .. }
@@ -3256,6 +3283,9 @@ pub(crate) fn reference_base_of_lowered_read(
         | ExprIr::AssertSameValue { .. }
         | ExprIr::RuntimeThrow { .. }
         | ExprIr::CallIndirect { .. }
+        | ExprIr::GuardedInlineCall(_)
+        | ExprIr::JsonStringifyPlainObject(_)
+        | ExprIr::ConstantTableLookup(_)
         | ExprIr::Construct { .. }
         | ExprIr::CallMethod { .. }
         | ExprIr::SuperConstruct { .. }

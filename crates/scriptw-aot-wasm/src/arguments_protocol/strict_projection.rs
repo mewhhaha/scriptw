@@ -583,6 +583,44 @@ impl ReadOnlyUses<'_> {
                     | SpecOperationIr::IsLooselyEqual,
                 operands,
             } => operands.iter().all(|value| self.expression(value, reads)),
+            ExprIr::GuardedInlineCall(inline) => {
+                self.expression(&inline.callee, false)
+                    && inline.parameters.iter().all(|param| {
+                        other_name(&param.binding) && self.expression(&param.arg, reads)
+                    })
+                    && inline
+                        .local_bindings
+                        .iter()
+                        .all(|local| other_name(&local.name))
+                    && inline
+                        .fallback_args
+                        .iter()
+                        .all(|arg| self.expression(arg, reads))
+                    && inline.body.iter().all(|stmt| self.statement(stmt))
+            }
+            ExprIr::JsonStringifyPlainObject(json) => {
+                self.expression(&json.callee, false)
+                    && self.expression(&json.json_receiver, false)
+                    && json
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, reads))
+            }
+            ExprIr::ConstantTableLookup(lookup) => {
+                other_name(&lookup.table_binding)
+                    && self.expression(&lookup.key, reads)
+                    && lookup
+                        .entries
+                        .iter()
+                        .all(|(_, value)| self.expression(value, reads))
+                    && match &lookup.kind {
+                        scriptw_ir::ConstantTableLookupKindIr::HasOwn {
+                            callee,
+                            object_receiver,
+                        } => self.expression(callee, false) && self.expression(object_receiver, false),
+                        scriptw_ir::ConstantTableLookupKindIr::Get => true,
+                    }
+            }
             _ => false,
         }
     }

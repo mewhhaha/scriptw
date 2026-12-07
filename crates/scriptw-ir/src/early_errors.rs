@@ -199,6 +199,39 @@ fn expr_contains_this_before_super(expr: &TypedExpr, state: &mut DerivedConstruc
                 expr_contains_this_before_super(arg, state);
             }
         }
+        ExprIr::GuardedInlineCall(inline) => {
+            expr_contains_this_before_super(&inline.callee, state);
+            for param in &inline.parameters {
+                expr_contains_this_before_super(&param.arg, state);
+            }
+            for statement in &inline.body {
+                statement_contains_this_before_super(statement, state);
+            }
+            for arg in &inline.fallback_args {
+                expr_contains_this_before_super(arg, state);
+            }
+        }
+        ExprIr::JsonStringifyPlainObject(json) => {
+            expr_contains_this_before_super(&json.callee, state);
+            expr_contains_this_before_super(&json.json_receiver, state);
+            for (_, value) in &json.entries {
+                expr_contains_this_before_super(value, state);
+            }
+        }
+        ExprIr::ConstantTableLookup(lookup) => {
+            if let ConstantTableLookupKindIr::HasOwn {
+                callee,
+                object_receiver,
+            } = &lookup.kind
+            {
+                expr_contains_this_before_super(callee, state);
+                expr_contains_this_before_super(object_receiver, state);
+            }
+            expr_contains_this_before_super(&lookup.key, state);
+            for (_, value) in &lookup.entries {
+                expr_contains_this_before_super(value, state);
+            }
+        }
         ExprIr::Construct { callee, args, .. } => {
             expr_contains_this_before_super(callee, state);
             for arg in args {

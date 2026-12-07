@@ -584,11 +584,15 @@ pub(crate) enum NativeLocalArgumentsBuiltin {
     WeakMapPrototypeGet,
     WeakMapPrototypeHas,
     WeakMapPrototypeSet,
+    ObjectGetOwnPropertyDescriptor,
+    DataViewPrototypeGetUint32,
+    DataViewPrototypeGetFloat64,
+    TypedArrayPrototypeBufferGetter,
 }
 
 impl NativeLocalArgumentsBuiltin {
     /// Declaration order is the order of the common R suffix of local bodies.
-    pub(crate) const ALL: [Self; 55] = [
+    pub(crate) const ALL: [Self; 59] = [
         Self::FunctionPrototypeSymbolHasInstance,
         Self::ObjectGetPrototypeOf,
         Self::ObjectHasOwn,
@@ -644,6 +648,10 @@ impl NativeLocalArgumentsBuiltin {
         Self::WeakMapPrototypeGet,
         Self::WeakMapPrototypeHas,
         Self::WeakMapPrototypeSet,
+        Self::ObjectGetOwnPropertyDescriptor,
+        Self::DataViewPrototypeGetUint32,
+        Self::DataViewPrototypeGetFloat64,
+        Self::TypedArrayPrototypeBufferGetter,
     ];
 
     pub(crate) const fn arity(self) -> LocalArgumentsArity {
@@ -712,6 +720,14 @@ impl NativeLocalArgumentsBuiltin {
             Self::WeakMapPrototypeGet => StandardBuiltinId::WeakMapPrototypeGet,
             Self::WeakMapPrototypeHas => StandardBuiltinId::WeakMapPrototypeHas,
             Self::WeakMapPrototypeSet => StandardBuiltinId::WeakMapPrototypeSet,
+            Self::ObjectGetOwnPropertyDescriptor => {
+                StandardBuiltinId::ObjectGetOwnPropertyDescriptor
+            }
+            Self::DataViewPrototypeGetUint32 => StandardBuiltinId::DataViewPrototypeGetUint32,
+            Self::DataViewPrototypeGetFloat64 => StandardBuiltinId::DataViewPrototypeGetFloat64,
+            Self::TypedArrayPrototypeBufferGetter => {
+                StandardBuiltinId::TypedArrayPrototypeBufferGetter
+            }
         }
     }
 
