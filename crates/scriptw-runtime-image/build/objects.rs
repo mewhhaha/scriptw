@@ -58,7 +58,7 @@ pub(super) fn embed(out: &Path, target: &str) {
     let shared = (embedded_package && !compressed_images)
         .then(|| super::shared_package::prepare(out))
         .flatten();
-    let mut compressed_lengths: Vec<(&'static str, u64)> = Vec::new();
+    let mut compressed_meta: Vec<(&'static str, u64, [u8; 32])> = Vec::new();
     let mut prepared_parts: Vec<(&'static str, String, Alignment, u64)> =
         Vec::with_capacity(active_parts.len());
     for ((symbol, name, alignment, _), length) in active_parts.into_iter().zip(lengths) {
@@ -68,8 +68,11 @@ pub(super) fn embed(out: &Path, target: &str) {
         };
         #[cfg(feature = "compressed-images")]
         if matches!(symbol, "SCRIPTW_RUNTIME_NATIVE" | "SCRIPTW_RUNTIME_PACKAGE") {
+            use sha2::{Digest, Sha256};
+
             let raw = std::fs::read(out.join(name))
                 .expect("checked runtime image exists for compression");
+            let digest: [u8; 32] = Sha256::digest(&raw).into();
             let compressed = zstd::bulk::compress(&raw, 19)
                 .expect("zstd-19 compression of runtime image succeeds");
             let zst_name = format!("{name}.zst");
@@ -77,7 +80,7 @@ pub(super) fn embed(out: &Path, target: &str) {
                 u64::try_from(compressed.len()).expect("compressed image length fits u64");
             output::write(&out.join(&zst_name), &compressed)
                 .expect("compressed runtime image writes completely");
-            compressed_lengths.push((symbol, length));
+            compressed_meta.push((symbol, length, digest));
             prepared_parts.push((symbol, zst_name, Alignment::Byte, zst_len));
             continue;
         }
@@ -116,10 +119,15 @@ pub(super) fn embed(out: &Path, target: &str) {
         }
     }
     declarations.push_str("}\n");
-    for (symbol, raw_len) in compressed_lengths {
+    for (symbol, raw_len, digest) in compressed_meta {
         writeln!(
             declarations,
             "const {symbol}_UNCOMPRESSED_LEN: usize = {raw_len};"
+        )
+        .unwrap();
+        writeln!(
+            declarations,
+            "#[allow(dead_code)]\nconst {symbol}_UNCOMPRESSED_DIGEST: [u8; 32] = {digest:?};"
         )
         .unwrap();
     }

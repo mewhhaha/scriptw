@@ -101,7 +101,24 @@ fn compressed_image_materializes_verified_file_range_and_decompresses_package() 
     #[cfg(feature = "embedded-package")]
     {
         let pkg = package();
-        assert!(!pkg.is_empty(), "compressed package decompresses cleanly");
+        assert_eq!(
+            pkg.len(),
+            SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_LEN,
+            "compressed package length matches build metadata"
+        );
+        assert_eq!(
+            <[u8; 32]>::from(Sha256::digest(pkg)),
+            SCRIPTW_RUNTIME_PACKAGE_UNCOMPRESSED_DIGEST,
+            "materialized package matches attested build digest"
+        );
+        #[cfg(target_os = "linux")]
+        {
+            let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+            assert!(
+                maps.contains("scriptw-runtime-package.bin"),
+                "compressed package is file-backed via mmap on Linux"
+            );
+        }
     }
 }
 

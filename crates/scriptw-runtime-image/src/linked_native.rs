@@ -11,12 +11,15 @@ use std::{fs::File, sync::Arc};
 mod external;
 #[cfg(feature = "external-native-image")]
 pub use external::configure_external_native_path;
+#[cfg(all(scriptw_host_image, feature = "compressed-images"))]
+mod compressed;
+
 #[cfg(all(
     scriptw_host_image,
-    feature = "compressed-images",
-    not(feature = "external-native-image")
+    feature = "embedded-package",
+    feature = "compressed-images"
 ))]
-mod compressed;
+pub(crate) use compressed::package as compressed_package;
 
 #[derive(Clone)]
 #[cfg_attr(
