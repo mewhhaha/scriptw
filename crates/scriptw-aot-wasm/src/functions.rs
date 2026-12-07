@@ -526,7 +526,30 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let caller_realm = self.load_current_realm(function);
         let base = self.runtime_helper_base()?;
-        self.runtime_schema()
+        let schema = self.runtime_schema();
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Result(
+            wasm_encoder::ValType::Ref(wasm_encoder::RefType::EXNREF),
+        )));
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            wasm_encoder::BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[
+                wasm_encoder::Catch::One {
+                    tag: schema.js_exception_tag_index(),
+                    label: 0,
+                },
+                wasm_encoder::Catch::AllRef { label: 1 },
+            ]),
+        ));
+        schema
             .call_helper(
                 crate::runtime_helpers::ProxyCallArguments::new(
                     callee,
@@ -539,10 +562,29 @@ impl FunctionBuilder<'_> {
                 base,
                 function,
             )
-            .store(result, function);
+            .store(result.value(), function);
+        result.set_kind(CompletionKind::Normal, function);
+        result.target().set_constant(0, function);
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $caught_js (label 0)
+        function.rarely_reached();
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        schema.emit_take_caught_js_exception_into_completion(Some(base), result, function);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $unwind_other (label 1, result exnref)
+        function.rarely_reached();
+        self.replace_current_realm(&caller_realm, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End); // $done
+        if let Some((_, saved)) = saved_counted_depth {
+            schema.release_i32_local(saved, function);
+        }
         self.replace_current_realm(&caller_realm, function);
         caller_realm.clear(function);
-        result.normalize_call(function);
         Ok(())
     }
 

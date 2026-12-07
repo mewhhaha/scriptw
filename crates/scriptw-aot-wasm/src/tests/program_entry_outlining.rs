@@ -104,14 +104,23 @@ fn program_source_bodies_tail_call_one_overflow_helper_and_r_bodies_keep_theirs(
     assert!(!runtime_names
         .values()
         .any(|name| name == "helper::source_depth_overflow"));
+    let js_throw_value = runtime_names
+        .iter()
+        .find_map(|(&index, name)| (name == "helper::js_throw_value").then_some(index))
+        .expect("R defines helper::js_throw_value");
     let mut runtime_guards = 0;
     for (_, ops) in bodies(runtime.bytes()) {
         for arm in guard_arms(&ops) {
             runtime_guards += 1;
-            assert!(matches!(arm.last(), Some(Operator::Return)), "{arm:?}");
-            assert!(!arm
-                .iter()
-                .any(|op| matches!(op, Operator::ReturnCall { .. })));
+            assert!(
+                matches!(arm.last(), Some(Operator::Return))
+                    || matches!(
+                        arm.last(),
+                        Some(Operator::ReturnCall { function_index })
+                            if *function_index == js_throw_value
+                    ),
+                "{arm:?}"
+            );
         }
     }
     assert!(runtime_guards > 0, "R owns guarded source bodies");

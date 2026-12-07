@@ -34,6 +34,9 @@ pub const EMBEDDING_MAX_SOURCE_CALL_DEPTH: &str = "scriptw.embed.max_source_call
 /// Exported runtime helper updating the JS source call depth limit (and growing the
 /// legacy activation stack array when already initialized).
 pub const EMBEDDING_SET_MAX_SOURCE_CALL_DEPTH: &str = "scriptw.embed.set_max_source_call_depth";
+/// Exported runtime helper clearing the cached JS exception signal `exnref` and active
+/// thrown `eqref` globals prior to Store snapshot capture.
+pub const EMBEDDING_CLEAR_JS_THROW_SIGNAL: &str = "scriptw.embed.clear_js_throw_signal";
 /// Optional host witnesses for an immediately following idle checkpoint.
 pub const EMBEDDING_CHECKPOINT_QUEUE_HEADS: [&str; 4] = [
     "scriptw.embed.checkpoint.jobs",

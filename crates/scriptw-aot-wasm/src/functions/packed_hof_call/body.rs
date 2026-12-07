@@ -71,11 +71,18 @@ impl PackedHofBody {
         // legacy reflection. Only the callback contributes source depth.
         let depth = if self.needs_activation() {
             Some(s.enter_source_activation_depth(f, |f| {
-                let realm = builder.load_current_realm(f);
-                let tail =
-                    s.return_call_source_depth_overflow(&realm, builder.runtime_helper_base()?, f);
-                realm.clear(f);
-                Ok::<_, EmitError>(SourceDepthOverflow::ProgramHelper(tail))
+                f.rarely_reached();
+                let overflow = s.reserve_completion(f);
+                builder.emit_throw_runtime_error(
+                    NativeErrorKind::RangeError,
+                    RuntimeErrorMessage::MAXIMUM_SOURCE_CALL_STACK_SIZE_EXCEEDED,
+                    &overflow,
+                    f,
+                )?;
+                builder.completion().copy_from(&overflow, f);
+                overflow.clear(f);
+                builder.emit_propagate_current_throw(f);
+                Ok::<_, EmitError>(SourceDepthOverflow::Terminal)
             })?)
         } else {
             None
@@ -117,15 +124,38 @@ impl PackedHofBody {
         if let Self::Captured(plan) = self {
             captures::bind_nested_parent(builder, plan);
         }
-        if depth.is_some() {
+        let depth_guards = if depth.is_some() {
+            f.instruction(&Instruction::Block(BlockType::Empty));
+            let unwind_done = f.label_depth();
+            f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EXNREF,
+            ))));
+            f.instruction(&Instruction::TryTable(
+                BlockType::Empty,
+                std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+            ));
             let cleanup = builder.open_frame(ControlFrameKind::Block, f);
             builder.throw_handler_stack.push(cleanup);
-        }
+            let js_catch = builder.open_js_throw_catch_region(cleanup, f);
+            Some((unwind_done, js_catch))
+        } else {
+            None
+        };
         builder.compile_expr_to_value(self.result(), result, f)?;
-        if depth.is_some() {
+        if let Some((unwind_done, js_catch)) = depth_guards {
+            builder.close_js_throw_catch_region(js_catch, f);
             builder.throw_handler_stack.pop();
             builder.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
+            f.instruction(&Instruction::End); // try_table
+            f.branch_to_label(unwind_done);
+            f.instruction(&Instruction::End); // $unwind (result exnref)
+            f.rarely_reached();
+            if let Some(depth) = &depth {
+                depth.restore(f);
+            }
+            f.instruction(&Instruction::ThrowRef);
+            f.instruction(&Instruction::End); // $unwind_done
         }
         builder.pop_scope();
         for binding in bindings.into_iter().rev() {

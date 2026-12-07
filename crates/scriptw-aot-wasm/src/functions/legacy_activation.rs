@@ -45,10 +45,10 @@ impl SourceActivation {
 }
 
 impl FunctionBuilder<'_> {
-    /// The one Throw of every rejected source entry, outlined from each
-    /// source body's depth guard: a RangeError of the rejected body's
-    /// execution Realm, returned as that body's Throw completion. The body
-    /// tail-calls it before any parameter, activation or reflection effect.
+    /// The one Throw of every rejected Value-ABI source entry, outlined from
+    /// each source body's depth guard: a RangeError of the rejected body's
+    /// execution Realm, thrown via `JsThrowValue`. The body tail-calls it
+    /// before any parameter, activation or reflection effect.
     pub(crate) fn compile_source_depth_overflow_helper(&mut self) -> Result<Function, EmitError> {
         let mut function =
             self.begin_helper_body(crate::runtime_helpers::RuntimeHelperId::SourceDepthOverflow);
@@ -63,7 +63,7 @@ impl FunctionBuilder<'_> {
             &overflow,
             &mut function,
         )?;
-        overflow.emit(&mut function);
+        self.emit_js_throw_value(overflow.value(), &mut function);
         overflow.clear(&mut function);
         self.clear_helper_execution_realm(&mut function);
         crate::runtime_helpers::HelperParameters::release(parameters, &mut function);
@@ -107,7 +107,7 @@ impl FunctionBuilder<'_> {
             self.emit_bind_local_sloppy_receiver(function)?;
         }
         let depth = schema.enter_source_activation_depth(function, |function| {
-            if runtime_owned {
+            if runtime_owned || !self.is_value_return_abi() {
                 let overflow = schema.reserve_completion(function);
                 self.emit_throw_runtime_error(
                     NativeErrorKind::RangeError,
@@ -115,6 +115,11 @@ impl FunctionBuilder<'_> {
                     &overflow,
                     function,
                 )?;
+                if self.is_value_return_abi() {
+                    self.emit_js_throw_value(overflow.value(), function);
+                    overflow.clear(function);
+                    return Ok::<_, EmitError>(SourceDepthOverflow::Terminal);
+                }
                 return Ok::<_, EmitError>(SourceDepthOverflow::Inline(overflow));
             }
             // A rejected entry is the rare arm.

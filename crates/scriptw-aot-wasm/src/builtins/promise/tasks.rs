@@ -663,6 +663,15 @@ impl FunctionBuilder<'_> {
         let deadline = s.reserve_i64_local(f);
         let now = s.reserve_i64_local(f);
         let nesting = s.reserve_i64_local(f);
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = f.label_depth();
+        f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        f.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         let done = self.open_frame(ControlFrameKind::Block, f);
         let again = self.open_frame(ControlFrameKind::Loop, f);
         // WaitAsync and timers share the monotonic clock. Do not let a later
@@ -832,6 +841,19 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End); // try_table
+        f.branch_to_label(unwind_done);
+        f.instruction(&Instruction::End); // $unwind (result exnref)
+        f.rarely_reached();
+        s.field(TimerQueueSchema::NESTING)
+            .write(queue, GcOperand::i64(0), s, f);
+        self.replace_current_realm(&saved_realm, f);
+        s.replace_async_context(&saved_async_context, f);
+        s.replace_throw_diagnostic(ThrowDiagnosticRole::Name, &saved_name, f);
+        s.replace_throw_diagnostic(ThrowDiagnosticRole::Message, &saved_message, f);
+        s.replace_throw_diagnostic(ThrowDiagnosticRole::ConstructorName, &saved_constructor, f);
+        f.instruction(&Instruction::ThrowRef);
+        f.instruction(&Instruction::End); // $unwind_done
         s.field(TimerQueueSchema::NESTING)
             .write(queue, GcOperand::i64(0), s, f);
         self.replace_current_realm(&saved_realm, f);

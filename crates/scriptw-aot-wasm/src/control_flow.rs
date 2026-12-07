@@ -990,8 +990,7 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.emit_unwind_environment_depth(self.environment_depth, function);
         self.emit_leave_source_activation(function);
-        self.completion().emit(function);
-        function.instruction(&Instruction::Return);
+        self.emit_exit_value_or_throw(self.completion(), function);
     }
 
     pub(crate) fn emit_propagate_current_completion_if_throw(&mut self, function: &mut Function) {
@@ -1004,6 +1003,13 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(target) = self.active_throw_target() {
             self.emit_retire_abandoned_identifier_references(function);
             self.emit_branch_to_target(target, function);
+        } else if self.is_value_return_abi()
+            && self.completion_exit.source_activation_epilogue_target().is_none()
+        {
+            self.emit_retire_abandoned_identifier_references(function);
+            self.emit_unwind_environment_depth(self.environment_depth, function);
+            self.emit_leave_source_activation(function);
+            self.emit_js_throw_value(self.completion().value(), function);
         } else {
             self.emit_return_current_completion(function);
         }
@@ -4288,10 +4294,12 @@ impl<'a> FunctionBuilder<'a> {
         let catch_frame = self.open_frame(ControlFrameKind::Block, function);
         self.rarely_taken(catch_frame, function);
         self.throw_handler_stack.push(catch_frame);
+        let js_catch = self.open_js_throw_catch_region(catch_frame, function);
         self.push_scope();
         self.compile_block_contents(try_block, function)?;
         let post_try = self.snapshot_definite_init();
         self.pop_scope();
+        self.close_js_throw_catch_region(js_catch, function);
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         if !Self::block_unconditionally_escapes(try_block) {
@@ -5293,9 +5301,11 @@ impl<'a> FunctionBuilder<'a> {
         let _outer_frame = self.open_frame(ControlFrameKind::Block, function);
         let finally_frame = self.open_frame(ControlFrameKind::Block, function);
         self.finally_stack.push(finally_frame);
+        let js_catch = self.open_js_throw_catch_region(finally_frame, function);
         self.push_scope();
         self.compile_block_contents(try_block, function)?;
         self.pop_scope();
+        self.close_js_throw_catch_region(js_catch, function);
         self.finally_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
@@ -6582,12 +6592,14 @@ impl<'a> FunctionBuilder<'a> {
         let _outer_frame = self.open_frame(ControlFrameKind::Block, function);
         let disposal_frame = self.open_frame(ControlFrameKind::Block, function);
         self.finally_stack.push(disposal_frame);
+        let js_catch = self.open_js_throw_catch_region(disposal_frame, function);
         for (resource, locals) in resources.iter().zip(&acquired) {
             self.compile_sync_disposable_resource(resource, locals, function)?;
         }
         self.push_scope();
         self.compile_block_contents(body, function)?;
         self.pop_scope();
+        self.close_js_throw_catch_region(js_catch, function);
         self.finally_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
@@ -7338,14 +7350,17 @@ impl<'a> FunctionBuilder<'a> {
         // it is the continuation target for abrupt completions from either
         // the try or catch body.
         self.finally_stack.push(catch_skip_frame);
+        let try_js_catch = self.open_js_throw_catch_region(catch_frame, function);
         self.push_scope();
         self.compile_block_contents(try_block, function)?;
         self.pop_scope();
+        self.close_js_throw_catch_region(try_js_catch, function);
         self.throw_handler_stack.pop();
         self.emit_branch_to_target(catch_skip_frame, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
+        let catch_js_catch = self.open_js_throw_catch_region(catch_skip_frame, function);
         self.push_scope();
         if let Some(environment) = catch_parameter_environment {
             self.emit_enter_lexical_environment(environment, function)?;
@@ -7381,6 +7396,7 @@ impl<'a> FunctionBuilder<'a> {
             self.emit_leave_lexical_environment(function);
         }
         self.pop_scope();
+        self.close_js_throw_catch_region(catch_js_catch, function);
         self.finally_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
@@ -9480,10 +9496,12 @@ impl<'a> FunctionBuilder<'a> {
         self.loop_stack.push(LoopTargets { continue_frame });
         let finalizer = self.open_frame(ControlFrameKind::Block, function);
         self.finally_stack.push(finalizer);
+        let finalizer_js_catch = self.open_js_throw_catch_region(finalizer, function);
         self.completion().set_normal(&loop_value, function);
-        match &lifecycle {
+        let disposal_js_catch = match &lifecycle {
             SyncForOfIterationLifecycleLocals::Assignment(_) => {
                 self.write_for_in_of_binding_from_locals(mode, name, binding, &value, function)?;
+                None
             }
             SyncForOfIterationLifecycleLocals::SyncDisposable { acquired, .. } => {
                 self.initialize_binding_uninitialized(binding, function);
@@ -9492,15 +9510,18 @@ impl<'a> FunctionBuilder<'a> {
                 self.open_frame(ControlFrameKind::Block, function);
                 let disposal = self.open_frame(ControlFrameKind::Block, function);
                 self.finally_stack.push(disposal);
+                let disposal_js_catch = self.open_js_throw_catch_region(disposal, function);
                 self.compile_sync_disposable_resource_from_locals(binding, acquired, function)?;
+                disposal_js_catch
             }
-        }
+        };
         self.push_labels(labels, break_frame, Some(continue_frame));
         self.compile_statement(body, function)?;
         self.pop_labels(labels.len());
         match lifecycle {
             SyncForOfIterationLifecycleLocals::Assignment(_) => {}
             SyncForOfIterationLifecycleLocals::SyncDisposable { acquired, .. } => {
+                self.close_js_throw_catch_region(disposal_js_catch, function);
                 self.finally_stack.pop();
                 self.pop_control(ControlFrameKind::Block);
                 function.instruction(&Instruction::End);
@@ -9516,6 +9537,7 @@ impl<'a> FunctionBuilder<'a> {
                 function.instruction(&Instruction::End);
             }
         }
+        self.close_js_throw_catch_region(finalizer_js_catch, function);
         self.finally_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);

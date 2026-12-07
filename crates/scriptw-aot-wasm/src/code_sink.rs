@@ -1212,6 +1212,12 @@ impl Function {
         );
     }
 
+    /// Returns the active native-recursion depth global index when inside an
+    /// open counted-call scope, so exception catch landing pads can restore it.
+    pub(crate) fn active_counted_call_depth(&self) -> Option<u32> {
+        self.counted_calls.last().copied()
+    }
+
     fn adjust_counted_calls(&mut self, depth: u32, delta: i32) {
         self.uncounted_instruction(&Instruction::GlobalGet(depth));
         self.uncounted_instruction(&Instruction::I32Const(delta));

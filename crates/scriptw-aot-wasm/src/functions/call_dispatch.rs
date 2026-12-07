@@ -180,20 +180,36 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         self.replace_current_realm(&realm, function);
-        result.store_call(
-            entry.emit_call(
-                OrdinaryBodyInputs::construct(
-                    &receiver,
-                    new_target,
-                    EntryArguments::new(arguments),
-                    &caller_realm,
-                    self.current_program(),
-                ),
-                schema,
-                function,
+        let helper_base = self.runtime_helper_base()?;
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        entry.emit_call_catching(
+            OrdinaryBodyInputs::construct(
+                &receiver,
+                new_target,
+                EntryArguments::new(arguments),
+                &caller_realm,
+                self.current_program(),
             ),
+            result,
+            schema,
+            helper_base,
             function,
         );
+        function.instruction(&Instruction::End);
+        function.branch_to_label(unwind_done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.replace_current_realm(&caller_realm, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
         self.replace_current_realm(&caller_realm, function);
         result.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
@@ -639,7 +655,7 @@ impl FunctionBuilder<'_> {
                 let base = self.runtime_helper_base.ok_or_else(|| {
                     EmitError::unsupported("compiler invariant: FunctionCall helper is absent")
                 })?;
-                schema.return_call_helper(
+                schema.return_call_value_helper(
                     crate::runtime_helpers::FunctionCallArguments::new(
                         &current,
                         receiver_or_new_target,

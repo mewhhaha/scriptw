@@ -14,6 +14,8 @@ fn is_cold_runtime_helper(helper: RuntimeHelperId) -> bool {
         helper,
         // Error paths, guard misses, reflection, proxy dispatch, and direct eval.
         H::SourceDepthOverflow
+            | H::JsThrowValue
+            | H::ClearJsThrowSignal
             | H::RuntimeErrorObject
             | H::RuntimeErrorForThrow
             | H::RuntimeErrorInRealm

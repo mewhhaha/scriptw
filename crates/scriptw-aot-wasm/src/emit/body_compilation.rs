@@ -425,7 +425,8 @@ impl<'a> FunctionBuilder<'a> {
         let main_job_checkpoint = if self.is_main() && self.uses_heap {
             let target = self.open_frame(ControlFrameKind::Block, &mut function);
             self.completion_exit.enter_main_job_checkpoint(target);
-            Some(target)
+            let js_catch = self.open_js_throw_catch_region(target, &mut function);
+            Some((target, js_catch))
         } else {
             None
         };
@@ -449,7 +450,8 @@ impl<'a> FunctionBuilder<'a> {
         } else if !self.try_compile_constructor_record_body(self.body, &mut function)? {
             self.compile_block_contents(self.body, &mut function)?;
         }
-        if let Some(target) = main_job_checkpoint {
+        if let Some((target, js_catch)) = main_job_checkpoint {
+            self.close_js_throw_catch_region(js_catch, &mut function);
             self.completion_exit.leave_main_job_checkpoint(target);
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
@@ -479,7 +481,7 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_scope();
 
         self.finish_source_activation_epilogue(source_activation_epilogue, &mut function);
-        self.completion.emit(&mut function);
+        self.emit_final_body_completion(&mut function);
         let exit = function.begin_exit();
         self.clear_body_entry_roots(&exit, &mut function);
         if let Some(execution) = self.template_source_execution.take() {
@@ -842,7 +844,7 @@ impl<'a> FunctionBuilder<'a> {
         }
         self.pop_scope();
         self.emit_leave_source_activation(&mut function);
-        self.completion.emit(&mut function);
+        self.emit_final_body_completion(&mut function);
         let exit = function.begin_exit();
         self.clear_body_entry_roots(&exit, &mut function);
         if let Some(execution) = self.template_source_execution.take() {

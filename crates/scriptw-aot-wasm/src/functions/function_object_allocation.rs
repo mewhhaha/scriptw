@@ -206,7 +206,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         // The normal Call boundary owns Return normalization and Realm
-        // restoration. Forward the body's complete result without a frame.
+        // restoration. Forward the Value-ABI body result without a frame.
         entry.emit_return_call(
             crate::function_entry::OrdinaryBodyInputs::call(
                 &call_this,
@@ -219,6 +219,7 @@ impl FunctionBuilder<'_> {
         );
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        self.replace_current_realm(&caller_realm, function);
         binding.clear(function);
         call_this.clear(function);
         schema.release_i32_local(strict, function);

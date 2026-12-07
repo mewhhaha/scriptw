@@ -1948,6 +1948,8 @@ fn emit_script_module_with_factory(
             PackedEqPack, compile_packed_eq_pack_helper;
             PackedEqPackNumber, compile_packed_eq_pack_number_helper;
             PackedEqUnpack, compile_packed_eq_unpack_helper;
+            JsThrowValue, compile_js_throw_value_helper;
+            ClearJsThrowSignal, compile_clear_js_throw_signal_helper;
             CodeUnitFind, compile_code_unit_find_helper;
             StringSplitJoin, compile_string_split_join_helper
         );

@@ -223,7 +223,12 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // cached data/accessor property descriptor shapes, JsonParseEscapedString, JsonStringifyDynamic1..2,
 // LocalCall3, BoundLocalCall0..3 helpers, and local-argument entries for DataView getUint32/getFloat64,
 // TypedArray.prototype.buffer, and Object.getOwnPropertyDescriptor.
-pub(crate) const LAYOUT_VERSION: u32 = 129;
+// ABI 130 migrates all 4 ordinary JS callable ABIs (JavaScriptFunction, LocalArgumentsFunction,
+// WideLocalArgumentsFunction, ExtendedLocalArgumentsFunction) from 5-lane COMPLETION_TYPES to
+// 3-lane VALUE_TYPES with zero-leak `throw_ref` / `try_table` native Wasm exceptions using a
+// zero-payload JsExceptionTag ($t0), cached singleton signal exnref + active thrown eqref globals,
+// JsThrowValue and ClearJsThrowSignal helpers, and Value-ABI SourceDepthOverflow.
+pub(crate) const LAYOUT_VERSION: u32 = 130;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

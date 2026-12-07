@@ -10,17 +10,23 @@ use wasmparser::{Operator, Validator, WasmFeatures};
 
 use super::property_read_plans::Module;
 
-/// The body's own Completion kind local: the epilogue returns tag, scalar,
-/// reference, kind and target from the Completion's locals. (Its prologue
-/// initialization stores only Wasm defaults into locals nothing wrote yet,
-/// so `Function::store_constant` elides it.)
+/// The body's own Completion kind local: the Value-ABI epilogue tests
+/// `kind == Throw` before returning `(tag, scalar, reference)` (tail-calling
+/// `helper::js_throw_value` when Throw).
 fn completion_kind(body: &[Operator<'_>]) -> u32 {
-    match &body[body.len() - 6..] {
-        [Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { local_index }, Operator::LocalGet { .. }, Operator::End] => {
-            *local_index
-        }
-        _ => panic!("source body returns one complete entry Completion"),
+    if let [Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { local_index }, Operator::LocalGet { .. }, Operator::End] =
+        &body[body.len() - 6..]
+    {
+        return *local_index;
     }
+    if body.len() >= 13 {
+        if let [Operator::LocalGet { local_index }, Operator::I32Const { value: 1 }, Operator::I32Eq, Operator::If { .. }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::ReturnCall { .. }, Operator::End, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::End] =
+            &body[body.len() - 13..]
+        {
+            return *local_index;
+        }
+    }
+    panic!("source body returns one complete entry Value or Completion");
 }
 
 fn check_guards(body: &[Operator<'_>]) -> usize {
@@ -60,7 +66,10 @@ fn check_guards(body: &[Operator<'_>]) -> usize {
         }
         let end = ends[&(index + 3)];
         if matches!(body[end - 1], Operator::Br { relative_depth } if relative_depth > 0)
-            || matches!(body[end - 1], Operator::Return | Operator::Unreachable)
+            || matches!(
+                body[end - 1],
+                Operator::Return | Operator::ReturnCall { .. } | Operator::Unreachable
+            )
         {
             // An operation's own result escapes its Throw before joining;
             // only the function's completion is re-tested after joins.

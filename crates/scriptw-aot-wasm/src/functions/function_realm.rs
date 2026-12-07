@@ -240,8 +240,12 @@ impl FunctionBuilder<'_> {
                     function,
                 )?;
                 self.emit_leave_source_activation(function);
-                completion.emit(function);
-                function.instruction(&Instruction::Return);
+                if self.is_value_return_abi() {
+                    self.emit_js_throw_value(completion.value(), function);
+                } else {
+                    completion.emit(function);
+                    function.instruction(&Instruction::Return);
+                }
             }
             FunctionRealmRevokedRoute::ThrowTypeErrorAndBranch {
                 result: completion,

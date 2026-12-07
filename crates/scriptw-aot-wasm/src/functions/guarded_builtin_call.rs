@@ -312,6 +312,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let callable =
             self.emit_realm_standard_builtin_callable_or_branch(callee, builtin, realm, miss, f);
+        let helper_base = self.runtime_helper_base()?;
         match builtin {
             StandardBuiltinId::JsonStringify => {
                 // Fast path: flat plain compact objects (<= 6 primitive / short
@@ -329,16 +330,30 @@ impl FunctionBuilder<'_> {
                     .reserve_gc_local(f)
                     .initialize(s.load_active_source_function(f), f);
                 s.replace_active_source_function(&callable, f);
-                result.store_call(
-                    LocalArgumentCallInputs::<R>::call(
-                        receiver,
-                        &[first],
-                        realm,
-                        self.current_program(),
-                    )
-                    .emit_planned_call(&callable, &entry, s, f),
-                    f,
-                );
+                f.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = f.label_depth();
+                f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                f.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
+                LocalArgumentCallInputs::<R>::call(
+                    receiver,
+                    &[first],
+                    realm,
+                    self.current_program(),
+                )
+                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
+                f.instruction(&Instruction::End);
+                f.branch_to_label(unwind_done);
+                f.instruction(&Instruction::End);
+                f.rarely_reached();
+                s.replace_active_source_function(&previous, f);
+                self.replace_current_realm(realm, f);
+                f.instruction(&Instruction::ThrowRef);
+                f.instruction(&Instruction::End);
                 s.replace_active_source_function(&previous, f);
                 self.replace_current_realm(realm, f);
                 previous.clear(f);
@@ -347,8 +362,8 @@ impl FunctionBuilder<'_> {
             }
             StandardBuiltinId::JsonParse => {
                 // With a primitive String and no reviver (1-arg call), JSON.parse
-                // never invokes user JS or mutates current_realm: tail-call
-                // directly without active_source_function bookkeeping.
+                // never invokes user JS or mutates current_realm: call directly
+                // without active_source_function bookkeeping.
                 first.tag().load(f);
                 f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
                 f.instruction(&Instruction::I32Eq);
@@ -359,7 +374,7 @@ impl FunctionBuilder<'_> {
                     realm,
                     self.current_program(),
                 )
-                .emit_planned_return_call(&callable, &entry, s, f);
+                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
                 f.instruction(&Instruction::Else);
                 f.rarely_reached();
                 // Non-String input: ToString may invoke user JS.
@@ -367,16 +382,30 @@ impl FunctionBuilder<'_> {
                     .reserve_gc_local(f)
                     .initialize(s.load_active_source_function(f), f);
                 s.replace_active_source_function(&callable, f);
-                result.store_call(
-                    LocalArgumentCallInputs::<R>::call(
-                        receiver,
-                        &[first],
-                        realm,
-                        self.current_program(),
-                    )
-                    .emit_planned_call(&callable, &entry, s, f),
-                    f,
-                );
+                f.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = f.label_depth();
+                f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                f.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
+                LocalArgumentCallInputs::<R>::call(
+                    receiver,
+                    &[first],
+                    realm,
+                    self.current_program(),
+                )
+                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
+                f.instruction(&Instruction::End);
+                f.branch_to_label(unwind_done);
+                f.instruction(&Instruction::End);
+                f.rarely_reached();
+                s.replace_active_source_function(&previous, f);
+                self.replace_current_realm(realm, f);
+                f.instruction(&Instruction::ThrowRef);
+                f.instruction(&Instruction::End);
                 s.replace_active_source_function(&previous, f);
                 self.replace_current_realm(realm, f);
                 previous.clear(f);

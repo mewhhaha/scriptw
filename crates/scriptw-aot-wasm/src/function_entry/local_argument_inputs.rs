@@ -2,14 +2,14 @@
 use super::runtime_dispatch::{emit_callable_code, emit_native_code_i32, NativeCallerBoundary};
 use super::*;
 use crate::gc_types::{
-    CountedNarrowCallable, ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable,
-    FunctionLocal, FunctionObject, GcCallResult, GcEntryFunctionRole, GcLocal, GcNullability,
-    LocalArgumentsCallable, Nullable, ProgramInstanceLocals, RealmRecord, RuntimeSchema,
-    ValueArray, ValueLocals, WideLocalArgumentsCallable,
+    CompletionLocals, CountedNarrowCallable, ExecutableCode, ExecutableCodeSchema,
+    ExtendedLocalArgumentsCallable, FunctionLocal, FunctionObject, GcLocal, GcNullability,
+    GcValueEntryRole, LocalArgumentsCallable, Nullable, ProgramInstanceLocals, RealmRecord,
+    RuntimeSchema, ValueArray, ValueLocals, WideLocalArgumentsCallable,
 };
 
 /// Each typed role owns the matching physical entry field and argument extent.
-pub(crate) trait LocalArgumentsCallableRole: GcEntryFunctionRole + Sized {
+pub(crate) trait LocalArgumentsCallableRole: GcValueEntryRole + Sized {
     const ARITY: LocalArgumentsArity;
     const COUNTED_NARROW: bool;
     fn load_optional_entry(
@@ -102,35 +102,135 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         inputs
     }
 
-    pub(crate) fn emit_call(
+    pub(crate) fn emit_call_catching(
         &self,
         callable: &GcLocal<FunctionObject>,
         entry: &FunctionLocal<R>,
+        destination: &CompletionLocals,
         schema: &RuntimeSchema,
+        runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
-    ) -> GcCallResult {
+    ) {
         let code = emit_callable_code(callable, schema, function);
-        let completion = self.emit_call_with_code(callable, &code, entry, schema, function);
+        self.emit_call_with_code_catching(
+            callable,
+            &code,
+            entry,
+            destination,
+            schema,
+            runtime_helper_base,
+            function,
+        );
         code.clear(function);
-        completion
     }
 
-    pub(crate) fn emit_call_with_code(
+    pub(crate) fn emit_call_with_code_throwing(
         &self,
         callable: &GcLocal<FunctionObject>,
         code: &GcLocal<ExecutableCode>,
         entry: &FunctionLocal<R>,
+        output: &ValueLocals,
         schema: &RuntimeSchema,
         function: &mut Function,
-    ) -> GcCallResult {
-        let boundary = (!R::COUNTED_NARROW)
-            .then(|| NativeCallerBoundary::enter_published_local(callable, code, schema, function));
-        self.emit(callable, schema, function);
-        let result = schema.call_reference(entry, function);
-        if let Some(boundary) = boundary {
-            boundary.restore(schema, function);
+    ) {
+        if R::COUNTED_NARROW {
+            self.emit(callable, schema, function);
+            output.store_value_call(schema.call_value_reference(entry, function), function);
+            return;
         }
-        result
+        let boundary = NativeCallerBoundary::enter_published_local(callable, code, schema, function);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        self.emit(callable, schema, function);
+        output.store_value_call(schema.call_value_reference(entry, function), function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        boundary.restore_in_place(schema, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
+        boundary.restore(schema, function);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn emit_call_with_code_catching(
+        &self,
+        callable: &GcLocal<FunctionObject>,
+        code: &GcLocal<ExecutableCode>,
+        entry: &FunctionLocal<R>,
+        destination: &CompletionLocals,
+        schema: &RuntimeSchema,
+        runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        if R::COUNTED_NARROW {
+            schema.emit_value_call_catching(
+                destination,
+                Some(runtime_helper_base),
+                function,
+                |function| {
+                    self.emit(callable, schema, function);
+                    schema.call_value_reference(entry, function)
+                },
+            );
+            return;
+        }
+        let boundary = NativeCallerBoundary::enter_published_local(callable, code, schema, function);
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[
+                wasm_encoder::Catch::One {
+                    tag: schema.js_exception_tag_index(),
+                    label: 0,
+                },
+                wasm_encoder::Catch::AllRef { label: 1 },
+            ]),
+        ));
+        self.emit(callable, schema, function);
+        destination.store_value_call(schema.call_value_reference(entry, function), function);
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $caught_js (label 0)
+        function.rarely_reached();
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        schema.emit_take_caught_js_exception_into_completion(
+            Some(runtime_helper_base),
+            destination,
+            function,
+        );
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $unwind_other (label 1, result exnref)
+        function.rarely_reached();
+        boundary.restore_in_place(schema, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End); // $done
+        if let Some((_, saved)) = saved_counted_depth {
+            schema.release_i32_local(saved, function);
+        }
+        boundary.restore(schema, function);
     }
 
     pub(crate) fn emit_return_call(
@@ -150,13 +250,29 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
                 .reserve_gc_local(function)
                 .initialize(schema.load_active_source_function(function), function);
             schema.replace_active_source_function(callable, function);
+            let value = schema.reserve_value_local(function);
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            let done = function.label_depth();
+            function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EXNREF,
+            ))));
+            function.instruction(&Instruction::TryTable(
+                BlockType::Empty,
+                std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+            ));
             self.emit(callable, schema, function);
-            let completion = schema.reserve_completion(function);
-            completion.store_call(schema.call_reference(entry, function), function);
+            value.store_value_call(schema.call_value_reference(entry, function), function);
+            function.instruction(&Instruction::End);
+            function.branch_to_label(done);
+            function.instruction(&Instruction::End);
+            function.rarely_reached();
+            schema.replace_active_source_function(&previous, function);
+            function.instruction(&Instruction::ThrowRef);
+            function.instruction(&Instruction::End);
             schema.replace_active_source_function(&previous, function);
             previous.clear(function);
-            completion.emit(function);
-            completion.clear(function);
+            value.emit(function);
+            value.clear(function);
             function.instruction(&Instruction::Return);
             function.instruction(&Instruction::End);
         }
@@ -165,13 +281,14 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         function.instruction(&Instruction::ReturnCallRef(R::SIGNATURE.type_index()));
     }
 
-    pub(crate) fn emit_planned_call(
+    pub(crate) fn emit_planned_call_throwing(
         &self,
         callable: &GcLocal<FunctionObject>,
         entry: &PlannedLocalArgumentsEntry,
+        output: &ValueLocals,
         schema: &RuntimeSchema,
         function: &mut Function,
-    ) -> GcCallResult {
+    ) {
         assert_eq!(
             entry.arity(),
             R::ARITY,
@@ -179,7 +296,33 @@ impl<'a, R: LocalArgumentsCallableRole> LocalArgumentCallInputs<'a, R> {
         );
         assert_eq!(entry.counted_narrow_formals().is_some(), R::COUNTED_NARROW);
         self.emit(callable, schema, function);
-        schema.call_local_arguments_entry(entry, function)
+        output.store_value_call(schema.call_local_arguments_entry(entry, function), function);
+    }
+
+    pub(crate) fn emit_planned_call_catching(
+        &self,
+        callable: &GcLocal<FunctionObject>,
+        entry: &PlannedLocalArgumentsEntry,
+        destination: &CompletionLocals,
+        schema: &RuntimeSchema,
+        runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        assert_eq!(
+            entry.arity(),
+            R::ARITY,
+            "direct local entry has the validated argument extent"
+        );
+        assert_eq!(entry.counted_narrow_formals().is_some(), R::COUNTED_NARROW);
+        schema.emit_value_call_catching(
+            destination,
+            Some(runtime_helper_base),
+            function,
+            |function| {
+                self.emit(callable, schema, function);
+                schema.call_local_arguments_entry(entry, function)
+            },
+        );
     }
 
     pub(crate) fn emit_planned_return_call(

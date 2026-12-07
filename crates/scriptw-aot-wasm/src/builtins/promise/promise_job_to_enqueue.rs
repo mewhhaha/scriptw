@@ -337,6 +337,15 @@ impl FunctionBuilder<'_> {
         );
         schema.replace_async_context(&job_async_context, function);
         job_async_context.clear(function);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         job.is_subtype::<PromiseAwaitContinuation>(schema, function);
         function.instruction(&Instruction::If(BlockType::Empty));
         let continuation = schema.reserve_gc_local(function).initialize(
@@ -407,6 +416,13 @@ impl FunctionBuilder<'_> {
         for _ in 0..3 {
             function.instruction(&Instruction::End);
         }
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(unwind_done);
+        function.instruction(&Instruction::End); // $unwind (result exnref)
+        function.rarely_reached();
+        schema.replace_async_context(&saved_async_context, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End); // $unwind_done
         schema.replace_async_context(&saved_async_context, function);
         saved_async_context.clear(function);
         Ok(())

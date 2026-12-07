@@ -119,8 +119,18 @@ impl FunctionBuilder<'_> {
             .initialize_null(s, f);
         s.replace_active_source_function(&hidden, f);
         hidden.clear(f);
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = f.label_depth();
+        f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        f.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         let cleanup = self.open_frame(ControlFrameKind::Block, f);
         self.throw_handler_stack.push(cleanup);
+        let cleanup_js_catch = self.open_js_throw_catch_region(cleanup, f);
         let iterator_length = s.reserve_i32_local(f);
         length.load(f);
         f.instruction(&Instruction::I32WrapI64);
@@ -294,9 +304,17 @@ impl FunctionBuilder<'_> {
         }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        self.close_js_throw_catch_region(cleanup_js_catch, f);
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End); // try_table
+        f.branch_to_label(unwind_done);
+        f.instruction(&Instruction::End); // $unwind (result exnref)
+        f.rarely_reached();
+        s.replace_active_source_function(&previous, f);
+        f.instruction(&Instruction::ThrowRef);
+        f.instruction(&Instruction::End); // $unwind_done
         s.replace_active_source_function(&previous, f);
         previous.clear(f);
         callback.clear(f);

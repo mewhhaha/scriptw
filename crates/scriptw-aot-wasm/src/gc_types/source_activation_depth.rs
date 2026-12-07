@@ -85,7 +85,8 @@ impl SourceActivationDepthGlobal {
         // The guard owns the terminal transfer, not merely a predicate which
         // a caller could forget to route or turn into a normal entry.
         match emit_overflow(function)? {
-            SourceDepthOverflow::ProgramHelper(SourceDepthOverflowTail { .. }) => {}
+            SourceDepthOverflow::ProgramHelper(SourceDepthOverflowTail { .. })
+            | SourceDepthOverflow::Terminal => {}
             SourceDepthOverflow::Inline(overflow) => {
                 overflow.set_kind(CompletionKind::Throw, function);
                 overflow.emit(function);
@@ -109,11 +110,13 @@ impl SourceActivationDepthGlobal {
 /// completion and no parameter, activation or reflection effect happened.
 #[must_use = "the depth guard must end the rejected entry"]
 pub(crate) enum SourceDepthOverflow {
-    /// A program body tail-calls the one program-owned helper that builds
-    /// the RangeError, instead of a copy of it in every body.
+    /// A Value-ABI program body tail-calls the one program-owned helper that builds
+    /// the RangeError and throws it via `JsThrowValue`, instead of a copy in every body.
     ProgramHelper(SourceDepthOverflowTail),
-    /// An R-owned source body cannot reach a P helper: it builds the Throw
-    /// inline and the guard returns it.
+    /// The caller already emitted a terminal transfer (`JsThrowValue` + `Unreachable`,
+    /// or `emit_propagate_current_throw`).
+    Terminal,
+    /// A Completion-ABI body builds the Throw inline and the guard returns it.
     Inline(CompletionLocals),
 }
 
@@ -334,17 +337,17 @@ impl RuntimeSchema {
         }
     }
 
-    /// Ends a rejected source entry: the program-owned helper builds the
-    /// RangeError of `realm` (the rejected body's execution Realm) and its
-    /// Throw completion becomes this body's result. Source bodies return the
-    /// Completion ABI the helper returns, so the tail call is exact.
+    /// Ends a rejected Value-ABI source entry: the program-owned helper builds
+    /// the RangeError of `realm` (the rejected body's execution Realm) and
+    /// throws it via `JsThrowValue`. Ordinary source bodies return the Value
+    /// ABI the helper declares, so the tail call is exact.
     pub(crate) fn return_call_source_depth_overflow(
         &self,
         realm: &GcLocal<RealmRecord>,
         base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> SourceDepthOverflowTail {
-        self.return_call_helper(
+        self.return_call_value_helper(
             crate::runtime_helpers::SourceDepthOverflowArguments::new(realm),
             base,
             function,

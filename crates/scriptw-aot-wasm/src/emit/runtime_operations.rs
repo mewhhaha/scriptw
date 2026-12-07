@@ -17,7 +17,13 @@ impl<'a> FunctionBuilder<'a> {
             &result,
             &mut function,
         )?;
-        result.emit(&mut function);
+        result.kind().load(&mut function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.unlikely(&Instruction::If(BlockType::Empty));
+        self.emit_js_throw_value(result.value(), &mut function);
+        function.instruction(&Instruction::End);
+        result.value().emit(&mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -112,9 +118,15 @@ impl<'a> FunctionBuilder<'a> {
                 function,
             )
         })?;
-        result.emit(&mut function);
-        result.clear(&mut function);
         self.clear_helper_execution_realm(&mut function);
+        result.kind().load(&mut function);
+        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.unlikely(&Instruction::If(BlockType::Empty));
+        self.emit_js_throw_value(result.value(), &mut function);
+        function.instruction(&Instruction::End);
+        result.value().emit(&mut function);
+        result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
@@ -296,6 +308,57 @@ impl<'a> FunctionBuilder<'a> {
         out.emit(&mut function);
         out.clear(&mut function);
         parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// Cold runtime helper throwing a JS exception via the zero-payload signal
+    /// tag `$t0` and a cached per-Store singleton `exnref` (`throw_ref` skips
+    /// `ExnAlloc`, avoiding heap allocation on repeated throws).
+    pub(super) fn compile_js_throw_value_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowValue);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::JsThrowValueParameters>(&mut function);
+        let packed = schema.reserve_eqref_local(&mut function);
+        self.emit_pack_value_to_eqref(&parameters.value, &packed, &mut function);
+        packed.load(&mut function);
+        schema.store_js_active_thrown_value(&mut function);
+        packed.release(&mut function);
+        parameters.release(&mut function);
+        schema.load_js_throw_signal_exn(&mut function);
+        function.instruction(&Instruction::RefIsNull);
+        function.unlikely(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::OneRef {
+                tag: schema.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        function.instruction(&Instruction::Throw(schema.js_exception_tag_index()));
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Unreachable);
+        function.instruction(&Instruction::End);
+        schema.store_js_throw_signal_exn(&mut function);
+        function.instruction(&Instruction::End);
+        schema.load_js_throw_signal_exn(&mut function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// Clears the cached singleton `exnref` signal and active thrown `eqref`
+    /// globals before Store snapshot capture (Wasmtime `StoreSnapshot` rejects
+    /// live non-null `exnref` globals).
+    pub(super) fn compile_clear_js_throw_signal_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::ClearJsThrowSignal);
+        let schema = self.runtime_schema();
+        schema.clear_js_throw_signal_exn(&mut function);
+        schema.clear_js_active_thrown_value(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }

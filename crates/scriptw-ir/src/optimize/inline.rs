@@ -1478,19 +1478,12 @@ impl<'a> CallerInlineContext<'a> {
         let site_id = *self.next_site_id;
         *self.next_site_id += 1;
 
-        let fallback_args = if direct {
-            Vec::new()
-        } else {
-            args.clone()
-        };
-
         let inlined = build_guarded_inline_call(
             site_id,
             inlined_callee,
             callee_fn,
             args,
             direct,
-            fallback_args,
         );
 
         let outer_info = if direct {
@@ -1736,7 +1729,6 @@ fn build_guarded_inline_call(
     callee_fn: &FunctionIr,
     args: &[TypedExpr],
     direct: bool,
-    fallback_args: Vec<TypedExpr>,
 ) -> GuardedInlineCallIr {
     let return_label = format!("$inl.{site_id}.ret");
     let result_binding = format!("$inl.{site_id}.result");
@@ -1852,6 +1844,13 @@ fn build_guarded_inline_call(
         InlineCallEffects::StrictActivation
     } else {
         InlineCallEffects::SloppyActivation
+    };
+    let fallback_args = if !direct
+        || (!callee_fn.strict && effects == InlineCallEffects::SloppyActivation)
+    {
+        args.to_vec()
+    } else {
+        Vec::new()
     };
 
     GuardedInlineCallIr {
@@ -3717,7 +3716,11 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
         .collect();
 
     for f in &mut script.functions {
-        if f.eval_environment.is_some() || f.owned_env_bindings.is_empty() {
+        if f.eval_environment.is_some()
+            || f.resumable_plan.is_some()
+            || f.generator_plan.is_some()
+            || f.owned_env_bindings.is_empty()
+        {
             continue;
         }
         // In sloppy functions, simple formal parameters stay in slots `0..k`
@@ -3774,6 +3777,7 @@ fn clear_dead_direct_callee(expr: &mut TypedExpr, dead_bindings: &BTreeSet<Strin
             if let ExprIr::Identifier(name) = &inline.callee.expr {
                 if dead_bindings.contains(name) {
                     inline.callee = TypedExpr::undefined();
+                    inline.fallback_args.clear();
                 }
             }
         }

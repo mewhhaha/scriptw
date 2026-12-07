@@ -159,6 +159,12 @@ impl FunctionBuilder<'_> {
             }
         };
         let done = error_tag.map(|tag| {
+            let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+                let saved = schema.reserve_i32_local(function);
+                function.instruction(&Instruction::GlobalGet(depth_global));
+                saved.store(function);
+                (depth_global, saved)
+            });
             function.instruction(&Instruction::Block(BlockType::Empty));
             let done = function.label_depth();
             function.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
@@ -168,7 +174,7 @@ impl FunctionBuilder<'_> {
                 BlockType::Empty,
                 vec![tag.catch(0)].into(),
             ));
-            done
+            (done, saved_counted_depth)
         });
         for argument in &native_arguments {
             argument.load(schema, function);
@@ -233,13 +239,17 @@ impl FunctionBuilder<'_> {
                 }
             }
         }
-        if let Some(done) = done {
+        if let Some((done, saved_counted_depth)) = done {
             function.branch_to_label(done);
             function.instruction(&Instruction::End); // try_table
             function.instruction(&Instruction::Unreachable); // only catch supplies i32
             function.instruction(&Instruction::End); // catch result block
             let code = schema.reserve_i32_local(function);
             code.store(function);
+            if let Some((depth_global, saved)) = saved_counted_depth {
+                saved.load(function);
+                function.instruction(&Instruction::GlobalSet(depth_global));
+            }
             self.emit_foreign_error_code(
                 code,
                 asynchronous
@@ -249,6 +259,9 @@ impl FunctionBuilder<'_> {
             )?;
             schema.release_i32_local(code, function);
             function.instruction(&Instruction::End); // successful-call block
+            if let Some((_, saved)) = saved_counted_depth {
+                schema.release_i32_local(saved, function);
+            }
         }
         if let Some(asynchronous) = asynchronous {
             self.emit_read_promise_capability_promise(&asynchronous.capability, output, function);

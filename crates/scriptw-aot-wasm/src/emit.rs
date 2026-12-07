@@ -195,6 +195,24 @@ pub(crate) enum ReturnAbi {
     ProgramInstance,
 }
 
+/// Whether this emitted Wasm function returns a 5-lane `COMPLETION_TYPES` tuple
+/// or a 3-lane `VALUE_TYPES` tuple (signaling throws via `JsThrowValue` / `$t0`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FunctionReturnAbi {
+    Completion,
+    Value,
+}
+
+/// Active `try_table (catch 0)` catch region paired with an enclosing JS
+/// throw/finally handler target.
+pub(crate) struct JsThrowCatchRegion {
+    handler_target: ControlTarget,
+    no_exn: LabelDepth,
+    saved_env: GcLocal<Environment, Nullable>,
+    saved_private_env: GcLocal<PrivateEnvironment, Nullable>,
+    saved_counted_depth: Option<(u32, I32Local)>,
+}
+
 /// Construction role of one emitted function.
 ///
 /// The main role necessarily borrows the exact sealed global package that the
@@ -220,6 +238,26 @@ impl<'a> FunctionModuleState<'a> {
             Self::Internal(_) | Self::PreparedScript(_, _) | Self::RuntimeOperation(_) => {
                 ReturnAbi::MultiValue
             }
+        }
+    }
+    fn function_return_abi(&self) -> FunctionReturnAbi {
+        match self {
+            Self::Internal(entry)
+                if matches!(
+                    entry.body(),
+                    crate::function_entry::PlannedBodyEntry::Ordinary(_)
+                ) =>
+            {
+                FunctionReturnAbi::Value
+            }
+            Self::RuntimeOperation(RuntimeHelperId::ProxyCall | RuntimeHelperId::FunctionCall) => {
+                FunctionReturnAbi::Value
+            }
+            Self::Internal(_)
+            | Self::Main(_, _)
+            | Self::PreparedScript(_, _)
+            | Self::RuntimeOperation(_)
+            | Self::ProgramInitialize => FunctionReturnAbi::Completion,
         }
     }
     fn planned_body_entry(&self) -> Option<crate::function_entry::PlannedBodyEntry<'a>> {
@@ -421,6 +459,7 @@ pub(crate) struct FunctionBuilder<'a> {
     pub(crate) script_global_bindings: Option<&'a GlobalBindingPlan>,
     pub(crate) uses_heap: bool,
     pub(crate) completion_exit: CompletionExit,
+    function_return_abi: FunctionReturnAbi,
     module_state: FunctionModuleState<'a>,
     body_chunk: Option<body_chunks::BodyChunkRole<'a>>,
     body_chunk_plan: Option<&'a body_chunks::AssignedSplitBodyPlan>,
@@ -445,6 +484,7 @@ pub(crate) struct FunctionBuilder<'a> {
     pub(crate) label_stack: Vec<LabelTargets>,
     pub(crate) throw_handler_stack: Vec<ControlTarget>,
     pub(crate) finally_stack: Vec<ControlTarget>,
+    pub(crate) js_throw_catch_regions: Vec<ControlTarget>,
     pub(crate) generator_finalizer_depth: u32,
     pub(crate) statement_list_value_context:
         Option<crate::control_flow::GeneratorStatementListValueContext>,
@@ -2252,6 +2292,7 @@ impl<'a> FunctionBuilder<'a> {
         .parameters()
         .to_vec();
         let return_abi = module_state.return_abi();
+        let function_return_abi = module_state.function_return_abi();
         let hoisted_vars = match &module_state {
             FunctionModuleState::ProgramInitialize => Vec::new(),
             FunctionModuleState::Main(_, _) => script_global_bindings
@@ -2377,6 +2418,7 @@ impl<'a> FunctionBuilder<'a> {
             script_global_bindings,
             uses_heap,
             completion_exit: CompletionExit::for_return_abi(return_abi),
+            function_return_abi,
             module_state,
             body_chunk: None,
             body_chunk_plan: None,
@@ -2395,6 +2437,7 @@ impl<'a> FunctionBuilder<'a> {
             label_stack: Vec::new(),
             throw_handler_stack: Vec::new(),
             finally_stack: Vec::new(),
+            js_throw_catch_regions: Vec::new(),
             generator_finalizer_depth: 0,
             statement_list_value_context: None,
             checked_async_generator_environment_owner: None,
@@ -2650,6 +2693,170 @@ impl<'a> FunctionBuilder<'a> {
 
     pub(crate) const fn return_abi(&self) -> ReturnAbi {
         self.completion_exit.return_abi()
+    }
+
+    pub(crate) const fn is_value_return_abi(&self) -> bool {
+        matches!(self.function_return_abi, FunctionReturnAbi::Value)
+    }
+
+    /// Whether a `Value`-ABI JS call at this point can let a thrown `$t0`
+    /// propagate directly (zero per-call `try_table`) rather than catching it
+    /// into a `CompletionLocals`.
+    pub(crate) fn can_emit_throwing_js_call(&self) -> bool {
+        if !self.uses_heap || self.runtime_helper_base.is_none() {
+            return false;
+        }
+        match self.active_throw_target() {
+            None => {
+                self.is_value_return_abi()
+                    || self
+                        .completion_exit
+                        .main_job_checkpoint_target()
+                        .is_some_and(|target| {
+                            self.js_throw_catch_regions.last().copied() == Some(target)
+                        })
+            }
+            Some(target) => self.js_throw_catch_regions.last().copied() == Some(target),
+        }
+    }
+
+    /// Tail-calls `JsThrowValue` (signature `(Value) -> Value`, terminal via
+    /// `throw_ref`) to store `value` in `js_active_thrown_value` and throw the
+    /// cached `$t0` signal exception. Using `return_call` exits the current
+    /// `Value`-ABI frame immediately without re-entering its own `try_table`.
+    pub(crate) fn emit_js_throw_value(&self, value: &ValueLocals, function: &mut Function) {
+        let base = self
+            .runtime_helper_base
+            .expect("throwing JS exception requires runtime helper base");
+        self.schema.return_call_value_helper(
+            crate::runtime_helpers::JsThrowValueArguments::new(value),
+            base,
+            function,
+        );
+    }
+
+    /// Exits the current function with `completion`: for `Value`-ABI functions,
+    /// tail-throws via `JsThrowValue` when `kind == Throw` and returns 3-lane
+    /// `Value` otherwise; for `Completion`-ABI functions, returns 5-lane
+    /// `Completion`.
+    pub(crate) fn emit_exit_value_or_throw(
+        &self,
+        completion: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        if self.is_value_return_abi() {
+            completion.kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+            self.emit_js_throw_value(completion.value(), function);
+            function.instruction(&Instruction::End);
+            completion.value().emit(function);
+            function.instruction(&Instruction::Return);
+        } else {
+            completion.emit(function);
+            function.instruction(&Instruction::Return);
+        }
+    }
+
+    /// Emits the final body return values onto the Wasm stack before `begin_exit`.
+    pub(crate) fn emit_final_body_completion(&self, function: &mut Function) {
+        if self.is_value_return_abi() {
+            self.completion.kind().load(function);
+            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+            function.instruction(&Instruction::I32Eq);
+            function.unlikely(&Instruction::If(BlockType::Empty));
+            self.emit_js_throw_value(self.completion.value(), function);
+            function.instruction(&Instruction::End);
+            self.completion.value().emit(function);
+        } else {
+            self.completion.emit(function);
+        }
+    }
+
+    /// Opens a `try_table (catch 0)` region that routes any uncaught `$t0` JS
+    /// throw into `self.completion()` (`Throw`) and branches to `handler_target`,
+    /// restoring `current_environment`, `current_private_environment`, and any
+    /// active `counted_calls` depth first.
+    pub(crate) fn open_js_throw_catch_region(
+        &mut self,
+        handler_target: ControlTarget,
+        function: &mut Function,
+    ) -> Option<JsThrowCatchRegion> {
+        if !self.uses_heap || self.runtime_helper_base.is_none() {
+            return None;
+        }
+        let schema = self.schema;
+        let saved_env = schema
+            .reserve_gc_local::<Environment, Nullable>(function)
+            .initialize(self.current_environment.load(schema, function), function);
+        let saved_private_env = schema
+            .reserve_gc_local::<PrivateEnvironment, Nullable>(function)
+            .initialize(
+                self.current_private_environment.load(schema, function),
+                function,
+            );
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let no_exn = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                tag: schema.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        self.js_throw_catch_regions.push(handler_target);
+        Some(JsThrowCatchRegion {
+            handler_target,
+            no_exn,
+            saved_env,
+            saved_private_env,
+            saved_counted_depth,
+        })
+    }
+
+    /// Closes a region opened by [`Self::open_js_throw_catch_region`].
+    pub(crate) fn close_js_throw_catch_region(
+        &mut self,
+        region: Option<JsThrowCatchRegion>,
+        function: &mut Function,
+    ) {
+        let Some(region) = region else {
+            return;
+        };
+        let popped = self.js_throw_catch_regions.pop();
+        debug_assert_eq!(popped, Some(region.handler_target));
+        let schema = self.schema;
+        let base = self.runtime_helper_base;
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(region.no_exn);
+        function.instruction(&Instruction::End); // $caught
+        function.rarely_reached();
+        if let Some((depth_global, saved_depth)) = region.saved_counted_depth {
+            saved_depth.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        self.replace_current_environment(region.saved_env.load(schema, function), function);
+        self.replace_current_private_environment(
+            region.saved_private_env.load(schema, function),
+            function,
+        );
+        self.emit_retire_abandoned_identifier_references(function);
+        schema.emit_take_caught_js_exception_into_completion(base, self.completion(), function);
+        function.branch_to_label(region.handler_target.label);
+        function.instruction(&Instruction::End); // $no_exn
+        if let Some((_, saved_depth)) = region.saved_counted_depth {
+            schema.release_i32_local(saved_depth, function);
+        }
+        region.saved_private_env.clear(function);
+        region.saved_env.clear(function);
     }
 
     pub(crate) fn is_script_global_binding(&self, name: &str) -> bool {

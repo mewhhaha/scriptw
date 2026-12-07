@@ -25,8 +25,12 @@ impl FunctionBuilder<'_> {
             .initialize(self.current_environment().load(schema, function), function);
         // Proper tail calls retire the actual caller before dispatching the
         // target. Operand conversion and all user effects above precede this.
+        assert!(
+            self.is_value_return_abi(),
+            "prepared tail call requires Value return ABI"
+        );
         self.emit_retire_tail_call_activation(function);
-        schema.return_call_helper(
+        schema.return_call_value_helper(
             crate::runtime_helpers::ProxyCallArguments::new(
                 callee,
                 receiver,

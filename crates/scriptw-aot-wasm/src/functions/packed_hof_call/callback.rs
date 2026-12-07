@@ -138,7 +138,84 @@ impl PreparedCallback<'_> {
             number.set_number(number.scalar(), f);
             number
         });
+        let throwing = builder.can_emit_throwing_js_call();
+        if throwing {
+            match (entry.arity(), inputs) {
+                (LocalArgumentsArity::Narrow, CallbackInputs::Element { element, .. }) => {
+                    let args = [element, index_value.as_ref().unwrap_or(undefined)];
+                    let call = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+                        undefined,
+                        &args,
+                        realm,
+                        builder.current_program(),
+                    );
+                    call.emit_planned_call_throwing(callable, entry, output, s, f);
+                }
+                (
+                    LocalArgumentsArity::Narrow,
+                    CallbackInputs::Reduce {
+                        accumulator,
+                        element,
+                        ..
+                    },
+                ) => {
+                    let args = [accumulator, element];
+                    let call = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+                        undefined,
+                        &args,
+                        realm,
+                        builder.current_program(),
+                    );
+                    call.emit_planned_call_throwing(callable, entry, output, s, f);
+                }
+                (
+                    LocalArgumentsArity::Wide,
+                    CallbackInputs::Element {
+                        element, receiver, ..
+                    },
+                ) => {
+                    let index_value = index_value
+                        .as_ref()
+                        .expect("wide element call passes index");
+                    let args = [element, index_value, receiver];
+                    let call = LocalArgumentCallInputs::<WideLocalArgumentsCallable>::call(
+                        undefined,
+                        &args,
+                        realm,
+                        builder.current_program(),
+                    );
+                    call.emit_planned_call_throwing(callable, entry, output, s, f);
+                }
+                (
+                    LocalArgumentsArity::Wide,
+                    CallbackInputs::Reduce {
+                        accumulator,
+                        element,
+                        receiver,
+                        ..
+                    },
+                ) => {
+                    let index_value = index_value.as_ref().expect("wide reduce call passes index");
+                    let args = [accumulator, element, index_value, receiver];
+                    let call = LocalArgumentCallInputs::<WideLocalArgumentsCallable>::call(
+                        undefined,
+                        &args,
+                        realm,
+                        builder.current_program(),
+                    );
+                    call.emit_planned_call_throwing(callable, entry, output, s, f);
+                }
+                (LocalArgumentsArity::Extended, _) => {
+                    unreachable!("extended arity is not admitted")
+                }
+            }
+            if let Some(i) = index_value {
+                i.clear(f);
+            }
+            return Ok(());
+        }
         let result = s.reserve_completion(f);
+        let helper_base = builder.runtime_helper_base()?;
         match (entry.arity(), inputs) {
             (LocalArgumentsArity::Narrow, CallbackInputs::Element { element, .. }) => {
                 let args = [element, index_value.as_ref().unwrap_or(undefined)];
@@ -148,7 +225,7 @@ impl PreparedCallback<'_> {
                     realm,
                     builder.current_program(),
                 );
-                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+                call.emit_planned_call_catching(callable, entry, &result, s, helper_base, f);
             }
             (
                 LocalArgumentsArity::Narrow,
@@ -165,7 +242,7 @@ impl PreparedCallback<'_> {
                     realm,
                     builder.current_program(),
                 );
-                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+                call.emit_planned_call_catching(callable, entry, &result, s, helper_base, f);
             }
             (
                 LocalArgumentsArity::Wide,
@@ -183,7 +260,7 @@ impl PreparedCallback<'_> {
                     realm,
                     builder.current_program(),
                 );
-                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+                call.emit_planned_call_catching(callable, entry, &result, s, helper_base, f);
             }
             (
                 LocalArgumentsArity::Wide,
@@ -202,7 +279,7 @@ impl PreparedCallback<'_> {
                     realm,
                     builder.current_program(),
                 );
-                result.store_call(call.emit_planned_call(callable, entry, s, f), f);
+                call.emit_planned_call_catching(callable, entry, &result, s, helper_base, f);
             }
             (LocalArgumentsArity::Extended, _) => unreachable!("extended arity is not admitted"),
         }

@@ -1592,8 +1592,8 @@ macro_rules! runtime_helper_domain {
             /// Prefer the core declaration when both R and P need the type.
             pub(crate) const fn type_declaration(self) -> Self {
                 match self {
-                    Self::ProxyCall
-                    | Self::ProxyConstruct => Self::EmbeddingCall,
+                    Self::ProxyConstruct => Self::EmbeddingCall,
+                    Self::ClearJsThrowSignal => Self::PooledStringsInitialize,
                     Self::WithEnvironmentGetBindingValueSloppy
                     | Self::WithEnvironmentGetBindingValueStrict => Self::EmbeddingRead,
                     Self::EmbeddingCheckpoint
@@ -1840,7 +1840,7 @@ runtime_helper_domain! {
     EmbeddingCall / EmbeddingCallArguments / EmbeddingCallParameters / "embedding_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     EmbeddingRead / EmbeddingReadArguments / EmbeddingReadParameters / "embedding_read" { target:Value,key:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     EmbeddingCheckpoint / EmbeddingCheckpointArguments / EmbeddingCheckpointParameters / "embedding_checkpoint" { caller_execution_realm:(Ref RealmRecord NonNullable),caller_program:Program } => Completion;
-    SourceDepthOverflow / SourceDepthOverflowArguments / SourceDepthOverflowParameters / "source_depth_overflow" { caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
+    SourceDepthOverflow / SourceDepthOverflowArguments / SourceDepthOverflowParameters / "source_depth_overflow" { caller_execution_realm:(Ref RealmRecord NonNullable) } => Value;
     EmbeddingString / EmbeddingStringArguments / EmbeddingStringParameters / "embedding_string" { units:(Ref CodeUnitArray NonNullable) } => Completion;
     EmbeddingBytes / EmbeddingBytesArguments / EmbeddingBytesParameters / "embedding_bytes" { bytes:(Ref ByteArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     EmbeddingBytesRead / EmbeddingBytesReadArguments / EmbeddingBytesReadParameters / "embedding_bytes_read" { value:Value } => (Ref ByteArray Nullable);
@@ -1921,7 +1921,7 @@ runtime_helper_domain! {
     ArrayIteratorElision / ArrayIteratorElisionArguments / ArrayIteratorElisionParameters / "array_iterator_elision" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ArrayIteratorClose / ArrayIteratorCloseArguments / ArrayIteratorCloseParameters / "array_iterator_close" { iterator:(Ref IteratorRecord NonNullable),pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ArrayAccumulationStepValue / ArrayAccumulationStepValueArguments / ArrayAccumulationStepValueParameters / "array_accumulation_step_value" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ProxyCall / ProxyCallArguments / ProxyCallParameters / "proxy_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ProxyCall / ProxyCallArguments / ProxyCallParameters / "proxy_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     ProxyConstruct / ProxyConstructArguments / ProxyConstructParameters / "proxy_construct" { callee:Value,new_target:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringEquality / StringEqualityArguments / StringEqualityParameters / "string_equality" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),ascii_fold:I32 } => I32;
     IntegerDecimalString / IntegerDecimalStringArguments / IntegerDecimalStringParameters / "integer_decimal_string" { magnitude:I64,negative:I32 } => (Ref StringValue NonNullable);
@@ -1946,7 +1946,7 @@ runtime_helper_domain! {
     ObjectPreventExtensions / ObjectPreventExtensionsArguments / ObjectPreventExtensionsParameters / "object_prevent_extensions" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectReadProxy / ObjectReadProxyArguments / ObjectReadProxyParameters / "object_read_proxy" { target:Value,receiver:Value,key:Key,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     RegExpMatcher / RegExpMatcherArguments / RegExpMatcherParameters / "regexp_matcher" { program:(Ref RegExpProgram NonNullable),input:(Ref StringValue NonNullable),start:I64,flags:I32,scratch:I64 } => RegExpMatch;
-    FunctionCall / FunctionCallArguments / FunctionCallParameters / "function_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    FunctionCall / FunctionCallArguments / FunctionCallParameters / "function_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     DynamicPropertyRead / DynamicPropertyReadArguments / DynamicPropertyReadParameters / "dynamic_property_read" { target:Value,receiver:Value,key:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     OrdinarySetDataOnReceiver / OrdinarySetDataOnReceiverArguments / OrdinarySetDataOnReceiverParameters / "ordinary_set_data_on_receiver" { receiver:Value,key:Key,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     OrdinarySet / OrdinarySetArguments / OrdinarySetParameters / "ordinary_set" { target:Value,receiver:Value,key:Key,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -2172,6 +2172,8 @@ runtime_helper_domain! {
     LegacyActivationLeaveMapped / LegacyActivationLeaveMappedArguments / LegacyActivationLeaveMappedParameters / "legacy_activation_leave_mapped" { frame:(Ref LegacyActivationFrame NonNullable),previous_function:(Ref FunctionObject Nullable),spec:I32 } => Void;
     AsyncFromSyncIteratorMethod / AsyncFromSyncIteratorMethodArguments / AsyncFromSyncIteratorMethodParameters / "async_from_sync_iterator_method" { record:(Ref IteratorRecord NonNullable),method_kind:I32,argument:OptionalValue,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref PromiseObject NonNullable);
     AsyncGeneratorYieldStarStep / AsyncGeneratorYieldStarStepArguments / AsyncGeneratorYieldStarStepParameters / "async_generator_yield_star_step" { activation:(Ref AsyncGeneratorActivation NonNullable),resume_point:I32,is_entry:I32,delegation_kind:I32,initial_source:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
+    JsThrowValue / JsThrowValueArguments / JsThrowValueParameters / "js_throw_value" { value:Value } => Value;
+    ClearJsThrowSignal / ClearJsThrowSignalArguments / ClearJsThrowSignalParameters / "clear_js_throw_signal" {} => Void;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyDynamic1 / JsonStringifyDynamic1Arguments / JsonStringifyDynamic1Parameters / "json_stringify_dynamic1" { prefix0:(Ref StringValue NonNullable),value0:Value,suffix:(Ref StringValue NonNullable) } => (Ref StringValue Nullable);
@@ -2526,7 +2528,9 @@ impl RuntimeHelperId {
             | Self::LegacyActivationEnterMapped
             | Self::LegacyActivationLeaveMapped
             | Self::AsyncFromSyncIteratorMethod
-            | Self::AsyncGeneratorYieldStarStep => HelperOwner::Runtime,
+            | Self::AsyncGeneratorYieldStarStep
+            | Self::JsThrowValue
+            | Self::ClearJsThrowSignal => HelperOwner::Runtime,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
@@ -2859,7 +2863,9 @@ impl RuntimeHelperId {
             | Self::LegacyActivationEnterMapped
             | Self::LegacyActivationLeaveMapped
             | Self::AsyncFromSyncIteratorMethod
-            | Self::AsyncGeneratorYieldStarStep => true,
+            | Self::AsyncGeneratorYieldStarStep
+            | Self::JsThrowValue
+            | Self::ClearJsThrowSignal => true,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
             | Self::JsonStringifyDynamic1
@@ -2915,6 +2921,20 @@ impl RuntimeSchema {
     /// Tail dispatch is available only to registered whole-Completion helpers.
     /// Scalar/reference-result helpers cannot satisfy this argument bound.
     pub(crate) fn return_call_helper<A: HelperArguments<Result = HelperCompletion>>(
+        &self,
+        arguments: A,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        assert!(
+            matches!(A::ID.owner(), HelperOwner::Runtime | HelperOwner::Program),
+            "a hook cannot use a direct tail-call route"
+        );
+        arguments.emit_arguments(self, function);
+        function.instruction(&Instruction::ReturnCall(A::ID.index(base)));
+    }
+    /// Tail dispatch from a 3-lane Value-ABI body to a Value-result helper.
+    pub(crate) fn return_call_value_helper<A: HelperArguments<Result = ValueHelperResult>>(
         &self,
         arguments: A,
         base: RuntimeHelperFunctionBase,

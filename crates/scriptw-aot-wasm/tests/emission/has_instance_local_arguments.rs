@@ -130,7 +130,7 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             let (_, adapter_ops) = module.named(adapter_name);
             let canonical_type = module.function_type(canonical.index);
             assert_eq!(canonical_type.params().len(), 15, "narrow local entry");
-            assert_eq!(canonical_type.results().len(), 5, "whole Completion result");
+            assert_eq!(canonical_type.results().len(), 3, "3-lane Value result");
             let adapter_type = module.function_type(adapter.index);
             assert_eq!(adapter_type.params().len(), 11, "ordinary argv entry");
             assert_eq!(adapter_type.results(), canonical_type.results());

@@ -715,6 +715,7 @@ impl FunctionBuilder<'_> {
             function,
         );
         let caller_realm = self.load_current_realm(function);
+        let helper_base = self.runtime_helper_base()?;
         let called = self.open_frame(ControlFrameKind::Block, function);
         local.load(function).is_null(function);
         function.instruction(&Instruction::I32Eqz);
@@ -723,11 +724,24 @@ impl FunctionBuilder<'_> {
             .reserve_function_local(function)
             .initialize(local.load(function).require_non_null(function), function);
         self.replace_current_realm(&callee_realm, function);
-        result.store_call(
-            LocalArgumentCallInputs::call(&receiver, &[], &caller_realm, self.current_program())
-                .emit_call(&callable, &entry, schema, function),
-            function,
-        );
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        LocalArgumentCallInputs::call(&receiver, &[], &caller_realm, self.current_program())
+            .emit_call_catching(&callable, &entry, result, schema, helper_base, function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(unwind_done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.replace_current_realm(&caller_realm, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
         entry.clear(function);
         self.emit_branch_to_target(called, function);
         self.pop_control(ControlFrameKind::If);
@@ -737,19 +751,34 @@ impl FunctionBuilder<'_> {
         dispatch.ordinary(self, function, |entry, builder, function| {
             builder.replace_current_realm(&callee_realm, function);
             let arguments = builder.emit_pre_evaluated_arg_vector(&[], function);
-            result.store_call(
-                entry.emit_call(
-                    OrdinaryBodyInputs::call(
-                        &receiver,
-                        EntryArguments::new(&arguments),
-                        &caller_realm,
-                        builder.current_program(),
-                    ),
-                    schema,
-                    function,
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            let unwind_done = function.label_depth();
+            function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EXNREF,
+            ))));
+            function.instruction(&Instruction::TryTable(
+                BlockType::Empty,
+                std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+            ));
+            entry.emit_call_catching(
+                OrdinaryBodyInputs::call(
+                    &receiver,
+                    EntryArguments::new(&arguments),
+                    &caller_realm,
+                    builder.current_program(),
                 ),
+                result,
+                schema,
+                helper_base,
                 function,
             );
+            function.instruction(&Instruction::End);
+            function.branch_to_label(unwind_done);
+            function.instruction(&Instruction::End);
+            function.rarely_reached();
+            builder.replace_current_realm(&caller_realm, function);
+            function.instruction(&Instruction::ThrowRef);
+            function.instruction(&Instruction::End);
             arguments.clear(function);
             builder.emit_branch_to_target(called, function);
             Ok(())

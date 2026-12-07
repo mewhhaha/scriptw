@@ -121,6 +121,16 @@ impl FunctionBuilder<'_> {
                 .as_ref()
                 .expect("admitted source owner"),
         );
+        // Unwind guard: restore source activation depth and legacy reflection
+        // if any Wasm exception (`$t0` JS throw or foreign error tag) unwinds
+        // past this source body.
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         Some(target)
     }
 
@@ -132,10 +142,16 @@ impl FunctionBuilder<'_> {
         if let Some(target) = target {
             // Return, Throw and suspension retain their whole completion and
             // branch past fallthrough normalization to this one restoration.
+            function.instruction(&Instruction::End); // try_table
+            function.branch_to_label(target.label);
+            function.instruction(&Instruction::End); // $unwind (result exnref)
+            function.rarely_reached();
+            self.emit_leave_source_activation(function);
+            function.instruction(&Instruction::ThrowRef);
             self.completion_exit
                 .leave_source_activation_epilogue(target);
             self.pop_control(ControlFrameKind::Block);
-            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End); // $epilogue
         }
         self.emit_leave_source_activation(function);
     }

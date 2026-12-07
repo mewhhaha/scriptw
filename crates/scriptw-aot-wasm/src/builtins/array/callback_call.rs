@@ -162,6 +162,15 @@ impl FunctionBuilder<'_> {
         realm.clear(f);
         f.instruction(&Instruction::End);
 
+        f.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = f.label_depth();
+        f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        f.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         let called = self.open_frame(ControlFrameKind::Block, f);
         let extended = self.open_frame(ControlFrameKind::Block, f);
         let wide = self.open_frame(ControlFrameKind::Block, f);
@@ -205,6 +214,17 @@ impl FunctionBuilder<'_> {
         );
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        f.instruction(&Instruction::End); // try_table
+        f.branch_to_label(unwind_done);
+        f.instruction(&Instruction::End); // $unwind (result exnref)
+        f.rarely_reached();
+        prepared.preserves_realm.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        f.unlikely(&Instruction::If(wasm_encoder::BlockType::Empty));
+        self.replace_current_realm(&prepared.caller_realm, f);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::ThrowRef);
+        f.instruction(&Instruction::End); // $unwind_done
         prepared.preserves_realm.load(f);
         f.instruction(&Instruction::I32Eqz);
         f.unlikely(&Instruction::If(wasm_encoder::BlockType::Empty));
@@ -242,25 +262,27 @@ impl FunctionBuilder<'_> {
             arguments
         };
         assert!(passed.len() <= arity.slot_count());
-        prepared.callable.load(s, f).require_non_null(f);
-        this_arg.emit(f);
-        emit_undefined(f); // newTarget
-        for argument in passed {
-            argument.emit(f);
-        }
-        for _ in passed.len()..arity.slot_count() {
-            emit_undefined(f);
-        }
-        if arity.projection_parameters().is_some() {
-            f.instruction(&Instruction::I32Const(passed.len() as i32));
-            f.instruction(&Instruction::RefNull(
-                s.reference_type::<ValueArray>(GcNullability::Nullable)
-                    .heap_type,
-            ));
-        }
-        prepared.caller_realm.load(s, f);
-        self.current_program().reference(s, f);
-        pending.store_call(s.call_reference(&entry, f), f);
+        s.emit_value_call_catching(pending, self.runtime_helper_base, f, |f| {
+            prepared.callable.load(s, f).require_non_null(f);
+            this_arg.emit(f);
+            emit_undefined(f); // newTarget
+            for argument in passed {
+                argument.emit(f);
+            }
+            for _ in passed.len()..arity.slot_count() {
+                emit_undefined(f);
+            }
+            if arity.projection_parameters().is_some() {
+                f.instruction(&Instruction::I32Const(passed.len() as i32));
+                f.instruction(&Instruction::RefNull(
+                    s.reference_type::<ValueArray>(GcNullability::Nullable)
+                        .heap_type,
+                ));
+            }
+            prepared.caller_realm.load(s, f);
+            self.current_program().reference(s, f);
+            s.call_value_reference(&entry, f)
+        });
         entry.clear(f);
     }
 }

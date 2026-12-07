@@ -1,11 +1,11 @@
 //! Semantic call arguments. Count is always derived from the rooted vector.
 
-use super::runtime_dispatch::NativeCallerBoundary;
 use super::*;
 use crate::gc_types::{
-    AsyncActivation, AsyncGeneratorActivation, DirectEvalExecutionContext, Environment,
-    FunctionObject, GcCallResult, GcLocal, GcNullability, GeneratorActivation, Nullable,
-    PrivateEnvironment, ProgramInstanceLocals, RealmRecord, RuntimeSchema, ValueArray, ValueLocals,
+    AsyncActivation, AsyncGeneratorActivation, CompletionLocals, DirectEvalExecutionContext,
+    Environment, FunctionObject, GcCallResult, GcLocal, GcNullability, GeneratorActivation,
+    Nullable, PrivateEnvironment, ProgramInstanceLocals, RealmRecord, RuntimeSchema, ValueArray,
+    ValueLocals,
 };
 
 pub(crate) struct EntryArguments<'a>(&'a GcLocal<ValueArray>);
@@ -185,8 +185,8 @@ impl<'a> PreparedScriptInputs<'a> {
     }
 }
 
-macro_rules! planned_callable_call {
-    ($entry:ident, $inputs:ident $(; $boundary:ident)?) => {
+macro_rules! planned_completion_callable_call {
+    ($entry:ident, $inputs:ident) => {
         impl $entry<'_> {
             pub(crate) fn emit_call(
                 &self,
@@ -195,33 +195,54 @@ macro_rules! planned_callable_call {
                 schema: &RuntimeSchema,
                 function: &mut Function,
             ) -> GcCallResult {
-                $(let boundary = $boundary::enter(callable, schema, function);)?
                 inputs.emit(callable, schema, function);
-                let completion = schema.call_entry(self.0, function);
-                $($boundary::restore(boundary, schema, function);)?
-                completion
+                schema.call_completion_entry(self.0, function)
             }
         }
     };
 }
-planned_callable_call!(OrdinaryBodyEntry, OrdinaryBodyInputs; NativeCallerBoundary);
 
 impl OrdinaryBodyEntry<'_> {
     /// A planned source body is never an opaque native caller. Like general
     /// dispatch, which tail-enters it, the call installs no native boundary.
-    pub(crate) fn emit_source_call(
+    pub(crate) fn emit_source_call_throwing(
         &self,
         callable: &GcLocal<FunctionObject>,
         inputs: OrdinaryBodyInputs<'_>,
+        output: &ValueLocals,
         schema: &RuntimeSchema,
         function: &mut Function,
-    ) -> GcCallResult {
+    ) {
         assert!(
             self.0.has_source_activation(),
             "only a source body enters without a native caller boundary"
         );
         inputs.emit(callable, schema, function);
-        schema.call_entry(self.0, function)
+        output.store_value_call(schema.call_ordinary_entry(self.0, function), function);
+    }
+
+    pub(crate) fn emit_source_call_catching(
+        &self,
+        callable: &GcLocal<FunctionObject>,
+        inputs: OrdinaryBodyInputs<'_>,
+        destination: &CompletionLocals,
+        schema: &RuntimeSchema,
+        runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        assert!(
+            self.0.has_source_activation(),
+            "only a source body enters without a native caller boundary"
+        );
+        schema.emit_value_call_catching(
+            destination,
+            Some(runtime_helper_base),
+            function,
+            |function| {
+                inputs.emit(callable, schema, function);
+                schema.call_ordinary_entry(self.0, function)
+            },
+        );
     }
 
     pub(crate) fn emit_source_return_call(
@@ -239,9 +260,9 @@ impl OrdinaryBodyEntry<'_> {
         self.0.emit_direct_return_call_instruction(function);
     }
 }
-planned_callable_call!(GeneratorBodyEntry, GeneratorBodyInputs);
-planned_callable_call!(AsyncBodyEntry, AsyncBodyInputs);
-planned_callable_call!(AsyncGeneratorBodyEntry, AsyncGeneratorBodyInputs);
+planned_completion_callable_call!(GeneratorBodyEntry, GeneratorBodyInputs);
+planned_completion_callable_call!(AsyncBodyEntry, AsyncBodyInputs);
+planned_completion_callable_call!(AsyncGeneratorBodyEntry, AsyncGeneratorBodyInputs);
 
 impl PreparedScriptEntry<'_> {
     pub(crate) fn emit_call(
@@ -251,6 +272,6 @@ impl PreparedScriptEntry<'_> {
         function: &mut Function,
     ) -> GcCallResult {
         inputs.emit(schema, function);
-        schema.call_entry(self.0, function)
+        schema.call_completion_entry(self.0, function)
     }
 }

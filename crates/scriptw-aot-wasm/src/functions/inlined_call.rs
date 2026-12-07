@@ -246,6 +246,10 @@ impl FunctionBuilder<'_> {
             && !self.functions.program_omits_legacy_reflection()
             && !matches!(inline.callee.expr, ExprIr::Undefined)
         {
+            debug_assert!(
+                inline.fallback_args.len() >= inline.parameters.len(),
+                "sloppy non-closed fallback requires original fallback_args"
+            );
             return self.emit_indirect_call(
                 &inline.callee,
                 None,
@@ -380,30 +384,15 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32Eqz);
             self.open_frame(ControlFrameKind::If, function);
             function.rarely_reached();
-            if let Some(base) = self.runtime_helper_base {
-                let realm = self.load_current_realm(function);
-                let pending = schema.reserve_completion(function);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::SourceDepthOverflowArguments::new(&realm),
-                        base,
-                        function,
-                    )
-                    .store(&pending, function);
-                realm.clear(function);
-                self.completion().copy_from(&pending, function);
-                pending.clear(function);
-            } else {
-                let overflow = schema.reserve_completion(function);
-                self.emit_throw_runtime_error(
-                    NativeErrorKind::RangeError,
-                    crate::data::RuntimeErrorMessage::MAXIMUM_SOURCE_CALL_STACK_SIZE_EXCEEDED,
-                    &overflow,
-                    function,
-                )?;
-                self.completion().copy_from(&overflow, function);
-                overflow.clear(function);
-            }
+            let overflow = schema.reserve_completion(function);
+            self.emit_throw_runtime_error(
+                NativeErrorKind::RangeError,
+                crate::data::RuntimeErrorMessage::MAXIMUM_SOURCE_CALL_STACK_SIZE_EXCEEDED,
+                &overflow,
+                function,
+            )?;
+            self.completion().copy_from(&overflow, function);
+            overflow.clear(function);
             self.emit_propagate_current_throw(function);
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
@@ -435,9 +424,24 @@ impl FunctionBuilder<'_> {
 
         // Execute `body` inside a cleanup handler that always restores depth,
         // `active_source_function`, and `saved_stmt_value` on both normal exit
-        // and Throw.
+        // and Throw (including native Wasm exceptions).
+        let unwind_guard = if previous_active_fn.is_some() || depth.is_some() {
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            let unwind_done = function.label_depth();
+            function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EXNREF,
+            ))));
+            function.instruction(&Instruction::TryTable(
+                BlockType::Empty,
+                std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+            ));
+            Some(unwind_done)
+        } else {
+            None
+        };
         let body_cleanup = self.open_frame(ControlFrameKind::Block, function);
         self.throw_handler_stack.push(body_cleanup);
+        let body_js_catch = self.open_js_throw_catch_region(body_cleanup, function);
 
         let return_frame = self.open_frame(ControlFrameKind::Block, function);
         self.push_labels(std::slice::from_ref(&inline.return_label), return_frame, None);
@@ -454,9 +458,24 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         body_result?;
 
+        self.close_js_throw_catch_region(body_js_catch, function);
         self.throw_handler_stack.pop();
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
+        if let Some(unwind_done) = unwind_guard {
+            function.instruction(&Instruction::End); // try_table
+            function.branch_to_label(unwind_done);
+            function.instruction(&Instruction::End); // $unwind (result exnref)
+            function.rarely_reached();
+            if let Some(previous) = &previous_active_fn {
+                schema.replace_active_source_function(previous, function);
+            }
+            if let Some(depth) = &depth {
+                depth.restore(function);
+            }
+            function.instruction(&Instruction::ThrowRef);
+            function.instruction(&Instruction::End); // $unwind_done
+        }
 
         if let Some(previous) = previous_active_fn {
             schema.replace_active_source_function(&previous, function);

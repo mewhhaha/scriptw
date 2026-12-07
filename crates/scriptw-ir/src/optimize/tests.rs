@@ -190,7 +190,11 @@ fn optimizes_edge_middleware_full_inline_json_and_capture_chain() {
         inlined_handle.direct,
         "local handle() inside run() must be proven direct: true"
     );
-    assert!(inlined_handle.fallback_args.is_empty());
+    assert_eq!(
+        inlined_handle.fallback_args.len(),
+        1,
+        "live sloppy direct inline call must keep original fallback_args for non-closed legacy-reflection fallback"
+    );
     assert!(
         stmts_contain_identifier(&inlined_handle.body, "buckets"),
         "inlined handle() must reference run()'s `buckets` binding directly"

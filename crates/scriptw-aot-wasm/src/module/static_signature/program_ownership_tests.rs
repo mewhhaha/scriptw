@@ -7,15 +7,63 @@ fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slot
     assert_eq!(S::LocalArgumentsFunction.parameter_count(), 15);
     assert_eq!(S::WideLocalArgumentsFunction.parameter_count(), 29);
     assert_eq!(S::ExtendedLocalArgumentsFunction.parameter_count(), 45);
-    for (signature, program_position, context_position, context_layout) in [
-        (S::JavaScriptFunction, 10, 9, L::RealmRecord),
-        (S::LocalArgumentsFunction, 14, 13, L::RealmRecord),
-        (S::WideLocalArgumentsFunction, 28, 27, L::RealmRecord),
-        (S::ExtendedLocalArgumentsFunction, 44, 43, L::RealmRecord),
-        (S::GeneratorFunction, 7, 4, L::GeneratorActivation),
-        (S::AsyncFunction, 7, 4, L::AsyncActivation),
-        (S::AsyncGeneratorFunction, 7, 4, L::AsyncGeneratorActivation),
-        (S::PreparedScript, 12, 11, L::DirectEvalExecutionContext),
+    for (signature, program_position, context_position, context_layout, expected_results) in [
+        (
+            S::JavaScriptFunction,
+            10,
+            9,
+            L::RealmRecord,
+            &VALUE_TYPES[..],
+        ),
+        (
+            S::LocalArgumentsFunction,
+            14,
+            13,
+            L::RealmRecord,
+            &VALUE_TYPES[..],
+        ),
+        (
+            S::WideLocalArgumentsFunction,
+            28,
+            27,
+            L::RealmRecord,
+            &VALUE_TYPES[..],
+        ),
+        (
+            S::ExtendedLocalArgumentsFunction,
+            44,
+            43,
+            L::RealmRecord,
+            &VALUE_TYPES[..],
+        ),
+        (
+            S::GeneratorFunction,
+            7,
+            4,
+            L::GeneratorActivation,
+            &COMPLETION_TYPES[..],
+        ),
+        (
+            S::AsyncFunction,
+            7,
+            4,
+            L::AsyncActivation,
+            &COMPLETION_TYPES[..],
+        ),
+        (
+            S::AsyncGeneratorFunction,
+            7,
+            4,
+            L::AsyncGeneratorActivation,
+            &COMPLETION_TYPES[..],
+        ),
+        (
+            S::PreparedScript,
+            12,
+            11,
+            L::DirectEvalExecutionContext,
+            &COMPLETION_TYPES[..],
+        ),
     ] {
         let parameters = signature.parameter_types();
         assert_eq!(parameters.len(), program_position + 1);
@@ -24,7 +72,7 @@ fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slot
             Some(Gc(L::ProgramInstance, NonNullable))
         ));
         assert!(matches!(parameters[context_position], Gc(layout, _) if layout == context_layout));
-        assert_eq!(signature.result_types(), &COMPLETION_TYPES);
+        assert_eq!(signature.result_types(), expected_results);
     }
 }
 

@@ -344,6 +344,8 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::LegacyActivationLeaveMapped
             | RuntimeHelperId::AsyncFromSyncIteratorMethod
             | RuntimeHelperId::AsyncGeneratorYieldStarStep
+            | RuntimeHelperId::JsThrowValue
+            | RuntimeHelperId::ClearJsThrowSignal
             | RuntimeHelperId::CompactArrayLiteral
             | RuntimeHelperId::InitializeInstanceElements
             | RuntimeHelperId::NativeDirectEvalFactory => {}

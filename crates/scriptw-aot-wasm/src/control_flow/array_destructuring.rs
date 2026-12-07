@@ -92,9 +92,11 @@ impl FunctionBuilder<'_> {
         let exit = self.open_frame(ControlFrameKind::Block, function);
         let abrupt = self.open_frame(ControlFrameKind::Block, function);
         self.finally_stack.push(abrupt);
+        let js_catch = self.open_js_throw_catch_region(abrupt, function);
         for element in &pattern.elements {
             self.compile_array_destructuring_element(element, &iterator, done, &value, function)?;
         }
+        self.close_js_throw_catch_region(js_catch, function);
         self.finally_stack.pop();
         pending.initialize(function);
         self.emit_sync_iterator_close(&iterator, &pending, &closed, function)?;

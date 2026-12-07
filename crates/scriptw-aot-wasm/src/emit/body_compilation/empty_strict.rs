@@ -22,7 +22,7 @@ impl FunctionBuilder<'_> {
         self.completion.value().set_undefined(&mut function);
         self.pop_scope();
         self.finish_source_activation_epilogue(epilogue, &mut function);
-        self.completion.emit(&mut function);
+        self.emit_final_body_completion(&mut function);
         let exit = function.begin_exit();
         self.clear_body_entry_roots(&exit, &mut function);
         if let Some(execution) = self.template_source_execution.take() {

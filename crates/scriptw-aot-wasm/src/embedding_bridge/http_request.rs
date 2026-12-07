@@ -170,10 +170,31 @@ impl FunctionBuilder<'_> {
             &realm,
             self.current_program(),
         );
-        self.completion().store_call(
-            inputs.emit_call(&parameters.callee, &entry, schema, &mut function),
+        let helper_base = self.runtime_helper_base()?;
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        inputs.emit_call_catching(
+            &parameters.callee,
+            &entry,
+            self.completion(),
+            schema,
+            helper_base,
             &mut function,
         );
+        function.instruction(&Instruction::End);
+        function.branch_to_label(unwind_done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.replace_current_realm(&realm, &mut function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
         // A proper tail call can leave a different realm active.
         self.replace_current_realm(&realm, &mut function);
         self.completion().normalize_call(&mut function);

@@ -195,10 +195,32 @@ impl FunctionBuilder<'_> {
             &caller_realm,
             self.current_program(),
         );
-        result.store_call(
-            inputs.emit_call_with_code(&callable, &code, &entry, schema, function),
+        let helper_base = self.runtime_helper_base()?;
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let unwind_done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        inputs.emit_call_with_code_catching(
+            &callable,
+            &code,
+            &entry,
+            result,
+            schema,
+            helper_base,
             function,
         );
+        function.instruction(&Instruction::End);
+        function.branch_to_label(unwind_done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.replace_current_realm(&caller_realm, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
         self.replace_current_realm(&caller_realm, function);
         result.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
@@ -1087,21 +1109,78 @@ impl FunctionBuilder<'_> {
                     &caller_realm,
                     self.current_program(),
                 );
-                result.store_call(
+                let throwing = self.can_emit_throwing_js_call();
+                function.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = function.label_depth();
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                function.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
+                if throwing {
                     match entry {
                         LocalCallEntry::Planned { entry: planned, .. } => {
-                            inputs.emit_planned_call(target.callable, planned, schema, function)
+                            inputs.emit_planned_call_throwing(
+                                target.callable,
+                                planned,
+                                result.value(),
+                                schema,
+                                function,
+                            );
                         }
-                        LocalCallEntry::Published { entry, code } => inputs.emit_call_with_code(
-                            target.callable,
-                            code,
-                            entry,
-                            schema,
-                            function,
-                        ),
-                    },
-                    function,
-                );
+                        LocalCallEntry::Published { entry, code } => {
+                            inputs.emit_call_with_code_throwing(
+                                target.callable,
+                                code,
+                                entry,
+                                result.value(),
+                                schema,
+                                function,
+                            );
+                        }
+                    }
+                } else {
+                    let helper_base = self
+                        .runtime_helper_base
+                        .expect("local call catching requires runtime helper base");
+                    match entry {
+                        LocalCallEntry::Planned { entry: planned, .. } => {
+                            inputs.emit_planned_call_catching(
+                                target.callable,
+                                planned,
+                                result,
+                                schema,
+                                helper_base,
+                                function,
+                            );
+                        }
+                        LocalCallEntry::Published { entry, code } => {
+                            inputs.emit_call_with_code_catching(
+                                target.callable,
+                                code,
+                                entry,
+                                result,
+                                schema,
+                                helper_base,
+                                function,
+                            );
+                        }
+                    }
+                }
+                function.instruction(&Instruction::End);
+                function.branch_to_label(unwind_done);
+                function.instruction(&Instruction::End);
+                function.rarely_reached();
+                self.replace_current_realm(&caller_realm, function);
+                function.instruction(&Instruction::ThrowRef);
+                function.instruction(&Instruction::End);
+                if throwing {
+                    result.set_kind(CompletionKind::Normal, function);
+                    function.instruction(&Instruction::I32Const(0));
+                    result.target().store(function);
+                }
                 // Only a strict source body can return through a proper tail
                 // call in a different Realm. A guarded sloppy body leaves its
                 // defining Realm installed on both normal and abrupt exits.
@@ -1116,6 +1195,10 @@ impl FunctionBuilder<'_> {
                 }
             }
             CallContinuation::Return => {
+                debug_assert!(
+                    self.is_value_return_abi(),
+                    "local-argument proper tail calls require a Value-ABI caller"
+                );
                 // The frame-local program owner survives lexical unwind.
                 // Operand evaluation and the entry guard are complete.
                 self.emit_retire_tail_call_activation(function);

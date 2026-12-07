@@ -60,16 +60,43 @@ impl RuntimeSchema {
     /// recursion. The caller has already tested
     /// [`Self::emit_native_recursion_exhausted_i32`] and routed the
     /// exhausted case.
+    ///
+    /// Wraps `body` in a `catch_all_ref` unwind guard so any escaping Wasm
+    /// exception (such as a JS `$t0` throw from a `Value`-ABI callable or a
+    /// foreign error tag) restores `native_recursion_depth` to its entry value
+    /// before rethrowing.
     pub(crate) fn emit_native_recursion_counted<E>(
         &self,
         function: &mut Function,
         body: impl FnOnce(&mut Function) -> Result<(), E>,
     ) -> Result<(), E> {
-        let scope = function.open_counted_calls(self.native_recursion_depth.index);
+        let depth_global = self.native_recursion_depth.index;
+        let saved = self.reserve_i32_local(function);
+        function.instruction(&Instruction::GlobalGet(depth_global));
+        saved.store(function);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        let scope = function.open_counted_calls(depth_global);
         // Close the scope on an emission error too: a later emission into the
         // same function must not wrap its calls in this scope's counting.
         let emitted = body(function);
         function.close_counted_calls(scope);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        saved.load(function);
+        function.instruction(&Instruction::GlobalSet(depth_global));
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
+        self.release_i32_local(saved, function);
         emitted
     }
 }

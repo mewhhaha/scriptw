@@ -545,23 +545,34 @@ impl GcFunctionSignature {
 pub(crate) trait GcFunctionRole: sealed::Sealed + 'static {
     const SIGNATURE: GcFunctionSignature;
 }
-/// Only JavaScript/native entry roles produce the ordinary Completion ABI.
-/// Hook roles retain their registered helper-specific result shape instead.
+/// JavaScript/native callable entry roles (both ordinary 3-lane Value-ABI and
+/// resumable 5-lane Completion-ABI). Hook roles retain their own result shapes.
 pub(crate) trait GcEntryFunctionRole: GcFunctionRole {}
+/// Ordinary JS/native callable roles returning 3-lane `VALUE_TYPES` (throwing `$t0`).
+pub(crate) trait GcValueEntryRole: GcEntryFunctionRole {}
+/// Resumable JS callable roles returning 5-lane `COMPLETION_TYPES`.
+pub(crate) trait GcCompletionEntryRole: GcEntryFunctionRole {}
 macro_rules! callable_roles {
-    ($($role:ident => $signature:ident),+ $(,)?) => { $(
+    ($abi_trait:ident: $($role:ident => $signature:ident),+ $(,)?) => { $(
         pub(crate) enum $role {}
         impl sealed::Sealed for $role {}
         impl GcFunctionRole for $role { const SIGNATURE: GcFunctionSignature = GcFunctionSignature::Entry(crate::module::StaticSignature::$signature); }
         impl GcEntryFunctionRole for $role {}
+        impl $abi_trait for $role {}
     )+ };
 }
-callable_roles!(OrdinaryCallable => JavaScriptFunction, GeneratorCallable => GeneratorFunction,
-    AsyncCallable => AsyncFunction, AsyncGeneratorCallable => AsyncGeneratorFunction,
+callable_roles!(GcValueEntryRole:
+    OrdinaryCallable => JavaScriptFunction,
     LocalArgumentsCallable => LocalArgumentsFunction,
     CountedNarrowCallable => LocalArgumentsFunction,
     WideLocalArgumentsCallable => WideLocalArgumentsFunction,
-    ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction);
+    ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction
+);
+callable_roles!(GcCompletionEntryRole:
+    GeneratorCallable => GeneratorFunction,
+    AsyncCallable => AsyncFunction,
+    AsyncGeneratorCallable => AsyncGeneratorFunction
+);
 
 /// A scalar attempt has no Completion ABI and cannot pass through call_entry.
 pub(crate) enum BinaryNumericCallback {}

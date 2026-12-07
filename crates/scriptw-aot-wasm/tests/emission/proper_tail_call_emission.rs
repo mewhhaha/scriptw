@@ -187,11 +187,19 @@ async function asynchronous(target, value) { "use strict"; return target(value);
             let runtime = Module::read(artifact.runtime().expect("tail calls link the runtime").bytes());
             let (proxy_index, proxy) = runtime.named_body("helper::proxy_call");
             let (function_index, function) = runtime.named_body("helper::function_call");
+            let (js_throw_index, _) = runtime.named_body("helper::js_throw_value");
             let imported_proxy = program.imported_runtime_function(&runtime, proxy_index);
-            // A rejected source entry tail-calls the one P overflow helper;
-            // that is the depth guard's own exit, not a source tail call.
+            let imported_js_throw = program.imported_runtime_function(&runtime, js_throw_index);
+            // A rejected source entry tail-calls the one P overflow helper, and
+            // a Value-ABI throw exit tail-calls helper::js_throw_value; neither
+            // is a source tail call.
             let (overflow, _) = program.named_body("helper::source_depth_overflow");
-            let source_tail = |tail: &[u32]| tail.iter().copied().filter(|callee| *callee != overflow).collect::<Vec<_>>();
+            let source_tail = |tail: &[u32]| {
+                tail.iter()
+                    .copied()
+                    .filter(|callee| *callee != overflow && *callee != imported_js_throw)
+                    .collect::<Vec<_>>()
+            };
             for name in ["tail", "method", "optional", "conditional", "logical", "comma"] {
                 let (_, body) = program.named_body(&format!("js::{name}#"));
                 assert_eq!(source_tail(&body.tail), [imported_proxy], "{name} must tail-call the linked whole-Completion dispatcher exactly once");

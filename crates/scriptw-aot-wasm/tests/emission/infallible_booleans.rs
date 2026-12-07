@@ -50,16 +50,15 @@ fn guarded_value_copies(body: &[Operator<'_>]) -> usize {
 }
 
 fn direct_normal_publications(body: &[Operator<'_>]) -> usize {
-    // The returned scalar and reference identify the enclosing Completion
-    // even when its tag, kind or target are proved i32 immediates.
+    // The returned scalar and reference identify the enclosing Value-ABI
+    // completion even when its tag is a proved i32 immediate.
     let [Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet {
         local_index: completion_scalar,
     }, Operator::LocalGet {
         local_index: completion_reference,
-    }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::End] =
-        &body[body.len() - 6..]
+    }, Operator::End] = &body[body.len() - 4..]
     else {
-        panic!("source body returns its enclosing Completion");
+        panic!("source body returns its enclosing Value");
     };
     // Count publication into those two exact lanes. The expression output's
     // own copy has the same opcode shape but writes different locals.

@@ -2,9 +2,10 @@
 
 use super::*;
 use crate::gc_types::{
-    AsyncCallable, AsyncGeneratorCallable, ExecutableCode, ExecutableCodeSchema, FunctionLocal,
-    FunctionObject, FunctionObjectSchema, GcCallResult, GcI32Constant, GcLocal, GeneratorCallable,
-    Nullable, OrdinaryCallable, RuntimeSchema,
+    AsyncCallable, AsyncGeneratorCallable, CompletionLocals, ExecutableCode, ExecutableCodeSchema,
+    FunctionLocal, FunctionObject, FunctionObjectSchema, GcCallResult, GcFunctionRole,
+    GcI32Constant, GcLocal, GeneratorCallable, Nullable, OrdinaryCallable, RuntimeSchema,
+    ValueLocals,
 };
 
 pub(crate) struct RuntimeFunctionEntryDispatch {
@@ -36,8 +37,8 @@ const _: () = {
     }
 };
 
-macro_rules! runtime_entry {
-    ($entry:ident, $role:ident, $inputs:ident $(; $boundary:ident)?) => {
+macro_rules! runtime_completion_entry {
+    ($entry:ident, $role:ident, $inputs:ident) => {
         pub(crate) struct $entry {
             callable: GcLocal<FunctionObject>,
             code: FunctionLocal<$role>,
@@ -52,11 +53,8 @@ macro_rules! runtime_entry {
                 schema: &RuntimeSchema,
                 function: &mut Function,
             ) -> GcCallResult {
-                $(let boundary = $boundary::enter(&self.callable, schema, function);)?
                 inputs.emit(&self.callable, schema, function);
-                let completion = schema.call_reference(&self.code, function);
-                $($boundary::restore(boundary, schema, function);)?
-                completion
+                schema.call_completion_reference(&self.code, function)
             }
             fn clear(self, function: &mut Function) {
                 self.code.clear(function);
@@ -65,24 +63,99 @@ macro_rules! runtime_entry {
         }
     };
 }
-runtime_entry!(
-    RuntimeOrdinaryBodyEntry,
-    OrdinaryCallable,
-    OrdinaryBodyInputs; NativeCallerBoundary
-);
-runtime_entry!(
-    RuntimeGeneratorBodyEntry,
-    GeneratorCallable,
-    GeneratorBodyInputs
-);
-runtime_entry!(RuntimeAsyncBodyEntry, AsyncCallable, AsyncBodyInputs);
-runtime_entry!(
-    RuntimeAsyncGeneratorBodyEntry,
-    AsyncGeneratorCallable,
-    AsyncGeneratorBodyInputs
-);
-
+pub(crate) struct RuntimeOrdinaryBodyEntry {
+    callable: GcLocal<FunctionObject>,
+    code: FunctionLocal<OrdinaryCallable>,
+}
 impl RuntimeOrdinaryBodyEntry {
+    pub(crate) fn function_object(&self) -> &GcLocal<FunctionObject> {
+        &self.callable
+    }
+    pub(crate) fn emit_call_throwing(
+        &self,
+        inputs: OrdinaryBodyInputs<'_>,
+        output: &ValueLocals,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        inputs.emit(&self.callable, schema, function);
+        output.store_value_call(schema.call_value_reference(&self.code, function), function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        boundary.restore_in_place(schema, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
+        boundary.restore(schema, function);
+    }
+    pub(crate) fn emit_call_catching(
+        &self,
+        inputs: OrdinaryBodyInputs<'_>,
+        destination: &CompletionLocals,
+        schema: &RuntimeSchema,
+        runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[
+                wasm_encoder::Catch::One {
+                    tag: schema.js_exception_tag_index(),
+                    label: 0,
+                },
+                wasm_encoder::Catch::AllRef { label: 1 },
+            ]),
+        ));
+        inputs.emit(&self.callable, schema, function);
+        destination.store_value_call(schema.call_value_reference(&self.code, function), function);
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $caught_js (label 0)
+        function.rarely_reached();
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        schema.emit_take_caught_js_exception_into_completion(
+            Some(runtime_helper_base),
+            destination,
+            function,
+        );
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $unwind_other (label 1, result exnref)
+        function.rarely_reached();
+        boundary.restore_in_place(schema, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End); // $done
+        if let Some((_, saved)) = saved_counted_depth {
+            schema.release_i32_local(saved, function);
+        }
+        boundary.restore(schema, function);
+    }
     pub(crate) fn emit_return_call(
         &self,
         inputs: OrdinaryBodyInputs<'_>,
@@ -91,22 +164,56 @@ impl RuntimeOrdinaryBodyEntry {
     ) {
         emit_opaque_native_caller(&self.callable, schema, function);
         function.instruction(&Instruction::If(BlockType::Empty));
-        // A native body can return abruptly at any internal leaf. Keep its
-        // caller boundary around that whole body, then forward the entire
-        // completion; no per-builtin return hook can omit a leaf.
+        // A native body can return or throw abruptly at any internal leaf. Keep
+        // its caller boundary around that whole body and restore it on both
+        // normal return and exception unwind.
         let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
+        let value = schema.reserve_value_local(function);
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EXNREF,
+        ))));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
         inputs.emit(&self.callable, schema, function);
-        let completion = schema.reserve_completion(function);
-        completion.store_call(schema.call_reference(&self.code, function), function);
+        value.store_value_call(schema.call_value_reference(&self.code, function), function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        boundary.restore_in_place(schema, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End);
         boundary.restore(schema, function);
-        completion.emit(function);
-        completion.clear(function);
+        value.emit(function);
+        value.clear(function);
         function.instruction(&Instruction::Return);
         function.instruction(&Instruction::End);
         inputs.emit(&self.callable, schema, function);
-        schema.return_call_ordinary_reference(&self.code, function);
+        self.code.load(function);
+        function.instruction(&Instruction::ReturnCallRef(
+            OrdinaryCallable::SIGNATURE.type_index(),
+        ));
+    }
+    fn clear(self, function: &mut Function) {
+        self.code.clear(function);
+        self.callable.clear(function);
     }
 }
+runtime_completion_entry!(
+    RuntimeGeneratorBodyEntry,
+    GeneratorCallable,
+    GeneratorBodyInputs
+);
+runtime_completion_entry!(RuntimeAsyncBodyEntry, AsyncCallable, AsyncBodyInputs);
+runtime_completion_entry!(
+    RuntimeAsyncGeneratorBodyEntry,
+    AsyncGeneratorCallable,
+    AsyncGeneratorBodyInputs
+);
 
 /// Native callbacks are opaque callers. Only actual forwarding intrinsics
 /// are transparent; changing a source binding or a public method cannot grant
@@ -247,11 +354,15 @@ impl NativeCallerBoundary {
         Self { native, previous }
     }
 
-    pub(super) fn restore(self, schema: &RuntimeSchema, function: &mut Function) {
+    pub(super) fn restore_in_place(&self, schema: &RuntimeSchema, function: &mut Function) {
         self.native.load(function);
         function.instruction(&Instruction::If(BlockType::Empty));
         schema.replace_active_source_function(&self.previous, function);
         function.instruction(&Instruction::End);
+    }
+
+    pub(super) fn restore(self, schema: &RuntimeSchema, function: &mut Function) {
+        self.restore_in_place(schema, function);
         schema.release_i32_local(self.native, function);
         self.previous.clear(function);
     }

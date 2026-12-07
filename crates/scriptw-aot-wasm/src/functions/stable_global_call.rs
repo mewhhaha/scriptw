@@ -142,14 +142,23 @@ impl FunctionBuilder<'_> {
         // A closed fresh script has only its initial Realm, and this sloppy
         // body cannot leave its caller through a proper tail call.
         let realm = self.load_current_realm(f);
-        let result = schema.reserve_completion(f);
         let inputs = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
             receiver,
             &arguments,
             &realm,
             self.current_program(),
         );
-        result.store_call(inputs.emit_planned_call(callable, entry, schema, f), f);
+        if self.can_emit_throwing_js_call() {
+            inputs.emit_planned_call_throwing(callable, entry, output, schema, f);
+            realm.clear(f);
+            for value in saved.into_iter().rev() {
+                value.clear(f);
+            }
+            return Ok(());
+        }
+        let result = schema.reserve_completion(f);
+        let helper_base = self.runtime_helper_base()?;
+        inputs.emit_planned_call_catching(callable, entry, &result, schema, helper_base, f);
         realm.clear(f);
         for value in saved.into_iter().rev() {
             value.clear(f);

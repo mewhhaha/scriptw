@@ -12,7 +12,9 @@ mod typed_array_element_kind;
 pub(crate) use typed_array_element_kind::{TypedArrayContentType, TypedArrayElementKind};
 
 mod static_signature;
-pub(crate) use static_signature::{StaticSignature, StaticSignatureDefinition, COMPLETION_TYPES};
+pub(crate) use static_signature::{
+    StaticSignature, StaticSignatureDefinition, COMPLETION_TYPES, VALUE_TYPES,
+};
 
 mod compiled_module_package;
 pub(crate) use compiled_module_package::{

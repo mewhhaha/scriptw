@@ -108,6 +108,15 @@ macro_rules! saved_activation_call {
                         .reference(),
                     function,
                 );
+                function.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = function.label_depth();
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                function.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
                 $inputs::new(
                     &this_value,
                     activation,
@@ -115,7 +124,14 @@ macro_rules! saved_activation_call {
                     &defining_program,
                 )
                 .emit(&callable, schema, function);
-                result.store_call(schema.call_reference(&code, function), function);
+                result.store_call(schema.call_completion_reference(&code, function), function);
+                function.instruction(&Instruction::End);
+                function.branch_to_label(unwind_done);
+                function.instruction(&Instruction::End);
+                function.rarely_reached();
+                self.replace_current_realm(&caller_realm, function);
+                function.instruction(&Instruction::ThrowRef);
+                function.instruction(&Instruction::End);
                 self.replace_current_realm(&caller_realm, function);
                 caller_realm.clear(function);
                 defining_program.clear(function);

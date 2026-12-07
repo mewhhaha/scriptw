@@ -1047,15 +1047,21 @@ impl FunctionBuilder<'_> {
                     function,
                 );
                 let depth = if matches!(continuation, CallContinuation::Continue) {
-                    let realm = self.load_current_realm(function);
-                    let base = self.runtime_helper_base()?;
                     // The same depth was just admitted, before any body effect.
                     let depth = schema.enter_source_activation_depth(function, |function| {
-                        Ok::<_, EmitError>(SourceDepthOverflow::ProgramHelper(
-                            schema.return_call_source_depth_overflow(&realm, base, function),
-                        ))
+                        function.rarely_reached();
+                        let overflow = schema.reserve_completion(function);
+                        self.emit_throw_runtime_error(
+                            NativeErrorKind::RangeError,
+                            RuntimeErrorMessage::MAXIMUM_SOURCE_CALL_STACK_SIZE_EXCEEDED,
+                            &overflow,
+                            function,
+                        )?;
+                        self.completion().copy_from(&overflow, function);
+                        overflow.clear(function);
+                        self.emit_propagate_current_throw(function);
+                        Ok::<_, EmitError>(SourceDepthOverflow::Terminal)
                     })?;
-                    realm.clear(function);
                     Some(depth)
                 } else {
                     // Both bodies are strict. A proper tail call replaces the
@@ -1067,7 +1073,26 @@ impl FunctionBuilder<'_> {
                     .initialize(schema.load_active_source_function(function), function);
                 schema.replace_active_source_function(&callable, function);
                 callable.clear(function);
+                function.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = function.label_depth();
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                function.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
                 self.emit_small_source_body(plan, &values, output, function)?;
+                function.instruction(&Instruction::End);
+                function.branch_to_label(unwind_done);
+                function.instruction(&Instruction::End);
+                function.rarely_reached();
+                schema.replace_active_source_function(&previous, function);
+                if let Some(depth) = &depth {
+                    depth.restore(function);
+                }
+                function.instruction(&Instruction::ThrowRef);
+                function.instruction(&Instruction::End);
                 schema.replace_active_source_function(&previous, function);
                 previous.clear(function);
                 if let Some(depth) = depth {

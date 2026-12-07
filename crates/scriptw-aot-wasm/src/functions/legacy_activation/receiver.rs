@@ -43,8 +43,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        pending.emit(function);
-        function.instruction(&Instruction::Return);
+        if self.is_value_return_abi() {
+            self.emit_js_throw_value(pending.value(), function);
+        } else {
+            pending.emit(function);
+            function.instruction(&Instruction::Return);
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         normalized.copy_from(pending.value(), function);

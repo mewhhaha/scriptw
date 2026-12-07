@@ -301,20 +301,53 @@ impl FunctionBuilder<'_> {
         match route {
             SiteCallRoute::Continue { result, .. } => {
                 self.emit_change_call_realm(&caller_realm, &realm, function);
-                result.store_call(
-                    entry.emit_source_call(
+                let inputs = OrdinaryBodyInputs::call(
+                    effective_receiver,
+                    EntryArguments::new(arguments),
+                    &caller_realm,
+                    self.current_program(),
+                );
+                let throwing = self.can_emit_throwing_js_call();
+                function.instruction(&Instruction::Block(BlockType::Empty));
+                let unwind_done = function.label_depth();
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EXNREF,
+                ))));
+                function.instruction(&Instruction::TryTable(
+                    BlockType::Empty,
+                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+                ));
+                if throwing {
+                    entry.emit_source_call_throwing(
                         &callable,
-                        OrdinaryBodyInputs::call(
-                            effective_receiver,
-                            EntryArguments::new(arguments),
-                            &caller_realm,
-                            self.current_program(),
-                        ),
+                        inputs,
+                        result.value(),
                         schema,
                         function,
-                    ),
-                    function,
-                );
+                    );
+                } else {
+                    let helper_base = self.runtime_helper_base()?;
+                    entry.emit_source_call_catching(
+                        &callable,
+                        inputs,
+                        result,
+                        schema,
+                        helper_base,
+                        function,
+                    );
+                }
+                function.instruction(&Instruction::End);
+                function.branch_to_label(unwind_done);
+                function.instruction(&Instruction::End);
+                function.rarely_reached();
+                self.replace_current_realm(&caller_realm, function);
+                function.instruction(&Instruction::ThrowRef);
+                function.instruction(&Instruction::End);
+                if throwing {
+                    result.set_kind(CompletionKind::Normal, function);
+                    function.instruction(&Instruction::I32Const(0));
+                    result.target().store(function);
+                }
                 if planned.meta.strict {
                     let live_realm = self.load_current_realm(function);
                     self.emit_change_call_realm(&live_realm, &caller_realm, function);
@@ -324,6 +357,10 @@ impl FunctionBuilder<'_> {
                 }
             }
             SiteCallRoute::Return => {
+                debug_assert!(
+                    self.is_value_return_abi(),
+                    "plain source proper tail calls require a Value-ABI caller"
+                );
                 // The P owner and Realm survive lexical unwind. Operand work
                 // and the callee guard precede caller retirement; the caller
                 // of this body restores its own Realm.

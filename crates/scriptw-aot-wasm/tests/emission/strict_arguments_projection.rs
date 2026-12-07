@@ -164,7 +164,7 @@ fn actual_observed_workload_and_five_formals_keep_vector_abi_with_count_guarded_
             let stored=runtime.witness_type(GcSnapshotLayout::Stored);
             let (index,body)=program.named(&format!("js::{}#{}",source_function.name,source_function.id));
             assert_eq!(program.function_type(index).params().len(),expected_params,"expected wide-local (29) or vector (11) ABI");
-            assert_eq!(program.function_type(index).results().len(),5,"whole Completion unchanged");
+            assert_eq!(program.function_type(index).results().len(),3,"ordinary JS callable uses 3-lane Value ABI");
             check_projection(body,arguments,stored,expected_params == 11);
             if !actual && expected_params == 29 {
                 for name in ["escaped","reference"] {

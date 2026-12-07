@@ -177,6 +177,11 @@ impl ProgramExports {
                     ExportKind::Func,
                     RuntimeHelperId::EmbeddingSetMaxSourceCallDepth.index(base),
                 );
+                exports.export(
+                    crate::embedding_bridge::EMBEDDING_CLEAR_JS_THROW_SIGNAL,
+                    ExportKind::Func,
+                    RuntimeHelperId::ClearJsThrowSignal.index(base),
+                );
                 schema.export_snapshot_roots(exports, base);
             }
         }

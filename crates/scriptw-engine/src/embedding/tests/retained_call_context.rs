@@ -308,3 +308,68 @@ export function hello() { print('hello'); }
         );
     }
 }
+
+#[test]
+fn capture_snapshot_clears_cached_js_throw_signal_and_rethrows_after_restore() {
+    let app = artifact(
+        r#"
+        function fail(v) {
+            throw v;
+        }
+        let caughtBeforeSnapshot = 0;
+        try {
+            fail(19);
+        } catch (e) {
+            caughtBeforeSnapshot = e;
+        }
+        export function run(x) {
+            try {
+                fail(x + caughtBeforeSnapshot);
+            } catch (e) {
+                return e;
+            }
+        }
+        export function escape(x) {
+            fail(x);
+        }
+        "#,
+        ForeignModuleRegistry::default(),
+    );
+    let runtime = EmbeddedRuntime::compile(&shared_wasm_engine().unwrap(), &app).unwrap();
+    let snapshot = {
+        let state = runtime.new_state(RealmBuilder::new().build(), ()).unwrap();
+        let mut store = WasmtimeStore::new(&runtime.engine, state);
+        let mut linker = WasmtimeLinker::new(&runtime.engine);
+        runtime.register(&mut store, &mut linker).unwrap();
+        let mut instance = runtime.instantiate(&mut store, &mut linker).unwrap();
+        assert!(matches!(
+            instance.initialize(&mut store).unwrap(),
+            EmbeddedEvaluation::Settled(JsCompletion::Normal(_))
+        ));
+        let run = export(&instance, &mut store, "run");
+        let escape = export(&instance, &mut store, "escape");
+        // Populate the cached singleton `exnref` global before snapshotting.
+        let five = instance.value(&mut store, ForeignValue::Number(5.0)).unwrap();
+        assert_eq!(
+            normal(instance.call(&mut store, &run, None, &[five]).unwrap()).as_number(),
+            Some(24.0)
+        );
+        instance
+            .capture_snapshot(&mut store, &[&run, &escape])
+            .expect("capture_snapshot must clear cached js_throw_signal_exn")
+    };
+    let (mut store, app, roots) = runtime
+        .instantiate_from_snapshot(RealmBuilder::new().build(), (), &snapshot)
+        .unwrap();
+    let arg = app.value(&mut store, ForeignValue::Number(23.0)).unwrap();
+    assert_eq!(
+        normal(app.call(&mut store, &roots[0], None, &[arg]).unwrap()).as_number(),
+        Some(42.0)
+    );
+    let boom_arg = app.value(&mut store, ForeignValue::Number(99.0)).unwrap();
+    let JsCompletion::Throw(thrown) = app.call(&mut store, &roots[1], None, &[boom_arg]).unwrap()
+    else {
+        panic!("escape must throw after snapshot restore");
+    };
+    assert_eq!(thrown.as_number(), Some(99.0));
+}

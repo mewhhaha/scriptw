@@ -594,6 +594,7 @@ impl RuntimeGcTypes {
         let data_descriptor_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
         let accessor_descriptor_shape = GcRootGlobal::declare(&self.layouts, &mut globals);
         let compact_shapes = CompactShapeGlobals::declare(&self.layouts, &mut globals);
+        let js_exception = JsExceptionGlobals::declare(&mut globals);
         let snapshot =
             snapshot.then(|| snapshot::SnapshotRoots::declare(&self.layouts, &mut globals));
         let module_guards_first = globals.len();
@@ -644,6 +645,7 @@ impl RuntimeGcTypes {
             data_descriptor_shape,
             accessor_descriptor_shape,
             compact_shapes,
+            js_exception,
             snapshot,
             module_guards: ModuleGuardGlobals {
                 first: module_guards_first,
@@ -948,6 +950,48 @@ impl CollectionKeyHashCounterGlobal {
     }
 }
 
+/// Mutable runtime globals for zero-leak `throw_ref` / `try_table` JS exception
+/// unwinding: a lazily initialized singleton zero-payload `exnref` signal plus
+/// the currently active thrown JS value (packed as `eqref`, cleared on catch).
+#[derive(Debug, PartialEq, Eq)]
+struct JsExceptionGlobals {
+    signal_exn: u32,
+    active_thrown_value: u32,
+}
+
+impl JsExceptionGlobals {
+    fn declare(globals: &mut GlobalLedger) -> Self {
+        let signal_exn = globals.len();
+        globals.global(
+            GlobalType {
+                val_type: ValType::Ref(RefType::EXNREF),
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::ref_null(HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Exn,
+            }),
+        );
+        let active_thrown_value = globals.len();
+        globals.global(
+            GlobalType {
+                val_type: ValType::Ref(RefType::EQREF),
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::ref_null(HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::Eq,
+            }),
+        );
+        Self {
+            signal_exn,
+            active_thrown_value,
+        }
+    }
+}
+
 /// Complete, opaque runtime GC schema borrowed by every function builder.
 ///
 /// Every semantic global carries the layout assigned by the same registry.
@@ -990,6 +1034,7 @@ pub(crate) struct RuntimeSchema {
     data_descriptor_shape: GcRootGlobal<CompactDataShape>,
     accessor_descriptor_shape: GcRootGlobal<CompactDataShape>,
     compact_shapes: CompactShapeGlobals,
+    js_exception: JsExceptionGlobals,
     snapshot: Option<snapshot::SnapshotRoots>,
     module_guards: ModuleGuardGlobals,
     site_records: SiteRecordGlobals,
@@ -1147,15 +1192,86 @@ impl RuntimeSchema {
         signature.definition(&self.types.layouts)
     }
 
-    /// Type index of the shared JS exception tag signature `(param i32 i64 eqref) -> ()`.
+    /// Type index of the shared zero-payload JS exception signal tag `() -> ()`.
     pub(crate) const fn js_exception_tag_type_index(&self) -> u32 {
         crate::module::StaticSignature::JsExceptionTag.type_index()
     }
 
     /// Tag index of the shared JS exception tag (`$js_exn`) in R and P.
-    #[allow(dead_code)]
     pub(crate) const fn js_exception_tag_index(&self) -> u32 {
         JS_EXCEPTION_TAG_INDEX
+    }
+
+    pub(crate) fn load_js_throw_signal_exn(&self, function: &mut Function) {
+        function.instruction(&Instruction::GlobalGet(self.js_exception.signal_exn));
+    }
+
+    pub(crate) fn store_js_throw_signal_exn(&self, function: &mut Function) {
+        function.instruction(&Instruction::GlobalSet(self.js_exception.signal_exn));
+    }
+
+    pub(crate) fn clear_js_throw_signal_exn(&self, function: &mut Function) {
+        function.instruction(&Instruction::RefNull(HeapType::Abstract {
+            shared: false,
+            ty: wasm_encoder::AbstractHeapType::Exn,
+        }));
+        function.instruction(&Instruction::GlobalSet(self.js_exception.signal_exn));
+    }
+
+    pub(crate) fn store_js_active_thrown_value(&self, function: &mut Function) {
+        function.instruction(&Instruction::GlobalSet(
+            self.js_exception.active_thrown_value,
+        ));
+    }
+
+    pub(crate) fn clear_js_active_thrown_value(&self, function: &mut Function) {
+        function.instruction(&Instruction::RefNull(HeapType::Abstract {
+            shared: false,
+            ty: wasm_encoder::AbstractHeapType::Eq,
+        }));
+        function.instruction(&Instruction::GlobalSet(
+            self.js_exception.active_thrown_value,
+        ));
+    }
+
+    /// Loads `js_active_thrown_value` into `destination` and immediately clears
+    /// the global to `ref.null eq` so nested throws never collide and GC does
+    /// not retain dead thrown values.
+    pub(crate) fn take_js_active_thrown_value(
+        &self,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        function.instruction(&Instruction::GlobalGet(
+            self.js_exception.active_thrown_value,
+        ));
+        destination.store(function);
+        self.clear_js_active_thrown_value(function);
+    }
+
+    /// Unpacks the active thrown JS value into `destination` (`kind = Throw`,
+    /// `target = 0`) and immediately clears `js_active_thrown_value`.
+    pub(crate) fn emit_take_caught_js_exception_into_completion(
+        &self,
+        base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        destination: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        let thrown = self.reserve_eqref_local(function);
+        self.take_js_active_thrown_value(&thrown, function);
+        if let Some(base) = base {
+            self.call_helper(
+                crate::runtime_helpers::PackedEqUnpackArguments::new(&thrown),
+                base,
+                function,
+            )
+            .store(destination.value(), function);
+        } else {
+            unpack_eqref_into_value(&thrown, destination.value(), self, function);
+        }
+        thrown.release(function);
+        destination.set_kind(crate::emit::CompletionKind::Throw, function);
+        destination.target().set_constant(0, function);
     }
 
     fn throw_diagnostic_root(

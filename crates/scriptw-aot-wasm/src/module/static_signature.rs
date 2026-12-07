@@ -88,8 +88,10 @@ const fn has_runtime_reference(types: &[AbiType]) -> bool {
     false
 }
 
-/// The actual ordered completion ABI, shared by all JS callable roles and Main.
+/// The actual ordered completion ABI, shared by resumable callables, helpers, and Main.
 pub(crate) const COMPLETION_TYPES: [AbiType; 5] = [I32, I64, EqRef, I32, I32];
+/// The 3-lane JS value ABI returned by ordinary JS callables (throws unwind via `$t0`).
+pub(crate) const VALUE_TYPES: [AbiType; 3] = [I32, I64, EqRef];
 
 static_signature_domain! {
     Main => ([], COMPLETION_TYPES),
@@ -139,25 +141,25 @@ static_signature_domain! {
 
     // Pure source callbacks retain their own scalar result and decline bit.
     BinaryNumericCallback => ([F64, F64], [I32, F64]),
-    // Shared JS exception payload tag signature: 3-lane (tag, scalar, eqref) -> ().
-    JsExceptionTag => ([I32, I64, EqRef], []),
+    // Shared zero-payload JS exception signal tag signature: () -> ().
+    JsExceptionTag => ([], []),
 
     // Only signatures with concrete runtime references share its recursion group.
     // Independent host signatures above must canonicalize as singleton types.
     JavaScriptFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         I32, I64, EqRef, I64, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),
+        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
     LocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),
+        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
     WideLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
         I32, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),
+        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
     ExtendedLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         I32, I64, EqRef,
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
@@ -165,7 +167,7 @@ static_signature_domain! {
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
         I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),
+        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
     GeneratorFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         Gc(GcLayout::GeneratorActivation, NonNullable), I64, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),

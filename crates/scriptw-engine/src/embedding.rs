@@ -1426,6 +1426,15 @@ impl EmbeddedInstance {
             })?;
             dynamic_modules.push(module);
         }
+        // Wasmtime StoreSnapshot rejects any live non-null `exnref` global;
+        // clear the cached JS throw signal (and active thrown value) first.
+        if let Ok(clear_signal) = self.roots.get_typed_func::<(), ()>(
+            &mut *store,
+            scriptw_aot_wasm::EMBEDDING_CLEAR_JS_THROW_SIGNAL,
+        ) {
+            run_on_execution_stack(|| clear_signal.call(&mut *store, ()))
+                .map_err(embedded_error)?;
+        }
         let store_snapshot = store
             .capture_snapshot_with_externs(&extra_roots, wasm_gc_weak_host::encode_weak_extern)
             .map_err(embedded_error)?;

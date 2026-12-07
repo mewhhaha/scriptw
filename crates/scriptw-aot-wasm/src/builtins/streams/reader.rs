@@ -320,8 +320,24 @@ impl FunctionBuilder<'_> {
                 .reserve_gc_local(f)
                 .initialize(callee.cast_reference::<FunctionObject>(s, f), f);
             s.replace_active_source_function(&read, f);
+            f.instruction(&Instruction::Block(BlockType::Empty));
+            let unwind_done = f.label_depth();
+            f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EXNREF,
+            ))));
+            f.instruction(&Instruction::TryTable(
+                BlockType::Empty,
+                std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+            ));
             let promise = builder.emit_alloc_promise_in_realm(&realm, f)?;
             builder.emit_resolve_fresh_iterator_result(&promise, &object, &realm, f)?;
+            f.instruction(&Instruction::End); // try_table
+            f.branch_to_label(unwind_done);
+            f.instruction(&Instruction::End); // $unwind (result exnref)
+            f.rarely_reached();
+            s.replace_active_source_function(&caller, f);
+            f.instruction(&Instruction::ThrowRef);
+            f.instruction(&Instruction::End); // $unwind_done
             s.replace_active_source_function(&caller, f);
             read.clear(f);
             caller.clear(f);

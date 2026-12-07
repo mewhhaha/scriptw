@@ -318,23 +318,39 @@ fn assert_foreign_wrappers() {
         // Decode the body itself instead of asserting compiler source text.
         let mut next = functions.len() as u32;
         let mut actual_tag_catch = false;
+        let mut unwind_all_ref = 0usize;
+        let mut throw_refs = 0usize;
         for payload in wasm_parser().parse_all(&artifact.bytes) {
             if let Payload::CodeSectionEntry(body) = payload.unwrap() {
                 if next == wrapper.index {
                     for operator in body.get_operators_reader().unwrap() {
-                        if let Operator::TryTable { try_table } = operator.unwrap() {
-                            assert_eq!(
-                                try_table.catches,
-                                vec![wasmparser::Catch::One { tag: 1, label: 0 }],
-                                "wrapper catches only the declared i32-code tag (after runtime tag t0) and never catch_all"
-                            );
-                            actual_tag_catch = true;
+                        match operator.unwrap() {
+                            Operator::TryTable { try_table } => {
+                                if try_table.catches
+                                    == vec![wasmparser::Catch::AllRef { label: 0 }]
+                                {
+                                    unwind_all_ref += 1;
+                                    continue;
+                                }
+                                assert_eq!(
+                                    try_table.catches,
+                                    vec![wasmparser::Catch::One { tag: 1, label: 0 }],
+                                    "wrapper catches only the declared i32-code tag (after runtime tag t0) and never catch_all"
+                                );
+                                actual_tag_catch = true;
+                            }
+                            Operator::ThrowRef => throw_refs += 1,
+                            _ => {}
                         }
                     }
                 }
                 next += 1;
             }
         }
+        assert!(
+            throw_refs >= unwind_all_ref,
+            "every catch_all_ref unwind guard must rethrow via throw_ref ({unwind_all_ref} vs {throw_refs})"
+        );
         assert_eq!(
             actual_tag_catch, fallible,
             "only an explicitly declared expected-error tag is caught"

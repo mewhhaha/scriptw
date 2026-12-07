@@ -2342,6 +2342,10 @@ impl ValueLocals {
         self.scalar.store(function);
         self.tag.store(function);
     }
+    pub(crate) fn store_value_call(&self, result: GcValueCallResult, function: &mut Function) {
+        let GcValueCallResult { .. } = result;
+        self.store_value_result(function);
+    }
     pub(crate) fn store_call_result(
         &self,
         kind: I32Local,
@@ -2443,6 +2447,11 @@ impl CompletionLocals {
         self.value
             .store_call_result(self.kind, self.target, function);
     }
+    pub(crate) fn store_value_call(&self, result: GcValueCallResult, function: &mut Function) {
+        self.value.store_value_call(result, function);
+        self.set_kind(crate::emit::CompletionKind::Normal, function);
+        self.target.set_constant(0, function);
+    }
     /// Convert a source Return into the Normal value of an ordinary Call.
     pub(crate) fn normalize_call(&self, function: &mut Function) {
         self.kind.load(function);
@@ -2454,12 +2463,23 @@ impl CompletionLocals {
     }
 }
 
-/// Created only by a call whose registered result is the complete JS ABI.
+/// Created only by a call whose registered result is the 5-lane Completion ABI.
 /// Pure/private helper results cannot be accepted as a JS completion.
 pub(crate) struct GcCallResult {
     private: (),
 }
 impl GcCallResult {
+    pub(super) fn emitted() -> Self {
+        Self { private: () }
+    }
+}
+
+/// Created only by a call whose registered result is the 3-lane Value ABI
+/// (ordinary JS callables, whose abrupt throws unwind via `$t0`).
+pub(crate) struct GcValueCallResult {
+    private: (),
+}
+impl GcValueCallResult {
     pub(super) fn emitted() -> Self {
         Self { private: () }
     }
@@ -3234,23 +3254,45 @@ impl RuntimeSchema {
         function.instruction(&Instruction::I32Eq);
     }
 
-    pub(crate) fn call_entry(
+    pub(crate) fn call_completion_entry(
         &self,
         entry: &crate::function_entry::PlannedFunctionEntry,
         function: &mut Function,
     ) -> GcCallResult {
+        assert!(
+            !matches!(
+                entry.body(),
+                crate::function_entry::PlannedBodyEntry::Ordinary(_)
+            ),
+            "ordinary entries return 3-lane Value ABI, not Completion"
+        );
         entry.emit_direct_call_instruction(function);
         GcCallResult::emitted()
+    }
+    pub(crate) fn call_ordinary_entry(
+        &self,
+        entry: &crate::function_entry::PlannedFunctionEntry,
+        function: &mut Function,
+    ) -> GcValueCallResult {
+        assert!(
+            matches!(
+                entry.body(),
+                crate::function_entry::PlannedBodyEntry::Ordinary(_)
+            ),
+            "only ordinary entries return 3-lane Value ABI"
+        );
+        entry.emit_direct_call_instruction(function);
+        GcValueCallResult::emitted()
     }
     pub(crate) fn call_local_arguments_entry(
         &self,
         entry: &crate::function_entry::PlannedLocalArgumentsEntry,
         function: &mut Function,
-    ) -> GcCallResult {
+    ) -> GcValueCallResult {
         entry.emit_direct_call_instruction(function);
-        GcCallResult::emitted()
+        GcValueCallResult::emitted()
     }
-    pub(crate) fn call_reference<R: GcEntryFunctionRole>(
+    pub(crate) fn call_completion_reference<R: GcCompletionEntryRole>(
         &self,
         callee: &FunctionLocal<R>,
         function: &mut Function,
@@ -3259,9 +3301,61 @@ impl RuntimeSchema {
         function.instruction(&Instruction::CallRef(R::SIGNATURE.type_index()));
         GcCallResult::emitted()
     }
+    pub(crate) fn call_value_reference<R: GcValueEntryRole>(
+        &self,
+        callee: &FunctionLocal<R>,
+        function: &mut Function,
+    ) -> GcValueCallResult {
+        callee.load(function);
+        function.instruction(&Instruction::CallRef(R::SIGNATURE.type_index()));
+        GcValueCallResult::emitted()
+    }
+    /// Emits a `Value`-ABI call (including its argument pushes) wrapped in
+    /// `try_table (catch 0 $caught)`, storing normal 3-lane results as `Normal`
+    /// and caught `$t0` throws as `Throw` into `destination` (restoring any
+    /// active counted native recursion depth on catch).
+    pub(crate) fn emit_value_call_catching(
+        &self,
+        destination: &CompletionLocals,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        function: &mut Function,
+        emit_call: impl FnOnce(&mut Function) -> GcValueCallResult,
+    ) {
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = self.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                tag: self.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        let result = emit_call(function);
+        destination.store_value_call(result, function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        self.emit_take_caught_js_exception_into_completion(helper_base, destination, function);
+        function.instruction(&Instruction::End);
+        if let Some((_, saved)) = saved_counted_depth {
+            self.release_i32_local(saved, function);
+        }
+    }
 
-    /// Ordinary JavaScript/native bodies return the complete Completion ABI.
+    /// Ordinary JavaScript/native bodies return the 3-lane Value ABI.
     /// Resumable entries retain their activation-specific call continuation.
+    #[allow(dead_code)]
     pub(crate) fn return_call_ordinary_reference(
         &self,
         callee: &FunctionLocal<OrdinaryCallable>,
