@@ -672,7 +672,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let packed = schema.reserve_eqref_local(f);
         schema.emit_ordinary_inline_slot_read_dynamic(object, slot, &packed, f);
-        self.emit_unpack_eqref_into_value(&packed, output, f);
+        self.emit_unpack_eqref_fast_into_value(&packed, output, f);
         packed.release(f);
     }
 
@@ -695,7 +695,7 @@ impl FunctionBuilder<'_> {
             .array_type::<PackedValueTable>()
             .read_top(values, slot, f)
             .store_eq(&packed, f);
-        self.emit_unpack_eqref_into_value(&packed, output, f);
+        self.emit_unpack_eqref_fast_into_value(&packed, output, f);
         packed.release(f);
     }
 

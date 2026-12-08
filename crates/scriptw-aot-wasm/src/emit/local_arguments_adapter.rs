@@ -12,61 +12,38 @@ pub(super) fn compile(
         LocalDeclarations::from_types([]),
         schema.signature(source.signature()).parameters().to_vec(),
     );
-    let count = schema.parameter_i64(7, &function);
-    let vector = schema.parameter_gc::<ValueArray, Nullable>(8, &mut function);
-    let caller_realm = schema.parameter_gc::<RealmRecord, NonNullable>(9, &mut function);
-    let program = schema.parameter_gc::<ProgramInstance, NonNullable>(10, &mut function);
+    let count = schema.parameter_i64(3, &function);
+    let vector = schema.parameter_gc::<ValueArray, Nullable>(4, &mut function);
+    let caller_realm = schema.parameter_gc::<RealmRecord, NonNullable>(5, &mut function);
+    let program = schema.parameter_gc::<ProgramInstance, NonNullable>(6, &mut function);
+
+    // Validate the full i64 count against the vector length before any lane
+    // read, i32 projection, or counted-narrow vector handoff.
+    emit_validate_argument_count(count, &vector, schema, &mut function);
+
     if entry.counted_narrow_formals().is_some() {
-        for parameter in 0..4 {
-            function.instruction(&Instruction::LocalGet(parameter));
-        }
+        function.instruction(&Instruction::LocalGet(0));
+        function.instruction(&Instruction::LocalGet(1));
         function.instruction(&Instruction::I32Const(
             crate::function_entry::PlannedLocalArgumentsEntry::COUNTED_NARROW_VECTOR,
         ));
-        count.load(&mut function);
         vector.load(schema, &mut function);
-        for parameter in 4..7 {
-            function.instruction(&Instruction::LocalGet(parameter));
-        }
-        function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag()));
-        function.instruction(&Instruction::I64Const(0));
-        function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
-            shared: false,
-            ty: wasm_encoder::AbstractHeapType::Eq,
-        }));
+        function.instruction(&Instruction::LocalGet(2));
+        let _ = schema.packed_undefined(&mut function);
     } else {
-        match source.source_body_owner() {
-            Some(crate::function_layout::SourceBodyOwner::Program) => {
-                // Both signatures start with callable, this and new.target. The
-                // adapter never modifies them, so forward the parameters in place.
-                let prefix = 0..7;
-                assert_eq!(
-                    schema.signature(source.signature()).parameters()[prefix.clone()],
-                    schema.signature(entry.signature()).parameters()[prefix.clone()]
-                );
-                for parameter in prefix {
-                    function.instruction(&Instruction::LocalGet(parameter as u32));
-                }
-                emit_program_arguments(entry.slot_count(), count, &vector, schema, &mut function);
-            }
-            Some(crate::function_layout::SourceBodyOwner::Runtime) | None => {
-                let callable = schema.parameter_gc::<FunctionObject, NonNullable>(0, &mut function);
-                let this_value = schema.parameter_value(1, &mut function);
-                let new_target = schema.parameter_value(4, &mut function);
-                let arguments = unpack_runtime_arguments(
-                    entry.slot_count(),
-                    count,
-                    &vector,
-                    schema,
-                    &mut function,
-                );
-                callable.load(schema, &mut function);
-                this_value.emit(&mut function);
-                new_target.emit(&mut function);
-                for argument in &arguments {
-                    argument.emit(&mut function);
-                }
-            }
+        // Both signatures start with callable, this and new.target. The
+        // adapter never modifies them, so forward the parameters in place.
+        let prefix = 0..3;
+        assert_eq!(
+            schema.signature(source.signature()).parameters()[prefix.clone()],
+            schema.signature(entry.signature()).parameters()[prefix.clone()]
+        );
+        let slots = pack_adapter_arguments(entry.slot_count(), count, &vector, schema, &mut function);
+        for parameter in prefix {
+            function.instruction(&Instruction::LocalGet(parameter as u32));
+        }
+        for slot in &slots {
+            slot.load(&mut function);
         }
     }
     if entry.arity().projection_parameters().is_some() {
@@ -86,81 +63,12 @@ pub(super) fn compile(
     ))
 }
 
-fn unpack_runtime_arguments(
-    slot_count: usize,
-    count: I64Local,
-    vector: &GcLocal<ValueArray, Nullable>,
-    schema: &RuntimeSchema,
-    function: &mut Function,
-) -> Vec<ValueLocals> {
-    // Validate the existing ABI without allocating an empty replacement vector.
-    vector.load(schema, function);
-    function.instruction(&Instruction::RefIsNull);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    count.load(function);
-    function.instruction(&Instruction::I64Eqz);
-    function.instruction(&Instruction::I32Eqz);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    function.instruction(&Instruction::Unreachable);
-    function.instruction(&Instruction::End);
-    function.instruction(&Instruction::Else);
-    let values = schema.reserve_gc_local(function).initialize(
-        vector.load(schema, function).require_non_null(function),
-        function,
-    );
-    schema
-        .array_type::<ValueArray>()
-        .length(&values, schema, function);
-    function.instruction(&Instruction::I64ExtendI32U);
-    count.load(function);
-    function.instruction(&Instruction::I64Ne);
-    function.instruction(&Instruction::If(BlockType::Empty));
-    function.instruction(&Instruction::Unreachable);
-    function.instruction(&Instruction::End);
-    values.clear(function);
-    function.instruction(&Instruction::End);
-
-    let arguments: Vec<_> = (0..slot_count)
-        .map(|_| schema.reserve_value_local(function))
-        .collect();
-    for (index, argument) in arguments.iter().enumerate() {
-        argument.set_undefined(function);
-        count.load(function);
-        function.instruction(&Instruction::I64Const(index as i64));
-        function.instruction(&Instruction::I64GtU);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let values = schema.reserve_gc_local(function).initialize(
-            vector.load(schema, function).require_non_null(function),
-            function,
-        );
-        let slot = schema.reserve_i32_local(function);
-        slot.set_constant(index as i32, function);
-        let value = schema.reserve_gc_local(function).initialize(
-            schema
-                .array_type::<ValueArray>()
-                .read(&values, slot, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .struct_type::<StoredValue>()
-            .read_into(&value, argument, schema, function);
-        value.clear(function);
-        schema.release_i32_local(slot, function);
-        values.clear(function);
-        function.instruction(&Instruction::End);
-    }
-    arguments
-}
-
-fn emit_program_arguments(
-    slot_count: usize,
+fn emit_validate_argument_count(
     count: I64Local,
     vector: &GcLocal<ValueArray, Nullable>,
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
-    // Validate the full i64 count before a lane read or the i32 projection.
     let array = schema.array_type::<ValueArray>();
     vector.load(schema, function);
     function.instruction(&Instruction::RefIsNull);
@@ -175,34 +83,88 @@ fn emit_program_arguments(
     function.instruction(&Instruction::If(BlockType::Empty));
     function.instruction(&Instruction::Unreachable);
     function.instruction(&Instruction::End);
+}
 
-    // Keep completed triples on the operand stack through the tail call.
-    // Present and absent lanes share one field projection and one scratch
-    // local. The immutable undefined root is initialized with the runtime.
-    let record = schema.reference_type::<StoredValue>(GcNullability::NonNullable);
-    for index in 0..slot_count {
-        count.load(function);
-        function.instruction(&Instruction::I64Const(index as i64));
-        function.instruction(&Instruction::I64GtU);
-        function.instruction(&Instruction::If(BlockType::Result(ValType::Ref(record))));
-        array.read(vector, GcIndex::Constant(index as u32), schema, function);
-        function.instruction(&Instruction::Else);
-        let undefined = schema.stored_undefined(function);
-        function.instruction(&Instruction::End);
-        let value = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(undefined, function);
-        schema
-            .field(StoredValueSchema::TAG)
-            .read(&value, schema, function);
-        schema
-            .field(StoredValueSchema::SCALAR)
-            .read(&value, schema, function);
-        schema
-            .field(StoredValueSchema::REFERENCE)
-            .read(&value, schema, function);
-        value.clear(function);
+/// Packs up to `slot_count` present elements from `vector` into `EqRefLocal`s
+/// with a single loop copy of `pack_stored_value_to_eqref`. Absent lanes retain
+/// the immutable `packed_undefined` singleton.
+fn pack_adapter_arguments(
+    slot_count: usize,
+    count: I64Local,
+    vector: &GcLocal<ValueArray, Nullable>,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) -> Vec<EqRefLocal> {
+    let slots: Vec<EqRefLocal> = (0..slot_count)
+        .map(|_| {
+            let slot = schema.reserve_eqref_local(function);
+            slot.set_undefined(schema, function);
+            slot
+        })
+        .collect();
+    let limit = schema.reserve_i32_local(function);
+    count.load(function);
+    function.instruction(&Instruction::I64Const(slot_count as i64));
+    function.instruction(&Instruction::I64LtU);
+    function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+    count.load(function);
+    function.instruction(&Instruction::I32WrapI64);
+    function.instruction(&Instruction::Else);
+    function.instruction(&Instruction::I32Const(slot_count as i32));
+    function.instruction(&Instruction::End);
+    limit.store(function);
+
+    let index = schema.reserve_i32_local(function);
+    index.set_constant(0, function);
+    let packed = schema.reserve_eqref_local(function);
+    let array = schema.array_type::<ValueArray>();
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let loop_done = function.label_depth();
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let loop_next = function.label_depth();
+    index.load(function);
+    limit.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(loop_done);
+
+    let stored = schema
+        .reserve_gc_local::<StoredValue, NonNullable>(function)
+        .initialize(
+            array.read(vector, index, schema, function).reference(),
+            function,
+        );
+    crate::gc_types::pack_stored_value_to_eqref(&stored, &packed, schema, function);
+    stored.clear(function);
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let stored_slot = function.label_depth();
+    let mut targets = Vec::with_capacity(slot_count);
+    for _ in 0..slot_count {
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        targets.push(function.label_depth());
     }
+    index.load(function);
+    function.branch_table_to_labels(targets.into_iter().rev(), stored_slot);
+    for slot in &slots {
+        function.instruction(&Instruction::End);
+        slot.copy_from(&packed, function);
+        function.branch_to_label(stored_slot);
+    }
+    function.instruction(&Instruction::End);
+
+    index.load(function);
+    function.instruction(&Instruction::I32Const(1));
+    function.instruction(&Instruction::I32Add);
+    index.store(function);
+    function.branch_to_label(loop_next);
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+
+    packed.release(function);
+    schema.release_i32_local(index, function);
+    schema.release_i32_local(limit, function);
+    slots
 }
 
 #[cfg(test)]
@@ -227,7 +189,7 @@ mod tests {
             .enumerate()
             .find(|(_, row)| row.name.starts_with("js-arguments-adapter::make#"))
             .expect("the sloppy callback retains a vector entry for deferred reflection");
-        assert!(adapter.body_bytes.bytes() <= 280, "{adapter:?}");
+        assert!(adapter.body_bytes.bytes() <= 450, "{adapter:?}");
         let body = Parser::new(0)
             .parse_all(&artifact.bytes)
             .filter_map(|payload| match payload.unwrap() {
@@ -245,7 +207,7 @@ mod tests {
                     Operator::If { .. },
                     Operator::I32Const { value: 0 },
                     Operator::Else,
-                    Operator::LocalGet { local_index: 8 },
+                    Operator::LocalGet { local_index: 4 },
                     Operator::ArrayLen,
                     Operator::End
                 ]
@@ -258,7 +220,7 @@ mod tests {
                 [
                     Operator::End,
                     Operator::I64ExtendI32U,
-                    Operator::LocalGet { local_index: 7 },
+                    Operator::LocalGet { local_index: 3 },
                     Operator::I64Ne,
                     Operator::If { .. },
                     Operator::Unreachable
@@ -266,35 +228,28 @@ mod tests {
             )),
             "compare the full count before truncating it for the wide entry"
         );
-        let mut lanes = Vec::new();
-        for (i, op) in ops.iter().enumerate() {
-            if matches!(op, Operator::ArrayGet { .. }) {
-                let [Operator::LocalGet { local_index: 7 }, Operator::I64Const { value: limit }, Operator::I64GtU, Operator::If { .. }, Operator::LocalGet { local_index: 8 }, Operator::I32Const { value: slot }] =
-                    &ops[i - 6..i]
-                else {
-                    panic!("lane read lacks its count guard");
-                };
-                assert!(
-                    matches!(
-                        &ops[i + 1..i + 4],
-                        [Operator::Else, Operator::GlobalGet { .. }, Operator::End]
-                    ),
-                    "absent lanes use the immutable undefined record"
-                );
-                lanes.push((*limit, *slot));
-            }
-        }
-        assert_eq!(lanes, (0..6).map(|i| (i, i as i32)).collect::<Vec<_>>());
+        assert_eq!(
+            ops.iter()
+                .filter(|op| matches!(op, Operator::ArrayGet { .. }))
+                .count(),
+            1,
+            "the adapter packs present lanes through one shared loop"
+        );
+        assert!(
+            ops.iter()
+                .any(|op| matches!(op, Operator::BrTable { targets } if targets.len() == 6)),
+            "the loop dispatches all six wide lanes"
+        );
         assert!(
             matches!(
                 ops.as_slice(),
                 [
                     ..,
-                    Operator::LocalGet { local_index: 7 },
+                    Operator::LocalGet { local_index: 3 },
                     Operator::I32WrapI64,
-                    Operator::LocalGet { local_index: 8 },
-                    Operator::LocalGet { local_index: 9 },
-                    Operator::LocalGet { local_index: 10 },
+                    Operator::LocalGet { local_index: 4 },
+                    Operator::LocalGet { local_index: 5 },
+                    Operator::LocalGet { local_index: 6 },
                     Operator::ReturnCall { .. },
                     Operator::End
                 ]

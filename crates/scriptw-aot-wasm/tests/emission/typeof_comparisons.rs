@@ -23,21 +23,9 @@ fn calls(body: &[Operator<'_>], callee: u32) -> usize {
         .count()
 }
 
-fn string_values(body: &[Operator<'_>]) -> usize {
-    // A String reference becomes a JavaScript Value through its tag/scalar
-    // publication. A tag comparison alone cannot match this sequence. The
-    // zero scalar store is elided where the scalar already holds 0
-    // (`Function::store_constant`); the reference store follows at once.
-    body.windows(4)
-        .filter(|ops| {
-            matches!(ops,
-                [Operator::I32Const { value }, Operator::LocalSet { .. },
-                 Operator::I64Const { value: 0 }, Operator::LocalSet { .. }]
-                | [Operator::I32Const { value }, Operator::LocalSet { .. },
-                 Operator::LocalGet { .. }, Operator::LocalSet { .. }]
-                    if *value == WasmRuntimeValueTag::String as i32
-            )
-        })
+fn string_materializations(body: &[Operator<'_>], resolvers: &[u32]) -> usize {
+    body.iter()
+        .filter(|op| matches!(op, Operator::Call { function_index } if resolvers.contains(function_index)))
         .count()
 }
 
@@ -125,6 +113,22 @@ fn literal_typeof_predicates_cover_spec_and_expression_comparisons_without_strin
     let program = Module::read(&artifact.bytes, true);
     let (equality, _) = runtime.named("helper::string_equality");
     let equality = program.imported_runtime_function(&runtime, equality);
+    let mut resolvers = Vec::new();
+    let (pooled_def, _) = runtime.named("helper::pooled_string_resolve");
+    if let Some(imported) = program.try_imported_runtime_function(&runtime, pooled_def) {
+        resolvers.push(imported);
+    }
+    for name in [
+        "helper::literal_access_runtime",
+        "helper::literal_access_program",
+        "helper::program_literal_resolve",
+    ] {
+        for (&index, actual) in &program.names {
+            if actual == name {
+                resolvers.push(index);
+            }
+        }
+    }
     // The global read itself holds its name as a String-keyed property key.
     // The comparison around it must add no String Value of its own.
     let read_identity = &functions
@@ -132,7 +136,7 @@ fn literal_typeof_predicates_cover_spec_and_expression_comparisons_without_strin
         .find(|(name, _)| name == "unresolvedRead")
         .expect("global read control")
         .1;
-    let read_strings = string_values(program.named(read_identity).1);
+    let read_strings = string_materializations(program.named(read_identity).1, &resolvers);
     for (name, identity) in functions {
         let (_, body) = program.named(&identity);
         match name.as_str() {
@@ -143,7 +147,7 @@ fn literal_typeof_predicates_cover_spec_and_expression_comparisons_without_strin
                     0
                 };
                 assert_eq!(
-                    string_values(body),
+                    string_materializations(body, &resolvers),
                     key_strings,
                     "{name} must not materialize typeof or literal String Values"
                 );
@@ -155,7 +159,7 @@ fn literal_typeof_predicates_cover_spec_and_expression_comparisons_without_strin
             }
             "dynamic" => {
                 assert!(
-                    string_values(body) > 0,
+                    string_materializations(body, &resolvers) > 0,
                     "{name} retains its complete typeof fallback"
                 );
                 assert!(
@@ -164,7 +168,7 @@ fn literal_typeof_predicates_cover_spec_and_expression_comparisons_without_strin
                 );
             }
             "bare" => assert!(
-                string_values(body) > 0,
+                string_materializations(body, &resolvers) > 0,
                 "a returned typeof still produces its observable String"
             ),
             "unresolvedRead" => {

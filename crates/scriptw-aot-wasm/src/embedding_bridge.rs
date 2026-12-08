@@ -117,19 +117,18 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let key_value = schema.reserve_value_local(function);
         key_value.set_reference(key, schema, function);
-        schema
-            .call_helper(
-                DynamicPropertyReadArguments::new(
-                    target,
-                    target,
-                    &key_value,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(self.completion(), function);
+        schema.call_eq_helper_catching(
+            DynamicPropertyReadArguments::new(
+                target,
+                target,
+                &key_value,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            self.completion(),
+            self.runtime_helper_base()?,
+            function,
+        );
         key_value.clear(function);
         self.emit_embedding_adopt_result(function);
         self.emit_embedding_drain(function)

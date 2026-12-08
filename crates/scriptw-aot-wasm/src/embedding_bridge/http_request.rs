@@ -125,16 +125,17 @@ impl FunctionBuilder<'_> {
         code.clear(&mut function);
         context.clear(&mut function);
 
-        let arguments: [ValueLocals; 12] =
-            std::array::from_fn(|_| schema.reserve_value_local(&mut function));
+        let arguments: [EqRefLocal; 12] =
+            std::array::from_fn(|_| schema.reserve_eqref_local(&mut function));
         arguments[0].set_reference(&parameters.request_id, schema, &mut function);
         unpack_u32_pair(
             parameters.handles,
             &arguments[1],
             &arguments[2],
+            schema,
             &mut function,
         );
-        emit_u32_argument(&arguments[3], &mut function, |function| {
+        emit_u32_argument(&arguments[3], schema, &mut function, |function| {
             parameters.options.load(function);
             function.instruction(&Instruction::I32Const(3));
             function.instruction(&Instruction::I32ShrU);
@@ -143,11 +144,12 @@ impl FunctionBuilder<'_> {
             parameters.limits,
             &arguments[4],
             &arguments[5],
+            schema,
             &mut function,
         );
-        arguments[6].set_number(parameters.now_bits, &mut function);
-        arguments[7].set_number(parameters.perf_bits, &mut function);
-        emit_u32_argument(&arguments[8], &mut function, |function| {
+        self.emit_pack_number_bits_to_eqref(parameters.now_bits, &arguments[6], &mut function);
+        self.emit_pack_number_bits_to_eqref(parameters.perf_bits, &arguments[7], &mut function);
+        emit_u32_argument(&arguments[8], schema, &mut function, |function| {
             parameters.options.load(function);
             function.instruction(&Instruction::I32Const(7));
             function.instruction(&Instruction::I32And);
@@ -161,10 +163,11 @@ impl FunctionBuilder<'_> {
         );
         set_nullable_string(&arguments[11], &parameters.headers, schema, &mut function);
 
-        let receiver = schema.reserve_value_local(&mut function);
-        receiver.set_undefined(&mut function);
+        let receiver = schema.reserve_eqref_local(&mut function);
+        receiver.set_undefined(schema, &mut function);
         let values = arguments.each_ref();
         let inputs = LocalArgumentCallInputs::<ExtendedLocalArgumentsCallable>::call(
+            &parameters.callee,
             &receiver,
             &values,
             &realm,
@@ -180,12 +183,11 @@ impl FunctionBuilder<'_> {
             BlockType::Empty,
             std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
         ));
-        inputs.emit_call_catching(
-            &parameters.callee,
+        inputs.call_published_catching(
             &entry,
-            self.completion(),
             schema,
-            helper_base,
+            Some(helper_base),
+            self.completion(),
             &mut function,
         );
         function.instruction(&Instruction::End);
@@ -202,9 +204,9 @@ impl FunctionBuilder<'_> {
         self.emit_embedding_drain(&mut function)?;
         self.completion().emit(&mut function);
 
-        receiver.clear(&mut function);
+        receiver.release(&mut function);
         for argument in arguments.into_iter().rev() {
-            argument.clear(&mut function);
+            argument.release(&mut function);
         }
         entry.clear(&mut function);
         realm.clear(&mut function);
@@ -214,12 +216,18 @@ impl FunctionBuilder<'_> {
     }
 }
 
-fn unpack_u32_pair(bits: I64Local, low: &ValueLocals, high: &ValueLocals, function: &mut Function) {
-    emit_u32_argument(low, function, |function| {
+fn unpack_u32_pair(
+    bits: I64Local,
+    low: &EqRefLocal,
+    high: &EqRefLocal,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    emit_u32_argument(low, schema, function, |function| {
         bits.load(function);
         function.instruction(&Instruction::I32WrapI64);
     });
-    emit_u32_argument(high, function, |function| {
+    emit_u32_argument(high, schema, function, |function| {
         bits.load(function);
         function.instruction(&Instruction::I64Const(32));
         function.instruction(&Instruction::I64ShrU);
@@ -228,32 +236,48 @@ fn unpack_u32_pair(bits: I64Local, low: &ValueLocals, high: &ValueLocals, functi
 }
 
 fn emit_u32_argument(
-    value: &ValueLocals,
+    value: &EqRefLocal,
+    schema: &RuntimeSchema,
     function: &mut Function,
     emit: impl FnOnce(&mut Function),
 ) {
-    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+    let raw = schema.reserve_i32_local(function);
     emit(function);
+    raw.store(function);
+    raw.load(function);
+    function.instruction(&Instruction::I32Const(1 << 30));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    raw.load(function);
+    function.instruction(&Instruction::RefI31);
+    value.store(function);
+    function.instruction(&Instruction::Else);
+    let bits = schema.reserve_i64_local(function);
+    raw.load(function);
     function.instruction(&Instruction::F64ConvertI32U);
     function.instruction(&Instruction::I64ReinterpretF64);
-    function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
-        shared: false,
-        ty: wasm_encoder::AbstractHeapType::Eq,
-    }));
-    value.store_value_result(function);
+    bits.store(function);
+    let _ = schema
+        .struct_type::<BoxedNumber>()
+        .construct((GcOperand::i64_local(bits),), function);
+    value.store(function);
+    schema.release_i64_local(bits, function);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(raw, function);
 }
 
 fn set_nullable_string(
-    value: &ValueLocals,
+    value: &EqRefLocal,
     string: &GcLocal<StringValue, Nullable>,
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
-    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Null.tag()));
-    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
     string.load(schema, function).is_null(function);
-    function.instruction(&Instruction::Select);
-    function.instruction(&Instruction::I64Const(0));
+    function.instruction(&Instruction::If(BlockType::Empty));
+    let _ = schema.packed_null(function);
+    value.store(function);
+    function.instruction(&Instruction::Else);
     string.load(schema, function);
-    value.store_value_result(function);
+    value.store(function);
+    function.instruction(&Instruction::End);
 }

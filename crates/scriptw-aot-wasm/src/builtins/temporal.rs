@@ -1542,12 +1542,7 @@ impl<'a> FunctionBuilder<'a> {
         use super::temporal_plain_date::TemporalPlainDateField as D;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(f);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("ZonedDateTime getter entry absent"))?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&this_value, f)?;
         let code = match field {
             ZonedDateTimeField::Era => D::Era.code(),
             ZonedDateTimeField::EraYear => D::EraYear.code(),
@@ -4865,12 +4860,7 @@ impl<'a> FunctionBuilder<'a> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(f);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Instant toString entry absent"))?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&this_value, f)?;
         let options = schema.reserve_value_local(f);
         let mode = match source {
             InstantStringOptions::FromArgument => {

@@ -1,9 +1,10 @@
 //! Inspect real dynamic callsites, canonical source bodies, and argv adapters.
 use super::*;
+use crate::function_entry::LocalArgumentsArity;
 use crate::gc_types::{
-    ArgumentsObject, ExecutableCode, ExtendedLocalArgumentsCallable, GcFunctionRole, GcNullability,
-    GlobalLedger, LocalArgumentsCallable, RuntimeModuleTypes, StoredValue, ValueArray,
-    WideLocalArgumentsCallable,
+    ArgumentsObject, BoxedNumber, ExecutableCode, ExtendedLocalArgumentsCallable, GcFunctionRole,
+    GcNullability, GlobalLedger, LocalArgumentsCallable, RuntimeModuleTypes, StoredValue,
+    ValueArray, WideLocalArgumentsCallable,
 };
 
 fn declarations(artifact: &WasmArtifact) -> Vec<u32> {
@@ -365,15 +366,18 @@ fn counted_reads_use_the_entry_count_and_build_arguments_after_a_missed_index() 
         };
         if index == count_body {
             let operators = crate::tests::emitted_operators(&body);
+            let (argc_param, _) = LocalArgumentsArity::Wide
+                .projection_parameters()
+                .expect("wide ABI carries argc and argv");
             let conversion = operators
                 .windows(2)
                 .position(|ops| {
                     matches!(
                         ops,
                         [
-                            Operator::LocalGet { local_index: 25 },
+                            Operator::LocalGet { local_index },
                             Operator::F64ConvertI32U
-                        ]
+                        ] if *local_index == argc_param
                     )
                 })
                 .expect("the incoming count becomes a JavaScript Number");
@@ -429,6 +433,16 @@ fn inspect_vector_adapter(wide: bool) {
     expect_valid_module(&artifact, if wide { 2 } else { 1 });
     let canonical = canonical_index_for(&artifact, "make", signature);
     let overflow = wide.then(|| canonical_index(&artifact, "overflow"));
+    let registered = RuntimeModuleTypes::register(crate::tests::standalone_kind())
+        .finalize_globals(GlobalLedger::new(), false, 0);
+    let wasm_encoder::HeapType::Concrete(boxed_number) = registered
+        .globals()
+        .schema()
+        .reference_type::<BoxedNumber>(GcNullability::NonNullable)
+        .heap_type
+    else {
+        panic!("BoxedNumber has a registered concrete type");
+    };
     let mut adapters = 0;
     let mut index = imported_function_count(&artifact);
     for payload in (|mut p: wasmparser::Parser| {
@@ -467,16 +481,18 @@ fn inspect_vector_adapter(wide: bool) {
                     operators.windows(3).any(|ops| matches!(
                         ops,
                         [
-                            Operator::LocalGet { local_index: 7 },
+                            Operator::LocalGet { local_index: 3 },
                             Operator::I32WrapI64,
-                            Operator::LocalGet { local_index: 8 },
+                            Operator::LocalGet { local_index: 4 },
                         ]
                     )),
                     "the adapter forwards the actual count and the original vector for overflow"
                 );
             }
             assert!(operators.iter().all(|op| !matches!(op,
-                Operator::StructNew { .. } | Operator::StructNewDefault { .. }
+                Operator::StructNew { struct_type_index } if *struct_type_index != boxed_number)
+                && !matches!(op,
+                Operator::StructNewDefault { .. }
                 | Operator::ArrayNew { .. } | Operator::ArrayNewDefault { .. }
                 | Operator::ArrayNewFixed { .. } | Operator::GlobalSet { .. })),
                 "the adapter neither allocates nor installs a second source activation");

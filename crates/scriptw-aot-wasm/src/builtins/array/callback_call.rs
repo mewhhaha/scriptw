@@ -262,15 +262,23 @@ impl FunctionBuilder<'_> {
             arguments
         };
         assert!(passed.len() <= arity.slot_count());
-        s.emit_value_call_catching(pending, self.runtime_helper_base, f, |f| {
+        let this_eq = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(this_arg, &this_eq, f);
+        let mut arg_eqs = Vec::with_capacity(passed.len());
+        for argument in passed {
+            let eq = s.reserve_eqref_local(f);
+            self.emit_pack_value_to_eqref(argument, &eq, f);
+            arg_eqs.push(eq);
+        }
+        s.emit_eq_call_catching(pending, self.runtime_helper_base, f, |f| {
             prepared.callable.load(s, f).require_non_null(f);
-            this_arg.emit(f);
-            emit_undefined(f); // newTarget
-            for argument in passed {
-                argument.emit(f);
+            this_eq.load(f);
+            let _ = s.packed_undefined(f); // newTarget
+            for argument in &arg_eqs {
+                argument.load(f);
             }
             for _ in passed.len()..arity.slot_count() {
-                emit_undefined(f);
+                let _ = s.packed_undefined(f);
             }
             if arity.projection_parameters().is_some() {
                 f.instruction(&Instruction::I32Const(passed.len() as i32));
@@ -281,18 +289,14 @@ impl FunctionBuilder<'_> {
             }
             prepared.caller_realm.load(s, f);
             self.current_program().reference(s, f);
-            s.call_value_reference(&entry, f)
+            s.call_eq_reference(&entry, f)
         });
+        for eq in arg_eqs.into_iter().rev() {
+            eq.release(f);
+        }
+        this_eq.release(f);
         entry.clear(f);
     }
-}
-
-fn emit_undefined(f: &mut Function) {
-    f.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-    f.instruction(&Instruction::I64Const(0));
-    f.instruction(&Instruction::RefNull(
-        wasm_encoder::RefType::EQREF.heap_type,
-    ));
 }
 
 impl PreparedArrayCallback<'_> {

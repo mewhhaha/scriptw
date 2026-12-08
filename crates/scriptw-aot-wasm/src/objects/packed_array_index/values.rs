@@ -185,7 +185,7 @@ impl FunctionBuilder<'_> {
                         self.pop_control(ControlFrameKind::Block);
                         f.instruction(&Instruction::End);
                     } else {
-                        self.emit_unpack_eqref_into_value(&value, output, f);
+                        self.emit_unpack_eqref_fast_into_value(&value, output, f);
                         found.set_constant(1, f);
                     }
                 } else {

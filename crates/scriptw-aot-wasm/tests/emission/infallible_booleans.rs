@@ -50,15 +50,37 @@ fn guarded_value_copies(body: &[Operator<'_>]) -> usize {
 }
 
 fn direct_normal_publications(body: &[Operator<'_>]) -> usize {
-    // The returned scalar and reference identify the enclosing Value-ABI
-    // completion even when its tag is a proved i32 immediate.
-    let [Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet {
+    // The returned scalar and reference identify the enclosing Value-ABI or
+    // EqRef-ABI completion even when its tag is a proved i32 immediate.
+    let Some((Operator::End, mut rest)) = body.split_last() else {
+        panic!("source body ends with End");
+    };
+    if matches!(
+        rest,
+        [.., Operator::RefNull { .. }, Operator::LocalSet { .. }]
+    ) {
+        rest = &rest[..rest.len() - 2];
+    }
+    if matches!(rest, [.., Operator::LocalTee { .. }]) {
+        rest = &rest[..rest.len() - 1];
+    } else if matches!(
+        rest,
+        [.., Operator::LocalSet { .. }, Operator::LocalGet { .. }]
+    ) {
+        rest = &rest[..rest.len() - 2];
+    }
+    let tail = if matches!(rest, [.., Operator::Call { .. }]) {
+        &rest[..rest.len() - 1]
+    } else {
+        &body[..body.len() - 1]
+    };
+    let [.., Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet {
         local_index: completion_scalar,
     }, Operator::LocalGet {
         local_index: completion_reference,
-    }, Operator::End] = &body[body.len() - 4..]
+    }] = tail
     else {
-        panic!("source body returns its enclosing Value");
+        panic!("source body returns its enclosing Value or packed EqRef");
     };
     // Count publication into those two exact lanes. The expression output's
     // own copy has the same opcode shape but writes different locals.
@@ -280,13 +302,41 @@ fn catalog_expression_results_publish_whole_throw_only_on_the_cold_edge() {
                 "a normal expression payload is published only to its output and source return");
             let call = numeric.iter().position(|op| matches!(op,
                 Operator::Call { function_index } if *function_index == conversion)).unwrap();
-            let [Operator::LocalSet { .. }, Operator::LocalSet { local_index: kind },
-                Operator::LocalSet { .. }, Operator::LocalSet { .. }, Operator::LocalSet { .. },
-                after @ ..] = &numeric[call+1..] else {
-                panic!("the complete helper result is stored whole");
+            let [Operator::LocalSet { .. }, Operator::LocalSet { .. }, Operator::LocalSet { .. },
+                after_store @ ..] = &numeric[call + 1..] else {
+                panic!("the 3-lane Value helper result is stored whole");
             };
-            // The call sits inside the inline Number/undefined conversion
-            // arms; only the ends of those arms precede the kind test.
+            let mut after_store = after_store;
+            // `call_value_helper_catching` sets Normal/target=0 inside `try_table`,
+            // branches past the `$t0` catch block, and writes `kind = Throw` on catch.
+            while let [Operator::I32Const { value: 0 }, Operator::LocalSet { .. }, rest @ ..] =
+                after_store
+            {
+                after_store = rest;
+            }
+            let [Operator::End, Operator::Br { relative_depth: 1 }, Operator::End, catch_and_after @ ..] =
+                after_store
+            else {
+                panic!("catching wrapper exits try_table and branches past the $t0 catch path");
+            };
+            let done_end = catch_and_after
+                .iter()
+                .position(|op| matches!(op, Operator::End))
+                .expect("catching wrapper closes its done block");
+            let mut catch_body = &catch_and_after[..done_end];
+            if let [head @ .., Operator::I32Const { value: 0 }, Operator::LocalSet { .. }] =
+                catch_body
+            {
+                catch_body = head;
+            }
+            let [.., Operator::I32Const { value: 1 }, Operator::LocalSet { local_index: kind }] =
+                catch_body
+            else {
+                panic!("the $t0 catch path records Throw in the completion's kind local");
+            };
+            // The call sits inside the catching block and the inline Number/undefined
+            // conversion arms; only the ends of those frames precede the kind test.
+            let after = &catch_and_after[done_end..];
             let after = &after[after.iter().take_while(|op| matches!(op, Operator::End)).count()..];
             let [Operator::LocalGet { local_index: tested },
                 Operator::I32Const { value: 1 }, Operator::I32Eq, Operator::If { .. }, ..] = after else {

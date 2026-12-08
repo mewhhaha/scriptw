@@ -346,6 +346,7 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::AsyncFromSyncIteratorMethod
             | RuntimeHelperId::AsyncGeneratorYieldStarStep
             | RuntimeHelperId::JsThrowValue
+            | RuntimeHelperId::JsThrowEqRef
             | RuntimeHelperId::ClearJsThrowSignal
             | RuntimeHelperId::CompactArrayLiteral
             | RuntimeHelperId::InitializeInstanceElements

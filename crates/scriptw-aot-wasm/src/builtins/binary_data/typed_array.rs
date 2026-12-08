@@ -11,7 +11,10 @@ impl FunctionBuilder<'_> {
         out.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(self.body_entry_locals().expect("subarray").this_value(), f);
+        let base = self.runtime_helper_base;
+        self.body_entry_locals()
+            .expect("subarray")
+            .copy_this_value_into_value(&receiver, s, base, f);
         let start_arg = s.reserve_value_local(f);
         let end_arg = s.reserve_value_local(f);
         let buffer = s.reserve_value_local(f);
@@ -287,12 +290,7 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("TypedArray accessor")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let length = s.reserve_i64_local(f);
         let valid = s.reserve_i32_local(f);
         let number = s.reserve_i64_local(f);
@@ -373,12 +371,7 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("TypedArray buffer")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let exit = self.open_frame(ControlFrameKind::Block, f);
         let array = self.emit_binary_require_ref::<TypedArrayObject>(
             &receiver,
@@ -421,17 +414,15 @@ impl FunctionBuilder<'_> {
         let receiver = self
             .body_entry_locals()
             .expect("TypedArray tag")
-            .this_value();
-        receiver.reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<TypedArrayObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
+            .this_value_eq()
+            .expect("TypedArray tag uses ordinary EqRef entry");
+        receiver.test_reference::<TypedArrayObject>(s, f);
         self.open_frame(ControlFrameKind::If, f);
         let array = s.reserve_gc_local(f).initialize(
             self.body_entry_locals()
                 .expect("TypedArray tag")
-                .this_value()
+                .this_value_eq()
+                .expect("TypedArray tag uses ordinary EqRef entry")
                 .cast_reference::<TypedArrayObject>(s, f),
             f,
         );
@@ -547,12 +538,7 @@ impl FunctionBuilder<'_> {
         out.initialize(f);
         let pending = s.reserve_completion(f);
         let ctor = s.reserve_value_local(f);
-        ctor.copy_from(
-            self.body_entry_locals()
-                .expect("TypedArray.from")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&ctor, f).expect("callable entry");
         let source = s.reserve_value_local(f);
         let mapper = s.reserve_value_local(f);
         let this_arg = s.reserve_value_local(f);
@@ -740,12 +726,7 @@ impl FunctionBuilder<'_> {
                 .load(s, f),
             f,
         );
-        ctor.copy_from(
-            self.body_entry_locals()
-                .expect("TypedArray.of")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&ctor, f).expect("callable entry");
         s.array_type::<ValueArray>().length(&args, s, f);
         count.store(f);
         count.load(f);
@@ -1146,12 +1127,7 @@ impl FunctionBuilder<'_> {
         let method = s.reserve_value_local(f);
         let value = s.reserve_value_local(f);
         let new_target = s.reserve_value_local(f);
-        new_target.copy_from(
-            self.body_entry_locals()
-                .expect("TypedArray constructor")
-                .new_target(),
-            f,
-        );
+        self.emit_entry_new_target_into_value(&new_target, f).expect("callable entry");
         let length = s.reserve_i64_local(f);
         let index = s.reserve_i64_local(f);
         let offset = s.reserve_i64_local(f);

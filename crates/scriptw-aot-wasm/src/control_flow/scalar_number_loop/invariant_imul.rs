@@ -164,7 +164,7 @@ impl InvariantImul {
                     function.instruction(&Instruction::I32Const(1));
                 }
                 builder.open_frame(ControlFrameKind::If, function);
-                receiver.copy_from(builder.local_binding(*id).value(), function);
+                builder.emit_read_local_binding_into_value(*id, &receiver, function);
                 accepted.set_constant(1, function);
                 builder.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);

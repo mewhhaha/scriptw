@@ -156,12 +156,64 @@ fn fresh_objects_and_receiver_definitions_route_through_compact_shapes() {
             .any(|(caller, callees)| *caller != allocate && callees.contains(&allocate)),
         "some runtime constructor path allocates on the empty compact shape"
     );
-    // The `{}` literal in P does too.
+    // The `{}` literal in P allocates directly on the inline empty compact
+    // shape (via `StructNew(OrdinaryObject)`) or calls `compact_object_allocate`.
     let imports = program_imports_of(&artifact.bytes, allocate);
-    assert_eq!(imports.len(), 1, "P imports the compact allocator once");
-    assert!(direct_calls(&artifact.bytes)
-        .values()
-        .any(|callees| callees.contains(&imports[0])));
+    let allocate_struct_types: Vec<u32> = wasm_parser()
+        .parse_all(runtime)
+        .filter_map(|payload| match payload.unwrap() {
+            Payload::CodeSectionEntry(body) => Some(body),
+            _ => None,
+        })
+        .enumerate()
+        .find_map(|(ordinal, body)| {
+            // `allocate` is a defined runtime function index (after imports).
+            let imported_count = wasm_parser()
+                .parse_all(runtime)
+                .filter_map(|payload| match payload.unwrap() {
+                    Payload::ImportSection(section) => Some(
+                        section
+                            .into_imports()
+                            .filter(|imp| {
+                                matches!(
+                                    imp.as_ref().unwrap().ty,
+                                    TypeRef::Func(_) | TypeRef::FuncExact(_)
+                                )
+                            })
+                            .count(),
+                    ),
+                    _ => None,
+                })
+                .sum::<usize>();
+            (imported_count + ordinal == allocate as usize).then(|| {
+                body.get_operators_reader()
+                    .unwrap()
+                    .into_iter()
+                    .filter_map(|op| match op.unwrap() {
+                        Operator::StructNew { struct_type_index } => Some(struct_type_index),
+                        _ => None,
+                    })
+                    .collect()
+            })
+        })
+        .expect("helper::compact_object_allocate constructs OrdinaryObject");
+    assert_eq!(allocate_struct_types.len(), 1);
+    let ordinary_object_type = allocate_struct_types[0];
+    let p_allocates_inline_ordinary = wasm_parser().parse_all(&artifact.bytes).any(|payload| {
+        matches!(payload.unwrap(), Payload::CodeSectionEntry(body) if body
+            .get_operators_reader()
+            .unwrap()
+            .into_iter()
+            .any(|op| matches!(op.unwrap(), Operator::StructNew { struct_type_index } if struct_type_index == ordinary_object_type)))
+    });
+    assert!(
+        p_allocates_inline_ordinary
+            || (imports.len() == 1
+                && direct_calls(&artifact.bytes)
+                    .values()
+                    .any(|callees| callees.contains(&imports[0]))),
+        "P allocates `{{}}` on the inline compact shape or calls helper::compact_object_allocate"
+    );
 }
 
 #[test]

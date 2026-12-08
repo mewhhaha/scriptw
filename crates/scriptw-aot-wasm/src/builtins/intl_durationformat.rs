@@ -92,14 +92,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlDurationFormatObject>, EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("DurationFormat receiver lacks callable entry")
-                })?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f)?;
         receiver.reference().load(f);
         f.instruction(&Instruction::RefTestNonNull(
             schema

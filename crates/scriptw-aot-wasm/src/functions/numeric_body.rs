@@ -283,13 +283,14 @@ impl FunctionBuilder<'_> {
             .is_some_and(|entry| entry.local_arguments().is_some()));
         assert_eq!(self.function_id.as_ref(), Some(&plan.source));
         let schema = self.runtime_schema();
+        let base = self.runtime_helper_base;
         let arguments: Vec<_> = (0..plan.arguments)
             .map(|index| {
                 let value = schema.reserve_value_local(function);
                 assert!(self
                     .body_entry_locals()
                     .expect("source entry")
-                    .copy_local_argument(index, &value, function));
+                    .copy_local_argument(index, &value, schema, base, function));
                 value
             })
             .collect();

@@ -269,6 +269,43 @@ impl FunctionBuilder<'_> {
         Ok(result)
     }
 
+    /// Packed `EqRefLocal` counterpart of [`Self::emit_alloc_compact_data_descriptor_object`]:
+    /// stores an already-packed `value_eq` directly into `SLOT0` with zero unpack/repack.
+    pub(crate) fn emit_alloc_compact_data_descriptor_object_packed(
+        &mut self,
+        prototype: Option<&ValueLocals>,
+        value_eq: &EqRefLocal,
+        writable: crate::objects::DescriptorFlag,
+        enumerable: crate::objects::DescriptorFlag,
+        configurable: crate::objects::DescriptorFlag,
+        f: &mut Function,
+    ) -> Result<GcStackReference<OrdinaryObject>, EmitError> {
+        let schema = self.runtime_schema();
+        let shape = self.emit_cached_descriptor_shape(
+            ["value", "writable", "enumerable", "configurable"],
+            RuntimeSchema::load_data_descriptor_shape,
+            RuntimeSchema::publish_data_descriptor_shape,
+            f,
+        )?;
+        let slot1 = schema.reserve_eqref_local(f);
+        let slot2 = schema.reserve_eqref_local(f);
+        let slot3 = schema.reserve_eqref_local(f);
+        Self::emit_pack_descriptor_flag(schema, writable, &slot1, f);
+        Self::emit_pack_descriptor_flag(schema, enumerable, &slot2, f);
+        Self::emit_pack_descriptor_flag(schema, configurable, &slot3, f);
+        let result = self.emit_alloc_inline_compact_object_for_optional_prototype(
+            prototype,
+            &shape,
+            &[Some(value_eq), Some(&slot1), Some(&slot2), Some(&slot3)],
+            f,
+        );
+        slot3.release(f);
+        slot2.release(f);
+        slot1.release(f);
+        shape.clear(f);
+        Ok(result)
+    }
+
     /// One-allocation complete accessor descriptor `{ get, set, enumerable, configurable }`
     /// using the shared `accessor_descriptor_shape` and inline `OrdinaryObject` slots.
     pub(in crate::objects) fn emit_alloc_compact_accessor_descriptor_object(

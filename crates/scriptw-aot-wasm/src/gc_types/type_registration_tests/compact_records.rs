@@ -641,3 +641,71 @@ fn inline_ordinary_symbol_array_compact_and_binding_cell_fit_copying_collector_r
         9
     );
 }
+
+#[test]
+fn legacy_activation_frame_and_bound_function_fit_copying_collector_records() {
+    let (runtime, bytes) = encoded(ModuleKind::Runtime(
+        crate::RuntimeSourceCompilationProfile::Portable,
+    ));
+    let (types, _, _) = declarations(&bytes);
+    let schema = runtime.globals().schema();
+    let index = |layout| schema.layouts().layout_index(layout);
+    let fields = |layout| match &types[index(layout) as usize].composite_type.inner {
+        CompositeInnerType::Struct(record) => record.fields.as_ref(),
+        _ => panic!("{layout:?} is a GC struct"),
+    };
+    let eqref = wasmparser::StorageType::Val(wasmparser::ValType::Ref(wasmparser::RefType::EQREF));
+
+    // LegacyActivationFrame: 80 B record with 15 fields and 6 mutable packed eqref ARG0..5 slots.
+    let frame = fields(GcLayout::LegacyActivationFrame);
+    assert_eq!(frame.len(), 15);
+    assert_eq!(LegacyActivationFrameSchema::ARG0.ordinal().raw(), 9);
+    assert_eq!(LegacyActivationFrameSchema::ARG1.ordinal().raw(), 10);
+    assert_eq!(LegacyActivationFrameSchema::ARG2.ordinal().raw(), 11);
+    assert_eq!(LegacyActivationFrameSchema::ARG3.ordinal().raw(), 12);
+    assert_eq!(LegacyActivationFrameSchema::ARG4.ordinal().raw(), 13);
+    assert_eq!(LegacyActivationFrameSchema::ARG5.ordinal().raw(), 14);
+    for arg in &frame[9..15] {
+        assert_eq!(arg.element_type, eqref);
+        assert!(arg.mutable);
+    }
+    let frame_layout = copying_struct_layout(&types, index(GcLayout::LegacyActivationFrame));
+    assert_eq!(frame_layout.size, 80);
+    assert_eq!(frame_layout.align, 16);
+    assert_eq!(frame_layout.fields.len(), 15);
+    assert_eq!(
+        frame_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
+        12
+    );
+
+    // BoundFunction: 48 B sealed subtype of JavaScriptObject with immutable nullable AnyGcRef THIS_VALUE.
+    let bound_ty = &types[index(GcLayout::BoundFunction) as usize];
+    assert!(bound_ty.is_final);
+    assert_eq!(
+        bound_ty.supertype_idx.map(|parent| parent.unpack()),
+        Some(wasmparser::UnpackedIndex::Module(index(
+            GcLayout::JavaScriptObject
+        )))
+    );
+    let bound = fields(GcLayout::BoundFunction);
+    assert_eq!(bound.len(), 7);
+    assert_eq!(BoundFunctionSchema::THIS_VALUE.ordinal().raw(), 2);
+    assert_eq!(bound[2].element_type, eqref);
+    assert!(!bound[2].mutable);
+    let bound_layout = copying_struct_layout(&types, index(GcLayout::BoundFunction));
+    assert_eq!(bound_layout.size, 48);
+    assert_eq!(bound_layout.align, 16);
+    assert_eq!(bound_layout.fields.len(), 7);
+    assert_eq!(
+        bound_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
+        5
+    );
+}

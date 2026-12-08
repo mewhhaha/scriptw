@@ -841,9 +841,160 @@ impl<'a> FunctionBuilder<'a> {
                 .field(BindingCellSchema::INITIALIZED)
                 .read(cell, schema, function)
                 .store(initialized, function);
+            if self.in_static_property_loop() {
+                schema.struct_type::<BindingCell>().read_value_fast(
+                    cell,
+                    value,
+                    schema,
+                    self.runtime_helper_base,
+                    function,
+                );
+            } else {
+                schema.struct_type::<BindingCell>().read_value(
+                    cell,
+                    value,
+                    schema,
+                    self.runtime_helper_base,
+                    function,
+                );
+            }
+            return initialized;
+        }
+        let source = schema
+            .reserve_gc_local::<BindingCell, Nullable>(function)
+            .initialize(cell.load(schema, function).nullable(), function);
+        let target = schema
+            .reserve_gc_local::<BindingCell, Nullable>(function)
+            .initialize(
+                schema
+                    .struct_type::<BindingCell>()
+                    .field(BindingCellSchema::TARGET)
+                    .read(cell, schema, function)
+                    .reference(),
+                function,
+            );
+        target.load(schema, function);
+        function.instruction(&Instruction::RefIsNull);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        source.replace(target.load(schema, function), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let initialized = schema.reserve_i32_local(function);
+        schema
+            .struct_type::<BindingCell>()
+            .field(BindingCellSchema::INITIALIZED)
+            .read(&source, schema, function)
+            .store(initialized, function);
+        if self.in_static_property_loop() {
+            schema.struct_type::<BindingCell>().read_value_fast(
+                &source,
+                value,
+                schema,
+                self.runtime_helper_base,
+                function,
+            );
+        } else {
+            schema.struct_type::<BindingCell>().read_value(
+                &source,
+                value,
+                schema,
+                self.runtime_helper_base,
+                function,
+            );
+        }
+        target.clear(function);
+        source.clear(function);
+        initialized
+    }
+
+    /// The value half of `emit_read_environment_cell` for a cell whose
+    /// initialized flag is proven set: it follows the same import TARGET.
+    fn emit_read_environment_cell_value(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        value: &ValueLocals,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        if !self.cells_may_be_linked() {
+            if self.in_static_property_loop() {
+                schema.struct_type::<BindingCell>().read_value_fast(
+                    cell,
+                    value,
+                    schema,
+                    self.runtime_helper_base,
+                    function,
+                );
+            } else {
+                schema.struct_type::<BindingCell>().read_value(
+                    cell,
+                    value,
+                    schema,
+                    self.runtime_helper_base,
+                    function,
+                );
+            }
+            return;
+        }
+        let source = schema
+            .reserve_gc_local::<BindingCell, Nullable>(function)
+            .initialize(cell.load(schema, function).nullable(), function);
+        let target = schema
+            .reserve_gc_local::<BindingCell, Nullable>(function)
+            .initialize(
+                schema
+                    .struct_type::<BindingCell>()
+                    .field(BindingCellSchema::TARGET)
+                    .read(cell, schema, function)
+                    .reference(),
+                function,
+            );
+        target.load(schema, function);
+        function.instruction(&Instruction::RefIsNull);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        source.replace(target.load(schema, function), function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        if self.in_static_property_loop() {
+            schema.struct_type::<BindingCell>().read_value_fast(
+                &source,
+                value,
+                schema,
+                self.runtime_helper_base,
+                function,
+            );
+        } else {
+            schema.struct_type::<BindingCell>().read_value(
+                &source,
+                value,
+                schema,
+                self.runtime_helper_base,
+                function,
+            );
+        }
+        target.clear(function);
+        source.clear(function);
+    }
+
+    pub(crate) fn emit_read_environment_cell_packed_eq(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) -> I32Local {
+        let schema = self.runtime_schema();
+        if !self.cells_may_be_linked() {
+            let initialized = schema.reserve_i32_local(function);
             schema
                 .struct_type::<BindingCell>()
-                .read_value(cell, value, schema, self.runtime_helper_base, function);
+                .field(BindingCellSchema::INITIALIZED)
+                .read(cell, schema, function)
+                .store(initialized, function);
+            schema
+                .struct_type::<BindingCell>()
+                .emit_read_binding_cell_packed_eq(cell, dest, schema, function);
             return initialized;
         }
         let source = schema
@@ -874,25 +1025,23 @@ impl<'a> FunctionBuilder<'a> {
             .store(initialized, function);
         schema
             .struct_type::<BindingCell>()
-            .read_value(&source, value, schema, self.runtime_helper_base, function);
+            .emit_read_binding_cell_packed_eq(&source, dest, schema, function);
         target.clear(function);
         source.clear(function);
         initialized
     }
 
-    /// The value half of `emit_read_environment_cell` for a cell whose
-    /// initialized flag is proven set: it follows the same import TARGET.
-    fn emit_read_environment_cell_value(
+    fn emit_read_environment_cell_packed_eq_value(
         &mut self,
         cell: &GcLocal<BindingCell>,
-        value: &ValueLocals,
+        dest: &EqRefLocal,
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
         if !self.cells_may_be_linked() {
             schema
                 .struct_type::<BindingCell>()
-                .read_value(cell, value, schema, self.runtime_helper_base, function);
+                .emit_read_binding_cell_packed_eq(cell, dest, schema, function);
             return;
         }
         let source = schema
@@ -917,7 +1066,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         schema
             .struct_type::<BindingCell>()
-            .read_value(&source, value, schema, self.runtime_helper_base, function);
+            .emit_read_binding_cell_packed_eq(&source, dest, schema, function);
         target.clear(function);
         source.clear(function);
     }
@@ -1173,6 +1322,18 @@ impl<'a> FunctionBuilder<'a> {
             .write_value(cell, value, schema, self.runtime_helper_base, function);
     }
 
+    pub(crate) fn emit_write_environment_cell_packed_eq(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        value: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        schema
+            .struct_type::<BindingCell>()
+            .emit_write_binding_cell_packed_eq(cell, value, schema, function);
+    }
+
     pub(crate) fn emit_allocate_environment_cells(
         &mut self,
         bindings: &[OwnedEnvBindingIr],
@@ -1345,6 +1506,20 @@ impl<'a> FunctionBuilder<'a> {
             .write(cell, GcOperand::boolean(true), schema, function);
     }
 
+    pub(crate) fn emit_initialize_environment_cell_packed_eq(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        value: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        self.emit_write_environment_cell_packed_eq(cell, value, function);
+        let schema = self.runtime_schema();
+        schema
+            .struct_type::<BindingCell>()
+            .field(BindingCellSchema::INITIALIZED)
+            .write(cell, GcOperand::boolean(true), schema, function);
+    }
+
     pub(crate) fn read_env_slot_to_locals(
         &mut self,
         slot: u32,
@@ -1396,6 +1571,26 @@ impl<'a> FunctionBuilder<'a> {
         self.mark_env_slot_definitely_initialized(slot, hops);
     }
 
+    pub(crate) fn write_env_slot_from_packed_eq(
+        &mut self,
+        slot: u32,
+        hops: u32,
+        value: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let cell = self.emit_binding_cell_local(slot, hops, function);
+        self.emit_initialize_environment_cell_packed_eq(&cell, value, function);
+        cell.clear(function);
+        self.mark_env_slot_definitely_initialized(slot, hops);
+    }
+
+    pub(crate) fn binding_storage_prefers_packed(&self, storage: BindingStorage) -> bool {
+        match storage {
+            BindingStorage::Local(id) => self.local_binding(id).is_packed(),
+            BindingStorage::EnvSlot { .. } => self.uses_heap,
+        }
+    }
+
     /// FunctionDeclarationInstantiation reuses the initialized arguments value
     /// for a source `var arguments`; other newly created var cells start empty.
     pub(crate) fn initialize_function_var_binding(
@@ -1409,10 +1604,19 @@ impl<'a> FunctionBuilder<'a> {
                 .lookup_binding(LEXICAL_ARGUMENTS_NAME)
                 .expect("bound arguments protocol owns its initialized binding");
             let schema = self.runtime_schema();
-            let value = schema.reserve_value_local(function);
-            self.read_binding_to_locals(arguments, &value, function)?;
-            self.write_binding_from_locals(storage, &value, function);
-            value.clear(function);
+            if self.binding_storage_prefers_packed(arguments)
+                && self.binding_storage_prefers_packed(storage)
+            {
+                let eq = schema.reserve_eqref_local(function);
+                self.read_binding_to_packed_eq(arguments, &eq, function)?;
+                self.write_binding_from_packed_eq(storage, &eq, function);
+                eq.release(function);
+            } else {
+                let value = schema.reserve_value_local(function);
+                self.read_binding_to_locals(arguments, &value, function)?;
+                self.write_binding_from_locals(storage, &value, function);
+                value.clear(function);
+            }
         } else {
             self.initialize_binding_undefined(storage, function);
         }
@@ -1426,17 +1630,16 @@ impl<'a> FunctionBuilder<'a> {
     ) {
         match storage {
             BindingStorage::Local(id) => {
-                let binding = self.local_binding(id);
-                binding.value().set_undefined(function);
-                binding.mark_initialized(function);
+                self.emit_set_local_binding_undefined(id, function);
+                self.local_binding(id).mark_initialized(function);
                 self.mark_local_definitely_initialized(id);
             }
             BindingStorage::EnvSlot { slot, hops } => {
                 let schema = self.runtime_schema();
-                let value = schema.reserve_value_local(function);
-                value.set_undefined(function);
-                self.write_env_slot_from_locals(slot, hops, &value, function);
-                value.clear(function);
+                let packed = schema.reserve_eqref_local(function);
+                packed.set_undefined(schema, function);
+                self.write_env_slot_from_packed_eq(slot, hops, &packed, function);
+                packed.release(function);
             }
         }
     }
@@ -1450,10 +1653,9 @@ impl<'a> FunctionBuilder<'a> {
         match storage {
             BindingStorage::Local(id) => {
                 self.clear_definitely_initialized_local(id);
-                let binding = self.local_binding(id);
-                binding.value().set_undefined(function);
+                self.emit_set_local_binding_undefined(id, function);
                 function.instruction(&Instruction::I32Const(0));
-                binding
+                self.local_binding(id)
                     .initialization_check()
                     .expect("only checked lexical storage can be uninitialized")
                     .store(function);
@@ -1461,14 +1663,14 @@ impl<'a> FunctionBuilder<'a> {
             BindingStorage::EnvSlot { slot, hops } => {
                 self.clear_definitely_initialized_env_slot(slot, hops);
                 let cell = self.emit_binding_cell_local(slot, hops, function);
-                let value = schema.reserve_value_local(function);
-                value.set_undefined(function);
-                self.emit_write_environment_cell(&cell, &value, function);
+                let packed = schema.reserve_eqref_local(function);
+                packed.set_undefined(schema, function);
+                self.emit_write_environment_cell_packed_eq(&cell, &packed, function);
                 schema
                     .struct_type::<BindingCell>()
                     .field(BindingCellSchema::INITIALIZED)
                     .write(&cell, GcOperand::boolean(false), schema, function);
-                value.clear(function);
+                packed.release(function);
                 cell.clear(function);
             }
         }
@@ -1482,13 +1684,30 @@ impl<'a> FunctionBuilder<'a> {
     ) {
         match storage {
             BindingStorage::Local(id) => {
-                let binding = self.local_binding(id);
-                binding.value().copy_from(value, function);
-                binding.mark_initialized(function);
+                self.emit_write_local_binding_from_value(id, value, function);
+                self.local_binding(id).mark_initialized(function);
                 self.mark_local_definitely_initialized(id);
             }
             BindingStorage::EnvSlot { slot, hops } => {
                 self.write_env_slot_from_locals(slot, hops, value, function);
+            }
+        }
+    }
+
+    pub(crate) fn write_binding_from_packed_eq(
+        &mut self,
+        storage: BindingStorage,
+        source: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        match storage {
+            BindingStorage::Local(id) => {
+                self.emit_write_local_binding_from_packed_eq(id, source, function);
+                self.local_binding(id).mark_initialized(function);
+                self.mark_local_definitely_initialized(id);
+            }
+            BindingStorage::EnvSlot { slot, hops } => {
+                self.write_env_slot_from_packed_eq(slot, hops, source, function);
             }
         }
     }
@@ -1651,6 +1870,112 @@ impl<'a> FunctionBuilder<'a> {
         Ok(())
     }
 
+    pub(crate) fn read_resolved_env_cell_to_packed_eq(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        slot: u32,
+        hops: u32,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        match self.env_slot_initialization(slot, hops) {
+            EnvSlotInitialization::BeforeAnyReference => {
+                self.emit_read_environment_cell_packed_eq_value(cell, dest, function);
+            }
+            EnvSlotInitialization::Checked => {
+                let schema = self.runtime_schema();
+                let initialized = self.emit_read_environment_cell_packed_eq(cell, dest, function);
+                initialized.load(function);
+                schema.release_i32_local(initialized, function);
+                function.instruction(&Instruction::I32Eqz);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_lexical_binding_uninitialized(function)?;
+                self.emit_propagate_current_throw(function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                self.mark_env_slot_definitely_initialized(slot, hops);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn write_resolved_env_cell_packed_eq_checked(
+        &mut self,
+        cell: &GcLocal<BindingCell>,
+        slot: u32,
+        hops: u32,
+        already_initialized: bool,
+        value: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        if !already_initialized
+            && self.env_slot_initialization(slot, hops) == EnvSlotInitialization::Checked
+        {
+            schema
+                .struct_type::<BindingCell>()
+                .field(BindingCellSchema::INITIALIZED)
+                .read(cell, schema, function);
+            function.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, function);
+            self.emit_lexical_binding_uninitialized(function)?;
+            self.emit_propagate_current_throw(function);
+            self.pop_control(ControlFrameKind::If);
+            function.instruction(&Instruction::End);
+            if !self.cells_may_be_linked() || hops < self.environment_depth {
+                self.mark_env_slot_definitely_initialized(slot, hops);
+            }
+        }
+        if self.env_slot_is_statically_mutable(slot, hops) {
+            self.emit_write_environment_cell_packed_eq(cell, value, function);
+            return Ok(());
+        }
+        self.open_frame(ControlFrameKind::Block, function);
+        schema
+            .struct_type::<BindingCell>()
+            .field(BindingCellSchema::MUTABLE)
+            .read(cell, schema, function);
+        function.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        if !self.is_current_function_strict() {
+            schema
+                .struct_type::<BindingCell>()
+                .field(BindingCellSchema::IMMUTABLE_STRICT)
+                .read(cell, schema, function);
+            function.instruction(&Instruction::I32Eqz);
+            function.instruction(&Instruction::BrIf(1));
+        }
+        self.emit_lexical_binding_immutable(function)?;
+        self.emit_propagate_current_throw(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_write_environment_cell_packed_eq(cell, value, function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+        Ok(())
+    }
+
+    pub(crate) fn write_binding_from_packed_eq_checked(
+        &mut self,
+        storage: BindingStorage,
+        source: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        match storage {
+            BindingStorage::Local(_) => {
+                self.write_binding_from_packed_eq(storage, source, function);
+            }
+            BindingStorage::EnvSlot { slot, hops } => {
+                let cell = self.emit_binding_cell_local(slot, hops, function);
+                self.write_resolved_env_cell_packed_eq_checked(
+                    &cell, slot, hops, false, source, function,
+                )?;
+                cell.clear(function);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn bind_captured_bindings(&mut self, function: &mut Function) {
         self.reserve_root_cell_tables(function);
         let schema = self.runtime_schema();
@@ -1665,35 +1990,69 @@ impl<'a> FunctionBuilder<'a> {
             }
             let hops = self.captured_binding_hops(binding);
             let storage = if binding.name == LEXICAL_ARGUMENTS_NAME {
-                let storage = self.allocate_local_binding(binding.mode, function);
-                let value = schema.reserve_value_local(function);
-                let initialized =
-                    self.read_env_slot_to_locals(binding.slot, hops, &value, function);
-                self.write_binding_from_locals(storage, &value, function);
-                if let BindingStorage::Local(id) = storage {
-                    initialized.load(function);
-                    self.local_binding(id)
-                        .initialization_check()
-                        .expect("captured arguments preserve their source initialization state")
-                        .store(function);
-                    self.clear_definitely_initialized_local(id);
+                let storage = if self.should_pack_local_binding(ValueKind::Dynamic) {
+                    self.allocate_packed_local_binding(binding.mode, function)
+                } else {
+                    self.allocate_local_binding(binding.mode, function)
+                };
+                if self.binding_storage_prefers_packed(storage) {
+                    let packed = schema.reserve_eqref_local(function);
+                    let cell = self.emit_binding_cell_local(binding.slot, hops, function);
+                    let initialized =
+                        self.emit_read_environment_cell_packed_eq(&cell, &packed, function);
+                    cell.clear(function);
+                    self.write_binding_from_packed_eq(storage, &packed, function);
+                    if let BindingStorage::Local(id) = storage {
+                        initialized.load(function);
+                        self.local_binding(id)
+                            .initialization_check()
+                            .expect("captured arguments preserve their source initialization state")
+                            .store(function);
+                        self.clear_definitely_initialized_local(id);
+                    }
+                    schema.release_i32_local(initialized, function);
+                    packed.release(function);
+                } else {
+                    let value = schema.reserve_value_local(function);
+                    let initialized =
+                        self.read_env_slot_to_locals(binding.slot, hops, &value, function);
+                    self.write_binding_from_locals(storage, &value, function);
+                    if let BindingStorage::Local(id) = storage {
+                        initialized.load(function);
+                        self.local_binding(id)
+                            .initialization_check()
+                            .expect("captured arguments preserve their source initialization state")
+                            .store(function);
+                        self.clear_definitely_initialized_local(id);
+                    }
+                    schema.release_i32_local(initialized, function);
+                    value.clear(function);
                 }
-                schema.release_i32_local(initialized, function);
-                value.clear(function);
                 storage
             } else if can_promote_immutable
                 && binding.immutable_before_use
                 && binding.initialization
                     == scriptw_ir::CapturedBindingInitializationIr::BeforeAnyReference
             {
-                let storage = self.allocate_unchecked_lexical_binding(function);
-                let value = schema.reserve_value_local(function);
-                let cell = self.emit_binding_cell_local(binding.slot, hops, function);
-                self.emit_read_environment_cell_value(&cell, &value, function);
-                cell.clear(function);
-                self.write_binding_from_locals(storage, &value, function);
-                value.clear(function);
-                storage
+                if self.should_pack_local_binding(ValueKind::Dynamic) {
+                    let storage = self.allocate_packed_unchecked_lexical_binding(function);
+                    let packed = schema.reserve_eqref_local(function);
+                    let cell = self.emit_binding_cell_local(binding.slot, hops, function);
+                    self.emit_read_environment_cell_packed_eq_value(&cell, &packed, function);
+                    cell.clear(function);
+                    self.write_binding_from_packed_eq(storage, &packed, function);
+                    packed.release(function);
+                    storage
+                } else {
+                    let storage = self.allocate_unchecked_lexical_binding(function);
+                    let value = schema.reserve_value_local(function);
+                    let cell = self.emit_binding_cell_local(binding.slot, hops, function);
+                    self.emit_read_environment_cell_value(&cell, &value, function);
+                    cell.clear(function);
+                    self.write_binding_from_locals(storage, &value, function);
+                    value.clear(function);
+                    storage
+                }
             } else {
                 BindingStorage::EnvSlot {
                     slot: binding.slot,
@@ -1821,7 +2180,13 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> BindingStorage {
         self.activation_owned_binding_storage(name)
-            .unwrap_or_else(|| self.allocate_local_binding(BindingMode::Let, function))
+            .unwrap_or_else(|| {
+                if self.should_pack_local_binding(ValueKind::Dynamic) {
+                    self.allocate_packed_local_binding(BindingMode::Let, function)
+                } else {
+                    self.allocate_local_binding(BindingMode::Let, function)
+                }
+            })
     }
 
     pub(crate) fn initialize_arguments_binding(
@@ -1831,20 +2196,28 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let value = schema.reserve_value_local(function);
         let arguments = schema
             .reserve_gc_local::<ArgumentsObject, NonNullable>(function)
             .initialize(
                 self.emit_arguments_object_payload(&protocol, function)?,
                 function,
             );
-        value.set_reference(&arguments, schema, function);
         // Retain the actual object before a parameter or source write can
         // replace the visible `arguments` binding.
         self.emit_publish_source_activation_arguments(&arguments, function);
-        arguments.clear(function);
-        self.write_binding_from_locals(storage, &value, function);
-        value.clear(function);
+        if self.binding_storage_prefers_packed(storage) {
+            let eq = schema.reserve_eqref_local(function);
+            eq.set_reference(&arguments, schema, function);
+            arguments.clear(function);
+            self.write_binding_from_packed_eq(storage, &eq, function);
+            eq.release(function);
+        } else {
+            let value = schema.reserve_value_local(function);
+            value.set_reference(&arguments, schema, function);
+            arguments.clear(function);
+            self.write_binding_from_locals(storage, &value, function);
+            value.clear(function);
+        }
         Ok(())
     }
 
@@ -1856,6 +2229,20 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        if self.uses_heap && self.binding_storage_prefers_packed(storage) {
+            let eq = schema.reserve_eqref_local(function);
+            self.emit_builtin_arg_to_packed_eq(index, &eq, function);
+            if let Some(default_init) = &param.default_init {
+                eq.is_undefined(schema, function);
+                self.open_frame(ControlFrameKind::If, function);
+                self.emit_compile_expr_to_packed_eq(default_init, &eq, function)?;
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
+            self.write_binding_from_packed_eq(storage, &eq, function);
+            eq.release(function);
+            return Ok(());
+        }
         let value = schema.reserve_value_local(function);
         self.read_argument_at_index(index, &value, function);
         if let Some(default_init) = &param.default_init {
@@ -1882,14 +2269,22 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let value = schema.reserve_value_local(function);
         let array = schema
             .reserve_gc_local::<ArrayObject, NonNullable>(function)
             .initialize(self.emit_rest_array_payload(index, function)?, function);
-        value.set_reference(&array, schema, function);
-        array.clear(function);
-        self.write_binding_from_locals(storage, &value, function);
-        value.clear(function);
+        if self.binding_storage_prefers_packed(storage) {
+            let eq = schema.reserve_eqref_local(function);
+            eq.set_reference(&array, schema, function);
+            array.clear(function);
+            self.write_binding_from_packed_eq(storage, &eq, function);
+            eq.release(function);
+        } else {
+            let value = schema.reserve_value_local(function);
+            value.set_reference(&array, schema, function);
+            array.clear(function);
+            self.write_binding_from_locals(storage, &value, function);
+            value.clear(function);
+        }
         Ok(())
     }
 
@@ -1900,7 +2295,11 @@ impl<'a> FunctionBuilder<'a> {
         let storage = if let Some(slot) = self.owned_env_slot(&name) {
             BindingStorage::EnvSlot { slot, hops: 0 }
         } else if !self.is_resumable_function() {
-            self.allocate_unchecked_lexical_binding(function)
+            if self.should_pack_local_binding(ValueKind::Function) {
+                self.allocate_packed_unchecked_lexical_binding(function)
+            } else {
+                self.allocate_unchecked_lexical_binding(function)
+            }
         } else {
             self.allocate_local_binding(BindingMode::Const, function)
         };
@@ -1909,17 +2308,31 @@ impl<'a> FunctionBuilder<'a> {
             .expect("binding scope stack must exist")
             .insert(name, storage);
         let schema = self.runtime_schema();
-        let value = schema.reserve_value_local(function);
-        value.set_reference(
-            self.body_entry_locals()
-                .expect("named callable owns an entry")
-                .function_object()
-                .expect("named callable owns a function object"),
-            schema,
-            function,
-        );
-        self.write_binding_from_locals(storage, &value, function);
-        value.clear(function);
+        if self.binding_storage_prefers_packed(storage) {
+            let eq = schema.reserve_eqref_local(function);
+            eq.set_reference(
+                self.body_entry_locals()
+                    .expect("named callable owns an entry")
+                    .function_object()
+                    .expect("named callable owns a function object"),
+                schema,
+                function,
+            );
+            self.write_binding_from_packed_eq(storage, &eq, function);
+            eq.release(function);
+        } else {
+            let value = schema.reserve_value_local(function);
+            value.set_reference(
+                self.body_entry_locals()
+                    .expect("named callable owns an entry")
+                    .function_object()
+                    .expect("named callable owns a function object"),
+                schema,
+                function,
+            );
+            self.write_binding_from_locals(storage, &value, function);
+            value.clear(function);
+        }
         Ok(())
     }
 
@@ -2040,8 +2453,9 @@ impl<'a> FunctionBuilder<'a> {
                 if self.lexical_derived_activation.is_some() {
                     return self.emit_get_derived_this_to_locals(value, function);
                 }
+                let helper_base = self.runtime_helper_base;
                 if let Some(entry) = self.body_entry_locals() {
-                    value.copy_from(entry.this_value(), function);
+                    entry.copy_this_value_into_value(value, schema, helper_base, function);
                 } else if self.is_main() {
                     self.emit_execution_global_object_to_locals(value, function);
                 } else {
@@ -2057,6 +2471,51 @@ impl<'a> FunctionBuilder<'a> {
                     self.read_binding_to_locals(storage, value, function)?;
                 } else {
                     self.emit_execution_global_object_to_locals(value, function);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compile_this_to_packed_eq(
+        &mut self,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        if self.direct_eval_execution_context_local().is_some()
+            || self.lexical_derived_activation.is_some()
+        {
+            let value = schema.reserve_value_local(function);
+            self.compile_this_to_locals(&value, function)?;
+            self.emit_pack_value_to_eqref(&value, dest, function);
+            value.clear(function);
+            return Ok(());
+        }
+        match self.function_flavor {
+            FunctionFlavor::Ordinary => {
+                let helper_base = self.runtime_helper_base;
+                if let Some(entry) = self.body_entry_locals() {
+                    entry.copy_this_value_into_packed_eq(dest, schema, helper_base, function);
+                } else if self.is_main() {
+                    let value = schema.reserve_value_local(function);
+                    self.emit_execution_global_object_to_locals(&value, function);
+                    dest.copy_from(value.reference(), function);
+                    value.clear(function);
+                } else {
+                    return Err(EmitError::unsupported(
+                        "callable this requires its declared entry",
+                    ));
+                }
+            }
+            FunctionFlavor::Arrow => {
+                if let Some(storage) = self.lookup_binding(LEXICAL_THIS_NAME) {
+                    self.read_binding_to_packed_eq(storage, dest, function)?;
+                } else {
+                    let value = schema.reserve_value_local(function);
+                    self.emit_execution_global_object_to_locals(&value, function);
+                    dest.copy_from(value.reference(), function);
+                    value.clear(function);
                 }
             }
         }
@@ -2091,14 +2550,47 @@ impl<'a> FunctionBuilder<'a> {
                 return Ok(());
             }
         }
+        let helper_base = self.runtime_helper_base;
         if let Some(entry) = self.body_entry_locals() {
             if entry.resume_activation().is_some() {
                 value.set_undefined(function);
             } else {
-                value.copy_from(entry.new_target(), function);
+                entry.copy_new_target_into_value(value, schema, helper_base, function);
             }
         } else {
             value.set_undefined(function);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn compile_new_target_to_packed_eq(
+        &mut self,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        if self.direct_eval_execution_context_local().is_some() {
+            let value = schema.reserve_value_local(function);
+            self.compile_new_target_to_locals(&value, function)?;
+            self.emit_pack_value_to_eqref(&value, dest, function);
+            value.clear(function);
+            return Ok(());
+        }
+        if self.function_flavor == FunctionFlavor::Arrow {
+            if let Some(storage) = self.lookup_binding(LEXICAL_NEW_TARGET_NAME) {
+                self.read_binding_to_packed_eq(storage, dest, function)?;
+                return Ok(());
+            }
+        }
+        let helper_base = self.runtime_helper_base;
+        if let Some(entry) = self.body_entry_locals() {
+            if entry.resume_activation().is_some() {
+                dest.set_undefined(schema, function);
+            } else {
+                entry.copy_new_target_into_packed_eq(dest, schema, helper_base, function);
+            }
+        } else {
+            dest.set_undefined(schema, function);
         }
         Ok(())
     }
@@ -2125,11 +2617,31 @@ impl<'a> FunctionBuilder<'a> {
         match storage {
             BindingStorage::Local(id) => {
                 self.check_local_binding_initialized(id, function)?;
-                value.copy_from(self.local_binding(id).value(), function);
+                self.emit_read_local_binding_into_value(id, value, function);
             }
             BindingStorage::EnvSlot { slot, hops } => {
                 let cell = self.emit_binding_cell_local(slot, hops, function);
                 self.read_resolved_env_cell_to_locals(&cell, slot, hops, value, function)?;
+                cell.clear(function);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_binding_to_packed_eq(
+        &mut self,
+        storage: BindingStorage,
+        dest: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        match storage {
+            BindingStorage::Local(id) => {
+                self.check_local_binding_initialized(id, function)?;
+                self.emit_read_local_binding_into_packed_eq(id, dest, function);
+            }
+            BindingStorage::EnvSlot { slot, hops } => {
+                let cell = self.emit_binding_cell_local(slot, hops, function);
+                self.read_resolved_env_cell_to_packed_eq(&cell, slot, hops, dest, function)?;
                 cell.clear(function);
             }
         }
@@ -2163,7 +2675,7 @@ impl<'a> FunctionBuilder<'a> {
         &mut self,
         name: String,
         mode: BindingMode,
-        _kind: ValueKind,
+        kind: ValueKind,
         function: &mut Function,
     ) -> BindingStorage {
         let storage = match mode {
@@ -2171,7 +2683,11 @@ impl<'a> FunctionBuilder<'a> {
                 .activation_owned_binding_storage(&name)
                 .expect("owned env slot must exist"),
             BindingMode::Let | BindingMode::Const => {
-                self.allocate_unchecked_lexical_binding(function)
+                if self.should_pack_local_binding(kind) {
+                    self.allocate_packed_unchecked_lexical_binding(function)
+                } else {
+                    self.allocate_unchecked_lexical_binding(function)
+                }
             }
             BindingMode::Var => panic!("var bindings are hoisted"),
         };
@@ -2186,14 +2702,20 @@ impl<'a> FunctionBuilder<'a> {
         &mut self,
         name: String,
         mode: BindingMode,
-        _kind: ValueKind,
+        kind: ValueKind,
         function: &mut Function,
     ) -> BindingStorage {
         let storage = match mode {
             BindingMode::Let | BindingMode::Const if self.owned_env_slot(&name).is_some() => self
                 .activation_owned_binding_storage(&name)
                 .expect("owned env slot must exist"),
-            BindingMode::Let | BindingMode::Const => self.allocate_local_binding(mode, function),
+            BindingMode::Let | BindingMode::Const => {
+                if self.should_pack_local_binding(kind) {
+                    self.allocate_packed_local_binding(mode, function)
+                } else {
+                    self.allocate_local_binding(mode, function)
+                }
+            }
             BindingMode::Var => panic!("var bindings are hoisted"),
         };
         self.binding_scopes

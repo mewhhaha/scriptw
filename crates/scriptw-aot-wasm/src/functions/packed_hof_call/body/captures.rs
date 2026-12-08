@@ -66,7 +66,7 @@ impl FunctionBuilder<'_> {
                 .reserve_gc_local::<Environment, Nullable>(f)
                 .initialize(self.current_environment().load(s, f), f);
             let value = s.reserve_value_local(f);
-            value.copy_from(self.local_binding(parameter).value(), f);
+            self.emit_read_local_binding_into_value(parameter, &value, f);
             let cell = self.emit_allocate_environment_cell(&value, true, true, true, f);
             let cells = s.reserve_gc_local(f).initialize(
                 s.array_type::<BindingCellTable>()

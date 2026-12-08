@@ -47,13 +47,13 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let pending = schema.reserve_completion(function);
-        let bound_this = schema.reserve_value_local(function);
+        let packed_this = schema.reserve_eqref_local(function);
         let bound_value = schema.reserve_value_local(function);
         let argument_count = schema.reserve_i32_local(function);
         let constructable = schema.reserve_i32_local(function);
         pending.initialize(function);
         result.initialize(function);
-        bound_this.set_undefined(function);
+        packed_this.set_undefined(schema, function);
         bound_value.set_undefined(function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
         self.emit_is_callable_i32(target, function)?;
@@ -94,19 +94,13 @@ impl FunctionBuilder<'_> {
             self.emit_alloc_plain_object_with_prototype(Some(pending.value()), function)?,
             function,
         );
-        self.emit_builtin_arg_to_value(0, &bound_this, function);
+        self.emit_builtin_arg_to_packed_eq(0, &packed_this, function);
         self.emit_is_constructor_i32(target, function);
         constructable.store(function);
         let stored_target = schema.reserve_gc_local(function).initialize(
             schema
                 .struct_type::<StoredValue>()
                 .from_value(target, function),
-            function,
-        );
-        let stored_this = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StoredValue>()
-                .from_value(&bound_this, function),
             function,
         );
         let fast_call_kind = schema.reserve_i32_local(function);
@@ -147,7 +141,7 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32And);
             code.clear(function);
             function.instruction(&Instruction::If(BlockType::Empty));
-            bound_this.if_sealed_reference::<FunctionObject>(
+            packed_this.if_sealed_reference::<FunctionObject>(
                 schema,
                 function,
                 |bound_this_ref, function| {
@@ -198,7 +192,7 @@ impl FunctionBuilder<'_> {
                 (
                     GcOperand::reference(&header, schema),
                     GcOperand::reference(&stored_target, schema),
-                    GcOperand::reference(&stored_this, schema),
+                    GcOperand::eq_reference(&packed_this),
                     GcOperand::reference(arguments, schema),
                     GcOperand::boolean_local(constructable),
                     GcOperand::i32_local(fast_call_kind),
@@ -210,7 +204,6 @@ impl FunctionBuilder<'_> {
         );
         direct_target.clear(function);
         schema.release_i32_local(fast_call_kind, function);
-        stored_this.clear(function);
         stored_target.clear(function);
 
         bound_value.set_reference(&bound, schema, function);
@@ -235,7 +228,7 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(constructable, function);
         schema.release_i32_local(argument_count, function);
         bound_value.clear(function);
-        bound_this.clear(function);
+        packed_this.release(function);
         pending.clear(function);
         Ok(())
     }

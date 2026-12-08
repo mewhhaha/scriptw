@@ -26,11 +26,11 @@ impl FunctionBuilder<'_> {
         // Proper tail calls retire the actual caller before dispatching the
         // target. Operand conversion and all user effects above precede this.
         assert!(
-            self.is_value_return_abi(),
-            "prepared tail call requires Value return ABI"
+            self.is_eq_return_abi(),
+            "prepared tail call requires EqRef return ABI"
         );
         self.emit_retire_tail_call_activation(function);
-        schema.return_call_value_helper(
+        schema.return_call_eq_helper(
             crate::runtime_helpers::ProxyCallArguments::new(
                 callee,
                 receiver,
@@ -62,6 +62,22 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
+    fn can_emit_direct_eq_return(&self) -> bool {
+        self.is_eq_return_abi()
+            && !self.is_derived_constructor
+            && self.finally_stack.is_empty()
+            && self.completion_exit.main_job_checkpoint_target().is_none()
+            && !self.generator_statement_list_has_retirement(None)
+    }
+
+    fn emit_direct_eq_return(&self, packed: &EqRefLocal, function: &mut Function) {
+        self.emit_retire_abandoned_identifier_references(function);
+        self.emit_unwind_environment_depth(self.environment_depth, function);
+        self.emit_leave_source_activation(function);
+        packed.load(function);
+        function.instruction(&Instruction::Return);
+    }
+
     pub(super) fn compile_return_position_expr(
         &mut self,
         expression: &TypedExpr,
@@ -75,6 +91,13 @@ impl FunctionBuilder<'_> {
                 meta.protocol().execution_kind() == FunctionExecutionKind::Ordinary
             });
         if !tail {
+            if self.can_emit_direct_eq_return() {
+                let packed = self.runtime_schema().reserve_eqref_local(function);
+                self.emit_compile_expr_to_packed_eq(expression, &packed, function)?;
+                self.emit_direct_eq_return(&packed, function);
+                packed.release(function);
+                return Ok(());
+            }
             let value = self.runtime_schema().reserve_value_local(function);
             self.compile_expr_to_value(expression, &value, function)?;
             self.emit_return_position_value(&value, function)?;
@@ -225,6 +248,14 @@ impl FunctionBuilder<'_> {
                         &value,
                         function,
                     )?,
+                    _ if self.can_emit_direct_eq_return() => {
+                        value.clear(function);
+                        let packed = self.runtime_schema().reserve_eqref_local(function);
+                        self.emit_compile_expr_to_packed_eq(expression, &packed, function)?;
+                        self.emit_direct_eq_return(&packed, function);
+                        packed.release(function);
+                        return Ok(());
+                    }
                     _ => self.compile_expr_to_value(expression, &value, function)?,
                 }
                 // Genuine eval and shorted optional calls keep this Return;

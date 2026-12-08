@@ -3,7 +3,7 @@ use super::*;
 use crate::function_entry::{
     LocalArgumentCallInputs, LocalArgumentsArity, PlannedLocalArgumentsEntry,
 };
-use crate::gc_types::{FunctionObject, GcLocal, LocalArgumentsCallable, ValueLocals};
+use crate::gc_types::{EqRefLocal, FunctionObject, GcLocal, LocalArgumentsCallable, ValueLocals};
 
 impl FunctionBuilder<'_> {
     /// Stores a newly instantiated top-level `ClosedScript::stable_globals`
@@ -69,11 +69,11 @@ impl FunctionBuilder<'_> {
         let callable = schema
             .reserve_non_null_gc_local(f)
             .initialize(site.load(schema, f).require_non_null(f), f);
-        let receiver = schema.reserve_value_local(f);
-        receiver.set_undefined(f);
+        let receiver = schema.reserve_eqref_local(f);
+        receiver.set_undefined(schema, f);
         let emitted =
             self.emit_stable_global_narrow_call(&callable, &entry, &receiver, arguments, output, f);
-        receiver.clear(f);
+        receiver.release(f);
         callable.clear(f);
         emitted?;
         Ok(true)
@@ -114,8 +114,17 @@ impl FunctionBuilder<'_> {
         let callable = schema
             .reserve_non_null_gc_local(f)
             .initialize(callee.cast_reference::<FunctionObject>(schema, f), f);
-        let emitted =
-            self.emit_stable_global_narrow_call(&callable, &entry, receiver, arguments, output, f);
+        let receiver_eq = schema.reserve_eqref_local(f);
+        self.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, f);
+        let emitted = self.emit_stable_global_narrow_call(
+            &callable,
+            &entry,
+            &receiver_eq,
+            arguments,
+            output,
+            f,
+        );
+        receiver_eq.release(f);
         callable.clear(f);
         emitted?;
         Ok(true)
@@ -125,7 +134,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         callable: &GcLocal<FunctionObject>,
         entry: &PlannedLocalArgumentsEntry,
-        receiver: &ValueLocals,
+        receiver: &EqRefLocal,
         arguments: &[TypedExpr],
         output: &ValueLocals,
         f: &mut Function,
@@ -133,9 +142,8 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let mut saved = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let value = schema.reserve_value_local(f);
-            self.compile_expr_to_value(argument, &value, f)?;
-            self.emit_propagate_current_throw_if_needed(f);
+            let value = schema.reserve_eqref_local(f);
+            self.emit_compile_expr_to_packed_eq(argument, &value, f)?;
             saved.push(value);
         }
         let arguments = saved.iter().collect::<Vec<_>>();
@@ -143,25 +151,29 @@ impl FunctionBuilder<'_> {
         // body cannot leave its caller through a proper tail call.
         let realm = self.load_current_realm(f);
         let inputs = LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+            callable,
             receiver,
             &arguments,
             &realm,
             self.current_program(),
         );
         if self.can_emit_throwing_js_call() {
-            inputs.emit_planned_call_throwing(callable, entry, output, schema, f);
+            let out_eq = schema.reserve_eqref_local(f);
+            inputs.call_planned_eq(entry, schema, &out_eq, f);
+            self.emit_unpack_eqref_fast_into_value(&out_eq, output, f);
+            out_eq.release(f);
             realm.clear(f);
             for value in saved.into_iter().rev() {
-                value.clear(f);
+                value.release(f);
             }
             return Ok(());
         }
         let result = schema.reserve_completion(f);
         let helper_base = self.runtime_helper_base()?;
-        inputs.emit_planned_call_catching(callable, entry, &result, schema, helper_base, f);
+        inputs.call_planned_catching(entry, schema, Some(helper_base), &result, f);
         realm.clear(f);
         for value in saved.into_iter().rev() {
-            value.clear(f);
+            value.release(f);
         }
         self.emit_propagate_pending_throw(&result, &[], f);
         output.copy_from(result.value(), f);

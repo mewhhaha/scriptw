@@ -242,7 +242,7 @@ impl RowProjection {
         result.initialize(function);
         let declined = builder.open_frame(ControlFrameKind::Block, function);
         packed.non_null_or_branch(builder.local_branch_label(declined), function);
-        builder.emit_unpack_eqref_into_value(&packed, &row, function);
+        builder.emit_unpack_eqref_fast_into_value(&packed, &row, function);
         for (((path, name), number), cyclic) in rows
             .paths
             .iter()

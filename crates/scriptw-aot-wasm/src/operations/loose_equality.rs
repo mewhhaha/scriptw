@@ -10,30 +10,23 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let pending = schema.reserve_completion(function);
+        let result = schema.reserve_value_local(function);
         let realm = self.emit_execution_realm(function);
-        schema
-            .call_helper(
-                LooseEqualityArguments::new(
-                    left,
-                    right,
-                    &realm,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(&pending, function);
-        realm.clear(function);
-        self.finish_to_primitive_operation(
-            ToPrimitiveAbruptRoute::ActiveHandler,
-            &pending,
+        self.emit_call_value_helper_or_propagate(
+            LooseEqualityArguments::new(
+                left,
+                right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            &result,
             function,
         )?;
-        pending.value().scalar().load(function);
+        realm.clear(function);
+        result.scalar().load(function);
         function.instruction(&Instruction::I32WrapI64);
-        pending.clear(function);
+        result.clear(function);
         Ok(())
     }
 
@@ -58,7 +51,7 @@ impl FunctionBuilder<'_> {
         self.pop_scope();
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
-        self.completion().emit(&mut function);
+        self.emit_completion_return_values(self.completion(), &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }

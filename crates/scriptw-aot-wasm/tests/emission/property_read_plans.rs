@@ -14,7 +14,7 @@ use wasmparser::{
 #[derive(Default)]
 pub(super) struct Module<'a> {
     pub(super) types: Vec<wasmparser::SubType>,
-    names: BTreeMap<u32, String>,
+    pub(super) names: BTreeMap<u32, String>,
     imports: BTreeMap<u32, (String, String)>,
     function_types: BTreeMap<u32, u32>,
     exports: BTreeMap<String, u32>,
@@ -156,7 +156,11 @@ impl<'a> Module<'a> {
         )
     }
 
-    pub(super) fn imported_runtime_function(&self, runtime: &Self, definition: u32) -> u32 {
+    pub(super) fn try_imported_runtime_function(
+        &self,
+        runtime: &Self,
+        definition: u32,
+    ) -> Option<u32> {
         let matches = self
             .imports
             .iter()
@@ -166,8 +170,13 @@ impl<'a> Module<'a> {
                 .then_some(index)
             })
             .collect::<Vec<_>>();
-        assert_eq!(matches.len(), 1, "P imports the actual runtime definition");
-        matches[0]
+        assert!(matches.len() <= 1, "P imports the actual runtime definition at most once");
+        matches.into_iter().next()
+    }
+
+    pub(super) fn imported_runtime_function(&self, runtime: &Self, definition: u32) -> u32 {
+        self.try_imported_runtime_function(runtime, definition)
+            .expect("P imports the actual runtime definition")
     }
 
     pub(super) fn witness_type(&self, layout: GcSnapshotLayout) -> u32 {
@@ -637,6 +646,11 @@ function repeatedRead(record, count, callback) {
                 "the entry forwards its exact operands to the miss kernel"
             );
             assert_eq!(
+                runtime.function_type(cached_definition).results(),
+                [ValType::Ref(wasmparser::RefType::EQREF)],
+                "cached property read returns one packed eqref value and signals throws via $t0"
+            );
+            assert_eq!(
                 entry_body
                     .iter()
                     .filter(|op| matches!(op, Operator::Call { .. } | Operator::CallRef { .. }
@@ -752,10 +766,21 @@ function repeatedRead(record, count, callback) {
             assert!(calls(&repeated[loop_start..cache_call], call),
                 "the guarded read remains after the observable callback");
             assert!(
-                !length.iter().any(|operator| matches!(
-                    operator,
-                    Operator::I64TruncSatF64U | Operator::F64Eq
-                )),
+                !length
+                    .iter()
+                    .enumerate()
+                    .any(|(index, operator)| match operator {
+                        Operator::I64TruncSatF64U => true,
+                        // Inline Smi boxing tests `f64.convert_i32_s(i) == f`
+                        // (`[F64ConvertI32S, LocalGet, F64Eq]`); any other F64Eq
+                        // would be numeric index classification.
+                        Operator::F64Eq => !(index >= 2
+                            && matches!(
+                                &length[index - 2..index],
+                                [Operator::F64ConvertI32S, Operator::LocalGet { .. }]
+                            )),
+                        _ => false,
+                    }),
                 "array length keeps numeric index classification in R"
             );
             let array = runtime.witness_type(GcSnapshotLayout::Array);

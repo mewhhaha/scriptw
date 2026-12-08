@@ -50,12 +50,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlLocaleObject>, EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Locale method lacks callable entry"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&receiver, function)?;
         receiver.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -144,12 +139,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let target = schema.reserve_value_local(function);
-        target.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Locale constructor lacks callable entry"))?
-                .new_target(),
-            function,
-        );
+        self.emit_entry_new_target_into_value(&target, function)?;
         emit_tag_is(&target, WasmRuntimeValueTag::Undefined, function);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_intl_number_type_error(

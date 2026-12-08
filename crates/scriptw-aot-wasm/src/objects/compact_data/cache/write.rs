@@ -61,6 +61,12 @@ impl FunctionBuilder<'_> {
             );
         let f = &mut body;
         let s = self.runtime_schema();
+        let target_val = s.reserve_value_local(f);
+        self.emit_unpack_eqref_into_value(&p.target, &target_val, f);
+        let receiver_val = s.reserve_value_local(f);
+        self.emit_unpack_eqref_into_value(&p.receiver, &receiver_val, f);
+        let value_val = s.reserve_value_local(f);
+        self.emit_unpack_eqref_into_value(&p.value, &value_val, f);
         let result = s.reserve_completion(f);
         // Only compiler-owned static String sites have records, and a
         // record's key is typed as a String: no Symbol or object can ever
@@ -81,9 +87,9 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local::<OrdinaryObject, Nullable>(f)
             .initialize_null(s, f);
         self.emit_recorded_write(
-            &p.target,
-            &p.receiver,
-            &p.value,
+            &target_val,
+            &receiver_val,
+            &value_val,
             cache,
             handled,
             &previous,
@@ -94,7 +100,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_object_boolean_result(handled, &result, f);
         f.instruction(&Instruction::Else);
-        self.emit_cached_write_general_set(&p, &key, &result, f)?;
+        self.emit_cached_write_general_set(&target_val, &receiver_val, &value_val, &key, &result, f)?;
         // Only a normal, successful Set on a receiver that was compact
         // refreshes the record.
         previous.load(s, f).is_null(f);
@@ -114,7 +120,7 @@ impl FunctionBuilder<'_> {
         let object = s
             .reserve_non_null_gc_local(f)
             .initialize(header.load(s, f).require_non_null(f), f);
-        self.emit_write_record_refresh(&p.target, &object, &key, cache, &parent, f)?;
+        self.emit_write_record_refresh(&target_val, &object, &key, cache, &parent, f)?;
         object.clear(f);
         parent.clear(f);
         self.pop_control(ControlFrameKind::If);
@@ -126,8 +132,11 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(handled, f);
         key.clear(f);
         name.clear(f);
-        result.emit(f);
+        self.emit_completion_return_values(&result, f);
         result.clear(f);
+        value_val.clear(f);
+        receiver_val.clear(f);
+        target_val.clear(f);
         p.release(f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(body))
@@ -136,7 +145,9 @@ impl FunctionBuilder<'_> {
     /// The complete OrdinarySet with the site's original operands.
     fn emit_cached_write_general_set(
         &mut self,
-        p: &crate::runtime_helpers::CachedPropertyWriteMissParameters,
+        target: &ValueLocals,
+        receiver: &ValueLocals,
+        value: &ValueLocals,
         key: &PropertyKeyLocals,
         result: &CompletionLocals,
         f: &mut Function,
@@ -144,10 +155,10 @@ impl FunctionBuilder<'_> {
         self.runtime_schema()
             .call_helper(
                 crate::runtime_helpers::OrdinarySetArguments::new(
-                    &p.target,
-                    &p.receiver,
+                    target,
+                    receiver,
                     key,
-                    &p.value,
+                    value,
                     self.current_environment(),
                     self.current_program(),
                 ),

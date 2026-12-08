@@ -272,7 +272,12 @@ export function computed(fn, key, extra) { return fn[key]; }
                         assert!(calls(body, imported_cache));
                     } else {
                         assert!(
-                            !body.iter().any(|op| is_test(op, function) || is_cast_branch(op, function)),
+                            !body.iter().any(|op| matches!(
+                                op,
+                                Operator::StructGet { struct_type_index, field_index }
+                                    if *struct_type_index == function
+                                        && *field_index == GcSnapshotField::FunctionObject.index()
+                            )),
                             "computed reads share runtime admission instead of expanding a function probe"
                         );
                         assert!(calls(body, imported_raw_read));

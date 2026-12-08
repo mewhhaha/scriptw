@@ -231,10 +231,11 @@ impl FunctionBuilder<'_> {
         wrapped_this.set_undefined(function);
         argument.set_undefined(function);
         self.emit_shadow_realm_wrapped_target(&target, function);
+        let base = self.runtime_helper_base;
         let entry = self
             .body_entry_locals()
             .expect("ShadowRealm wrapped callable has its native entry");
-        original_this.copy_from(entry.this_value(), function);
+        entry.copy_this_value_into_value(&original_this, schema, base, function);
         let arguments = schema
             .reserve_gc_local(function)
             .initialize(entry.arguments().load(schema, function), function);

@@ -340,15 +340,42 @@ fn named_data_hits_load_observed_values_before_materializing_the_key() {
                 // On first use, R resolves these intrinsic names and constructs
                 // the site's property record. Subsequent misses use its global.
                 let make = helpers["helper::cached_runtime_property_record"];
-                let key_ordinal = operators[fallback + 1..end].windows(5).find_map(|ops| {
-                    match ops {
-                        [Operator::GlobalGet { global_index: load }, Operator::BrOnNonNull { relative_depth: 0 },
-                         Operator::I32Const { value }, Operator::Call { function_index },
-                         Operator::GlobalSet { global_index: store }]
-                            if *function_index == make && load == store => Some(*value),
+                let key_ordinal = operators[fallback + 1..end]
+                    .windows(6)
+                    .find_map(|ops| match ops {
+                        [Operator::GlobalGet { global_index: load }, Operator::BrOnNonNull { relative_depth: 0 }, Operator::I32Const { value }, Operator::Call { function_index }, Operator::LocalTee { .. }, Operator::GlobalSet { global_index: store }]
+                            if *function_index == make && load == store =>
+                        {
+                            Some(*value)
+                        }
                         _ => None,
-                    }
-                }).unwrap_or_else(|| panic!("{key} in {variant}: miss does not initialize its key's site record"));
+                    })
+                    .or_else(|| {
+                        operators[fallback + 1..end].windows(5).find_map(|ops| match ops {
+                            [Operator::GlobalGet { global_index: load }, Operator::BrOnNonNull { relative_depth: 0 }, Operator::I32Const { value }, Operator::Call { function_index }, Operator::GlobalSet { global_index: store }]
+                                if *function_index == make && load == store =>
+                            {
+                                Some(*value)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .or_else(|| {
+                        operators[fallback + 1..end].windows(7).find_map(|ops| match ops {
+                            [Operator::GlobalGet { global_index: load }, Operator::BrOnNonNull { relative_depth: 0 }, Operator::I32Const { value }, Operator::Call { function_index }, Operator::LocalSet { local_index: a }, Operator::LocalGet { local_index: b }, Operator::GlobalSet { global_index: store }]
+                                if *function_index == make && load == store && a == b =>
+                            {
+                                Some(*value)
+                            }
+                            _ => None,
+                        })
+                    })
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "{key} in {variant}: miss does not initialize its key's site record (make={make}, ops={:?})",
+                            &operators[fallback + 1..end.min(fallback + 25)]
+                        )
+                    });
                 let resolve = helpers["helper::pooled_string_resolve"];
                 for outside in [&operators[..fallback], &operators[end + 1..]] {
                     assert!(!outside.windows(2).any(|ops| matches!(ops,

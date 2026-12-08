@@ -4,37 +4,46 @@ use super::*;
 fn callable_entry_program_operands_are_nonnull_and_follow_existing_semantic_slots() {
     use GcLayout as L;
     use StaticSignature as S;
-    assert_eq!(S::LocalArgumentsFunction.parameter_count(), 15);
-    assert_eq!(S::WideLocalArgumentsFunction.parameter_count(), 29);
-    assert_eq!(S::ExtendedLocalArgumentsFunction.parameter_count(), 45);
+    assert_eq!(S::JavaScriptFunction.parameter_count(), 7);
+    assert_eq!(S::LocalArgumentsFunction.parameter_count(), 7);
+    assert_eq!(S::CountedNarrowFunction.parameter_count(), 8);
+    assert_eq!(S::WideLocalArgumentsFunction.parameter_count(), 13);
+    assert_eq!(S::ExtendedLocalArgumentsFunction.parameter_count(), 17);
     for (signature, program_position, context_position, context_layout, expected_results) in [
         (
             S::JavaScriptFunction,
-            10,
-            9,
+            6,
+            5,
             L::RealmRecord,
-            &VALUE_TYPES[..],
+            &EQREF_TYPES[..],
         ),
         (
             S::LocalArgumentsFunction,
-            14,
-            13,
+            6,
+            5,
             L::RealmRecord,
-            &VALUE_TYPES[..],
+            &EQREF_TYPES[..],
+        ),
+        (
+            S::CountedNarrowFunction,
+            7,
+            6,
+            L::RealmRecord,
+            &EQREF_TYPES[..],
         ),
         (
             S::WideLocalArgumentsFunction,
-            28,
-            27,
+            12,
+            11,
             L::RealmRecord,
-            &VALUE_TYPES[..],
+            &EQREF_TYPES[..],
         ),
         (
             S::ExtendedLocalArgumentsFunction,
-            44,
-            43,
+            16,
+            15,
             L::RealmRecord,
-            &VALUE_TYPES[..],
+            &EQREF_TYPES[..],
         ),
         (
             S::GeneratorFunction,

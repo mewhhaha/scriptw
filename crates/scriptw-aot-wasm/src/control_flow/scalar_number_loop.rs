@@ -5,7 +5,7 @@
 //! abruptly. Entry misses keep the original loop. Compact row misses publish
 //! the completed prefix and resume its original coercions/completion handling.
 use super::*;
-use crate::emit::LocalBindingId;
+use crate::emit::{LocalBindingId, LocalBindingStorage};
 
 mod statements;
 use statements::NumberStatement;
@@ -173,11 +173,17 @@ impl<'a> EntryComparison<'a> {
         for operand in [self.left, self.right] {
             match operand {
                 NumberExpression::Binding(index) => {
-                    builder
-                        .local_binding(bindings[*index].id)
-                        .value()
-                        .scalar()
-                        .load(function);
+                    let id = bindings[*index].id;
+                    match builder.local_binding(id).storage() {
+                        LocalBindingStorage::Unboxed(value) => value.scalar().load(function),
+                        LocalBindingStorage::Packed(_) => {
+                            let schema = builder.runtime_schema();
+                            let bits = schema.reserve_i64_local(function);
+                            builder.emit_read_local_binding_scalar_number_bits(id, bits, function);
+                            bits.load(function);
+                            schema.release_i64_local(bits, function);
+                        }
+                    }
                     function.instruction(&Instruction::F64ReinterpretI64);
                 }
                 NumberExpression::Constant(bits) => {
@@ -648,15 +654,6 @@ impl ScalarNumberLoop {
             if binding.initialized_in_body || reset.is_some_and(|trip| trip.counter == binding.id) {
                 continue;
             }
-            let source = builder.local_binding(binding.id);
-            source.value().tag().load(function);
-            function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-            function.instruction(&Instruction::I32Eq);
-            function.instruction(&Instruction::I32And);
-            if let Some(initialized) = source.initialization_check() {
-                initialized.load(function);
-                function.instruction(&Instruction::I32And);
-            }
             let range = match binding.domain {
                 NumberDomain::Number => None,
                 NumberDomain::Signed32 => Some((i32::MIN as f64, i32::MAX as f64)),
@@ -665,29 +662,92 @@ impl ScalarNumberLoop {
                     Some((-(MAX_SAFE_INTEGER as f64), MAX_SAFE_INTEGER as f64))
                 }
             };
-            if let Some((lower, upper)) = range {
-                for (bound, comparison) in
-                    [(lower, Instruction::F64Ge), (upper, Instruction::F64Le)]
-                {
-                    source.value().scalar().load(function);
-                    function.instruction(&Instruction::F64ReinterpretI64);
-                    function.instruction(&Instruction::F64Const(Ieee64::from(bound)));
-                    function.instruction(&comparison);
+            let source = builder.local_binding(binding.id);
+            match source.storage() {
+                LocalBindingStorage::Unboxed(value) => {
+                    value.tag().load(function);
+                    function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+                    function.instruction(&Instruction::I32Eq);
                     function.instruction(&Instruction::I32And);
+                    if let Some(initialized) = source.initialization_check() {
+                        initialized.load(function);
+                        function.instruction(&Instruction::I32And);
+                    }
+                    if let Some((lower, upper)) = range {
+                        for (bound, comparison) in
+                            [(lower, Instruction::F64Ge), (upper, Instruction::F64Le)]
+                        {
+                            value.scalar().load(function);
+                            function.instruction(&Instruction::F64ReinterpretI64);
+                            function.instruction(&Instruction::F64Const(Ieee64::from(bound)));
+                            function.instruction(&comparison);
+                            function.instruction(&Instruction::I32And);
+                        }
+                        value.scalar().load(function);
+                        function.instruction(&Instruction::F64ReinterpretI64);
+                        value.scalar().load(function);
+                        function.instruction(&Instruction::F64ReinterpretI64);
+                        function.instruction(&Instruction::F64Trunc);
+                        function.instruction(&Instruction::F64Eq);
+                        function.instruction(&Instruction::I32And);
+                        // Integer locals cannot preserve the sign of zero, including
+                        // a written binding in a loop whose first test is false.
+                        value.scalar().load(function);
+                        function.instruction(&Instruction::I64Const(i64::MIN));
+                        function.instruction(&Instruction::I64Ne);
+                        function.instruction(&Instruction::I32And);
+                    }
                 }
-                source.value().scalar().load(function);
-                function.instruction(&Instruction::F64ReinterpretI64);
-                source.value().scalar().load(function);
-                function.instruction(&Instruction::F64ReinterpretI64);
-                function.instruction(&Instruction::F64Trunc);
-                function.instruction(&Instruction::F64Eq);
-                function.instruction(&Instruction::I32And);
-                // Integer locals cannot preserve the sign of zero, including
-                // a written binding in a loop whose first test is false.
-                source.value().scalar().load(function);
-                function.instruction(&Instruction::I64Const(i64::MIN));
-                function.instruction(&Instruction::I64Ne);
-                function.instruction(&Instruction::I32And);
+                LocalBindingStorage::Packed(_) => {
+                    let schema = builder.runtime_schema();
+                    let bits = schema.reserve_i64_local(function);
+                    let ok = schema.reserve_i32_local(function);
+                    ok.set_constant(0, function);
+                    function.instruction(&Instruction::Block(BlockType::Empty));
+                    let miss = function.label_depth();
+                    if let Some(initialized) = source.initialization_check() {
+                        initialized.load(function);
+                        function.instruction(&Instruction::I32Eqz);
+                        function.branch_if_to_label(miss);
+                    }
+                    builder.emit_read_local_binding_number_bits_or_branch(
+                        binding.id,
+                        bits,
+                        miss,
+                        function,
+                    );
+                    if let Some((lower, upper)) = range {
+                        for (bound, comparison) in
+                            [(lower, Instruction::F64Ge), (upper, Instruction::F64Le)]
+                        {
+                            bits.load(function);
+                            function.instruction(&Instruction::F64ReinterpretI64);
+                            function.instruction(&Instruction::F64Const(Ieee64::from(bound)));
+                            function.instruction(&comparison);
+                            function.instruction(&Instruction::I32Eqz);
+                            function.branch_if_to_label(miss);
+                        }
+                        bits.load(function);
+                        function.instruction(&Instruction::F64ReinterpretI64);
+                        bits.load(function);
+                        function.instruction(&Instruction::F64ReinterpretI64);
+                        function.instruction(&Instruction::F64Trunc);
+                        function.instruction(&Instruction::F64Ne);
+                        function.branch_if_to_label(miss);
+                        // Integer locals cannot preserve the sign of zero, including
+                        // a written binding in a loop whose first test is false.
+                        bits.load(function);
+                        function.instruction(&Instruction::I64Const(i64::MIN));
+                        function.instruction(&Instruction::I64Eq);
+                        function.branch_if_to_label(miss);
+                    }
+                    ok.set_constant(1, function);
+                    function.instruction(&Instruction::End);
+                    ok.load(function);
+                    function.instruction(&Instruction::I32And);
+                    schema.release_i32_local(ok, function);
+                    schema.release_i64_local(bits, function);
+                }
             }
         }
         let mut fact = None;
@@ -1915,10 +1975,19 @@ impl FunctionBuilder<'_> {
                 } else if binding.initialized_in_body {
                     function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
                 } else {
-                    self.local_binding(binding.id)
-                        .value()
-                        .scalar()
-                        .load(function);
+                    match self.local_binding(binding.id).storage() {
+                        LocalBindingStorage::Unboxed(value) => value.scalar().load(function),
+                        LocalBindingStorage::Packed(_) => {
+                            let bits = schema.reserve_i64_local(function);
+                            self.emit_read_local_binding_scalar_number_bits(
+                                binding.id,
+                                bits,
+                                function,
+                            );
+                            bits.load(function);
+                            schema.release_i64_local(bits, function);
+                        }
+                    }
                     function.instruction(&Instruction::F64ReinterpretI64);
                 }
                 let local = match binding.domain {
@@ -2022,14 +2091,25 @@ impl FunctionBuilder<'_> {
                     iterated.load(function);
                     self.open_frame(ControlFrameKind::If, function);
                 }
-                local.load_number(function);
-                function.instruction(&Instruction::I64ReinterpretF64);
-                let value = self.local_binding(binding.id).value();
-                value.scalar().store(function);
-                if binding.initialized_in_body
-                    || reset.is_some_and(|trip| trip.counter == binding.id)
-                {
-                    value.set_number(value.scalar(), function);
+                match self.local_binding(binding.id).storage() {
+                    LocalBindingStorage::Unboxed(value) => {
+                        local.load_number(function);
+                        function.instruction(&Instruction::I64ReinterpretF64);
+                        value.scalar().store(function);
+                        if binding.initialized_in_body
+                            || reset.is_some_and(|trip| trip.counter == binding.id)
+                        {
+                            value.set_number(value.scalar(), function);
+                        }
+                    }
+                    LocalBindingStorage::Packed(_) => {
+                        let bits = schema.reserve_i64_local(function);
+                        local.load_number(function);
+                        function.instruction(&Instruction::I64ReinterpretF64);
+                        bits.store(function);
+                        self.emit_write_local_binding_number_bits(binding.id, bits, function);
+                        schema.release_i64_local(bits, function);
+                    }
                 }
                 if binding.initialized_in_body {
                     self.pop_control(ControlFrameKind::If);

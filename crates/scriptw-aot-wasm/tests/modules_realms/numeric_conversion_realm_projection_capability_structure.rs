@@ -119,7 +119,7 @@ fn explicit_helper_callable_and_environment_sources_share_one_checked_projection
         ("ValueToPrimitiveNumber", "value_to_primitive_number"),
         ("ValueToPrimitiveString", "value_to_primitive_string"),
     ] {
-        assert!(helpers.contains(&format!("{operation}/{operation}Arguments/{operation}Parameters/\"{name}\"{{input:Value,caller_environment:(RefEnvironmentNullable),caller_program:Program}}=>Completion;")));
+        assert!(helpers.contains(&format!("{operation}/{operation}Arguments/{operation}Parameters/\"{name}\"{{input:Value,caller_environment:(RefEnvironmentNullable),caller_program:Program}}=>Value;")));
     }
     let operations = normalized(OPERATIONS_SOURCE);
     for operation in [

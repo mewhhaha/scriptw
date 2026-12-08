@@ -188,6 +188,10 @@ pub(super) fn inline_small_functions(script: &mut ScriptIr, is_module: bool) {
                 .unwrap_or_default();
 
             let caller_nodes = count_block_nodes(&script.functions[idx].body);
+            let caller_preserves_tail_calls = script.functions[idx].strict
+                && !script.functions[idx].is_derived_constructor
+                && script.functions[idx].protocol.execution_kind()
+                    == crate::FunctionExecutionKind::Ordinary;
             let mut ctx = CallerInlineContext {
                 caller_proof_owner: Some(&caller_proof_owner),
                 caller_builtin_facts: caller_builtin_facts.as_deref(),
@@ -199,6 +203,7 @@ pub(super) fn inline_small_functions(script: &mut ScriptIr, is_module: bool) {
                 def_locations: &def_locations,
                 module_unwritten_fn_bindings: &module_unwritten_fn_bindings,
                 is_module,
+                caller_preserves_tail_calls,
                 caller_nodes,
                 next_site_id: &mut next_site_id,
                 changed: false,
@@ -857,6 +862,7 @@ struct CallerInlineContext<'a> {
     def_locations: &'a BTreeMap<FunctionId, FunctionDefLocation>,
     module_unwritten_fn_bindings: &'a BTreeSet<String>,
     is_module: bool,
+    caller_preserves_tail_calls: bool,
     caller_nodes: usize,
     next_site_id: &'a mut usize,
     changed: bool,
@@ -1126,9 +1132,18 @@ impl<'a> CallerInlineContext<'a> {
             }
             StatementIr::DeclarationEvaluation(e)
             | StatementIr::Expression(e)
-            | StatementIr::Throw(e)
-            | StatementIr::Return(e) => {
+            | StatementIr::Throw(e) => {
                 self.inline_expr(e, known_fns, active, depth, env_depth);
+            }
+            StatementIr::Return(e) => {
+                self.inline_expr_inner(
+                    e,
+                    known_fns,
+                    active,
+                    depth,
+                    env_depth,
+                    self.caller_preserves_tail_calls && depth == 0,
+                );
             }
             StatementIr::GeneratorYield { value, .. } | StatementIr::AsyncAwait { value, .. } => {
                 self.inline_expr(value, known_fns, active, depth, env_depth);
@@ -1369,6 +1384,18 @@ impl<'a> CallerInlineContext<'a> {
         depth: usize,
         env_depth: usize,
     ) {
+        self.inline_expr_inner(expr, known_fns, active, depth, env_depth, false);
+    }
+
+    fn inline_expr_inner(
+        &mut self,
+        expr: &mut TypedExpr,
+        known_fns: &BTreeMap<String, KnownFnBinding>,
+        active: &mut Vec<FunctionId>,
+        depth: usize,
+        env_depth: usize,
+        in_tail_position: bool,
+    ) {
         // First recurse into existing `GuardedInlineCall` bodies with propagated
         // callback parameter knowledge (Round 2 / Round 3), WITHOUT touching
         // `fallback_args` so cold fallbacks stay compact.
@@ -1405,10 +1432,42 @@ impl<'a> CallerInlineContext<'a> {
         }
 
         // Recurse into children of other expressions first (post-order within a
-        // single expression so arguments are processed cleanly).
-        super::map_expr_children_mut(&mut expr.expr, &mut |child| {
-            self.inline_expr(child, known_fns, active, depth, env_depth);
-        });
+        // single expression so arguments are processed cleanly), propagating
+        // strict tail position only to ECMA-262 15.10.2 tail subexpressions.
+        if in_tail_position {
+            match &mut expr.expr {
+                ExprIr::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    self.inline_expr(condition, known_fns, active, depth, env_depth);
+                    self.inline_expr_inner(then_expr, known_fns, active, depth, env_depth, true);
+                    self.inline_expr_inner(else_expr, known_fns, active, depth, env_depth, true);
+                }
+                ExprIr::LogicalShortCircuit { lhs, rhs, .. } => {
+                    self.inline_expr(lhs, known_fns, active, depth, env_depth);
+                    self.inline_expr_inner(rhs, known_fns, active, depth, env_depth, true);
+                }
+                ExprIr::Comma { lhs, rhs } => {
+                    self.inline_expr(lhs, known_fns, active, depth, env_depth);
+                    self.inline_expr_inner(rhs, known_fns, active, depth, env_depth, true);
+                }
+                ExprIr::MaterializeBinding { value, body, .. } => {
+                    self.inline_expr(value, known_fns, active, depth, env_depth);
+                    self.inline_expr_inner(body, known_fns, active, depth, env_depth, true);
+                }
+                _ => {
+                    super::map_expr_children_mut(&mut expr.expr, &mut |child| {
+                        self.inline_expr(child, known_fns, active, depth, env_depth);
+                    });
+                }
+            }
+        } else {
+            super::map_expr_children_mut(&mut expr.expr, &mut |child| {
+                self.inline_expr(child, known_fns, active, depth, env_depth);
+            });
+        }
 
         if depth >= MAX_INLINE_DEPTH {
             return;
@@ -1485,6 +1544,12 @@ impl<'a> CallerInlineContext<'a> {
             args,
             direct,
         );
+        // Never inline a non-Closed callee into a strict-mode proper tail call:
+        // wrapping a body that itself calls functions inside a GuardedInlineCall
+        // cleanup frame would defeat PTC (e.g. mutual recursion via Math.imul).
+        if in_tail_position && inlined.effects != InlineCallEffects::Closed {
+            return;
+        }
 
         let outer_info = if direct {
             refine_direct_return_info(expr.value_info(), &inlined.value_info)
@@ -3599,6 +3664,7 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
     // iff EVERY body instantiating it does so in a single top-level declaration
     // whose binding is used ONLY as `callee` of `direct == true`
     // `GuardedInlineCall` sites.
+    let allow_sloppy_activation_elision = !script_may_observe_legacy_reflection(script);
     let mut eliminated_function_ids = BTreeSet::<FunctionId>::new();
     let mut removals_by_fn = BTreeMap::<usize, (Vec<usize>, BTreeSet<String>)>::new();
 
@@ -3650,6 +3716,7 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
                 check_binding_uses_in_stmt(
                     s,
                     &binding_name,
+                    allow_sloppy_activation_elision,
                     &mut has_direct_use,
                     &mut has_non_direct_use,
                 );
@@ -3719,29 +3786,83 @@ fn demote_dead_direct_only_closures(script: &mut ScriptIr) {
         if f.eval_environment.is_some()
             || f.resumable_plan.is_some()
             || f.generator_plan.is_some()
+            || f.is_derived_constructor
+            || !matches!(
+                f.protocol,
+                crate::FunctionProtocolIr::OrdinaryCallOnly
+                    | crate::FunctionProtocolIr::OrdinaryCallAndConstruct
+                    | crate::FunctionProtocolIr::Arrow
+                    | crate::FunctionProtocolIr::ObjectMethod(crate::FunctionExecutionKind::Ordinary)
+                    | crate::FunctionProtocolIr::ObjectGetter
+                    | crate::FunctionProtocolIr::ObjectSetter
+                    | crate::FunctionProtocolIr::ClassConstructor
+                    | crate::FunctionProtocolIr::ClassMethod(crate::FunctionExecutionKind::Ordinary)
+                    | crate::FunctionProtocolIr::ClassGetter
+                    | crate::FunctionProtocolIr::ClassSetter
+            )
             || f.owned_env_bindings.is_empty()
         {
             continue;
         }
-        // In sloppy functions, simple formal parameters stay in slots `0..k`
-        // for potential legacy `Function.prototype.arguments` mapping; only
-        // demote dead non-parameter capture-only bindings (e.g. `buckets`).
-        // In strict functions, all uncaptured bindings can be removed cleanly.
+        // Compiler-private bindings (containing `.` — e.g. `$.arguments`,
+        // `$.this`, `$new.target`, `$.homeObject`, `$derived.*`, generated
+        // slots) must never be dropped. In sloppy functions, simple formal
+        // parameters stay in slots `0..k` for potential legacy
+        // `Function.prototype.arguments` mapping; only demote dead trailing
+        // non-parameter capture-only bindings (e.g. `buckets`).
         let keep_binding = |b: &crate::OwnedEnvBindingIr| -> bool {
-            live_captured_names.contains(&b.name)
+            b.name.contains(crate::PRIVATE_BINDING_NAME_MARK)
+                || live_captured_names.contains(&b.name)
                 || (!f.strict && f.params.iter().any(|p| p.binds(&b.name)))
         };
-        let all_kept = f.owned_env_bindings.iter().all(keep_binding);
-        if !all_kept {
-            // Only remove trailing dead bindings (preserving slot indices of
-            // any retained bindings so existing capture slot numbers stay exact!).
-            let any_live_non_param_capture = f.owned_env_bindings.iter().any(|b| {
-                live_captured_names.contains(&b.name)
-                    && (f.strict || !f.params.iter().any(|p| p.binds(&b.name)))
+        // Only trim a strictly trailing contiguous suffix of slots so every
+        // surviving binding keeps its exact original slot index (`0..new_len`).
+        let new_len = f
+            .owned_env_bindings
+            .iter()
+            .filter(|b| keep_binding(b))
+            .map(|b| b.slot as usize + 1)
+            .max()
+            .unwrap_or(0);
+        if new_len >= f.owned_env_bindings.len() {
+            continue;
+        }
+        if new_len == 0 {
+            let has_function_body_env = f.body.statements.iter().any(|statement| {
+                matches!(
+                    statement,
+                    StatementIr::Block(body)
+                        if body.lexical_environment.as_ref().is_some_and(|environment| matches!(
+                            environment.initialization,
+                            crate::LexicalEnvironmentInitializationIr::FunctionBody { .. }
+                        ))
+                )
             });
-            if !any_live_non_param_capture {
-                f.owned_env_bindings.retain(keep_binding);
+            let mut nested_fns = BTreeSet::new();
+            collect_all_function_value_refs_in_block(&f.body, &mut nested_fns);
+            for param in &f.params {
+                if let Some(default_init) = &param.default_init {
+                    collect_all_function_value_refs_in_expr(default_init, &mut nested_fns);
+                }
             }
+            // Clearing `owned_env_bindings` to empty skips allocating `f`'s
+            // activation Environment record when `!has_function_body_env`,
+            // shifting outer hop counts by -1. Only clear when `f` retains no
+            // nested closures and every capture on `f` itself can shift safely.
+            if !has_function_body_env {
+                if !nested_fns.is_empty()
+                    || !f.captured_bindings.iter().all(|c| c.hops >= 1)
+                {
+                    continue;
+                }
+                for capture in &mut f.captured_bindings {
+                    capture.hops -= 1;
+                }
+            }
+            f.owned_env_bindings.clear();
+        } else {
+            f.owned_env_bindings
+                .retain(|b| (b.slot as usize) < new_len);
         }
     }
 }
@@ -3787,20 +3908,80 @@ fn clear_dead_direct_callee(expr: &mut TypedExpr, dead_bindings: &BTreeSet<Strin
     });
 }
 
+fn script_may_observe_legacy_reflection(script: &ScriptIr) -> bool {
+    // A `new Function(...)` unit lowers to a single bare `FunctionValue`
+    // expression in `script.body` and runs inside an arbitrary host realm whose
+    // outer functions may inspect `.caller` / `.arguments`.
+    if script.body.statements.len() == 1
+        && matches!(
+            script.body.statements[0],
+            StatementIr::Expression(TypedExpr {
+                expr: ExprIr::FunctionValue(_),
+                ..
+            })
+        )
+    {
+        return true;
+    }
+    let mut observed = false;
+    let mut check_expr = |expr: &TypedExpr| {
+        if observed {
+            return;
+        }
+        match &expr.expr {
+            ExprIr::String(s) if matches!(s.as_str(), "caller" | "arguments") => {
+                observed = true;
+            }
+            ExprIr::PropertyRead {
+                key: PropertyKeyIr::StaticString(s),
+                ..
+            } if matches!(s.as_str(), "caller" | "arguments") => {
+                observed = true;
+            }
+            ExprIr::CallIndirect {
+                direct_eval: Some(_),
+                ..
+            } => {
+                observed = true;
+            }
+            _ => {}
+        }
+    };
+    for_each_script_body(script, |body| {
+        for stmt in &body.statements {
+            visit_stmt_exprs_ro(stmt, &mut check_expr);
+        }
+    });
+    for f in &script.functions {
+        for stmt in &f.body.statements {
+            visit_stmt_exprs_ro(stmt, &mut check_expr);
+        }
+    }
+    observed
+}
+
 fn check_binding_uses_in_stmt(
     stmt: &StatementIr,
     target: &str,
+    allow_sloppy_activation_elision: bool,
     has_direct_use: &mut bool,
     has_non_direct_use: &mut bool,
 ) {
     visit_stmt_exprs_ro(stmt, &mut |expr| {
-        check_binding_uses_in_expr(expr, target, has_direct_use, has_non_direct_use);
+        check_binding_uses_in_expr(
+            expr,
+            target,
+            allow_sloppy_activation_elision,
+            has_direct_use,
+            has_non_direct_use,
+        );
     });
 }
 
 fn check_binding_uses_in_expr(
     expr: &TypedExpr,
     target: &str,
+    allow_sloppy_activation_elision: bool,
     has_direct_use: &mut bool,
     has_non_direct_use: &mut bool,
 ) {
@@ -3820,7 +4001,11 @@ fn check_binding_uses_in_expr(
             }
         }
         ExprIr::GuardedInlineCall(inline) => {
-            if inline.direct
+            let can_elide_direct = inline.direct
+                && (allow_sloppy_activation_elision
+                    || inline.strict
+                    || inline.effects != InlineCallEffects::SloppyActivation);
+            if can_elide_direct
                 && matches!(&inline.callee.expr, ExprIr::Identifier(name) if name == target)
             {
                 *has_direct_use = true;
@@ -3828,6 +4013,7 @@ fn check_binding_uses_in_expr(
                 check_binding_uses_in_expr(
                     &inline.callee,
                     target,
+                    allow_sloppy_activation_elision,
                     has_direct_use,
                     has_non_direct_use,
                 );
@@ -3836,22 +4022,41 @@ fn check_binding_uses_in_expr(
                 check_binding_uses_in_expr(
                     &param.arg,
                     target,
+                    allow_sloppy_activation_elision,
                     has_direct_use,
                     has_non_direct_use,
                 );
             }
             for stmt in &inline.body {
-                check_binding_uses_in_stmt(stmt, target, has_direct_use, has_non_direct_use);
+                check_binding_uses_in_stmt(
+                    stmt,
+                    target,
+                    allow_sloppy_activation_elision,
+                    has_direct_use,
+                    has_non_direct_use,
+                );
             }
             for arg in &inline.fallback_args {
-                check_binding_uses_in_expr(arg, target, has_direct_use, has_non_direct_use);
+                check_binding_uses_in_expr(
+                    arg,
+                    target,
+                    allow_sloppy_activation_elision,
+                    has_direct_use,
+                    has_non_direct_use,
+                );
             }
             return;
         }
         _ => {}
     }
     visit_expr_children_ro(&expr.expr, &mut |child| {
-        check_binding_uses_in_expr(child, target, has_direct_use, has_non_direct_use);
+        check_binding_uses_in_expr(
+            child,
+            target,
+            allow_sloppy_activation_elision,
+            has_direct_use,
+            has_non_direct_use,
+        );
     });
 }
 

@@ -403,12 +403,12 @@ fn counted_narrow_calls_keep_one_source_body_and_a_full_vector_adapter() {
         let (_, vector_signature) = signature(adapter);
         assert_eq!(
             narrow_signature.params().len(),
-            15,
-            "{name} uses the narrow ABI"
+            8,
+            "{name} uses the counted narrow ABI"
         );
         assert_eq!(
             vector_signature.params().len(),
-            11,
+            7,
             "{name} keeps the ordinary adapter"
         );
         assert_eq!(vector_signature.results(), narrow_signature.results());
@@ -416,7 +416,7 @@ fn counted_narrow_calls_keep_one_source_body_and_a_full_vector_adapter() {
             adapter.calls().contains(&target.index),
             "{name} routes vector calls to the one source body"
         );
-        let ValType::Ref(argv) = vector_signature.params()[8] else {
+        let ValType::Ref(argv) = vector_signature.params()[4] else {
             panic!("{name} adapter accepts the original argument vector");
         };
         let HeapType::Concrete(UnpackedIndex::Module(argv)) = argv.heap_type() else {

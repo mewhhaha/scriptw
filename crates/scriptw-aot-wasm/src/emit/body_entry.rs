@@ -307,21 +307,11 @@ impl<'a> FunctionBuilder<'a> {
             }
             let value = schema.reserve_value_local(function);
             if let Some(slot) = self.owned_env_slot(LEXICAL_THIS_NAME) {
-                value.copy_from(
-                    self.body_entry_locals()
-                        .expect("callable owns its entry")
-                        .this_value(),
-                    function,
-                );
+                self.emit_entry_this_into_value(&value, function).expect("callable entry");
                 self.write_env_slot_from_locals(slot, 0, &value, function);
             }
             if let Some(slot) = self.owned_env_slot(LEXICAL_NEW_TARGET_NAME) {
-                value.copy_from(
-                    self.body_entry_locals()
-                        .expect("callable owns its entry")
-                        .new_target(),
-                    function,
-                );
+                self.emit_entry_new_target_into_value(&value, function).expect("callable entry");
                 self.write_env_slot_from_locals(slot, 0, &value, function);
             }
             if let Some(slot) = self.owned_env_slot(LEXICAL_HOME_OBJECT_NAME) {
@@ -636,10 +626,10 @@ impl<'a> FunctionBuilder<'a> {
         value.set_scalar(crate::gc_types::ScalarValue::Boolean(false), function);
         self.write_env_slot_from_locals(status, 0, &value, function);
         let entry = "derived constructor owns an entry";
-        value.copy_from(
-            self.body_entry_locals().expect(entry).new_target(),
-            function,
-        );
+        let base = self.runtime_helper_base;
+        self.body_entry_locals()
+            .expect(entry)
+            .copy_new_target_into_value(&value, schema, base, function);
         self.write_env_slot_from_locals(new_target, 0, &value, function);
         let fn_obj = self
             .body_entry_locals()

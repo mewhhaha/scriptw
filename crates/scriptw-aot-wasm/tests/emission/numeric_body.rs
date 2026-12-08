@@ -55,7 +55,7 @@ fn unchanged_assigned_step_uses_its_existing_entry_and_one_immediate_cell_write(
             for source in functions {
                 assert!(source.strict);
                 let (index,body)=p.named(&name(source));
-                assert_eq!(p.function_type(index).params().len(),15,"the original local entry remains canonical");
+                assert_eq!(p.function_type(index).params().len(),7,"the original local entry remains canonical");
                 let actual=writes(body,cell);
                 if expected==1 {
                     // The Number prefix writes first; the unchanged fallback

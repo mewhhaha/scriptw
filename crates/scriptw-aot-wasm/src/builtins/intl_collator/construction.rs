@@ -32,14 +32,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<ReservedCollatorObject, EmitError> {
         let schema = self.runtime_schema();
         let target = schema.reserve_value_local(function);
-        target.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("Collator constructor lacks actual callable entry")
-                })?
-                .new_target(),
-            function,
-        );
+        self.emit_entry_new_target_into_value(&target, function)?;
         let prototype = schema.reserve_value_local(function);
         let pending = schema.reserve_completion(function);
         pending.initialize(function);

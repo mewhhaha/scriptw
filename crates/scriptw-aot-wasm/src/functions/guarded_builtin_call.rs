@@ -24,7 +24,7 @@ macro_rules! guarded_builtin_helper {
             let p = self.helper_parameters::<$params>(&mut f);
             let miss = self.open_frame(ControlFrameKind::Block, &mut f);
             self.rarely_taken(miss, &mut f);
-            let result = s.reserve_completion(&mut f);
+            let output = s.reserve_eqref_local(&mut f);
             match GuardedBuiltinCall1::$builtin {
                 GuardedBuiltinCall1::JsonStringify => self
                     .emit_guarded_json_call::<WideLocalArgumentsCallable>(
@@ -33,7 +33,7 @@ macro_rules! guarded_builtin_helper {
                         &p.this_value,
                         &p.first,
                         &p.caller_execution_realm,
-                        &result,
+                        &output,
                         miss,
                         &mut f,
                     )?,
@@ -44,7 +44,7 @@ macro_rules! guarded_builtin_helper {
                         &p.this_value,
                         &p.first,
                         &p.caller_execution_realm,
-                        &result,
+                        &output,
                         miss,
                         &mut f,
                     )?,
@@ -52,18 +52,18 @@ macro_rules! guarded_builtin_helper {
                     &p.callee,
                     &p.first,
                     &p.caller_execution_realm,
-                    &result,
+                    &output,
                     miss,
                     &mut f,
                 )?,
             }
-            result.emit(&mut f);
-            result.clear(&mut f);
+            output.load(&mut f);
+            output.release(&mut f);
             f.instruction(&Instruction::Return);
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             f.rarely_reached();
-            s.return_call_helper(
+            s.return_call_eq_helper(
                 LocalCall1Arguments::new(
                     &p.callee,
                     &p.this_value,
@@ -94,20 +94,23 @@ macro_rules! guarded_predicate_helper {
             let p = self.helper_parameters::<$params>(&mut f);
             let miss = self.open_frame(ControlFrameKind::Block, &mut f);
             self.rarely_taken(miss, &mut f);
-            self.emit_standard_builtin_or_branch(&p.callee, StandardBuiltinId::$builtin, miss, &mut f);
+            self.emit_standard_builtin_eq_or_branch(&p.callee, StandardBuiltinId::$builtin, miss, &mut f);
             let answer = s.reserve_i32_local(&mut f);
             self.$kernel($(&p.$arg,)+ answer, miss, &mut f)?;
-            let result = s.reserve_completion(&mut f);
-            result.value().set_boolean(answer, &mut f);
-            result.set_normal(result.value(), &mut f);
-            result.emit(&mut f);
-            result.clear(&mut f);
+            answer.load(&mut f);
             s.release_i32_local(answer, &mut f);
+            f.instruction(&Instruction::If(BlockType::Result(ValType::Ref(
+                wasm_encoder::RefType::EQREF,
+            ))));
+            let _ = s.packed_true(&mut f);
+            f.instruction(&Instruction::Else);
+            let _ = s.packed_false(&mut f);
+            f.instruction(&Instruction::End);
             f.instruction(&Instruction::Return);
             self.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             f.rarely_reached();
-            s.return_call_helper(
+            s.return_call_eq_helper(
                 $fallback::new(
                     &p.callee, &p.this_value, $(&p.$arg,)+ &p.caller_execution_realm,
                     &p.caller_environment, self.current_program(),
@@ -124,6 +127,117 @@ macro_rules! guarded_predicate_helper {
 }
 
 impl FunctionBuilder<'_> {
+    /// Packed `EqRefLocal` counterpart of `emit_standard_builtin_or_branch`.
+    pub(super) fn emit_standard_builtin_eq_or_branch(
+        &self,
+        value: &EqRefLocal,
+        builtin: StandardBuiltinId,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let callable = schema.reserve_non_null_gc_local(function).initialize(
+            value.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(miss),
+                function,
+            ),
+            function,
+        );
+        let code = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, function)
+                .reference(),
+            function,
+        );
+        callable.clear(function);
+        schema
+            .field(ExecutableCodeSchema::KIND)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(
+            ExecutableCodeKind::StandardBuiltin.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        schema
+            .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(builtin.encode()));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        code.clear(function);
+    }
+
+    /// Packed `EqRefLocal` counterpart of `emit_realm_standard_builtin_callable_or_branch`.
+    pub(super) fn emit_realm_standard_builtin_callable_eq_or_branch(
+        &self,
+        value: &EqRefLocal,
+        builtin: StandardBuiltinId,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) -> GcLocal<FunctionObject> {
+        let schema = self.runtime_schema();
+        let callable = schema.reserve_non_null_gc_local(function).initialize(
+            value.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(miss),
+                function,
+            ),
+            function,
+        );
+        let code = schema.reserve_non_null_gc_local(function).initialize(
+            schema
+                .field(FunctionObjectSchema::CODE)
+                .read(&callable, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(ExecutableCodeSchema::KIND)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(
+            ExecutableCodeKind::StandardBuiltin.encode(),
+        ));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        schema
+            .field(ExecutableCodeSchema::STANDARD_BUILTIN)
+            .read(&code, schema, function);
+        function.instruction(&Instruction::I32Const(builtin.encode()));
+        function.instruction(&Instruction::I32Ne);
+        self.emit_branch_if_to_target(miss, function);
+        code.clear(function);
+        let context = schema
+            .field(FunctionObjectSchema::CONTEXT)
+            .read(&callable, schema, function)
+            .reference();
+        schema
+            .field(FunctionContextSchema::REALM)
+            .read_top(context, function);
+        let _ = realm.load(schema, function);
+        function.instruction(&Instruction::RefEq);
+        function.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(miss, function);
+        callable
+    }
+
+    /// Packed `EqRefLocal` counterpart of `emit_realm_standard_builtin_or_branch`.
+    pub(super) fn emit_realm_standard_builtin_eq_or_branch(
+        &self,
+        value: &EqRefLocal,
+        builtin: StandardBuiltinId,
+        realm: &GcLocal<RealmRecord>,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let callable = self.emit_realm_standard_builtin_callable_eq_or_branch(
+            value, builtin, realm, miss, function,
+        );
+        callable.clear(function);
+    }
+
     guarded_predicate_helper!(
         compile_object_has_own_guarded2_helper,
         ObjectHasOwnGuarded2Parameters,
@@ -151,8 +265,8 @@ impl FunctionBuilder<'_> {
 
     fn emit_guarded_has_own(
         &mut self,
-        object: &ValueLocals,
-        key: &ValueLocals,
+        object: &EqRefLocal,
+        key: &EqRefLocal,
         answer: I32Local,
         miss: ControlTarget,
         f: &mut Function,
@@ -227,46 +341,90 @@ impl FunctionBuilder<'_> {
         Ok(())
     }
 
-    fn emit_number_is_finite(&self, value: &ValueLocals, f: &mut Function) {
-        value.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-        f.instruction(&Instruction::I32Eq);
-        value.scalar().load(f);
+    fn emit_guarded_is_finite(
+        &mut self,
+        value: &EqRefLocal,
+        answer: I32Local,
+        _: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        let s = self.runtime_schema();
+        answer.set_constant(0, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        // Every i31ref is a finite signed 31-bit integer.
+        value.load(f);
+        f.instruction(&Instruction::RefTestNonNull(
+            wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::I31,
+            },
+        ));
+        self.open_frame(ControlFrameKind::If, f);
+        answer.set_constant(1, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let boxed = value.cast_or_branch::<BoxedNumber>(
+            s,
+            self.local_branch_label(done),
+            f,
+        );
+        s.field(BoxedNumberSchema::BITS).read_top(boxed, f);
         f.instruction(&Instruction::F64ReinterpretI64);
         f.instruction(&Instruction::F64Abs);
         f.instruction(&Instruction::F64Const(Ieee64::from(f64::INFINITY)));
         f.instruction(&Instruction::F64Lt);
-        f.instruction(&Instruction::I32And);
-    }
-
-    fn emit_guarded_is_finite(
-        &self,
-        value: &ValueLocals,
-        answer: I32Local,
-        _: ControlTarget,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        self.emit_number_is_finite(value, f);
         answer.store(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         Ok(())
     }
 
     fn emit_guarded_is_integer(
-        &self,
-        value: &ValueLocals,
+        &mut self,
+        value: &EqRefLocal,
         answer: I32Local,
         _: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
-        self.emit_number_is_finite(value, f);
-        value.scalar().load(f);
+        let s = self.runtime_schema();
+        answer.set_constant(0, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        // Every i31ref is a finite signed 31-bit integer.
+        value.load(f);
+        f.instruction(&Instruction::RefTestNonNull(
+            wasm_encoder::HeapType::Abstract {
+                shared: false,
+                ty: wasm_encoder::AbstractHeapType::I31,
+            },
+        ));
+        self.open_frame(ControlFrameKind::If, f);
+        answer.set_constant(1, f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let boxed = value.cast_or_branch::<BoxedNumber>(
+            s,
+            self.local_branch_label(done),
+            f,
+        );
+        let num = s.reserve_f64_local(f);
+        s.field(BoxedNumberSchema::BITS).read_top(boxed, f);
         f.instruction(&Instruction::F64ReinterpretI64);
+        num.store(f);
+        num.load(f);
+        f.instruction(&Instruction::F64Abs);
+        f.instruction(&Instruction::F64Const(Ieee64::from(f64::INFINITY)));
+        f.instruction(&Instruction::F64Lt);
+        num.load(f);
         f.instruction(&Instruction::F64Trunc);
-        value.scalar().load(f);
-        f.instruction(&Instruction::F64ReinterpretI64);
+        num.load(f);
         f.instruction(&Instruction::F64Eq);
         f.instruction(&Instruction::I32And);
         answer.store(f);
+        s.release_f64_local(num, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
         Ok(())
     }
 
@@ -290,11 +448,11 @@ impl FunctionBuilder<'_> {
     fn emit_guarded_json_call<R: LocalArgumentsCallableRole>(
         &mut self,
         builtin: StandardBuiltinId,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        first: &ValueLocals,
+        callee: &EqRefLocal,
+        receiver: &EqRefLocal,
+        first: &EqRefLocal,
         realm: &GcLocal<RealmRecord>,
-        result: &CompletionLocals,
+        output: &EqRefLocal,
         miss: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -309,9 +467,9 @@ impl FunctionBuilder<'_> {
             return Ok(());
         };
         let s = self.runtime_schema();
-        let callable =
-            self.emit_realm_standard_builtin_callable_or_branch(callee, builtin, realm, miss, f);
-        let helper_base = self.runtime_helper_base()?;
+        let callable = self.emit_realm_standard_builtin_callable_eq_or_branch(
+            callee, builtin, realm, miss, f,
+        );
         match builtin {
             StandardBuiltinId::JsonStringify => {
                 // Fast path: flat plain compact objects (<= 6 primitive / short
@@ -319,8 +477,24 @@ impl FunctionBuilder<'_> {
                 // zero `active_source_function` traffic, and no second call.
                 let done = self.open_frame(ControlFrameKind::Block, f);
                 let general = self.open_frame(ControlFrameKind::Block, f);
-                self.emit_json_stringify_compact_fast_or_branch(first, result.value(), general, f)?;
-                result.set_normal(result.value(), f);
+                let obj = s.reserve_non_null_gc_local(f).initialize(
+                    first.sealed_reference_or_branch::<OrdinaryObject>(
+                        s,
+                        self.local_branch_label(general),
+                        f,
+                    ),
+                    f,
+                );
+                let first_val = s.reserve_value_local(f);
+                first_val.set_reference(&obj, s, f);
+                obj.clear(f);
+                let fast_val = s.reserve_value_local(f);
+                self.emit_json_stringify_compact_fast_or_branch(
+                    &first_val, &fast_val, general, f,
+                )?;
+                output.copy_from(fast_val.reference(), f);
+                fast_val.clear(f);
+                first_val.clear(f);
                 self.emit_branch_to_target(done, f);
                 self.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
@@ -339,12 +513,13 @@ impl FunctionBuilder<'_> {
                     std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
                 ));
                 LocalArgumentCallInputs::<R>::call(
+                    &callable,
                     receiver,
                     &[first],
                     realm,
                     self.current_program(),
                 )
-                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
+                .call_planned_eq(&entry, s, output, f);
                 f.instruction(&Instruction::End);
                 f.branch_to_label(unwind_done);
                 f.instruction(&Instruction::End);
@@ -361,19 +536,18 @@ impl FunctionBuilder<'_> {
             }
             StandardBuiltinId::JsonParse => {
                 // With a primitive String and no reviver (1-arg call), JSON.parse
-                // never invokes user JS or mutates current_realm: call directly
+                // never invokes user JS or mutates current_realm: tail-call directly
                 // without active_source_function bookkeeping.
-                first.tag().load(f);
-                f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-                f.instruction(&Instruction::I32Eq);
+                first.test_reference::<StringValue>(s, f);
                 self.open_frame(ControlFrameKind::If, f);
                 LocalArgumentCallInputs::<R>::call(
+                    &callable,
                     receiver,
                     &[first],
                     realm,
                     self.current_program(),
                 )
-                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
+                .return_call_planned(&entry, s, f);
                 f.instruction(&Instruction::Else);
                 f.rarely_reached();
                 // Non-String input: ToString may invoke user JS.
@@ -391,12 +565,13 @@ impl FunctionBuilder<'_> {
                     std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
                 ));
                 LocalArgumentCallInputs::<R>::call(
+                    &callable,
                     receiver,
                     &[first],
                     realm,
                     self.current_program(),
                 )
-                .emit_planned_call_catching(&callable, &entry, result, s, helper_base, f);
+                .call_planned_eq(&entry, s, output, f);
                 f.instruction(&Instruction::End);
                 f.branch_to_label(unwind_done);
                 f.instruction(&Instruction::End);
@@ -419,18 +594,14 @@ impl FunctionBuilder<'_> {
 
     fn emit_guarded_string_coercion(
         &mut self,
-        callee: &ValueLocals,
-        first: &ValueLocals,
+        callee: &EqRefLocal,
+        first: &EqRefLocal,
         realm: &GcLocal<RealmRecord>,
-        result: &CompletionLocals,
+        output: &EqRefLocal,
         miss: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        callee.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Function.tag()));
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(miss, f);
         let intrinsic = s.reserve_value_local(f);
         self.emit_try_load_ready_non_array_realm_intrinsic_or_branch(
             realm,
@@ -441,39 +612,39 @@ impl FunctionBuilder<'_> {
         );
         intrinsic.reference().load(f);
         intrinsic.clear(f);
-        callee.reference().load(f);
+        callee.load(f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
 
         let done = self.open_frame(ControlFrameKind::Block, f);
-        first.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-        f.instruction(&Instruction::I32Eq);
+        first.test_reference::<StringValue>(s, f);
         self.open_frame(ControlFrameKind::If, f);
-        result.set_normal(first, f);
+        output.copy_from(first, f);
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
-        first.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
+        let not_number = self.open_frame(ControlFrameKind::Block, f);
+        let bits = s.reserve_i64_local(f);
+        self.emit_unpack_eqref_number_bits_or_branch(
+            first,
+            bits,
+            self.local_branch_label(not_number),
+            f,
+        );
         // NumberToString already caches exact small-integer spellings, including both zeros.
         let decimal = s
             .reserve_gc_local(f)
-            .initialize(self.emit_number_to_string_payload(first.scalar(), f)?, f);
-        result.value().set_reference(&decimal, s, f);
-        result.set_normal(result.value(), f);
+            .initialize(self.emit_number_to_string_payload(bits, f)?, f);
+        output.set_reference(&decimal, s, f);
         decimal.clear(f);
+        s.release_i64_local(bits, f);
         self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::If);
+        self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
 
-        first.tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Symbol.tag()));
-        f.instruction(&Instruction::I32Eq);
+        first.test_reference::<SymbolValue>(s, f);
         self.open_frame(ControlFrameKind::If, f);
         let symbol = s
             .reserve_gc_local(f)
@@ -481,8 +652,7 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(self.emit_symbol_descriptive_string(&symbol, f)?, f);
-        result.value().set_reference(&text, s, f);
-        result.set_normal(result.value(), f);
+        output.set_reference(&text, s, f);
         text.clear(f);
         symbol.clear(f);
         self.emit_branch_to_target(done, f);

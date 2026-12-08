@@ -92,10 +92,11 @@ impl FunctionBuilder<'_> {
     ) -> Result<ErrorConstructorPrototypeLocals, EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
+        let base = self.runtime_helper_base;
         let entry = self
             .body_entry_locals()
             .expect("native Error constructor owns its callable entry");
-        constructor.copy_from(entry.new_target(), function);
+        entry.copy_new_target_into_value(&constructor, schema, base, function);
         constructor.tag().load(function);
         function.instruction(&Instruction::I32Const(
             WasmRuntimeValueTag::Undefined as i32,

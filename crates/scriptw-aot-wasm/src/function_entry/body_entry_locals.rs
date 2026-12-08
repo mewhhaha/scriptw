@@ -3,12 +3,13 @@
 use super::*;
 use crate::gc_types::{
     AsyncActivation, AsyncActivationSchema, AsyncGeneratorActivation,
-    AsyncGeneratorActivationSchema, DirectEvalExecutionContext, Environment, FunctionContext,
-    FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcLocal, GeneratorActivation,
-    GeneratorActivationSchema, I32Local, I64Local, InvocationFrame, InvocationFrameSchema,
-    NonNullable, Nullable, PrivateEnvironment, ProgramInstance, ProgramInstanceLocals, RealmRecord,
-    RuntimeSchema, StoredValue, ValueArray, ValueLocals,
+    AsyncGeneratorActivationSchema, DirectEvalExecutionContext, Environment, EqRefLocal,
+    FunctionContext, FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcLocal,
+    GeneratorActivation, GeneratorActivationSchema, I32Local, I64Local, InvocationFrame,
+    InvocationFrameSchema, NonNullable, Nullable, PrivateEnvironment, ProgramInstance,
+    ProgramInstanceLocals, RealmRecord, RuntimeSchema, StoredValue, ValueArray, ValueLocals,
 };
+use crate::runtime_helpers::RuntimeHelperFunctionBase;
 
 struct CallableLocals {
     function: GcLocal<FunctionObject>,
@@ -57,21 +58,21 @@ enum BodyArguments {
         values: GcLocal<ValueArray>,
         count: I64Local,
     },
-    Locals(Vec<ValueLocals>),
+    Locals(Vec<EqRefLocal>),
     CountedLocals(CountedLocalArguments),
 }
 
 /// The actual count and original values of an invocation that observes them.
 /// An adapter supplies the original vector; direct local calls omit it.
 pub(crate) struct CountedLocalArguments {
-    lanes: Vec<ValueLocals>,
+    lanes: Vec<EqRefLocal>,
     count: I32Local,
     vector: GcLocal<ValueArray, Nullable>,
     owns_count: bool,
 }
 
 impl CountedLocalArguments {
-    pub(crate) fn lanes(&self) -> &[ValueLocals] {
+    pub(crate) fn lanes(&self) -> &[EqRefLocal] {
         &self.lanes
     }
 
@@ -84,6 +85,90 @@ impl CountedLocalArguments {
     }
 }
 
+/// Ordinary JS/native callables receive packed single-word `EqRef` values for
+/// `this` and `new.target`; resumable bodies and prepared Scripts retain the
+/// 3-lane `Value` representation.
+enum EntryValueStorage {
+    Packed(EqRefLocal),
+    Unboxed(ValueLocals),
+}
+
+fn unpack_eqref_with_helper(
+    source: &EqRefLocal,
+    dest: &ValueLocals,
+    schema: &RuntimeSchema,
+    helper_base: Option<RuntimeHelperFunctionBase>,
+    f: &mut Function,
+) {
+    if let Some(base) = helper_base {
+        schema
+            .call_helper(
+                crate::runtime_helpers::PackedEqUnpackArguments::new(source),
+                base,
+                f,
+            )
+            .store(dest, f);
+    } else {
+        crate::gc_types::unpack_eqref_into_value(source, dest, schema, f);
+    }
+}
+
+fn pack_value_with_helper(
+    source: &ValueLocals,
+    dest: &EqRefLocal,
+    schema: &RuntimeSchema,
+    helper_base: Option<RuntimeHelperFunctionBase>,
+    f: &mut Function,
+) {
+    if let Some(base) = helper_base {
+        crate::gc_types::pack_value_ref_fast_or_call(source, dest, schema, base, f);
+    } else {
+        crate::gc_types::pack_value_to_eqref(source, dest, schema, f);
+    }
+}
+
+impl EntryValueStorage {
+    fn copy_into_value(
+        &self,
+        dest: &ValueLocals,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        match self {
+            Self::Unboxed(value) => dest.copy_from(value, f),
+            Self::Packed(eq) => unpack_eqref_with_helper(eq, dest, schema, helper_base, f),
+        }
+    }
+
+    fn copy_into_packed_eq(
+        &self,
+        dest: &EqRefLocal,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        match self {
+            Self::Packed(eq) => dest.copy_from(eq, f),
+            Self::Unboxed(value) => pack_value_with_helper(value, dest, schema, helper_base, f),
+        }
+    }
+
+    fn as_eq(&self) -> Option<&EqRefLocal> {
+        match self {
+            Self::Packed(eq) => Some(eq),
+            Self::Unboxed(_) => None,
+        }
+    }
+
+    fn clear(self, f: &mut Function) {
+        match self {
+            Self::Packed(eq) => eq.release(f),
+            Self::Unboxed(value) => value.clear(f),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ArgumentLayout<'a> {
     Vector,
@@ -93,8 +178,8 @@ enum ArgumentLayout<'a> {
 pub(crate) struct BodyEntryLocals {
     role: EntryRoleLocals,
     program: ProgramInstanceLocals,
-    this_value: ValueLocals,
-    new_target: ValueLocals,
+    this_value: EntryValueStorage,
+    new_target: EntryValueStorage,
     arguments: BodyArguments,
     lexical_environment: GcLocal<Environment, Nullable>,
     private_environment: GcLocal<PrivateEnvironment, Nullable>,
@@ -154,19 +239,18 @@ fn normalize_arguments(
 fn counted_narrow_arguments(
     formals: usize,
     schema: &RuntimeSchema,
-    runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+    runtime_helper_base: Option<RuntimeHelperFunctionBase>,
     function: &mut Function,
-) -> (BodyArguments, ValueLocals) {
+) -> (BodyArguments, EqRefLocal) {
     let count = schema.reserve_i32_local(function);
-    schema.parameter_i32(4, function).load(function);
+    schema.parameter_i32(2, function).load(function);
     count.store(function);
     let vector = schema
         .reserve_gc_local(function)
         .initialize_null(schema, function);
-    let new_target = schema.reserve_value_local(function);
-    new_target.set_undefined(function);
+    let new_target = schema.parameter_eqref(3, function);
     let lanes = (0..formals)
-        .map(|index| schema.parameter_value(7 + 3 * index as u32, function))
+        .map(|index| schema.parameter_eqref(4 + index as u32, function))
         .collect::<Vec<_>>();
     count.load(function);
     function.instruction(&Instruction::I32Const(
@@ -175,16 +259,15 @@ fn counted_narrow_arguments(
     function.instruction(&Instruction::I32Eq);
     function.unlikely(&Instruction::If(BlockType::Empty));
     function.rarely_reached();
-    let actual_target = schema.parameter_value(7, function);
+    let actual_target = schema.parameter_eqref(4, function);
     new_target.copy_from(&actual_target, function);
-    actual_target.clear(function);
+    actual_target.release(function);
     vector.replace(schema.load_counted_narrow_vector(function), function);
-    let declared_count = schema.parameter_i64(5, function);
     if let Some(base) = runtime_helper_base {
         assert!(lanes.len() <= 2, "narrow counted formals fit two lanes");
         schema
             .call_helper(
-                crate::runtime_helpers::CountedNarrowUnpackArguments::new(&vector, declared_count),
+                crate::runtime_helpers::CountedNarrowUnpackArguments::new(&vector),
                 base,
                 function,
             )
@@ -200,15 +283,8 @@ fn counted_narrow_arguments(
         array.length(&vector, schema, function);
         function.instruction(&Instruction::End);
         count.store(function);
-        count.load(function);
-        function.instruction(&Instruction::I64ExtendI32U);
-        declared_count.load(function);
-        function.instruction(&Instruction::I64Ne);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::Unreachable);
-        function.instruction(&Instruction::End);
         for (index, lane) in lanes.iter().enumerate() {
-            lane.set_undefined(function);
+            lane.set_undefined(schema, function);
             count.load(function);
             function.instruction(&Instruction::I32Const(index as i32));
             function.instruction(&Instruction::I32GtU);
@@ -224,9 +300,7 @@ fn counted_narrow_arguments(
                     .reference(),
                 function,
             );
-            schema
-                .struct_type::<StoredValue>()
-                .read_into(&stored, lane, schema, function);
+            crate::gc_types::pack_stored_value_to_eqref(&stored, lane, schema, function);
             stored.clear(function);
             function.instruction(&Instruction::End);
         }
@@ -244,8 +318,9 @@ fn counted_narrow_arguments(
 }
 
 impl crate::emit::FunctionBuilder<'_> {
-    /// Validates an adapter-supplied argument vector's length against its
-    /// declared count and unpacks up to two narrow formal lanes into Values.
+    /// Unpacks up to two narrow formal lanes from an adapter-supplied argument
+    /// vector into packed `EqRef` values. Count validation against the full
+    /// `i64` caller count runs in the vector adapter before the tail call.
     pub(crate) fn compile_counted_narrow_unpack_helper(
         &mut self,
     ) -> Result<Function, crate::EmitError> {
@@ -266,17 +341,10 @@ impl crate::emit::FunctionBuilder<'_> {
         array.length(&p.vector, s, &mut f);
         f.instruction(&Instruction::End);
         count.store(&mut f);
-        count.load(&mut f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        p.declared_count.load(&mut f);
-        f.instruction(&Instruction::I64Ne);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        f.instruction(&Instruction::Unreachable);
-        f.instruction(&Instruction::End);
-        let first = s.reserve_value_local(&mut f);
-        let second = s.reserve_value_local(&mut f);
+        let first = s.reserve_eqref_local(&mut f);
+        let second = s.reserve_eqref_local(&mut f);
         for (index, lane) in [(0u32, &first), (1u32, &second)] {
-            lane.set_undefined(&mut f);
+            lane.set_undefined(s, &mut f);
             count.load(&mut f);
             f.instruction(&Instruction::I32Const(index as i32));
             f.instruction(&Instruction::I32GtU);
@@ -292,16 +360,15 @@ impl crate::emit::FunctionBuilder<'_> {
                     .reference(),
                 &mut f,
             );
-            s.struct_type::<StoredValue>()
-                .read_into(&stored, lane, s, &mut f);
+            self.emit_pack_stored_value_to_eqref(&stored, lane, &mut f);
             stored.clear(&mut f);
             f.instruction(&Instruction::End);
         }
         count.load(&mut f);
-        first.emit(&mut f);
-        second.emit(&mut f);
-        second.clear(&mut f);
-        first.clear(&mut f);
+        first.load(&mut f);
+        second.load(&mut f);
+        second.release(&mut f);
+        first.release(&mut f);
         s.release_i32_local(count, &mut f);
         p.release(&mut f);
         f.instruction(&Instruction::End);
@@ -362,17 +429,25 @@ impl PlannedBodyEntry<'_> {
         &self,
         arguments_layout: ArgumentLayout<'_>,
         schema: &RuntimeSchema,
-        runtime_helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        runtime_helper_base: Option<RuntimeHelperFunctionBase>,
         function: &mut Function,
     ) -> BodyEntryLocals {
-        let this_value = schema.parameter_value(1, function);
+        let this_value = match self {
+            Self::Ordinary(_) => EntryValueStorage::Packed(schema.parameter_eqref(1, function)),
+            Self::Generator(_)
+            | Self::Async(_)
+            | Self::AsyncGenerator(_)
+            | Self::PreparedScript(_) => {
+                EntryValueStorage::Unboxed(schema.parameter_value(1, function))
+            }
+        };
         let role = match self {
             Self::Ordinary(_) => EntryRoleLocals::Ordinary {
                 callable: callable_locals(schema, function),
                 caller_realm: schema.parameter_gc::<RealmRecord, NonNullable>(
                     match arguments_layout {
-                        ArgumentLayout::Vector => 9,
-                        ArgumentLayout::Locals(entry) => entry.arity().caller_realm_parameter(),
+                        ArgumentLayout::Vector => 5,
+                        ArgumentLayout::Locals(entry) => entry.caller_realm_parameter(),
                     },
                     function,
                 ),
@@ -464,7 +539,7 @@ impl PlannedBodyEntry<'_> {
         };
         let program_index = match arguments_layout {
             ArgumentLayout::Vector => self.program_parameter_index(),
-            ArgumentLayout::Locals(entry) => entry.arity().caller_realm_parameter() + 1,
+            ArgumentLayout::Locals(entry) => entry.program_parameter(),
         };
         // The native program context binds an initialized owner local,
         // never the caller's parameter (native_program_template): a copy.
@@ -493,7 +568,8 @@ impl PlannedBodyEntry<'_> {
         let (arguments, counted_new_target) = match arguments_layout {
             ArgumentLayout::Vector => {
                 let (values, count) = match &role {
-                    EntryRoleLocals::Ordinary { .. } | EntryRoleLocals::PreparedScript { .. } => {
+                    EntryRoleLocals::Ordinary { .. } => normalize_arguments(schema, 3, 4, function),
+                    EntryRoleLocals::PreparedScript { .. } => {
                         normalize_arguments(schema, 7, 8, function)
                     }
                     EntryRoleLocals::Generator { .. }
@@ -515,7 +591,7 @@ impl PlannedBodyEntry<'_> {
             }
             ArgumentLayout::Locals(entry) => {
                 let lanes = (0..entry.slot_count())
-                    .map(|index| schema.parameter_value(7 + 3 * index as u32, function))
+                    .map(|index| schema.parameter_eqref(3 + index as u32, function))
                     .collect();
                 if entry.needs_argument_snapshot() {
                     let (count, vector) = entry
@@ -536,16 +612,21 @@ impl PlannedBodyEntry<'_> {
                 }
             }
         };
-        let new_target = counted_new_target.unwrap_or_else(|| match &role {
-            EntryRoleLocals::Ordinary { .. } | EntryRoleLocals::PreparedScript { .. } => {
-                schema.parameter_value(4, function)
-            }
-            EntryRoleLocals::Generator { frame, .. }
-            | EntryRoleLocals::Async { frame, .. }
-            | EntryRoleLocals::AsyncGenerator { frame, .. } => {
-                frame_new_target(frame, schema, function)
-            }
-        });
+        let new_target = counted_new_target
+            .map(EntryValueStorage::Packed)
+            .unwrap_or_else(|| match &role {
+                EntryRoleLocals::Ordinary { .. } => {
+                    EntryValueStorage::Packed(schema.parameter_eqref(2, function))
+                }
+                EntryRoleLocals::PreparedScript { .. } => {
+                    EntryValueStorage::Unboxed(schema.parameter_value(4, function))
+                }
+                EntryRoleLocals::Generator { frame, .. }
+                | EntryRoleLocals::Async { frame, .. }
+                | EntryRoleLocals::AsyncGenerator { frame, .. } => {
+                    EntryValueStorage::Unboxed(frame_new_target(frame, schema, function))
+                }
+            });
         let lexical_environment = match &role {
             EntryRoleLocals::Ordinary { callable, .. } => {
                 schema.reserve_gc_local(function).initialize(
@@ -612,11 +693,49 @@ impl BodyEntryLocals {
             | EntryRoleLocals::PreparedScript { .. } => None,
         }
     }
-    pub(crate) fn this_value(&self) -> &ValueLocals {
-        &self.this_value
+    pub(crate) fn copy_this_value_into_value(
+        &self,
+        dest: &ValueLocals,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        self.this_value.copy_into_value(dest, schema, helper_base, f);
     }
-    pub(crate) fn new_target(&self) -> &ValueLocals {
-        &self.new_target
+    pub(crate) fn copy_this_value_into_packed_eq(
+        &self,
+        dest: &EqRefLocal,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        self.this_value
+            .copy_into_packed_eq(dest, schema, helper_base, f);
+    }
+    pub(crate) fn copy_new_target_into_value(
+        &self,
+        dest: &ValueLocals,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        self.new_target.copy_into_value(dest, schema, helper_base, f);
+    }
+    pub(crate) fn copy_new_target_into_packed_eq(
+        &self,
+        dest: &EqRefLocal,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        f: &mut Function,
+    ) {
+        self.new_target
+            .copy_into_packed_eq(dest, schema, helper_base, f);
+    }
+    pub(crate) fn this_value_eq(&self) -> Option<&EqRefLocal> {
+        self.this_value.as_eq()
+    }
+    pub(crate) fn new_target_eq(&self) -> Option<&EqRefLocal> {
+        self.new_target.as_eq()
     }
     pub(crate) fn arguments(&self) -> &GcLocal<ValueArray> {
         match &self.arguments {
@@ -648,6 +767,27 @@ impl BodyEntryLocals {
         &self,
         index: usize,
         destination: &ValueLocals,
+        schema: &RuntimeSchema,
+        helper_base: Option<RuntimeHelperFunctionBase>,
+        function: &mut Function,
+    ) -> bool {
+        let values = match &self.arguments {
+            BodyArguments::Vector { .. } => return false,
+            BodyArguments::Locals(lanes) => lanes,
+            BodyArguments::CountedLocals(arguments) => &arguments.lanes,
+        };
+        let value = values
+            .get(index)
+            .expect("validated local-argument formal has a declared slot");
+        unpack_eqref_with_helper(value, destination, schema, helper_base, function);
+        true
+    }
+
+    /// Copies a packed local-argument lane directly with zero unpack/repack.
+    pub(crate) fn copy_local_argument_into_packed_eq(
+        &self,
+        index: usize,
+        destination: &EqRefLocal,
         function: &mut Function,
     ) -> bool {
         let values = match &self.arguments {
@@ -756,7 +896,7 @@ impl BodyEntryLocals {
             }
             BodyArguments::Locals(values) => {
                 for value in values {
-                    value.clear(function);
+                    value.release(function);
                 }
             }
             BodyArguments::CountedLocals(arguments) => {
@@ -765,7 +905,7 @@ impl BodyEntryLocals {
                 }
                 arguments.vector.clear(function);
                 for lane in arguments.lanes {
-                    lane.clear(function);
+                    lane.release(function);
                 }
             }
         }

@@ -129,10 +129,10 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
             let module = Module::read(runtime_bytes, true);
             let (_, adapter_ops) = module.named(adapter_name);
             let canonical_type = module.function_type(canonical.index);
-            assert_eq!(canonical_type.params().len(), 15, "narrow local entry");
-            assert_eq!(canonical_type.results().len(), 3, "3-lane Value result");
+            assert_eq!(canonical_type.params().len(), 7, "narrow local entry");
+            assert_eq!(canonical_type.results().len(), 1, "single-word EqRef result");
             let adapter_type = module.function_type(adapter.index);
-            assert_eq!(adapter_type.params().len(), 11, "ordinary argv entry");
+            assert_eq!(adapter_type.params().len(), 7, "ordinary argv entry");
             assert_eq!(adapter_type.results(), canonical_type.results());
             assert_eq!(
                 adapter_ops
@@ -172,8 +172,18 @@ fn default_has_instance_has_one_published_narrow_body_and_adapter_tail_call() {
                 "ExecutableCode ordinary field publishes the argv adapter");
             assert_eq!(published_signature(11), canonical_type,
                 "ExecutableCode local field publishes the canonical narrow body");
-            assert_eq!(published_signature(14), canonical_type,
-                "the counted narrow field shares the physical Wasm signature");
+            let counted_type = published_signature(14);
+            assert_eq!(
+                counted_type.params().len(),
+                8,
+                "the counted narrow field uses the dedicated 8-parameter CountedNarrowFunction signature"
+            );
+            assert_eq!(
+                counted_type.params()[2],
+                ValType::I32,
+                "counted narrow parameter 2 carries argc or COUNTED_NARROW_VECTOR (-1)"
+            );
+            assert_eq!(counted_type.results(), canonical_type.results());
             assert_eq!(code_layout.fields[15].element_type, StorageType::Val(ValType::I32));
             let program_imports =
                 crate::linked_bodies::runtime_function_imports(&artifact.bytes, runtime_bytes);

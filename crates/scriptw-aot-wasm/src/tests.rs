@@ -300,6 +300,55 @@ fn imported_function_count(artifact: &WasmArtifact) -> u32 {
     imported_function_count_in_bytes(&artifact.bytes)
 }
 
+pub(crate) fn runtime_module_globals_for_tests() -> crate::gc_types::FinalizedRuntimeModule {
+    // Matches `emit/module_assembly.rs`: two scalar I64 globals (transient
+    // scratch cursor + module status) precede RuntimeSchema's declared globals.
+    let mut globals = crate::gc_types::GlobalLedger::new();
+    for _ in 0..2 {
+        globals.global(
+            wasm_encoder::GlobalType {
+                val_type: wasm_encoder::ValType::I64,
+                mutable: true,
+                shared: false,
+            },
+            &wasm_encoder::ConstExpr::i64_const(0),
+        );
+    }
+    crate::gc_types::RuntimeModuleTypes::register(crate::tests::standalone_kind())
+        .finalize_globals(globals, true, 0)
+}
+
+pub(crate) fn imported_runtime_global(
+    artifact: &WasmArtifact,
+    runtime_global_index: u32,
+) -> Option<u32> {
+    if artifact.runtime().is_none() {
+        return Some(runtime_global_index);
+    }
+    let expected = format!("g{runtime_global_index}");
+    let mut index = 0u32;
+    for payload in (|mut p: wasmparser::Parser| {
+        p.set_features(crate::runtime_identity::required_wasm_features());
+        p
+    })(Parser::new(0))
+    .parse_all(&artifact.bytes)
+    {
+        let Payload::ImportSection(reader) = payload.expect("module should parse") else {
+            continue;
+        };
+        for import in reader.into_imports() {
+            let import = import.expect("import should parse");
+            if matches!(import.ty, wasmparser::TypeRef::Global(_)) {
+                if import.module == crate::RUNTIME_IMPORT_NAMESPACE && import.name == expected {
+                    return Some(index);
+                }
+                index += 1;
+            }
+        }
+    }
+    None
+}
+
 pub(crate) fn imported_function_count_in_bytes(bytes: &[u8]) -> u32 {
     let mut count = 0u32;
     for payload in (|mut p: wasmparser::Parser| {
@@ -723,7 +772,7 @@ fn runtime_helper_count_is_derived_not_asserted() {
             .iter()
             .filter(|helper| helper.is_conditional())
             .count(),
-        2
+        4
     );
     let expected_program = RuntimeHelperId::ALL
         .iter()

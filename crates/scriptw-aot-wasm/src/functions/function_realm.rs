@@ -240,7 +240,7 @@ impl FunctionBuilder<'_> {
                     function,
                 )?;
                 self.emit_leave_source_activation(function);
-                if self.is_value_return_abi() {
+                if self.is_throwing_return_abi() {
                     self.emit_js_throw_value(completion.value(), function);
                 } else {
                     completion.emit(function);

@@ -133,11 +133,15 @@ impl MaskedTrip {
         source.set_undefined(function);
         let decline = builder.open_frame(ControlFrameKind::Block, function);
         // No input/TDZ probe before the original positive-trip test.
-        builder
-            .local_binding(counter)
-            .value()
-            .scalar()
-            .load(function);
+        match builder.local_binding(counter).storage() {
+            LocalBindingStorage::Unboxed(value) => value.scalar().load(function),
+            LocalBindingStorage::Packed(_) => {
+                let bits = schema.reserve_i64_local(function);
+                builder.emit_read_local_binding_scalar_number_bits(counter, bits, function);
+                bits.load(function);
+                schema.release_i64_local(bits, function);
+            }
+        }
         function.instruction(&Instruction::F64ReinterpretI64);
         function.instruction(&Instruction::F64Const(Ieee64::from(f64::from(limit))));
         function.instruction(&Instruction::F64Lt);

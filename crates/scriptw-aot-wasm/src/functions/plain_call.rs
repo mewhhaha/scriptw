@@ -297,30 +297,26 @@ impl FunctionBuilder<'_> {
             bound
         });
         let effective_receiver = bound_receiver.as_ref().unwrap_or(receiver);
+        let receiver_eq = schema.reserve_eqref_local(function);
+        self.emit_pack_value_to_eqref(effective_receiver, &receiver_eq, function);
         let caller_realm = self.load_current_realm(function);
         match route {
             SiteCallRoute::Continue { result, .. } => {
                 self.emit_change_call_realm(&caller_realm, &realm, function);
                 let inputs = OrdinaryBodyInputs::call(
-                    effective_receiver,
+                    &receiver_eq,
                     EntryArguments::new(arguments),
                     &caller_realm,
                     self.current_program(),
                 );
                 let throwing = self.can_emit_throwing_js_call();
-                function.instruction(&Instruction::Block(BlockType::Empty));
-                let unwind_done = function.label_depth();
-                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
-                    wasm_encoder::RefType::EXNREF,
-                ))));
-                function.instruction(&Instruction::TryTable(
-                    BlockType::Empty,
-                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
-                ));
+                // Catch boundaries save and restore `current_realm` on `$t0`
+                // unwind, so direct plain calls need no per-site `try_table`.
                 if throwing {
                     entry.emit_source_call_throwing(
                         &callable,
                         inputs,
+                        self.runtime_helper_base,
                         result.value(),
                         schema,
                         function,
@@ -336,13 +332,6 @@ impl FunctionBuilder<'_> {
                         function,
                     );
                 }
-                function.instruction(&Instruction::End);
-                function.branch_to_label(unwind_done);
-                function.instruction(&Instruction::End);
-                function.rarely_reached();
-                self.replace_current_realm(&caller_realm, function);
-                function.instruction(&Instruction::ThrowRef);
-                function.instruction(&Instruction::End);
                 if throwing {
                     result.set_kind(CompletionKind::Normal, function);
                     function.instruction(&Instruction::I32Const(0));
@@ -358,8 +347,8 @@ impl FunctionBuilder<'_> {
             }
             SiteCallRoute::Return => {
                 debug_assert!(
-                    self.is_value_return_abi(),
-                    "plain source proper tail calls require a Value-ABI caller"
+                    self.is_eq_return_abi(),
+                    "plain source proper tail calls require an EqRef-ABI caller"
                 );
                 // The P owner and Realm survive lexical unwind. Operand work
                 // and the callee guard precede caller retirement; the caller
@@ -370,7 +359,7 @@ impl FunctionBuilder<'_> {
                 entry.emit_source_return_call(
                     &callable,
                     OrdinaryBodyInputs::call(
-                        effective_receiver,
+                        &receiver_eq,
                         EntryArguments::new(arguments),
                         &caller_realm,
                         &calling_program,
@@ -382,6 +371,7 @@ impl FunctionBuilder<'_> {
             }
         }
         caller_realm.clear(function);
+        receiver_eq.release(function);
         if let Some(bound) = bound_receiver {
             bound.clear(function);
         }

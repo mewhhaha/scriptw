@@ -18,12 +18,14 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(COMPLETION_KIND_NORMAL as i32));
         function.instruction(&Instruction::I32Eq);
         function.instruction(&Instruction::If(BlockType::Empty));
-        self.completion.value().copy_from(
-            self.body_entry_locals()
-                .expect("base class body owns a callable entry")
-                .this_value(),
-            function,
-        );
+        self.body_entry_locals()
+            .expect("base class body owns a callable entry")
+            .copy_this_value_into_value(
+                self.completion.value(),
+                self.schema,
+                self.runtime_helper_base,
+                function,
+            );
         function.instruction(&Instruction::End);
     }
 
@@ -211,12 +213,14 @@ impl<'a> FunctionBuilder<'a> {
                     &mut function,
                 );
             let receiver = schema.reserve_value_local(&mut function);
-            receiver.copy_from(
-                self.body_entry_locals()
-                    .expect("base class owns its entry")
-                    .this_value(),
-                &mut function,
-            );
+            self.body_entry_locals()
+                .expect("base class owns its entry")
+                .copy_this_value_into_value(
+                    &receiver,
+                    schema,
+                    self.runtime_helper_base,
+                    &mut function,
+                );
             self.emit_initialize_instance_elements(
                 &constructor_meta,
                 &context,

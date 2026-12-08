@@ -545,11 +545,11 @@ impl GcFunctionSignature {
 pub(crate) trait GcFunctionRole: sealed::Sealed + 'static {
     const SIGNATURE: GcFunctionSignature;
 }
-/// JavaScript/native callable entry roles (both ordinary 3-lane Value-ABI and
-/// resumable 5-lane Completion-ABI). Hook roles retain their own result shapes.
+/// JavaScript/native callable entry roles (both ordinary single-word EqRef-ABI
+/// and resumable 5-lane Completion-ABI). Hook roles retain their own result shapes.
 pub(crate) trait GcEntryFunctionRole: GcFunctionRole {}
-/// Ordinary JS/native callable roles returning 3-lane `VALUE_TYPES` (throwing `$t0`).
-pub(crate) trait GcValueEntryRole: GcEntryFunctionRole {}
+/// Ordinary JS/native callable roles returning single-word `EQREF_TYPES` (throwing `$t0`).
+pub(crate) trait GcEqEntryRole: GcEntryFunctionRole {}
 /// Resumable JS callable roles returning 5-lane `COMPLETION_TYPES`.
 pub(crate) trait GcCompletionEntryRole: GcEntryFunctionRole {}
 macro_rules! callable_roles {
@@ -561,10 +561,10 @@ macro_rules! callable_roles {
         impl $abi_trait for $role {}
     )+ };
 }
-callable_roles!(GcValueEntryRole:
+callable_roles!(GcEqEntryRole:
     OrdinaryCallable => JavaScriptFunction,
     LocalArgumentsCallable => LocalArgumentsFunction,
-    CountedNarrowCallable => LocalArgumentsFunction,
+    CountedNarrowCallable => CountedNarrowFunction,
     WideLocalArgumentsCallable => WideLocalArgumentsFunction,
     ExtendedLocalArgumentsCallable => ExtendedLocalArgumentsFunction
 );

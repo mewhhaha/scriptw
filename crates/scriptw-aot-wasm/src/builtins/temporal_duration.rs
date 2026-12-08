@@ -467,13 +467,9 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         self.body_entry_locals()
             .ok_or_else(|| EmitError::unsupported("Duration constructor has no callable entry"))?
-            .new_target()
-            .tag()
-            .load(function);
-        function.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Undefined as i32,
-        ));
-        function.instruction(&Instruction::I32Eq);
+            .new_target_eq()
+            .ok_or_else(|| EmitError::unsupported("Duration constructor requires EqRef entry"))?
+            .is_undefined(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_temporal_error_and_return(
             scriptw_ir::NativeErrorKind::TypeError,

@@ -360,7 +360,7 @@ impl FunctionBuilder<'_> {
             .read(&values, slot, s, f)
             .store_eq(&packed, f);
         packed.non_null_or_branch(self.local_branch_label(generic), f);
-        self.emit_unpack_eqref_into_value(&packed, output, f);
+        self.emit_unpack_eqref_fast_into_value(&packed, output, f);
         if let Some(edge) = packed_edge {
             edge.copy_from(&packed, f);
         }

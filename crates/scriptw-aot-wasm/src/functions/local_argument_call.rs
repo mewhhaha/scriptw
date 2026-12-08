@@ -7,10 +7,10 @@ use crate::function_entry::{
     PlannedLocalArgumentsEntry,
 };
 use crate::gc_types::{
-    BoundFunction, BoundFunctionSchema, CompletionLocals, CountedNarrowCallable, ExecutableCode,
-    ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionContextSchema, FunctionLocal,
-    FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
-    LocalArgumentsCallable, StoredValue, ValueLocals, WideLocalArgumentsCallable,
+    BoundFunction, BoundFunctionSchema, CompletionLocals, CountedNarrowCallable, EqRefLocal,
+    ExecutableCode, ExecutableCodeSchema, ExtendedLocalArgumentsCallable, FunctionContextSchema,
+    FunctionLocal, FunctionObject, FunctionObjectSchema, GcI32Constant, GcLocal, I32Local,
+    LocalArgumentsCallable, ValueLocals, WideLocalArgumentsCallable,
 };
 
 #[derive(Clone, Copy)]
@@ -24,11 +24,40 @@ enum LocalCallThrowMode {
     PropagateIfAllowed,
 }
 
+#[derive(Clone, Copy)]
+enum LocalCallDestination<'a> {
+    /// Throwing caller accepting a packed `EqRef` result directly (no `$t0`
+    /// catch, no unpack/repack).
+    PackedThrowing(&'a EqRefLocal),
+    /// Completion-based caller.
+    Completion(&'a CompletionLocals),
+}
+
+#[derive(Clone, Copy)]
+enum CalleeOperand<'a> {
+    Value(&'a ValueLocals),
+    Packed(&'a EqRefLocal),
+}
+
+impl CalleeOperand<'_> {
+    fn sealed_reference_or_branch<T: crate::gc_types::JavaScriptReference>(
+        self,
+        schema: &crate::gc_types::RuntimeSchema,
+        target: crate::LabelDepth,
+        function: &mut Function,
+    ) -> crate::gc_types::GcStackReference<T> {
+        match self {
+            Self::Value(value) => value.sealed_reference_or_branch::<T>(schema, target, function),
+            Self::Packed(eq) => eq.sealed_reference_or_branch::<T>(schema, target, function),
+        }
+    }
+}
+
 impl FunctionBuilder<'_> {
     pub(super) fn try_emit_local_argument_call(
         &mut self,
         callee: &ValueLocals,
-        receiver: &ValueLocals,
+        receiver: Option<&ValueLocals>,
         arguments: &[TypedExpr],
         known_target: Option<&WasmFunctionMeta>,
         continuation: &CallContinuation,
@@ -66,59 +95,109 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let mut values = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let value = schema.reserve_value_local(function);
-            self.compile_expr_to_value(argument, &value, function)?;
-            self.emit_propagate_current_throw_if_needed(function);
+            let value = schema.reserve_eqref_local(function);
+            self.emit_compile_expr_to_packed_eq(argument, &value, function)?;
             // A later operand can call, allocate, or replace the source binding.
             // Keep both the actual callee and all preceding arguments rooted.
             values.push(value);
         }
-        let result = schema.reserve_completion(function);
+        let receiver_eq = schema.reserve_eqref_local(function);
+        match receiver {
+            Some(value) => self.emit_pack_ref_value_to_eqref(value, &receiver_eq, function),
+            None => receiver_eq.set_undefined(schema, function),
+        }
         let references: Vec<_> = values.iter().collect();
-        if let Some((meta, planned)) =
-            known_target.zip(known_entry.filter(|entry| entry.is_source()))
-        {
-            self.emit_planned_local_argument_call(
-                callee,
-                receiver,
-                &references,
-                meta,
-                planned,
-                continuation,
-                &result,
-                function,
-            )?;
-        } else if known_target.is_some()
-            || !self.compact_source_operations()
-            || !self.try_emit_shared_local_call(
-                callee,
-                receiver,
-                &references,
-                continuation,
-                &result,
-                function,
-            )?
-        {
-            self.emit_unplanned_local_call(
-                callee,
-                receiver,
-                &references,
-                continuation,
-                &result,
-                function,
-            )?;
-        }
-
-        if matches!(continuation, CallContinuation::Continue) {
-            self.emit_propagate_pending_throw(&result, &[], function);
-            output.copy_from(result.value(), function);
+        let packed_throwing =
+            matches!(continuation, CallContinuation::Continue) && self.can_emit_throwing_js_call();
+        if packed_throwing {
+            let out_eq = schema.reserve_eqref_local(function);
+            let destination = LocalCallDestination::PackedThrowing(&out_eq);
+            if let Some((meta, planned)) =
+                known_target.zip(known_entry.filter(|entry| entry.is_source()))
+            {
+                self.emit_planned_local_argument_call(
+                    callee,
+                    &receiver_eq,
+                    &references,
+                    meta,
+                    planned,
+                    continuation,
+                    destination,
+                    function,
+                )?;
+            } else if known_target.is_some()
+                || !self.compact_source_operations()
+                || !self.try_emit_shared_local_call(
+                    CalleeOperand::Value(callee),
+                    &receiver_eq,
+                    &references,
+                    LocalCallThrowMode::PropagateIfAllowed,
+                    continuation,
+                    destination,
+                    function,
+                )?
+            {
+                self.emit_unplanned_local_call(
+                    CalleeOperand::Value(callee),
+                    &receiver_eq,
+                    &references,
+                    continuation,
+                    destination,
+                    function,
+                )?;
+            }
+            self.emit_unpack_eqref_fast_into_value(&out_eq, output, function);
+            out_eq.release(function);
         } else {
-            // Both the typed entry and the argv fallback tail-call.
-            function.instruction(&Instruction::Unreachable);
+            let result = schema.reserve_completion(function);
+            let destination = LocalCallDestination::Completion(&result);
+            if let Some((meta, planned)) =
+                known_target.zip(known_entry.filter(|entry| entry.is_source()))
+            {
+                self.emit_planned_local_argument_call(
+                    callee,
+                    &receiver_eq,
+                    &references,
+                    meta,
+                    planned,
+                    continuation,
+                    destination,
+                    function,
+                )?;
+            } else if known_target.is_some()
+                || !self.compact_source_operations()
+                || !self.try_emit_shared_local_call(
+                    CalleeOperand::Value(callee),
+                    &receiver_eq,
+                    &references,
+                    LocalCallThrowMode::PropagateIfAllowed,
+                    continuation,
+                    destination,
+                    function,
+                )?
+            {
+                self.emit_unplanned_local_call(
+                    CalleeOperand::Value(callee),
+                    &receiver_eq,
+                    &references,
+                    continuation,
+                    destination,
+                    function,
+                )?;
+            }
+
+            if matches!(continuation, CallContinuation::Continue) {
+                self.emit_propagate_pending_throw(&result, &[], function);
+                output.copy_from(result.value(), function);
+            } else {
+                // Both the typed entry and the argv fallback tail-call.
+                function.instruction(&Instruction::Unreachable);
+            }
+            result.clear(function);
         }
-        result.clear(function);
+        receiver_eq.release(function);
         for value in values.into_iter().rev() {
-            value.clear(function);
+            value.release(function);
         }
         Ok(true)
     }
@@ -146,9 +225,8 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let mut values = Vec::with_capacity(arguments.len());
         for argument in arguments {
-            let value = schema.reserve_value_local(function);
-            self.compile_expr_to_value(argument, &value, function)?;
-            self.emit_propagate_current_throw_if_needed(function);
+            let value = schema.reserve_eqref_local(function);
+            self.emit_compile_expr_to_packed_eq(argument, &value, function)?;
             values.push(value);
         }
         let arguments = values.iter().collect::<Vec<_>>();
@@ -185,6 +263,10 @@ impl FunctionBuilder<'_> {
         self.emit_prepare_base_source_constructor_receiver(
             callee, &receiver, result, done, function,
         )?;
+        let receiver_eq = schema.reserve_eqref_local(function);
+        receiver_eq.copy_from(receiver.reference(), function);
+        let new_target_eq = schema.reserve_eqref_local(function);
+        new_target_eq.set_reference(&callable, schema, function);
         let realm = schema.reserve_gc_local(function).initialize(
             schema
                 .field(FunctionContextSchema::REALM)
@@ -199,40 +281,26 @@ impl FunctionBuilder<'_> {
             function,
         );
         self.replace_current_realm(&realm, function);
-        let inputs = LocalArgumentCallInputs::<ExtendedLocalArgumentsCallable>::construct(
-            &receiver,
-            callee,
+        let inputs = LocalArgumentCallInputs::<ExtendedLocalArgumentsCallable>::new(
+            &callable,
+            &receiver_eq,
+            &new_target_eq,
             &arguments,
             &caller_realm,
             self.current_program(),
         );
         let helper_base = self.runtime_helper_base()?;
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        let unwind_done = function.label_depth();
-        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
-            wasm_encoder::RefType::EXNREF,
-        ))));
-        function.instruction(&Instruction::TryTable(
-            BlockType::Empty,
-            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
-        ));
-        inputs.emit_call_with_code_catching(
-            &callable,
+        inputs.call_published_with_code_catching(
             &code,
             &entry,
-            result,
             schema,
-            helper_base,
+            Some(helper_base),
+            result,
             function,
         );
-        function.instruction(&Instruction::End);
-        function.branch_to_label(unwind_done);
-        function.instruction(&Instruction::End);
-        function.rarely_reached();
         self.replace_current_realm(&caller_realm, function);
-        function.instruction(&Instruction::ThrowRef);
-        function.instruction(&Instruction::End);
-        self.replace_current_realm(&caller_realm, function);
+        new_target_eq.release(function);
+        receiver_eq.release(function);
         result.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
         function.instruction(&Instruction::I32Eq);
@@ -256,13 +324,13 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         function.rarely_reached();
-        let vector = self.emit_pre_evaluated_arg_vector(&arguments, function);
+        let vector = self.emit_pre_evaluated_eq_arg_vector(&arguments, function);
         self.emit_function_or_proxy_construct_with_argv(callee, callee, &vector, result, function)?;
         vector.clear(function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         for value in values.into_iter().rev() {
-            value.clear(function);
+            value.release(function);
         }
         Ok(true)
     }
@@ -270,11 +338,11 @@ impl FunctionBuilder<'_> {
     /// Tries the published fast entries before constructing the general argument vector.
     fn emit_unplanned_local_call(
         &mut self,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let done = self.open_frame(ControlFrameKind::Block, function);
@@ -285,7 +353,7 @@ impl FunctionBuilder<'_> {
             LocalCallSuccess::Branch(done),
             LocalCallThrowMode::PropagateIfAllowed,
             continuation,
-            result,
+            destination,
             function,
         );
         self.emit_local_argument_call_fallback(
@@ -293,7 +361,7 @@ impl FunctionBuilder<'_> {
             receiver,
             arguments,
             continuation,
-            result,
+            destination,
             function,
         )?;
         self.pop_control(ControlFrameKind::Block);
@@ -303,32 +371,66 @@ impl FunctionBuilder<'_> {
 
     /// Share ordinary dispatch at these fixed arities for compact sites and
     /// cold misses of planned calls. Proper-tail transfers retain their own path.
+    #[allow(clippy::too_many_arguments)]
     fn try_emit_shared_local_call(
         &mut self,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) -> Result<bool, EmitError> {
         use crate::runtime_helpers::{
             LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments, LocalCall3Arguments,
         };
 
-        if !matches!(continuation, CallContinuation::Continue) {
+        if !matches!(continuation, CallContinuation::Continue) || arguments.len() > 3 {
             return Ok(false);
         }
 
+        let schema = self.runtime_schema();
+        let packed_callee = match callee {
+            CalleeOperand::Packed(_) => None,
+            CalleeOperand::Value(value) => {
+                let eq = schema.reserve_eqref_local(function);
+                self.emit_pack_ref_value_to_eqref(value, &eq, function);
+                Some(eq)
+            }
+        };
+        let callee_eq = match callee {
+            CalleeOperand::Packed(eq) => eq,
+            CalleeOperand::Value(_) => packed_callee.as_ref().unwrap(),
+        };
+        let realm = self.load_current_realm(function);
+        let base = self.runtime_helper_base()?;
         macro_rules! call {
             ($row:ident $(, $arg:ident)*) => {{
-                let realm = self.load_current_realm(function);
-                self.runtime_schema().call_helper(
-                    $row::new(callee, receiver, $($arg,)* &realm, self.current_environment(), self.current_program()),
-                    self.runtime_helper_base()?,
-                    function,
-                ).store(result, function);
-                realm.clear(function);
+                let args = $row::new(
+                    callee_eq,
+                    receiver,
+                    $($arg,)*
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                );
+                match destination {
+                    LocalCallDestination::PackedThrowing(out_eq) => {
+                        schema.call_helper(args, base, function).store(out_eq, function);
+                    }
+                    LocalCallDestination::Completion(result) => {
+                        if matches!(throw_mode, LocalCallThrowMode::PropagateIfAllowed)
+                            && self.can_emit_throwing_js_call()
+                        {
+                            self.emit_call_eq_helper_value_or_propagate(args, result.value(), function)?;
+                            result.set_kind(CompletionKind::Normal, function);
+                            result.target().set_constant(0, function);
+                        } else {
+                            schema.call_eq_helper_catching(args, result, base, function);
+                        }
+                    }
+                }
             }};
         }
         match arguments {
@@ -336,20 +438,25 @@ impl FunctionBuilder<'_> {
             [first] => call!(LocalCall1Arguments, first),
             [first, second] => call!(LocalCall2Arguments, first, second),
             [first, second, third] => call!(LocalCall3Arguments, first, second, third),
-            _ => return Ok(false),
+            _ => unreachable!("checked arguments.len() <= 3"),
+        }
+        realm.clear(function);
+        if let Some(eq) = packed_callee {
+            eq.release(function);
         }
         Ok(true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_planned_local_argument_call(
         &mut self,
         callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
         meta: &WasmFunctionMeta,
         planned: &PlannedLocalArgumentsEntry,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
@@ -385,7 +492,7 @@ impl FunctionBuilder<'_> {
                     },
                     LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
-                    result,
+                    destination,
                     function,
                 )
             }
@@ -398,7 +505,7 @@ impl FunctionBuilder<'_> {
                     },
                     LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
             LocalArgumentsArity::Wide => self
@@ -410,7 +517,7 @@ impl FunctionBuilder<'_> {
                     },
                     LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
             LocalArgumentsArity::Extended => self
@@ -422,7 +529,7 @@ impl FunctionBuilder<'_> {
                     },
                     LocalCallThrowMode::PropagateIfAllowed,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
         }
@@ -437,19 +544,20 @@ impl FunctionBuilder<'_> {
         // and operands. Fixed-arity continuing calls can reuse shared dispatch.
         function.rarely_reached();
         if !self.try_emit_shared_local_call(
-            callee,
+            CalleeOperand::Value(callee),
             receiver,
             arguments,
+            LocalCallThrowMode::PropagateIfAllowed,
             continuation,
-            result,
+            destination,
             function,
         )? {
             self.emit_local_argument_call_fallback(
-                callee,
+                CalleeOperand::Value(callee),
                 receiver,
                 arguments,
                 continuation,
-                result,
+                destination,
                 function,
             )?;
         }
@@ -460,20 +568,57 @@ impl FunctionBuilder<'_> {
 
     fn emit_local_argument_call_fallback(
         &mut self,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let list = self.emit_pre_evaluated_arg_vector(arguments, function);
-        match continuation {
-            CallContinuation::Continue => self
-                .emit_function_or_proxy_call_with_argv(callee, receiver, &list, result, function)?,
-            CallContinuation::Return => {
-                self.emit_prepared_tail_call(callee, receiver, &list, function)?;
+        let schema = self.runtime_schema();
+        let list = self.emit_pre_evaluated_eq_arg_vector(arguments, function);
+        let unpacked_callee = match callee {
+            CalleeOperand::Value(_) => None,
+            CalleeOperand::Packed(eq) => {
+                let value = schema.reserve_value_local(function);
+                self.emit_unpack_eqref_into_value(eq, &value, function);
+                Some(value)
             }
+        };
+        let callee_value = match callee {
+            CalleeOperand::Value(value) => value,
+            CalleeOperand::Packed(_) => unpacked_callee.as_ref().unwrap(),
+        };
+        let receiver_value = schema.reserve_value_local(function);
+        self.emit_unpack_eqref_into_value(receiver, &receiver_value, function);
+        match continuation {
+            CallContinuation::Continue => match destination {
+                LocalCallDestination::PackedThrowing(out_eq) => {
+                    self.emit_function_or_proxy_call_with_argv_packed_throwing(
+                        callee_value,
+                        &receiver_value,
+                        &list,
+                        out_eq,
+                        function,
+                    )?;
+                }
+                LocalCallDestination::Completion(result) => {
+                    self.emit_function_or_proxy_call_with_argv(
+                        callee_value,
+                        &receiver_value,
+                        &list,
+                        result,
+                        function,
+                    )?;
+                }
+            },
+            CallContinuation::Return => {
+                self.emit_prepared_tail_call(callee_value, &receiver_value, &list, function)?;
+            }
+        }
+        receiver_value.clear(function);
+        if let Some(value) = unpacked_callee {
+            value.clear(function);
         }
         list.clear(function);
         Ok(())
@@ -489,18 +634,34 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
-        let handled = self.runtime_schema().reserve_i32_local(function);
+        let schema = self.runtime_schema();
+        let handled = schema.reserve_i32_local(function);
         handled.set_constant(0, function);
-        self.emit_local_argument_probe(
-            callee,
-            receiver,
-            arguments,
-            LocalCallSuccess::SetFlag(handled),
-            LocalCallThrowMode::CatchIntoCompletion,
-            &CallContinuation::Continue,
-            result,
-            function,
-        );
+        if LocalArgumentsArity::for_actuals(arguments.len()).is_some() {
+            let receiver_eq = schema.reserve_eqref_local(function);
+            self.emit_pack_value_to_eqref(receiver, &receiver_eq, function);
+            let mut arg_eqs = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                let eq = schema.reserve_eqref_local(function);
+                self.emit_pack_value_to_eqref(argument, &eq, function);
+                arg_eqs.push(eq);
+            }
+            let arg_refs: Vec<_> = arg_eqs.iter().collect();
+            self.emit_local_argument_probe(
+                CalleeOperand::Value(callee),
+                &receiver_eq,
+                &arg_refs,
+                LocalCallSuccess::SetFlag(handled),
+                LocalCallThrowMode::CatchIntoCompletion,
+                &CallContinuation::Continue,
+                LocalCallDestination::Completion(result),
+                function,
+            );
+            for eq in arg_eqs.into_iter().rev() {
+                eq.release(function);
+            }
+            receiver_eq.release(function);
+        }
         Ok(handled)
     }
 
@@ -514,31 +675,47 @@ impl FunctionBuilder<'_> {
         result: &CompletionLocals,
         function: &mut Function,
     ) -> Result<I32Local, EmitError> {
-        let handled = self.runtime_schema().reserve_i32_local(function);
+        let schema = self.runtime_schema();
+        let handled = schema.reserve_i32_local(function);
         handled.set_constant(0, function);
-        self.emit_local_argument_probe(
-            callee,
-            receiver,
-            arguments,
-            LocalCallSuccess::SetFlag(handled),
-            LocalCallThrowMode::PropagateIfAllowed,
-            continuation,
-            result,
-            function,
-        );
+        if LocalArgumentsArity::for_actuals(arguments.len()).is_some() {
+            let receiver_eq = schema.reserve_eqref_local(function);
+            self.emit_pack_value_to_eqref(receiver, &receiver_eq, function);
+            let mut arg_eqs = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                let eq = schema.reserve_eqref_local(function);
+                self.emit_pack_value_to_eqref(argument, &eq, function);
+                arg_eqs.push(eq);
+            }
+            let arg_refs: Vec<_> = arg_eqs.iter().collect();
+            self.emit_local_argument_probe(
+                CalleeOperand::Value(callee),
+                &receiver_eq,
+                &arg_refs,
+                LocalCallSuccess::SetFlag(handled),
+                LocalCallThrowMode::PropagateIfAllowed,
+                continuation,
+                LocalCallDestination::Completion(result),
+                function,
+            );
+            for eq in arg_eqs.into_iter().rev() {
+                eq.release(function);
+            }
+            receiver_eq.release(function);
+        }
         Ok(handled)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn emit_local_argument_probe(
         &mut self,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
         success: LocalCallSuccess,
         throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         match LocalArgumentsArity::for_actuals(arguments.len()) {
@@ -550,7 +727,7 @@ impl FunctionBuilder<'_> {
                     success,
                     throw_mode,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
             Some(LocalArgumentsArity::Wide) => self
@@ -561,7 +738,7 @@ impl FunctionBuilder<'_> {
                     success,
                     throw_mode,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
             Some(LocalArgumentsArity::Extended) => self
@@ -572,7 +749,7 @@ impl FunctionBuilder<'_> {
                     success,
                     throw_mode,
                     continuation,
-                    result,
+                    destination,
                     function,
                 ),
             None => {}
@@ -582,13 +759,13 @@ impl FunctionBuilder<'_> {
     #[allow(clippy::too_many_arguments)]
     fn emit_local_argument_call_values<R: LocalArgumentsCallableRole>(
         &mut self,
-        callee: &ValueLocals,
-        receiver: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        receiver: &EqRefLocal,
+        arguments: &[&EqRefLocal],
         success: LocalCallSuccess,
         throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         let try_bound = matches!(continuation, CallContinuation::Continue)
@@ -601,7 +778,14 @@ impl FunctionBuilder<'_> {
         } else {
             fallback
         };
-        let callable = self.emit_local_argument_callable_or_branch(callee, not_function, function);
+        let callable = schema.reserve_non_null_gc_local(function).initialize(
+            callee.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(not_function),
+                function,
+            ),
+            function,
+        );
         let code = schema.reserve_gc_local(function).initialize(
             schema
                 .field(FunctionObjectSchema::CODE)
@@ -620,7 +804,7 @@ impl FunctionBuilder<'_> {
             success,
             throw_mode,
             continuation,
-            result,
+            destination,
             function,
         );
         code.clear(function);
@@ -633,9 +817,10 @@ impl FunctionBuilder<'_> {
                 callee,
                 arguments,
                 success,
+                throw_mode,
                 continuation,
                 fallback,
-                result,
+                destination,
                 function,
             );
         }
@@ -643,14 +828,16 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_bound_local_call_or_branch(
         &mut self,
-        callee: &ValueLocals,
-        arguments: &[&ValueLocals],
+        callee: CalleeOperand<'_>,
+        arguments: &[&EqRefLocal],
         success: LocalCallSuccess,
+        throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
         fallback: ControlTarget,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         use crate::runtime_helpers::{
@@ -672,19 +859,32 @@ impl FunctionBuilder<'_> {
         let realm = self.load_current_realm(function);
         macro_rules! call_bound {
             ($row:ident $(, $arg:ident)*) => {{
-                schema
-                    .call_helper(
-                        $row::new(
-                            &bound,
-                            $($arg,)*
-                            &realm,
-                            self.current_environment(),
-                            self.current_program(),
-                        ),
-                        base,
-                        function,
-                    )
-                    .store(result, function);
+                let args = $row::new(
+                    &bound,
+                    $($arg,)*
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                );
+                match destination {
+                    LocalCallDestination::PackedThrowing(out_eq) => {
+                        schema.call_helper(args, base, function).store(out_eq, function);
+                    }
+                    LocalCallDestination::Completion(result) => {
+                        if matches!(throw_mode, LocalCallThrowMode::PropagateIfAllowed)
+                            && self.can_emit_throwing_js_call()
+                        {
+                            let packed = schema.reserve_eqref_local(function);
+                            schema.call_helper(args, base, function).store(&packed, function);
+                            self.emit_unpack_eqref_fast_into_value(&packed, result.value(), function);
+                            packed.release(function);
+                            result.set_kind(CompletionKind::Normal, function);
+                            result.target().set_constant(0, function);
+                        } else {
+                            schema.call_eq_helper_catching(args, result, base, function);
+                        }
+                    }
+                }
             }};
         }
         match arguments {
@@ -706,11 +906,12 @@ impl FunctionBuilder<'_> {
     fn emit_bound_local_call_dispatch(
         &mut self,
         bound: &GcLocal<BoundFunction>,
-        arguments: &[&ValueLocals],
-        result: &CompletionLocals,
+        arguments: &[&EqRefLocal],
+        output: &EqRefLocal,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
+        let destination = LocalCallDestination::PackedThrowing(output);
         let done = self.open_frame(ControlFrameKind::Block, function);
         let fallback = self.open_frame(ControlFrameKind::Block, function);
         let kind = schema.reserve_i32_local(function);
@@ -749,14 +950,14 @@ impl FunctionBuilder<'_> {
                 &call_target,
                 &code,
                 LocalCallSuccess::Branch(done),
-                LocalCallThrowMode::CatchIntoCompletion,
+                LocalCallThrowMode::PropagateIfAllowed,
                 &CallContinuation::Continue,
-                result,
+                destination,
                 function,
             );
         } else {
-            let undefined = schema.reserve_value_local(function);
-            undefined.set_undefined(function);
+            let undefined = schema.reserve_eqref_local(function);
+            undefined.set_undefined(schema, function);
             let call_target = LocalCallTarget {
                 callable: &target,
                 receiver: &undefined,
@@ -766,12 +967,12 @@ impl FunctionBuilder<'_> {
                 &call_target,
                 &code,
                 LocalCallSuccess::Branch(done),
-                LocalCallThrowMode::CatchIntoCompletion,
+                LocalCallThrowMode::PropagateIfAllowed,
                 &CallContinuation::Continue,
-                result,
+                destination,
                 function,
             );
-            undefined.clear(function);
+            undefined.release(function);
         }
         code.clear(function);
         target.clear(function);
@@ -789,7 +990,7 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32Eq);
             self.open_frame(ControlFrameKind::If, function);
             let target =
-                self.emit_local_argument_callable_or_branch(callee_arg, fallback, function);
+                self.emit_local_argument_callable_eq_or_branch(callee_arg, fallback, function);
             let code = schema.reserve_gc_local(function).initialize(
                 schema
                     .field(FunctionObjectSchema::CODE)
@@ -807,14 +1008,14 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
-                    LocalCallThrowMode::CatchIntoCompletion,
+                    LocalCallThrowMode::PropagateIfAllowed,
                     &CallContinuation::Continue,
-                    result,
+                    destination,
                     function,
                 );
             } else {
-                let undefined = schema.reserve_value_local(function);
-                undefined.set_undefined(function);
+                let undefined = schema.reserve_eqref_local(function);
+                undefined.set_undefined(schema, function);
                 let call_target = LocalCallTarget {
                     callable: &target,
                     receiver: &undefined,
@@ -824,12 +1025,12 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
-                    LocalCallThrowMode::CatchIntoCompletion,
+                    LocalCallThrowMode::PropagateIfAllowed,
                     &CallContinuation::Continue,
-                    result,
+                    destination,
                     function,
                 );
-                undefined.clear(function);
+                undefined.release(function);
             }
             code.clear(function);
             target.clear(function);
@@ -860,18 +1061,11 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let stored_this = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(BoundFunctionSchema::THIS_VALUE)
-                .read(bound, schema, function)
-                .reference(),
-            function,
-        );
-        let bound_this = schema.reserve_value_local(function);
+        let bound_this = schema.reserve_eqref_local(function);
         schema
-            .struct_type::<StoredValue>()
-            .read_into(&stored_this, &bound_this, schema, function);
-        stored_this.clear(function);
+            .field(BoundFunctionSchema::THIS_VALUE)
+            .read(bound, schema, function)
+            .store_eq(&bound_this, function);
         let call_target = LocalCallTarget {
             callable: &target,
             receiver: &bound_this,
@@ -883,9 +1077,9 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
-                    LocalCallThrowMode::CatchIntoCompletion,
+                    LocalCallThrowMode::PropagateIfAllowed,
                     &CallContinuation::Continue,
-                    result,
+                    destination,
                     function,
                 );
             }
@@ -894,15 +1088,15 @@ impl FunctionBuilder<'_> {
                     &call_target,
                     &code,
                     LocalCallSuccess::Branch(done),
-                    LocalCallThrowMode::CatchIntoCompletion,
+                    LocalCallThrowMode::PropagateIfAllowed,
                     &CallContinuation::Continue,
-                    result,
+                    destination,
                     function,
                 );
             }
             _ => unreachable!("bound local call helper handles 0..=3 arguments"),
         }
-        bound_this.clear(function);
+        bound_this.release(function);
         code.clear(function);
         target.clear(function);
         self.pop_control(ControlFrameKind::If);
@@ -917,14 +1111,15 @@ impl FunctionBuilder<'_> {
         callee.set_reference(bound, schema, function);
         let undefined_this = schema.reserve_value_local(function);
         undefined_this.set_undefined(function);
-        self.emit_local_argument_call_fallback(
+        let list = self.emit_pre_evaluated_eq_arg_vector(arguments, function);
+        self.emit_function_or_proxy_call_with_argv_packed_throwing(
             &callee,
             &undefined_this,
-            arguments,
-            &CallContinuation::Continue,
-            result,
+            &list,
+            output,
             function,
         )?;
+        list.clear(function);
         undefined_this.clear(function);
         callee.clear(function);
 
@@ -952,6 +1147,23 @@ impl FunctionBuilder<'_> {
         )
     }
 
+    fn emit_local_argument_callable_eq_or_branch(
+        &self,
+        callee: &EqRefLocal,
+        fallback: ControlTarget,
+        function: &mut Function,
+    ) -> GcLocal<FunctionObject> {
+        let schema = self.runtime_schema();
+        schema.reserve_non_null_gc_local(function).initialize(
+            callee.sealed_reference_or_branch::<FunctionObject>(
+                schema,
+                self.local_branch_label(fallback),
+                function,
+            ),
+            function,
+        )
+    }
+
     /// The published typed entry is the guard for an unplanned actual callee.
     #[allow(clippy::too_many_arguments)]
     fn emit_published_local_argument_call<R: LocalArgumentsCallableRole>(
@@ -961,7 +1173,7 @@ impl FunctionBuilder<'_> {
         success: LocalCallSuccess,
         throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
@@ -980,7 +1192,7 @@ impl FunctionBuilder<'_> {
             },
             throw_mode,
             continuation,
-            result,
+            destination,
             function,
         );
         self.emit_local_call_success(success, continuation, function);
@@ -1017,7 +1229,7 @@ impl FunctionBuilder<'_> {
                 },
                 throw_mode,
                 continuation,
-                result,
+                destination,
                 function,
             );
             self.emit_local_call_success(success, continuation, function);
@@ -1033,7 +1245,7 @@ impl FunctionBuilder<'_> {
                 success,
                 throw_mode,
                 continuation,
-                result,
+                destination,
                 function,
             );
         }
@@ -1050,7 +1262,7 @@ impl FunctionBuilder<'_> {
         success: LocalCallSuccess,
         throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
@@ -1075,7 +1287,7 @@ impl FunctionBuilder<'_> {
             },
             throw_mode,
             continuation,
-            result,
+            destination,
             function,
         );
         self.emit_local_call_success(success, continuation, function);
@@ -1097,7 +1309,7 @@ impl FunctionBuilder<'_> {
             },
             throw_mode,
             continuation,
-            result,
+            destination,
             function,
         );
         self.emit_local_call_success(success, continuation, function);
@@ -1131,7 +1343,7 @@ impl FunctionBuilder<'_> {
         entry: LocalCallEntry<'_, R>,
         throw_mode: LocalCallThrowMode,
         continuation: &CallContinuation,
-        result: &CompletionLocals,
+        destination: LocalCallDestination<'_>,
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
@@ -1151,83 +1363,86 @@ impl FunctionBuilder<'_> {
             CallContinuation::Continue => {
                 self.emit_change_call_realm(&caller_realm, &realm, function);
                 let inputs = LocalArgumentCallInputs::<R>::call(
+                    target.callable,
                     target.receiver,
                     target.arguments,
                     &caller_realm,
                     self.current_program(),
                 );
-                let throwing = matches!(throw_mode, LocalCallThrowMode::PropagateIfAllowed)
-                    && self.can_emit_throwing_js_call();
-                function.instruction(&Instruction::Block(BlockType::Empty));
-                let unwind_done = function.label_depth();
-                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
-                    wasm_encoder::RefType::EXNREF,
-                ))));
-                function.instruction(&Instruction::TryTable(
-                    BlockType::Empty,
-                    std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
-                ));
-                if throwing {
-                    match entry {
-                        LocalCallEntry::Planned { entry: planned, .. } => {
-                            inputs.emit_planned_call_throwing(
-                                target.callable,
-                                planned,
-                                result.value(),
-                                schema,
-                                function,
-                            );
-                        }
-                        LocalCallEntry::Published { entry, code } => {
-                            inputs.emit_call_with_code_throwing(
-                                target.callable,
-                                code,
-                                entry,
-                                result.value(),
-                                schema,
-                                function,
-                            );
-                        }
+                let throwing = match destination {
+                    LocalCallDestination::PackedThrowing(_) => true,
+                    LocalCallDestination::Completion(_) => {
+                        matches!(throw_mode, LocalCallThrowMode::PropagateIfAllowed)
+                            && self.can_emit_throwing_js_call()
                     }
-                } else {
-                    let helper_base = self
-                        .runtime_helper_base
-                        .expect("local call catching requires runtime helper base");
-                    match entry {
+                };
+                // Catch boundaries (`open_js_throw_catch_region`, `emit_eq_call_catching`,
+                // `call_published_with_code_catching`, `call_*_helper_catching`) save and
+                // restore `current_realm` on `$t0` unwind, so direct calls need no per-site
+                // `try_table` wrapper.
+                match destination {
+                    LocalCallDestination::PackedThrowing(out_eq) => match entry {
                         LocalCallEntry::Planned { entry: planned, .. } => {
-                            inputs.emit_planned_call_catching(
-                                target.callable,
+                            inputs.call_planned_eq(planned, schema, out_eq, function);
+                        }
+                        LocalCallEntry::Published { entry, code } => {
+                            inputs.call_published_with_code_eq(
+                                code, entry, schema, out_eq, function,
+                            );
+                        }
+                    },
+                    LocalCallDestination::Completion(result) if throwing => match entry {
+                        LocalCallEntry::Planned { entry: planned, .. } => {
+                            inputs.call_planned_value(
                                 planned,
-                                result,
                                 schema,
-                                helper_base,
+                                self.runtime_helper_base,
+                                result.value(),
                                 function,
                             );
                         }
                         LocalCallEntry::Published { entry, code } => {
-                            inputs.emit_call_with_code_catching(
-                                target.callable,
+                            inputs.call_published_with_code_value(
                                 code,
                                 entry,
-                                result,
                                 schema,
-                                helper_base,
+                                self.runtime_helper_base,
+                                result.value(),
                                 function,
                             );
+                        }
+                    },
+                    LocalCallDestination::Completion(result) => {
+                        let helper_base = self.runtime_helper_base;
+                        match entry {
+                            LocalCallEntry::Planned { entry: planned, .. } => {
+                                inputs.call_planned_catching(
+                                    planned,
+                                    schema,
+                                    helper_base,
+                                    result,
+                                    function,
+                                );
+                            }
+                            LocalCallEntry::Published { entry, code } => {
+                                inputs.call_published_with_code_catching(
+                                    code,
+                                    entry,
+                                    schema,
+                                    helper_base,
+                                    result,
+                                    function,
+                                );
+                            }
                         }
                     }
                 }
-                function.instruction(&Instruction::End);
-                function.branch_to_label(unwind_done);
-                function.instruction(&Instruction::End);
-                function.rarely_reached();
-                self.replace_current_realm(&caller_realm, function);
-                function.instruction(&Instruction::ThrowRef);
-                function.instruction(&Instruction::End);
-                if throwing {
-                    result.set_kind(CompletionKind::Normal, function);
-                    function.instruction(&Instruction::I32Const(0));
-                    result.target().store(function);
+                if let LocalCallDestination::Completion(result) = destination {
+                    if throwing {
+                        result.set_kind(CompletionKind::Normal, function);
+                        function.instruction(&Instruction::I32Const(0));
+                        result.target().store(function);
+                    }
                 }
                 // Only a strict source body can return through a proper tail
                 // call in a different Realm. A guarded sloppy body leaves its
@@ -1244,14 +1459,15 @@ impl FunctionBuilder<'_> {
             }
             CallContinuation::Return => {
                 debug_assert!(
-                    self.is_value_return_abi(),
-                    "local-argument proper tail calls require a Value-ABI caller"
+                    self.is_eq_return_abi(),
+                    "local-argument proper tail calls require an EqRef-ABI caller"
                 );
                 // The frame-local program owner survives lexical unwind.
                 // Operand evaluation and the entry guard are complete.
                 self.emit_retire_tail_call_activation(function);
                 self.emit_change_call_realm(&caller_realm, &realm, function);
                 let inputs = LocalArgumentCallInputs::<R>::call(
+                    target.callable,
                     target.receiver,
                     target.arguments,
                     &caller_realm,
@@ -1259,10 +1475,10 @@ impl FunctionBuilder<'_> {
                 );
                 match entry {
                     LocalCallEntry::Planned { entry: planned, .. } => {
-                        inputs.emit_planned_return_call(target.callable, planned, schema, function)
+                        inputs.return_call_planned(planned, schema, function)
                     }
                     LocalCallEntry::Published { entry, code } => {
-                        inputs.emit_return_call(target.callable, code, entry, schema, function)
+                        inputs.return_call_published_with_code(code, entry, schema, function)
                     }
                 }
             }
@@ -1291,8 +1507,8 @@ impl FunctionBuilder<'_> {
 /// The once-evaluated actual callee and operands of one guarded local call.
 struct LocalCallTarget<'a> {
     callable: &'a GcLocal<FunctionObject>,
-    receiver: &'a ValueLocals,
-    arguments: &'a [&'a ValueLocals],
+    receiver: &'a EqRefLocal,
+    arguments: &'a [&'a EqRefLocal],
 }
 
 #[derive(Clone, Copy)]
@@ -1326,17 +1542,17 @@ macro_rules! local_call_helper {
 
                 let mut function = self.begin_helper_body($parameters::ID);
                 let parameters = self.helper_parameters::<$parameters>(&mut function);
-                let result = self.runtime_schema().reserve_completion(&mut function);
+                let output = self.runtime_schema().reserve_eqref_local(&mut function);
                 self.emit_unplanned_local_call(
-                    &parameters.callee,
+                    CalleeOperand::Packed(&parameters.callee),
                     &parameters.this_value,
                     &[$(&parameters.$argument),*],
                     &CallContinuation::Continue,
-                    &result,
+                    LocalCallDestination::PackedThrowing(&output),
                     &mut function,
                 )?;
-                result.emit(&mut function);
-                result.clear(&mut function);
+                output.load(&mut function);
+                output.release(&mut function);
                 self.clear_helper_execution_realm(&mut function);
                 parameters.release(&mut function);
                 function.instruction(&Instruction::End);
@@ -1370,17 +1586,33 @@ macro_rules! bound_local_call_helper {
 
                 let mut function = self.begin_helper_body($parameters::ID);
                 let parameters = self.helper_parameters::<$parameters>(&mut function);
-                let result = self.runtime_schema().reserve_completion(&mut function);
-                self.emit_native_recursion_guard(&result, &mut function, |builder, function| {
-                    builder.emit_bound_local_call_dispatch(
+                let schema = self.runtime_schema();
+                let output = schema.reserve_eqref_local(&mut function);
+                schema.emit_native_recursion_exhausted_i32(&mut function);
+                self.open_frame(ControlFrameKind::If, &mut function);
+                function.rarely_reached();
+                let overflow = schema.reserve_completion(&mut function);
+                self.emit_throw_runtime_error(
+                    NativeErrorKind::RangeError,
+                    RuntimeErrorMessage::MAXIMUM_NATIVE_RECURSION_DEPTH_EXCEEDED,
+                    &overflow,
+                    &mut function,
+                )?;
+                self.emit_js_throw_value(overflow.value(), &mut function);
+                overflow.clear(&mut function);
+                function.instruction(&Instruction::Else);
+                schema.emit_native_recursion_counted(&mut function, |function| {
+                    self.emit_bound_local_call_dispatch(
                         &parameters.bound,
                         &[$(&parameters.$argument),*],
-                        &result,
+                        &output,
                         function,
                     )
                 })?;
-                result.emit(&mut function);
-                result.clear(&mut function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+                output.load(&mut function);
+                output.release(&mut function);
                 self.clear_helper_execution_realm(&mut function);
                 parameters.release(&mut function);
                 function.instruction(&Instruction::End);

@@ -162,7 +162,7 @@ impl FunctionBuilder<'_> {
                         s.array_type::<PackedValueTable>()
                             .read(&backing, index, s, f)
                             .store_eq(&first, f);
-                        self.emit_unpack_eqref_into_value(&first, &acc, f);
+                        self.emit_unpack_eqref_fast_into_value(&first, &acc, f);
                         first.release(f);
                         index.set_constant(1, f);
                     }
@@ -372,7 +372,7 @@ impl FunctionBuilder<'_> {
             .read(backing, index, s, f)
             .store_eq(&packed, f);
         packed.non_null_or_branch(self.local_branch_label(generic), f);
-        self.emit_unpack_eqref_into_value(&packed, element, f);
+        self.emit_unpack_eqref_fast_into_value(&packed, element, f);
         if let Some(edge) = edge {
             edge.copy_from(&packed, f);
         }

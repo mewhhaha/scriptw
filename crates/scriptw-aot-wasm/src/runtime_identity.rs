@@ -232,7 +232,14 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // with nullable PROPERTIES), removes InlineCompactDataStorage/CompactDataStorage, packs
 // ArrayCompactDataStorage onto a single PackedValueTable, packs InlineSymbolPropertyStorage to 32B,
 // packs BindingCell value to a single eqref, and stores COMPACT_SHAPE on ForInEnumerationRecord.
-pub(crate) const LAYOUT_VERSION: u32 = 131;
+// ABI 132 migrates all 5 ordinary JS callable ABIs (JavaScriptFunction, LocalArgumentsFunction,
+// new CountedNarrowFunction, WideLocalArgumentsFunction, ExtendedLocalArgumentsFunction) plus
+// ProxyCall/FunctionCall/SourceDepthOverflow/JsThrowValue/JsThrowEqRef, LocalCall0..3,
+// BoundLocalCall0..3, 16 guarded builtin helpers, and property read/write ICs to single-word
+// EqRef/I32 throwing ABIs, converts 12 hot operator/coercion helpers to throwing Value ABI,
+// packs LegacyActivationFrame (160B -> 80B) and BoundFunction.THIS_VALUE to EqRef, and adopts
+// dual-representation packed EqRef / unboxed numeric LocalBindingLocals.
+pub(crate) const LAYOUT_VERSION: u32 = 132;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

@@ -49,19 +49,28 @@ impl FunctionBuilder<'_> {
         match continuation {
             CallContinuation::Continue => {
                 let realm = self.load_current_realm(function);
-                s.call_helper(
+                let callee_eq = s.reserve_eqref_local(function);
+                self.emit_pack_value_to_eqref(callee, &callee_eq, function);
+                let receiver_eq = s.reserve_eqref_local(function);
+                receiver_eq.set_undefined(s, function);
+                let replacement_eq = s.reserve_eqref_local(function);
+                self.emit_pack_value_to_eqref(&replacement, &replacement_eq, function);
+                s.call_eq_helper_catching(
                     LocalCall1Arguments::new(
-                        callee,
-                        &receiver,
-                        &replacement,
+                        &callee_eq,
+                        &receiver_eq,
+                        &replacement_eq,
                         &realm,
                         self.current_environment(),
                         self.current_program(),
                     ),
+                    &pending,
                     self.runtime_helper_base()?,
                     function,
-                )
-                .store(&pending, function);
+                );
+                replacement_eq.release(function);
+                receiver_eq.release(function);
+                callee_eq.release(function);
                 realm.clear(function);
             }
             CallContinuation::Return => {

@@ -50,11 +50,12 @@ impl FunctionBuilder<'_> {
         returned.copy_from(initialized, f);
         let receiver = schema.reserve_value_local(f);
         let new_target = schema.reserve_value_local(f);
+        let base = self.runtime_helper_base;
         let entry = self.body_entry_locals().ok_or_else(|| {
             EmitError::unsupported("legacy formatter constructor requires its actual entry")
         })?;
-        receiver.copy_from(entry.this_value(), f);
-        new_target.copy_from(entry.new_target(), f);
+        entry.copy_this_value_into_value(&receiver, schema, base, f);
+        entry.copy_new_target_into_value(&new_target, schema, base, f);
         new_target.tag().load(f);
         f.instruction(&Instruction::I32Const(
             WasmRuntimeValueTag::Undefined as i32,

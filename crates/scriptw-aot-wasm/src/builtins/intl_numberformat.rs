@@ -99,12 +99,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlNumberFormatObject>, EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("NumberFormat method lacks callable entry"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&receiver, function)?;
         if operation.unwraps_legacy() {
             let unwrapped = self.emit_intl_unwrap_legacy_formatter(
                 IntlLegacyFormatterKind::NumberFormat,

@@ -10,17 +10,16 @@ use crate::gc_types::{
 };
 use LegacyActivationFrameSchema as Frame;
 
-// The frame and the counted entry share the six-lane ABI. Keep the three
-// representations of each JS value together on both store and reload.
+// The frame and the counted entry share the six-lane packed EqRef ABI.
 const LANES: usize = 6;
 macro_rules! each_lane {
     ($emit:ident) => {
-        $emit!(0, ARG0_TAG, ARG0_SCALAR, ARG0_REF);
-        $emit!(1, ARG1_TAG, ARG1_SCALAR, ARG1_REF);
-        $emit!(2, ARG2_TAG, ARG2_SCALAR, ARG2_REF);
-        $emit!(3, ARG3_TAG, ARG3_SCALAR, ARG3_REF);
-        $emit!(4, ARG4_TAG, ARG4_SCALAR, ARG4_REF);
-        $emit!(5, ARG5_TAG, ARG5_SCALAR, ARG5_REF);
+        $emit!(0, ARG0);
+        $emit!(1, ARG1);
+        $emit!(2, ARG2);
+        $emit!(3, ARG3);
+        $emit!(4, ARG4);
+        $emit!(5, ARG5);
     };
 }
 
@@ -68,7 +67,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::Block(BlockType::Empty));
             let done = f.label_depth();
             macro_rules! store {
-                ($index:literal, $tag:ident, $scalar:ident, $reference:ident) => {{
+                ($index:literal, $arg:ident) => {{
                     // The live parameter cell already owns the value for a
                     // mapped index. Save original lanes only for unmapped ones.
                     if let Some(lane) = lanes
@@ -79,20 +78,8 @@ impl FunctionBuilder<'_> {
                         f.instruction(&Instruction::I32Const($index));
                         f.instruction(&Instruction::I32LeU);
                         f.branch_if_to_label(done);
-                        s.field(Frame::$tag)
-                            .write(frame, GcOperand::i32_local(lane.tag()), s, f);
-                        s.field(Frame::$scalar).write(
-                            frame,
-                            GcOperand::i64_local(lane.scalar()),
-                            s,
-                            f,
-                        );
-                        s.field(Frame::$reference).write(
-                            frame,
-                            GcOperand::eq_reference(lane.reference()),
-                            s,
-                            f,
-                        );
+                        s.field(Frame::$arg)
+                            .write(frame, GcOperand::eq_reference(lane), s, f);
                     }
                 }};
             }
@@ -194,12 +181,12 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let fields = [
-            Frame::ARG0_REF,
-            Frame::ARG1_REF,
-            Frame::ARG2_REF,
-            Frame::ARG3_REF,
-            Frame::ARG4_REF,
-            Frame::ARG5_REF,
+            Frame::ARG0,
+            Frame::ARG1,
+            Frame::ARG2,
+            Frame::ARG3,
+            Frame::ARG4,
+            Frame::ARG5,
         ];
         let mut unmapped = fields
             .into_iter()
@@ -262,10 +249,11 @@ impl FunctionBuilder<'_> {
         );
         undefined.clear(f);
         let lane = s.reserve_value_local(f);
+        let packed_lane = s.reserve_eqref_local(f);
         f.instruction(&Instruction::Block(BlockType::Empty));
         let done = f.label_depth();
         macro_rules! load {
-            ($index:literal, $tag:ident, $scalar:ident, $reference:ident) => {{
+            ($index:literal, $arg:ident) => {{
                 count.load(f);
                 f.instruction(&Instruction::I32Const($index));
                 f.instruction(&Instruction::I32LeU);
@@ -277,13 +265,10 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::If(BlockType::Empty));
                 self.emit_read_mapped_legacy_slot(&environment, slot, &lane, f);
                 f.instruction(&Instruction::Else);
-                s.field(Frame::$tag).read(frame, s, f).store(lane.tag(), f);
-                s.field(Frame::$scalar)
+                s.field(Frame::$arg)
                     .read(frame, s, f)
-                    .store_i64(lane.scalar(), f);
-                s.field(Frame::$reference)
-                    .read(frame, s, f)
-                    .store_eq(lane.reference(), f);
+                    .store_eq(&packed_lane, f);
+                self.emit_unpack_eqref_into_value(&packed_lane, &lane, f);
                 f.instruction(&Instruction::End);
                 s.release_i32_local(slot, f);
                 let stored = s
@@ -301,6 +286,7 @@ impl FunctionBuilder<'_> {
         }
         each_lane!(load);
         f.instruction(&Instruction::End);
+        packed_lane.release(f);
         lane.clear(f);
         vector.replace(packed.load(s, f).nullable(), f);
         packed.clear(f);

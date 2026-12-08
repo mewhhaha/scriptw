@@ -75,24 +75,12 @@ macro_rules! with_gc_layout_schema {
             MAPPED_PACKED: I64Value, Mutable, NonNullable;
             HAS_RECIPE: bool, Mutable, NonNullable;
             ARGC: I32Value, Mutable, NonNullable;
-            ARG0_TAG: I32Value, Mutable, NonNullable;
-            ARG0_SCALAR: I64Value, Mutable, NonNullable;
-            ARG0_REF: AnyGcRef, Mutable, Nullable;
-            ARG1_TAG: I32Value, Mutable, NonNullable;
-            ARG1_SCALAR: I64Value, Mutable, NonNullable;
-            ARG1_REF: AnyGcRef, Mutable, Nullable;
-            ARG2_TAG: I32Value, Mutable, NonNullable;
-            ARG2_SCALAR: I64Value, Mutable, NonNullable;
-            ARG2_REF: AnyGcRef, Mutable, Nullable;
-            ARG3_TAG: I32Value, Mutable, NonNullable;
-            ARG3_SCALAR: I64Value, Mutable, NonNullable;
-            ARG3_REF: AnyGcRef, Mutable, Nullable;
-            ARG4_TAG: I32Value, Mutable, NonNullable;
-            ARG4_SCALAR: I64Value, Mutable, NonNullable;
-            ARG4_REF: AnyGcRef, Mutable, Nullable;
-            ARG5_TAG: I32Value, Mutable, NonNullable;
-            ARG5_SCALAR: I64Value, Mutable, NonNullable;
-            ARG5_REF: AnyGcRef, Mutable, Nullable;
+            ARG0: AnyGcRef, Mutable, Nullable;
+            ARG1: AnyGcRef, Mutable, Nullable;
+            ARG2: AnyGcRef, Mutable, Nullable;
+            ARG3: AnyGcRef, Mutable, Nullable;
+            ARG4: AnyGcRef, Mutable, Nullable;
+            ARG5: AnyGcRef, Mutable, Nullable;
         }
         array LegacyActivationStack => LegacyActivationStackSchema {
             ELEMENT: GcRef<LegacyActivationFrame>, Mutable, Nullable;
@@ -421,7 +409,7 @@ macro_rules! with_gc_layout_schema {
         struct BoundFunction: JavaScriptObject => BoundFunctionSchema {
             OBJECT: GcRef<OrdinaryObject>, Immutable, NonNullable;
             TARGET: GcRef<StoredValue>, Immutable, NonNullable;
-            THIS_VALUE: GcRef<StoredValue>, Immutable, NonNullable;
+            THIS_VALUE: AnyGcRef, Immutable, Nullable;
             ARGUMENTS: GcRef<ValueArray>, Immutable, NonNullable;
             CONSTRUCTABLE: bool, Immutable, NonNullable;
             FAST_CALL_KIND: I32Value, Immutable, NonNullable;

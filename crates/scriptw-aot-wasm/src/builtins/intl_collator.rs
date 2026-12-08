@@ -91,14 +91,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlCollatorObject>, EmitError> {
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(function);
-        value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("Collator receiver lacks actual callable entry")
-                })?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&value, function)?;
         value.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema

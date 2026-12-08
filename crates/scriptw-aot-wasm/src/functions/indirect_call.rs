@@ -1248,19 +1248,25 @@ impl FunctionBuilder<'_> {
             key.scalar().store(function);
             key.set_number(key.scalar(), function);
         }
-        schema
-            .call_helper(
-                crate::runtime_helpers::DynamicPropertyReadArguments::new(
-                    &base,
-                    &base,
-                    &key,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
+        let read_args = crate::runtime_helpers::DynamicPropertyReadArguments::new(
+            &base,
+            &base,
+            &key,
+            self.current_environment(),
+            self.current_program(),
+        );
+        if self.can_emit_throwing_js_call() {
+            self.emit_call_eq_helper_value_or_propagate(read_args, pending.value(), function)?;
+            pending.set_kind(CompletionKind::Normal, function);
+            pending.target().set_constant(0, function);
+        } else {
+            schema.call_eq_helper_catching(
+                read_args,
+                &pending,
                 self.runtime_helper_base()?,
                 function,
-            )
-            .store(&pending, function);
+            );
+        }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         if let Some((bits, _)) = key_bits {
@@ -1395,12 +1401,23 @@ impl GuardedStaticMethod {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = builder.runtime_schema();
-        let mut saved = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            let value = s.reserve_value_local(f);
-            builder.compile_expr_to_value(argument, &value, f)?;
-            builder.emit_propagate_current_throw_if_needed(f);
-            saved.push(value);
+        let needs_weak_map = self.map_name().is_some() && !known_map;
+        let mut saved = Vec::new();
+        let mut saved_eq = Vec::with_capacity(arguments.len());
+        if needs_weak_map {
+            saved.reserve(arguments.len());
+            for argument in arguments {
+                let value = s.reserve_value_local(f);
+                builder.compile_expr_to_value(argument, &value, f)?;
+                builder.emit_propagate_current_throw_if_needed(f);
+                saved.push(value);
+            }
+        } else {
+            for argument in arguments {
+                let value = s.reserve_eqref_local(f);
+                builder.emit_compile_expr_to_packed_eq(argument, &value, f)?;
+                saved_eq.push(value);
+            }
         }
 
         // Map and WeakMap share the same two method names. Preserve the existing
@@ -1408,7 +1425,7 @@ impl GuardedStaticMethod {
         // but skip it completely on statically known Maps or when the preceding
         // MapPrototype intrinsic read already proved `receiver` is a MapObject.
         let done = builder.open_frame(ControlFrameKind::Block, f);
-        if self.map_name().is_some() && !known_map {
+        if needs_weak_map {
             if let Some(proven) = proven_map_receiver {
                 proven.load(f);
                 f.instruction(&Instruction::I32Eqz);
@@ -1461,44 +1478,73 @@ impl GuardedStaticMethod {
                 builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
             }
+            for value in &saved {
+                let eq = s.reserve_eqref_local(f);
+                builder.emit_pack_value_to_eqref(value, &eq, f);
+                saved_eq.push(eq);
+            }
         }
 
         let realm = builder.load_current_realm(f);
-        let result = s.reserve_completion(f);
-        let base = builder.runtime_helper_base()?;
+        let callee_eq = s.reserve_eqref_local(f);
+        let receiver_eq = s.reserve_eqref_local(f);
+        builder.emit_pack_ref_value_to_eqref(callee, &callee_eq, f);
+        builder.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, f);
         macro_rules! invoke {
             ($args:ident, $($arg:ident),+) => {
-                s.call_helper(
+                builder.emit_call_eq_helper_value_or_propagate(
                     $args::new(
-                        callee,
-                        receiver,
+                        &callee_eq,
+                        &receiver_eq,
                         $($arg,)+
                         &realm,
                         builder.current_environment(),
                         builder.current_program(),
                     ),
-                    base,
+                    output,
                     f,
-                )
-                .store(&result, f)
+                )?
             };
         }
-        match (self, saved.as_slice()) {
+        macro_rules! invoke_bool {
+            ($args:ident, $($arg:ident),+) => {
+                builder.emit_call_eq_helper_expected_value_or_propagate(
+                    crate::gc_types::ExpectedEqKind::Boolean,
+                    $args::new(
+                        &callee_eq,
+                        &receiver_eq,
+                        $($arg,)+
+                        &realm,
+                        builder.current_environment(),
+                        builder.current_program(),
+                    ),
+                    output,
+                    f,
+                )?
+            };
+        }
+        match (self, saved_eq.as_slice()) {
             (Self::MapGet, [key]) => invoke!(MapGetGuardedArguments, key),
             (Self::MapSet, [key, value]) => invoke!(MapSetGuardedArguments, key, value),
             (Self::ObjectHasOwn, [object, key]) => {
-                invoke!(ObjectHasOwnGuarded2Arguments, object, key)
+                invoke_bool!(ObjectHasOwnGuarded2Arguments, object, key)
             }
-            (Self::NumberIsInteger, [value]) => invoke!(NumberIsIntegerGuarded1Arguments, value),
-            (Self::NumberIsFinite, [value]) => invoke!(NumberIsFiniteGuarded1Arguments, value),
+            (Self::NumberIsInteger, [value]) => {
+                invoke_bool!(NumberIsIntegerGuarded1Arguments, value)
+            }
+            (Self::NumberIsFinite, [value]) => {
+                invoke_bool!(NumberIsFiniteGuarded1Arguments, value)
+            }
             _ => unreachable!("guarded method requires its nominated arity"),
         }
+        receiver_eq.release(f);
+        callee_eq.release(f);
         realm.clear(f);
-        builder.emit_propagate_pending_throw(&result, &[], f);
-        output.copy_from(result.value(), f);
-        result.clear(f);
         builder.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+        for value in saved_eq.into_iter().rev() {
+            value.release(f);
+        }
         for value in saved.into_iter().rev() {
             value.clear(f);
         }
@@ -1546,40 +1592,57 @@ impl GuardedBuiltinCall1 {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = builder.runtime_schema();
-        let saved = schema.reserve_value_local(f);
-        builder.compile_expr_to_value(argument, &saved, f)?;
-        builder.emit_propagate_current_throw_if_needed(f);
+        let saved = schema.reserve_eqref_local(f);
+        builder.emit_compile_expr_to_packed_eq(argument, &saved, f)?;
         let realm = builder.load_current_realm(f);
-        let result = schema.reserve_completion(f);
-        let base = builder.runtime_helper_base()?;
-        macro_rules! invoke {
-            ($args:ident) => {
-                schema
-                    .call_helper(
-                        $args::new(
-                            callee,
-                            receiver,
-                            &saved,
-                            &realm,
-                            builder.current_environment(),
-                            builder.current_program(),
-                        ),
-                        base,
-                        f,
-                    )
-                    .store(&result, f)
-            };
-        }
+        let callee_eq = schema.reserve_eqref_local(f);
+        let receiver_eq = schema.reserve_eqref_local(f);
+        builder.emit_pack_ref_value_to_eqref(callee, &callee_eq, f);
+        builder.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, f);
         match self {
-            Self::JsonStringify => invoke!(JsonStringifyGuarded1Arguments),
-            Self::JsonParse => invoke!(JsonParseGuarded1Arguments),
-            Self::StringCoerce => invoke!(StringCoerceGuarded1Arguments),
+            Self::JsonStringify => builder.emit_call_eq_helper_expected_value_or_propagate(
+                crate::gc_types::ExpectedEqKind::String,
+                JsonStringifyGuarded1Arguments::new(
+                    &callee_eq,
+                    &receiver_eq,
+                    &saved,
+                    &realm,
+                    builder.current_environment(),
+                    builder.current_program(),
+                ),
+                output,
+                f,
+            )?,
+            Self::JsonParse => builder.emit_call_eq_helper_value_or_propagate(
+                JsonParseGuarded1Arguments::new(
+                    &callee_eq,
+                    &receiver_eq,
+                    &saved,
+                    &realm,
+                    builder.current_environment(),
+                    builder.current_program(),
+                ),
+                output,
+                f,
+            )?,
+            Self::StringCoerce => builder.emit_call_eq_helper_expected_value_or_propagate(
+                crate::gc_types::ExpectedEqKind::String,
+                StringCoerceGuarded1Arguments::new(
+                    &callee_eq,
+                    &receiver_eq,
+                    &saved,
+                    &realm,
+                    builder.current_environment(),
+                    builder.current_program(),
+                ),
+                output,
+                f,
+            )?,
         }
+        receiver_eq.release(f);
+        callee_eq.release(f);
         realm.clear(f);
-        builder.emit_propagate_pending_throw(&result, &[], f);
-        output.copy_from(result.value(), f);
-        result.clear(f);
-        saved.clear(f);
+        saved.release(f);
         Ok(())
     }
 }

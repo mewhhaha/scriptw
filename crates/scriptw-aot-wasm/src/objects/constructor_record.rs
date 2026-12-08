@@ -157,21 +157,21 @@ impl FunctionBuilder<'_> {
         let inputs = self
             .body_entry_locals()
             .expect("constructor body owns its inputs");
-        inputs.new_target().tag().load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
-        f.instruction(&Instruction::I32Eq);
+        inputs
+            .new_target_eq()
+            .expect("ordinary constructor uses EqRef entry")
+            .is_undefined(schema, f);
         self.emit_branch_if_to_target(fallback, f);
-        inputs.this_value().reference().load(f);
-        f.instruction(&Instruction::RefTestNonNull(
-            schema
-                .reference_type::<OrdinaryObject>(GcNullability::NonNullable)
-                .heap_type,
-        ));
+        inputs
+            .this_value_eq()
+            .expect("ordinary constructor uses EqRef entry")
+            .test_reference::<OrdinaryObject>(schema, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(fallback, f);
         let receiver = schema.reserve_gc_local(f).initialize(
             inputs
-                .this_value()
+                .this_value_eq()
+                .expect("ordinary constructor uses EqRef entry")
                 .cast_reference::<OrdinaryObject>(schema, f),
             f,
         );

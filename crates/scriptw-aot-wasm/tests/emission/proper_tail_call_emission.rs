@@ -143,7 +143,7 @@ impl Module {
         )
     }
 
-    fn imported_runtime_function(&self, runtime: &Self, index: u32) -> u32 {
+    fn maybe_imported_runtime_function(&self, runtime: &Self, index: u32) -> Option<u32> {
         let imports = self
             .imports
             .iter()
@@ -152,12 +152,16 @@ impl Module {
                     .then_some(import_index)
             })
             .collect::<Vec<_>>();
-        assert_eq!(
-            imports.len(),
-            1,
-            "one actual R export supplies this P helper import"
+        assert!(
+            imports.len() <= 1,
+            "at most one actual R export supplies this P helper import"
         );
-        imports[0]
+        imports.into_iter().next()
+    }
+
+    fn imported_runtime_function(&self, runtime: &Self, index: u32) -> u32 {
+        self.maybe_imported_runtime_function(runtime, index)
+            .expect("one actual R export supplies this P helper import")
     }
 }
 
@@ -187,22 +191,30 @@ async function asynchronous(target, value) { "use strict"; return target(value);
             let runtime = Module::read(artifact.runtime().expect("tail calls link the runtime").bytes());
             let (proxy_index, proxy) = runtime.named_body("helper::proxy_call");
             let (function_index, function) = runtime.named_body("helper::function_call");
-            let (js_throw_index, _) = runtime.named_body("helper::js_throw_value");
+            let (js_throw_value_index, _) = runtime.named_body("helper::js_throw_value");
+            let (js_throw_eqref_index, _) = runtime.named_body("helper::js_throw_eqref");
             let imported_proxy = program.imported_runtime_function(&runtime, proxy_index);
-            let imported_js_throw = program.imported_runtime_function(&runtime, js_throw_index);
+            let imported_js_throw_value =
+                program.maybe_imported_runtime_function(&runtime, js_throw_value_index);
+            let imported_js_throw_eqref =
+                program.maybe_imported_runtime_function(&runtime, js_throw_eqref_index);
             // A rejected source entry tail-calls the one P overflow helper, and
-            // a Value-ABI throw exit tail-calls helper::js_throw_value; neither
-            // is a source tail call.
+            // an EqRef-ABI throw exit tail-calls helper::js_throw_value or
+            // helper::js_throw_eqref; none of these is a source tail call.
             let (overflow, _) = program.named_body("helper::source_depth_overflow");
             let source_tail = |tail: &[u32]| {
                 tail.iter()
                     .copied()
-                    .filter(|callee| *callee != overflow && *callee != imported_js_throw)
+                    .filter(|callee| {
+                        *callee != overflow
+                            && Some(*callee) != imported_js_throw_value
+                            && Some(*callee) != imported_js_throw_eqref
+                    })
                     .collect::<Vec<_>>()
             };
             for name in ["tail", "method", "optional", "conditional", "logical", "comma"] {
                 let (_, body) = program.named_body(&format!("js::{name}#"));
-                assert_eq!(source_tail(&body.tail), [imported_proxy], "{name} must tail-call the linked whole-Completion dispatcher exactly once");
+                assert_eq!(source_tail(&body.tail), [imported_proxy], "{name} must tail-call the linked EqRef-ABI dispatcher exactly once");
             }
             for name in ["sloppy", "caught", "finalized", "disposed", "generator", "asynchronous"] {
                 let (_, body) = program.named_body(&format!("js::{name}#"));

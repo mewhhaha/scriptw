@@ -12,7 +12,7 @@ use crate::runtime_helpers::{
 };
 
 impl FunctionBuilder<'_> {
-    pub(super) fn emit_array_index_storage(
+    pub(crate) fn emit_array_index_storage(
         &self,
         array: &GcLocal<ArrayObject>,
         f: &mut Function,

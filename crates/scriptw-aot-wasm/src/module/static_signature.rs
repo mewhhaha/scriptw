@@ -90,8 +90,10 @@ const fn has_runtime_reference(types: &[AbiType]) -> bool {
 
 /// The actual ordered completion ABI, shared by resumable callables, helpers, and Main.
 pub(crate) const COMPLETION_TYPES: [AbiType; 5] = [I32, I64, EqRef, I32, I32];
-/// The 3-lane JS value ABI returned by ordinary JS callables (throws unwind via `$t0`).
+/// The 3-lane JS value ABI returned by throwing operator/coercion helpers.
 pub(crate) const VALUE_TYPES: [AbiType; 3] = [I32, I64, EqRef];
+/// The single-word packed EqRef ABI returned by ordinary JS callables and packed throwing helpers.
+pub(crate) const EQREF_TYPES: [AbiType; 1] = [EqRef];
 
 static_signature_domain! {
     Main => ([], COMPLETION_TYPES),
@@ -146,28 +148,31 @@ static_signature_domain! {
 
     // Only signatures with concrete runtime references share its recursion group.
     // Independent host signatures above must canonicalize as singleton types.
-    JavaScriptFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
-        I32, I64, EqRef, I64, Gc(GcLayout::ValueArray, Nullable),
+    JavaScriptFunction => ([Gc(GcLayout::FunctionObject, NonNullable), EqRef, EqRef,
+        I64, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
-    LocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
+        Gc(GcLayout::ProgramInstance, NonNullable)], EQREF_TYPES),
+    LocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), EqRef, EqRef,
+        EqRef, EqRef,
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
-    WideLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
+        Gc(GcLayout::ProgramInstance, NonNullable)], EQREF_TYPES),
+    // Distinct 8-register counted narrow ABI:
+    // fast call: (callee, this, argc in 0..=2, newTarget, arg0, arg1, callerRealm, program) -> eqref
+    // vector adapter: (callee, this, -1, vector_as_eqref, newTarget, undefined, callerRealm, program) -> eqref
+    CountedNarrowFunction => ([Gc(GcLayout::FunctionObject, NonNullable), EqRef, I32,
+        EqRef, EqRef, EqRef,
+        Gc(GcLayout::RealmRecord, NonNullable),
+        Gc(GcLayout::ProgramInstance, NonNullable)], EQREF_TYPES),
+    WideLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), EqRef, EqRef,
+        EqRef, EqRef, EqRef, EqRef, EqRef, EqRef,
         I32, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
-    ExtendedLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
-        I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
-        I32, I64, EqRef, I32, I64, EqRef, I32, I64, EqRef,
+        Gc(GcLayout::ProgramInstance, NonNullable)], EQREF_TYPES),
+    ExtendedLocalArgumentsFunction => ([Gc(GcLayout::FunctionObject, NonNullable), EqRef, EqRef,
+        EqRef, EqRef, EqRef, EqRef, EqRef, EqRef,
+        EqRef, EqRef, EqRef, EqRef, EqRef, EqRef,
         Gc(GcLayout::RealmRecord, NonNullable),
-        Gc(GcLayout::ProgramInstance, NonNullable)], VALUE_TYPES),
+        Gc(GcLayout::ProgramInstance, NonNullable)], EQREF_TYPES),
     GeneratorFunction => ([Gc(GcLayout::FunctionObject, NonNullable), I32, I64, EqRef,
         Gc(GcLayout::GeneratorActivation, NonNullable), I64, Gc(GcLayout::ValueArray, Nullable),
         Gc(GcLayout::ProgramInstance, NonNullable)], COMPLETION_TYPES),

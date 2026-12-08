@@ -61,7 +61,6 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let left = schema.reserve_value_local(function);
         let right = schema.reserve_value_local(function);
-        let pending = schema.reserve_completion(function);
         let predicate = schema.reserve_i32_local(function);
         self.compile_expr_to_value(lhs, &left, function)?;
         self.compile_expr_to_value(rhs, &right, function)?;
@@ -86,30 +85,20 @@ impl FunctionBuilder<'_> {
         // Operands that are not both Numbers go to R's complete comparison.
         function.rarely_reached();
         let realm = self.emit_execution_realm(function);
-        schema
-            .call_helper(
-                RelationalComparisonArguments::new(
-                    &left,
-                    &right,
-                    &realm,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(&pending, function);
-        realm.clear(function);
-        // Keep release ownership until the branches merge, but remove the
-        // saved roots before a Throw can branch to the caller's active handler.
-        right.reference().clear(function);
-        left.reference().clear(function);
-        self.finish_to_primitive_operation(
-            ToPrimitiveAbruptRoute::ActiveHandler,
-            &pending,
+        let compared = schema.reserve_value_local(function);
+        self.emit_call_value_helper_or_propagate(
+            RelationalComparisonArguments::new(
+                &left,
+                &right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            &compared,
             function,
         )?;
-        pending.value().scalar().load(function);
+        realm.clear(function);
+        compared.scalar().load(function);
         function.instruction(&Instruction::F64ReinterpretI64);
         function.instruction(&Instruction::F64Const(Ieee64::from(0.0)));
         match op {
@@ -119,9 +108,9 @@ impl FunctionBuilder<'_> {
             RelationalBinaryOp::GreaterThanOrEqual => function.instruction(&Instruction::F64Ge),
         };
         predicate.store(function);
+        compared.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        pending.clear(function);
         right.clear(function);
         left.clear(function);
         predicate.load(function);
@@ -158,7 +147,7 @@ impl FunctionBuilder<'_> {
         self.pop_scope();
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
-        self.completion().emit(&mut function);
+        self.emit_completion_return_values(self.completion(), &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }

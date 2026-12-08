@@ -58,14 +58,7 @@ impl FunctionBuilder<'_> {
         let pending = schema.reserve_completion(function);
         let result = schema.reserve_completion(function);
         result.initialize(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("Iterator prototype setter requires its builtin entry")
-                })?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&receiver, function)?;
         self.emit_builtin_arg_to_value(0, &value, function);
         let exit = self.open_frame(ControlFrameKind::Block, function);
         self.emit_is_heap_object_like_tag_i32(receiver.tag(), function);

@@ -14,14 +14,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<ReservedDurationObject, EmitError> {
         let schema = self.runtime_schema();
         let target = schema.reserve_value_local(f);
-        target.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("DurationFormat constructor lacks callable entry")
-                })?
-                .new_target(),
-            f,
-        );
+        self.emit_entry_new_target_into_value(&target, f)?;
         emit_tag_is(&target, WasmRuntimeValueTag::Undefined, f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_intl_number_type_error(DU_CONSTRUCT_ERROR, f)?;

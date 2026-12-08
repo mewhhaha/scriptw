@@ -281,14 +281,7 @@ impl FunctionBuilder<'_> {
         let method = schema.reserve_value_local(function);
         let result = schema.reserve_completion(function);
         result.initialize(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("Iterator.from wrapper requires its builtin entry")
-                })?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&receiver, function)?;
         let exit = self.open_frame(ControlFrameKind::Block, function);
         receiver.reference().load(function);
         function.instruction(&Instruction::RefTestNonNull(

@@ -1845,7 +1845,7 @@ impl FunctionBuilder<'_> {
 macro_rules! guarded_map_helper {
     ($method:ident, $params:ident, $builtin:ident,
      $fallback:ident [$($extra:ident)?],
-     |$builder:ident, $p:ident, $map:ident, $result:ident, $f:ident| $kernel:block) => {
+     |$builder:ident, $p:ident, $map:ident, $f:ident| $kernel:block) => {
         impl FunctionBuilder<'_> {
             pub(crate) fn $method(&mut self) -> Result<Function, EmitError> {
                 use crate::gc_types::MapObject;
@@ -1856,7 +1856,7 @@ macro_rules! guarded_map_helper {
                 let $p = $builder.helper_parameters::<$params>(&mut $f);
                 let miss = $builder.open_frame(ControlFrameKind::Block, &mut $f);
                 $builder.rarely_taken(miss, &mut $f);
-                $builder.emit_standard_builtin_or_branch(
+                $builder.emit_standard_builtin_eq_or_branch(
                     &$p.callee,
                     StandardBuiltinId::$builtin,
                     miss,
@@ -1870,16 +1870,13 @@ macro_rules! guarded_map_helper {
                     ),
                     &mut $f,
                 );
-                let $result = s.reserve_completion(&mut $f);
                 $kernel
                 $map.clear(&mut $f);
-                $result.emit(&mut $f);
-                $result.clear(&mut $f);
                 $f.instruction(&Instruction::Return);
                 $builder.pop_control(ControlFrameKind::Block);
                 $f.instruction(&Instruction::End);
                 $f.rarely_reached();
-                s.return_call_helper(
+                s.return_call_eq_helper(
                     $fallback::new(
                         &$p.callee,
                         &$p.this_value,
@@ -1906,9 +1903,18 @@ guarded_map_helper!(
     MapGetGuardedParameters,
     MapPrototypeGet,
     LocalCall1Arguments [],
-    |builder, p, map, result, f| {
-        builder.emit_collection_get_map_value(&map, &p.first, result.value(), &mut f)?;
-        result.set_normal(result.value(), &mut f);
+    |builder, p, map, f| {
+        let s = builder.runtime_schema();
+        let key_val = s.reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_into_value(&p.first, &key_val, &mut f);
+        let value = s.reserve_value_local(&mut f);
+        builder.emit_collection_get_map_value(&map, &key_val, &value, &mut f)?;
+        key_val.clear(&mut f);
+        let out_eq = s.reserve_eqref_local(&mut f);
+        builder.emit_pack_value_to_eqref(&value, &out_eq, &mut f);
+        value.clear(&mut f);
+        out_eq.load(&mut f);
+        out_eq.release(&mut f);
     }
 );
 
@@ -1917,9 +1923,16 @@ guarded_map_helper!(
     MapSetGuardedParameters,
     MapPrototypeSet,
     LocalCall2Arguments[second],
-    |builder, p, map, result, f| {
-        builder.emit_collection_put_map(&map, &p.first, &p.second, &mut f)?;
-        result.set_normal(&p.this_value, &mut f);
+    |builder, p, map, f| {
+        let s = builder.runtime_schema();
+        let key_val = s.reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_into_value(&p.first, &key_val, &mut f);
+        let val_val = s.reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_into_value(&p.second, &val_val, &mut f);
+        builder.emit_collection_put_map(&map, &key_val, &val_val, &mut f)?;
+        val_val.clear(&mut f);
+        key_val.clear(&mut f);
+        p.this_value.load(&mut f);
     }
 );
 

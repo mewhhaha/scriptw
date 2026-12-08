@@ -494,6 +494,25 @@ impl<'a> FunctionBuilder<'a> {
         if self.try_compile_int32_truthy_i32(expr, function)? {
             return Ok(());
         }
+        if let ExprIr::Identifier(name) = &expr.expr {
+            if name != LEXICAL_THIS_NAME {
+                if let Some(storage) = self.lookup_binding(name) {
+                    if self.binding_storage_prefers_packed(storage) {
+                        let schema = self.runtime_schema();
+                        let packed = schema.reserve_eqref_local(function);
+                        self.read_binding_to_packed_eq(storage, &packed, function)?;
+                        crate::gc_types::emit_packed_eq_truthy_i32(
+                            &packed,
+                            self.has_bigint(),
+                            schema,
+                            function,
+                        );
+                        packed.release(function);
+                        return Ok(());
+                    }
+                }
+            }
+        }
         let input = self.runtime_schema().reserve_value_local(function);
         self.compile_expr_to_value(expr, &input, function)?;
         if expr.kind == ValueKind::Boolean {
@@ -852,19 +871,18 @@ impl<'a> FunctionBuilder<'a> {
                             .instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
                         function.instruction(&Instruction::I32Ne);
                         self.emit_branch_if_to_target(general, function);
-                        schema
-                            .call_helper(
-                                crate::runtime_helpers::DynamicPropertyReadArguments::new(
-                                    &inputs[0],
-                                    &inputs[0],
-                                    &inputs[1],
-                                    self.current_environment(),
-                                    self.current_program(),
-                                ),
-                                self.runtime_helper_base()?,
-                                function,
-                            )
-                            .store(&pending, function);
+                        schema.call_eq_helper_catching(
+                            crate::runtime_helpers::DynamicPropertyReadArguments::new(
+                                &inputs[0],
+                                &inputs[0],
+                                &inputs[1],
+                                self.current_environment(),
+                                self.current_program(),
+                            ),
+                            &pending,
+                            self.runtime_helper_base()?,
+                            function,
+                        );
                         self.emit_branch_to_target(property_exit, function);
                         self.pop_control(ControlFrameKind::Block);
                         function.instruction(&Instruction::End);
@@ -1348,39 +1366,36 @@ impl<'a> FunctionBuilder<'a> {
         result.set_normal(input, function);
         function.instruction(&Instruction::Else);
         match hint {
-            ToPrimitiveHint::Default => schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToPrimitiveDefaultArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    base,
-                    function,
-                )
-                .store(result, function),
-            ToPrimitiveHint::Number => schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToPrimitiveNumberArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    base,
-                    function,
-                )
-                .store(result, function),
-            ToPrimitiveHint::String => schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToPrimitiveStringArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    base,
-                    function,
-                )
-                .store(result, function),
+            ToPrimitiveHint::Default => schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToPrimitiveDefaultArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                base,
+                function,
+            ),
+            ToPrimitiveHint::Number => schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToPrimitiveNumberArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                base,
+                function,
+            ),
+            ToPrimitiveHint::String => schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToPrimitiveStringArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                base,
+                function,
+            ),
         }
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
@@ -2081,17 +2096,16 @@ impl<'a> FunctionBuilder<'a> {
             result.set_normal(input, function);
             function.instruction(&Instruction::Else);
             function.rarely_reached();
-            schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToNumericArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    self.runtime_helper_base()?,
-                    function,
-                )
-                .store(result, function);
+            schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToNumericArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                self.runtime_helper_base()?,
+                function,
+            );
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
             return Ok(());
@@ -2577,17 +2591,16 @@ impl<'a> FunctionBuilder<'a> {
             schema.release_i64_local(bits, function);
             function.instruction(&Instruction::Else);
             function.rarely_reached();
-            schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToNumberArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    self.runtime_helper_base()?,
-                    function,
-                )
-                .store(result, function);
+            schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToNumberArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                self.runtime_helper_base()?,
+                function,
+            );
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
             self.pop_control(ControlFrameKind::If);
@@ -2792,17 +2805,16 @@ impl<'a> FunctionBuilder<'a> {
         self.open_frame(ControlFrameKind::If, function);
         result.set_normal(input, function);
         function.instruction(&Instruction::Else);
-        self.runtime_schema()
-            .call_helper(
-                crate::runtime_helpers::ValueToPropertyKeyArguments::new(
-                    input,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(result, function);
+        self.runtime_schema().call_value_helper_catching(
+            crate::runtime_helpers::ValueToPropertyKeyArguments::new(
+                input,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            result,
+            self.runtime_helper_base()?,
+            function,
+        );
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         Ok(())
@@ -2853,17 +2865,16 @@ impl<'a> FunctionBuilder<'a> {
         let base = self
             .runtime_helper_base
             .ok_or_else(|| EmitError::unsupported("missing registered ValueToString helper"))?;
-        schema
-            .call_helper(
-                crate::runtime_helpers::ValueToStringArguments::new(
-                    &primitive,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                base,
-                function,
-            )
-            .store(result, function);
+        schema.call_value_helper_catching(
+            crate::runtime_helpers::ValueToStringArguments::new(
+                &primitive,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            result,
+            base,
+            function,
+        );
         primitive.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
@@ -4943,7 +4954,7 @@ impl<'a> FunctionBuilder<'a> {
         };
         let realm = self.emit_string_concat_realm(function);
         let right = schema.reserve_value_local(function);
-        let result = schema.reserve_completion(function);
+        let step_value = schema.reserve_value_local(function);
         let mut index = 0usize;
         while index < tail.len() {
             let part = tail[index];
@@ -4951,19 +4962,17 @@ impl<'a> FunctionBuilder<'a> {
             let mut step = 1usize;
             if let Some(value) = append {
                 self.compile_expr_to_value(value, &right, function)?;
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringAppendValueArguments::new(
-                            &prefix,
-                            &right,
-                            &realm,
-                            self.current_environment(),
-                            self.current_program(),
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
+                self.emit_call_value_helper_or_propagate(
+                    crate::runtime_helpers::StringAppendValueArguments::new(
+                        &prefix,
+                        &right,
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    &step_value,
+                    function,
+                )?;
                 right.reference().clear(function);
             } else if !self.compact_source_operations()
                 && index + 1 < tail.len()
@@ -4983,7 +4992,6 @@ impl<'a> FunctionBuilder<'a> {
                 let suffix = schema
                     .reserve_gc_local(function)
                     .initialize(string, function);
-                let step_done = self.open_frame(ControlFrameKind::Block, function);
                 // Preserve exact evaluation order: `(prefix + suffix)` overflows
                 // before evaluating `next_value`.
                 let prefix_len = schema.reserve_i64_local(function);
@@ -4998,13 +5006,16 @@ impl<'a> FunctionBuilder<'a> {
                 schema.release_i64_local(suffix_len, function);
                 schema.release_i64_local(prefix_len, function);
                 self.open_frame(ControlFrameKind::If, function);
+                let err = schema.reserve_completion(function);
                 self.emit_throw_runtime_error(
                     scriptw_ir::NativeErrorKind::RangeError,
                     crate::RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
-                    &result,
+                    &err,
                     function,
                 )?;
-                self.emit_branch_to_target(step_done, function);
+                self.completion().copy_from(&err, function);
+                err.clear(function);
+                self.emit_propagate_current_throw(function);
                 self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
 
@@ -5029,65 +5040,54 @@ impl<'a> FunctionBuilder<'a> {
                     );
                 fused.load(schema, function).is_null(function);
                 self.open_frame(ControlFrameKind::If, function);
+                let err = schema.reserve_completion(function);
                 self.emit_throw_runtime_error(
                     scriptw_ir::NativeErrorKind::RangeError,
                     crate::RuntimeErrorMessage::STRING_LENGTH_EXCEEDS_IMPLEMENTATION_LIMIT,
-                    &result,
+                    &err,
                     function,
                 )?;
+                self.completion().copy_from(&err, function);
+                err.clear(function);
+                self.emit_propagate_current_throw(function);
                 function.instruction(&Instruction::Else);
                 let fused_non_null = schema.reserve_gc_local(function).initialize(
                     fused.load(schema, function).require_non_null(function),
                     function,
                 );
-                result
-                    .value()
-                    .set_reference(&fused_non_null, schema, function);
+                step_value.set_reference(&fused_non_null, schema, function);
                 fused_non_null.clear(function);
-                result.set_normal(result.value(), function);
                 self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
                 fused.clear(function);
                 function.instruction(&Instruction::Else);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringConcatCheckedArguments::new(
-                            &prefix, &suffix, &realm,
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
-                result.kind().load(function);
-                function.instruction(&Instruction::I32Const(crate::COMPLETION_KIND_NORMAL as i32));
-                function.instruction(&Instruction::I32Ne);
-                self.emit_branch_if_to_target(step_done, function);
+                self.emit_call_value_helper_or_propagate(
+                    crate::runtime_helpers::StringConcatCheckedArguments::new(
+                        &prefix, &suffix, &realm,
+                    ),
+                    &step_value,
+                    function,
+                )?;
                 let mid = schema.reserve_gc_local(function).initialize(
-                    result
-                        .value()
-                        .cast_reference::<StringValue>(schema, function),
+                    step_value.cast_reference::<StringValue>(schema, function),
                     function,
                 );
-                result.value().reference().clear(function);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringAppendValueArguments::new(
-                            &mid,
-                            &right,
-                            &realm,
-                            self.current_environment(),
-                            self.current_program(),
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
+                step_value.reference().clear(function);
+                self.emit_call_value_helper_or_propagate(
+                    crate::runtime_helpers::StringAppendValueArguments::new(
+                        &mid,
+                        &right,
+                        &realm,
+                        self.current_environment(),
+                        self.current_program(),
+                    ),
+                    &step_value,
+                    function,
+                )?;
                 mid.clear_null(schema, function);
                 self.pop_control(ControlFrameKind::If);
                 function.instruction(&Instruction::End);
 
-                self.pop_control(ControlFrameKind::Block);
-                function.instruction(&Instruction::End);
                 right.reference().clear(function);
                 suffix.clear_null(schema, function);
             } else {
@@ -5102,33 +5102,28 @@ impl<'a> FunctionBuilder<'a> {
                 let suffix = schema
                     .reserve_gc_local(function)
                     .initialize(string, function);
-                schema
-                    .call_helper(
-                        crate::runtime_helpers::StringConcatCheckedArguments::new(
-                            &prefix, &suffix, &realm,
-                        ),
-                        helper_base,
-                        function,
-                    )
-                    .store(&result, function);
+                self.emit_call_value_helper_or_propagate(
+                    crate::runtime_helpers::StringConcatCheckedArguments::new(
+                        &prefix, &suffix, &realm,
+                    ),
+                    &step_value,
+                    function,
+                )?;
                 suffix.clear_null(schema, function);
             }
             prefix.clear_null(schema, function);
-            self.emit_propagate_pending_throw(&result, &[result.value()], function);
             index += step;
             if index == tail.len() {
-                output.copy_from(result.value(), function);
+                output.copy_from(&step_value, function);
                 break;
             }
             prefix = schema.reserve_gc_local(function).initialize(
-                result
-                    .value()
-                    .cast_reference::<StringValue>(schema, function),
+                step_value.cast_reference::<StringValue>(schema, function),
                 function,
             );
-            result.value().reference().clear(function);
+            step_value.reference().clear(function);
         }
-        result.clear(function);
+        step_value.clear(function);
         right.clear(function);
         realm.clear(function);
         Ok(())
@@ -5165,13 +5160,11 @@ impl<'a> FunctionBuilder<'a> {
             return self.compile_coercive_add_to_locals(lhs, rhs, output, function);
         }
         let schema = self.runtime_schema();
-        let base = self.runtime_helper_base()?;
         let left = schema.reserve_value_local(function);
         let right = schema.reserve_value_local(function);
         self.compile_expr_to_value(lhs, &left, function)?;
         self.compile_expr_to_value(rhs, &right, function)?;
         let realm = self.emit_string_concat_realm(function);
-        let pending = schema.reserve_completion(function);
         if prefix {
             // ToPrimitive is the identity for every primitive. The append
             // helper also fuses Number formatting into the result allocation.
@@ -5181,36 +5174,32 @@ impl<'a> FunctionBuilder<'a> {
                 left.cast_reference::<StringValue>(schema, function),
                 function,
             );
-            schema
-                .call_helper(
-                    crate::runtime_helpers::StringAppendValueArguments::new(
-                        &text,
-                        &right,
-                        &realm,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    base,
-                    function,
-                )
-                .store(&pending, function);
-            text.clear(function);
-            function.instruction(&Instruction::Else);
-        }
-        // Object operands need ToPrimitive(default) before either ToString.
-        schema
-            .call_helper(
-                crate::runtime_helpers::CoerciveAddArguments::new(
-                    &left,
+            self.emit_call_value_helper_or_propagate(
+                crate::runtime_helpers::StringAppendValueArguments::new(
+                    &text,
                     &right,
                     &realm,
                     self.current_environment(),
                     self.current_program(),
                 ),
-                base,
+                output,
                 function,
-            )
-            .store(&pending, function);
+            )?;
+            text.clear(function);
+            function.instruction(&Instruction::Else);
+        }
+        // Object operands need ToPrimitive(default) before either ToString.
+        self.emit_call_value_helper_or_propagate(
+            crate::runtime_helpers::CoerciveAddArguments::new(
+                &left,
+                &right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            output,
+            function,
+        )?;
         if prefix {
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
@@ -5218,9 +5207,6 @@ impl<'a> FunctionBuilder<'a> {
         right.clear(function);
         left.clear(function);
         realm.clear(function);
-        self.emit_propagate_pending_throw(&pending, &[pending.value()], function);
-        output.copy_from(pending.value(), function);
-        pending.clear(function);
         Ok(())
     }
 
@@ -5239,17 +5225,16 @@ impl<'a> FunctionBuilder<'a> {
             self.open_frame(ControlFrameKind::If, function);
             result.set_normal(input, function);
             function.instruction(&Instruction::Else);
-            schema
-                .call_helper(
-                    crate::runtime_helpers::ValueToStringArguments::new(
-                        input,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    self.runtime_helper_base()?,
-                    function,
-                )
-                .store(result, function);
+            schema.call_value_helper_catching(
+                crate::runtime_helpers::ValueToStringArguments::new(
+                    input,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                result,
+                self.runtime_helper_base()?,
+                function,
+            );
             self.pop_control(ControlFrameKind::If);
             function.instruction(&Instruction::End);
             return Ok(());

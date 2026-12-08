@@ -206,10 +206,12 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         // The normal Call boundary owns Return normalization and Realm
-        // restoration. Forward the Value-ABI body result without a frame.
+        // restoration. Forward the EqRef-ABI body result without a frame.
+        let call_this_eq = schema.reserve_eqref_local(function);
+        self.emit_pack_value_to_eqref(&call_this, &call_this_eq, function);
         entry.emit_return_call(
             crate::function_entry::OrdinaryBodyInputs::call(
-                &call_this,
+                &call_this_eq,
                 crate::function_entry::EntryArguments::new(arguments),
                 &caller_realm,
                 self.current_program(),
@@ -217,6 +219,7 @@ impl FunctionBuilder<'_> {
             schema,
             function,
         );
+        call_this_eq.release(function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         self.replace_current_realm(&caller_realm, function);

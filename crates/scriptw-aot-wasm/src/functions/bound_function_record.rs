@@ -1,14 +1,14 @@
 use super::*;
 use crate::gc_types::{
-    BoundFunction, BoundFunctionSchema, GcLocal, GcOperand, I32Local, RuntimeSchema, StoredValue,
-    ValueArray, ValueLocals,
+    BoundFunction, BoundFunctionSchema, EqRefLocal, GcLocal, GcOperand, I32Local, RuntimeSchema,
+    StoredValue, ValueArray, ValueLocals,
 };
 
 /// A rooted view of the actual bound exotic. Its identity remains the original
 /// BoundFunction reference; no invoker FunctionObject or environment is made.
 pub(crate) struct BoundFunctionRecordLocals {
     target: ValueLocals,
-    this_value: ValueLocals,
+    this_value: EqRefLocal,
     arguments: GcLocal<ValueArray>,
     constructable: I32Local,
 }
@@ -17,7 +17,7 @@ impl BoundFunctionRecordLocals {
     pub(crate) fn target(&self) -> &ValueLocals {
         &self.target
     }
-    pub(crate) fn this_value(&self) -> &ValueLocals {
+    pub(crate) fn this_value(&self) -> &EqRefLocal {
         &self.this_value
     }
     pub(crate) fn arguments(&self) -> &GcLocal<ValueArray> {
@@ -26,7 +26,7 @@ impl BoundFunctionRecordLocals {
     pub(crate) fn clear(self, schema: &RuntimeSchema, function: &mut Function) {
         schema.release_i32_local(self.constructable, function);
         self.arguments.clear(function);
-        self.this_value.clear(function);
+        self.this_value.release(function);
         self.target.clear(function);
     }
 }
@@ -60,14 +60,11 @@ impl FunctionBuilder<'_> {
             function,
         );
         let target = stored_value(target, schema, function);
-        let this_value = schema.reserve_gc_local(function).initialize(
-            record
-                .field(BoundFunctionSchema::THIS_VALUE)
-                .read(bound, schema, function)
-                .reference(),
-            function,
-        );
-        let this_value = stored_value(this_value, schema, function);
+        let this_value = schema.reserve_eqref_local(function);
+        record
+            .field(BoundFunctionSchema::THIS_VALUE)
+            .read(bound, schema, function)
+            .store_eq(&this_value, function);
         let arguments = schema.reserve_gc_local(function).initialize(
             record
                 .field(BoundFunctionSchema::ARGUMENTS)

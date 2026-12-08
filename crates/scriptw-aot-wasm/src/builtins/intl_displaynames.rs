@@ -69,14 +69,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlDisplayNamesObject>, EmitError> {
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(f);
-        value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("DisplayNames receiver lacks callable entry")
-                })?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&value, f)?;
         value.reference().load(f);
         f.instruction(&Instruction::RefTestNonNull(
             schema

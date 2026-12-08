@@ -512,7 +512,7 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(&mut f)
             .initialize(record.load(schema, &mut f).require_non_null(&mut f), &mut f);
         record.clear(&mut f);
-        schema.return_call_helper(
+        schema.return_call_eq_helper(
             CachedPropertyReadArguments::new(
                 &p.target,
                 &ready,
@@ -548,9 +548,11 @@ impl FunctionBuilder<'_> {
             &mut f,
         );
         let key = PropertyKeyLocals::from_string(schema, &name, &mut f);
+        let target_val = schema.reserve_value_local(&mut f);
+        self.emit_unpack_eqref_into_value(&parameters.target, &target_val, &mut f);
         let p = CachedReadOperands {
-            target: &parameters.target,
-            receiver: &parameters.target,
+            target: &target_val,
+            receiver: &target_val,
             key: &key,
         };
         let result = schema.reserve_completion(&mut f);
@@ -795,9 +797,10 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(fresh, &mut f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        result.emit(&mut f);
+        self.emit_completion_return_values(&result, &mut f);
         result.clear(&mut f);
         schema.release_i32_local(handled, &mut f);
+        target_val.clear(&mut f);
         key.clear(&mut f);
         name.clear(&mut f);
         parameters.release(&mut f);

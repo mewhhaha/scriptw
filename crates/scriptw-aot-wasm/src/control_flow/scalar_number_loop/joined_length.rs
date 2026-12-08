@@ -136,33 +136,16 @@ impl JoinedStringArrayLength {
             function.instruction(&Instruction::I32Eqz);
             builder.emit_branch_if_to_target(decline, function);
         }
-        builder
-            .local_binding(self.receiver)
-            .value()
-            .tag()
-            .load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Array.tag()));
-        function.instruction(&Instruction::I32Ne);
-        builder.emit_branch_if_to_target(decline, function);
-        builder
-            .local_binding(self.receiver)
-            .value()
-            .reference()
-            .load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<ArrayObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(decline, function);
-        array.replace(
-            builder
-                .local_binding(self.receiver)
-                .value()
-                .cast_reference::<ArrayObject>(s, function)
-                .nullable(),
-            function,
-        );
+        let decline_label = builder.local_branch_label(decline);
+        let array_ref = match builder.local_binding(self.receiver).storage() {
+            LocalBindingStorage::Unboxed(value) => {
+                value.sealed_reference_or_branch::<ArrayObject>(s, decline_label, function)
+            }
+            LocalBindingStorage::Packed(eq) => {
+                eq.sealed_reference_or_branch::<ArrayObject>(s, decline_label, function)
+            }
+        };
+        array.replace(array_ref.nullable(), function);
         header.replace(
             s.field(ArrayObjectSchema::OBJECT)
                 .read(&array, s, function)

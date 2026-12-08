@@ -151,13 +151,14 @@ impl FunctionBuilder<'_> {
         &mut self,
         f: &mut Function,
     ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         self.body_entry_locals()
             .ok_or_else(|| EmitError::unsupported("Temporal.Instant constructor entry absent"))?
-            .new_target()
-            .tag()
-            .load(f);
-        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
-        f.instruction(&Instruction::I32Eq);
+            .new_target_eq()
+            .ok_or_else(|| {
+                EmitError::unsupported("Temporal.Instant constructor requires EqRef entry")
+            })?
+            .is_undefined(schema, f);
         self.open_frame(ControlFrameKind::If, f);
         self.emit_temporal_error_and_return(
             scriptw_ir::NativeErrorKind::TypeError,

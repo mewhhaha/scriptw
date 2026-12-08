@@ -1003,7 +1003,7 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(target) = self.active_throw_target() {
             self.emit_retire_abandoned_identifier_references(function);
             self.emit_branch_to_target(target, function);
-        } else if self.is_value_return_abi()
+        } else if self.is_throwing_return_abi()
             && self.completion_exit.source_activation_epilogue_target().is_none()
         {
             self.emit_retire_abandoned_identifier_references(function);
@@ -3837,6 +3837,69 @@ impl<'a> FunctionBuilder<'a> {
                     else_branch.as_deref(),
                     function,
                 )? {
+                    return Ok(());
+                }
+                // Flatten long `if / else if / ...` chains into a single outer
+                // `block $done` with sequential `if (c) { t; br $done; }`
+                // branches so Wasm control-frame nesting stays O(1) instead of
+                // O(N) (avoiding quadratic nested-frame scans in x64 lowering).
+                let mut chain_depth = 0usize;
+                let mut cursor = else_branch.as_deref();
+                while let Some(StatementIr::If {
+                    else_branch: next, ..
+                }) = cursor
+                {
+                    chain_depth += 1;
+                    cursor = next.as_deref();
+                    if chain_depth >= 4 {
+                        break;
+                    }
+                }
+                if chain_depth >= 4 {
+                    let done = self.open_frame(ControlFrameKind::Block, function);
+                    let mut current_cond = condition;
+                    let mut current_then = then_branch.as_ref();
+                    let mut current_else = else_branch.as_deref();
+                    loop {
+                        if let Some(taken) = constant_number_condition::truthiness(current_cond) {
+                            if self.observes_statement_completion_value() {
+                                self.emit_statement_result(function);
+                            }
+                            if taken {
+                                self.compile_statement(current_then, function)?;
+                                break;
+                            }
+                        } else {
+                            self.compile_truthy_i32(current_cond, function)?;
+                            self.emit_propagate_current_throw_if_needed(function);
+                            if self.observes_statement_completion_value() {
+                                self.emit_statement_result(function);
+                            }
+                            self.open_tracked_if_frame(function);
+                            self.compile_statement(current_then, function)?;
+                            self.emit_branch_to_target(done, function);
+                            self.close_tracked_if_frame_restore();
+                            function.instruction(&Instruction::End);
+                        }
+                        match current_else {
+                            Some(StatementIr::If {
+                                condition: next_cond,
+                                then_branch: next_then,
+                                else_branch: next_else,
+                            }) => {
+                                current_cond = next_cond;
+                                current_then = next_then.as_ref();
+                                current_else = next_else.as_deref();
+                            }
+                            Some(tail) => {
+                                self.compile_statement(tail, function)?;
+                                break;
+                            }
+                            None => break,
+                        }
+                    }
+                    self.pop_control(ControlFrameKind::Block);
+                    function.instruction(&Instruction::End);
                     return Ok(());
                 }
                 self.compile_truthy_i32(condition, function)?;

@@ -291,6 +291,16 @@ impl RuntimeSchema {
         function.instruction(&Instruction::GlobalGet(self.source_activation_depth.index));
     }
 
+    #[cfg(test)]
+    pub(crate) fn source_activation_depth_global(&self) -> u32 {
+        self.source_activation_depth.index
+    }
+
+    #[cfg(test)]
+    pub(crate) fn source_activation_limit_global(&self) -> u32 {
+        self.source_activation_depth.limit
+    }
+
     /// A closed region may represent several source entries without publishing
     /// intermediate activations. Decline before effects unless all would fit.
     pub(crate) fn emit_source_activation_admission_test_for_depth(
@@ -337,17 +347,18 @@ impl RuntimeSchema {
         }
     }
 
-    /// Ends a rejected Value-ABI source entry: the program-owned helper builds
+    /// Ends a rejected EqRef-ABI source entry: the program-owned helper builds
     /// the RangeError of `realm` (the rejected body's execution Realm) and
-    /// throws it via `JsThrowValue`. Ordinary source bodies return the Value
-    /// ABI the helper declares, so the tail call is exact.
+    /// throws it via `JsThrowEqRef`/`JsThrowValue`. Ordinary source bodies
+    /// return the single-word EqRef ABI the helper declares, so the tail call
+    /// is exact.
     pub(crate) fn return_call_source_depth_overflow(
         &self,
         realm: &GcLocal<RealmRecord>,
         base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> SourceDepthOverflowTail {
-        self.return_call_value_helper(
+        self.return_call_eq_helper(
             crate::runtime_helpers::SourceDepthOverflowArguments::new(realm),
             base,
             function,

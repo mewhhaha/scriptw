@@ -63,13 +63,12 @@ impl RegionInputSource {
         let s = builder.runtime_schema();
         match self {
             RegionInputSource::Local(id) => {
-                let local = builder.local_binding(*id);
-                if let Some(initialized) = local.initialization_check() {
+                if let Some(initialized) = builder.local_binding(*id).initialization_check() {
                     initialized.load(function);
                     function.instruction(&Instruction::I32Eqz);
                     builder.emit_branch_if_to_target(decline, function);
                 }
-                source.copy_from(local.value(), function);
+                builder.emit_read_local_binding_into_value(*id, source, function);
             }
             RegionInputSource::Cell(proof) => {
                 let BindingStorage::EnvSlot { slot, hops } = builder
@@ -787,39 +786,59 @@ impl<'a> ArrayReadBorrow<'a> {
         accepted.load(function);
         builder.open_frame(ControlFrameKind::If, function);
         accepted.set_constant(0, function);
+        let source = matches!(&plan.array, RegionInputSource::Cell(_))
+            .then(|| s.reserve_value_local(function));
         let decline = builder.open_frame(ControlFrameKind::Block, function);
         // A literal-trip loop does not evaluate its array expression when the
         // test is false. Decline before even inspecting a captured TDZ cell.
         if let (None, ArrayIteration::Masked { limit, .. }) = (first, plan.iteration) {
-            builder
-                .local_binding(plan.counter)
-                .value()
-                .scalar()
-                .load(function);
+            match builder.local_binding(plan.counter).storage() {
+                LocalBindingStorage::Unboxed(value) => value.scalar().load(function),
+                LocalBindingStorage::Packed(_) => {
+                    let bits = s.reserve_i64_local(function);
+                    builder.emit_read_local_binding_scalar_number_bits(plan.counter, bits, function);
+                    bits.load(function);
+                    s.release_i64_local(bits, function);
+                }
+            }
             function.instruction(&Instruction::F64ReinterpretI64);
             function.instruction(&Instruction::F64Const(Ieee64::from(f64::from(limit))));
             function.instruction(&Instruction::F64Lt);
             function.instruction(&Instruction::I32Eqz);
             builder.emit_branch_if_to_target(decline, function);
         }
-        let source = s.reserve_value_local(function);
-        source.set_undefined(function);
-        plan.array.load(&source, builder, decline, function);
-        source.tag().load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Array.tag()));
-        function.instruction(&Instruction::I32Ne);
-        builder.emit_branch_if_to_target(decline, function);
-        source.reference().load(function);
-        function.instruction(&Instruction::RefTestNonNull(
-            s.reference_type::<ArrayObject>(crate::gc_types::GcNullability::NonNullable)
-                .heap_type,
-        ));
-        function.instruction(&Instruction::I32Eqz);
-        builder.emit_branch_if_to_target(decline, function);
-        borrow.array.replace(
-            source.cast_reference::<ArrayObject>(s, function).nullable(),
-            function,
-        );
+        let decline_label = builder.local_branch_label(decline);
+        match &plan.array {
+            RegionInputSource::Local(id) => {
+                if let Some(initialized) = builder.local_binding(*id).initialization_check() {
+                    initialized.load(function);
+                    function.instruction(&Instruction::I32Eqz);
+                    builder.emit_branch_if_to_target(decline, function);
+                }
+                let array_ref = match builder.local_binding(*id).storage() {
+                    LocalBindingStorage::Unboxed(value) => {
+                        value.sealed_reference_or_branch::<ArrayObject>(s, decline_label, function)
+                    }
+                    LocalBindingStorage::Packed(eq) => {
+                        eq.sealed_reference_or_branch::<ArrayObject>(s, decline_label, function)
+                    }
+                };
+                borrow.array.replace(array_ref.nullable(), function);
+            }
+            RegionInputSource::Cell(_) => {
+                let source = source
+                    .as_ref()
+                    .expect("cell input reserves a value local");
+                source.set_undefined(function);
+                plan.array.load(source, builder, decline, function);
+                borrow.array.replace(
+                    source
+                        .sealed_reference_or_branch::<ArrayObject>(s, decline_label, function)
+                        .nullable(),
+                    function,
+                );
+            }
+        }
         borrow
             .backing
             .guard_mode(&borrow.array, builder, decline, function);
@@ -906,7 +925,19 @@ impl<'a> ArrayReadBorrow<'a> {
         if let Some(first) = first {
             borrow.reset(first, function);
         } else {
-            let counter = builder.local_binding(plan.counter).value().scalar();
+            let owned_counter = builder.local_binding(plan.counter).is_packed().then(|| {
+                let bits = s.reserve_i64_local(function);
+                builder.emit_read_local_binding_scalar_number_bits(plan.counter, bits, function);
+                bits
+            });
+            let counter = match owned_counter {
+                Some(bits) => bits,
+                None => builder
+                    .local_binding(plan.counter)
+                    .unboxed_value()
+                    .expect("unboxed local binding")
+                    .scalar(),
+            };
             // The enclosing scalar guard established this initialized Number.
             // Keep binary64 storage so an untouched negative zero stays negative.
             counter.load(function);
@@ -935,6 +966,9 @@ impl<'a> ArrayReadBorrow<'a> {
             function.instruction(&Instruction::F64ReinterpretI64);
             function.instruction(&Instruction::I32TruncSatF64U);
             borrow.slot.store(function);
+            if let Some(bits) = owned_counter {
+                s.release_i64_local(bits, function);
+            }
         }
         borrow.length.load(function);
         function.instruction(&Instruction::F64ConvertI64U);
@@ -945,7 +979,9 @@ impl<'a> ArrayReadBorrow<'a> {
         accepted.set_constant(1, function);
         builder.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        source.clear(function);
+        if let Some(source) = source {
+            source.clear(function);
+        }
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         accepted.load(function);

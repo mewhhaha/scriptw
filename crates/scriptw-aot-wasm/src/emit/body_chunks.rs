@@ -2323,7 +2323,15 @@ impl<'a> FunctionBuilder<'a> {
         self.push_scope();
         self.bind_chunk_entry_scope(chunk, &mut function);
         self.initialize_direct_lexical_bindings(statements, &mut function);
+        let chunk_throw = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(chunk_throw);
+        let js_catch = self.open_js_throw_catch_region(chunk_throw, &mut function);
         self.compile_statement_slice(statements, &mut function)?;
+        self.close_js_throw_catch_region(js_catch, &mut function);
+        let popped = self.throw_handler_stack.pop();
+        debug_assert_eq!(popped, Some(chunk_throw));
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         self.emit_clear_private_argument_lists_in_scope(&mut function)?;
         self.pop_scope();
 
@@ -2372,7 +2380,15 @@ impl<'a> FunctionBuilder<'a> {
         self.push_scope();
         self.bind_chunk_entry_scope(chunk, &mut function);
         self.initialize_direct_lexical_bindings(statements, &mut function);
+        let chunk_throw = self.open_frame(ControlFrameKind::Block, &mut function);
+        self.throw_handler_stack.push(chunk_throw);
+        let js_catch = self.open_js_throw_catch_region(chunk_throw, &mut function);
         self.compile_statement_slice(statements, &mut function)?;
+        self.close_js_throw_catch_region(js_catch, &mut function);
+        let popped = self.throw_handler_stack.pop();
+        debug_assert_eq!(popped, Some(chunk_throw));
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         self.emit_clear_private_argument_lists_in_scope(&mut function)?;
         self.pop_scope();
 

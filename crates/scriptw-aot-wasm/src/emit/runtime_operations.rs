@@ -17,13 +17,7 @@ impl<'a> FunctionBuilder<'a> {
             &result,
             &mut function,
         )?;
-        result.kind().load(&mut function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.unlikely(&Instruction::If(BlockType::Empty));
-        self.emit_js_throw_value(result.value(), &mut function);
-        function.instruction(&Instruction::End);
-        result.value().emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -93,7 +87,7 @@ impl<'a> FunctionBuilder<'a> {
         key.clear(&mut function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        result.emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -119,13 +113,7 @@ impl<'a> FunctionBuilder<'a> {
             )
         })?;
         self.clear_helper_execution_realm(&mut function);
-        result.kind().load(&mut function);
-        function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-        function.instruction(&Instruction::I32Eq);
-        function.unlikely(&Instruction::If(BlockType::Empty));
-        self.emit_js_throw_value(result.value(), &mut function);
-        function.instruction(&Instruction::End);
-        result.value().emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -312,21 +300,8 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
-    /// Cold runtime helper throwing a JS exception via the zero-payload signal
-    /// tag `$t0` and a cached per-Store singleton `exnref` (`throw_ref` skips
-    /// `ExnAlloc`, avoiding heap allocation on repeated throws).
-    pub(super) fn compile_js_throw_value_helper(&mut self) -> Result<Function, EmitError> {
-        let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowValue);
-        let schema = self.runtime_schema();
-        let parameters = self
-            .helper_parameters::<crate::runtime_helpers::JsThrowValueParameters>(&mut function);
-        let packed = schema.reserve_eqref_local(&mut function);
-        self.emit_pack_value_to_eqref(&parameters.value, &packed, &mut function);
-        packed.load(&mut function);
-        schema.store_js_active_thrown_value(&mut function);
-        packed.release(&mut function);
-        parameters.release(&mut function);
-        schema.load_js_throw_signal_exn(&mut function);
+    fn emit_throw_cached_js_signal_exn(schema: &RuntimeSchema, function: &mut Function) {
+        schema.load_js_throw_signal_exn(function);
         function.instruction(&Instruction::RefIsNull);
         function.unlikely(&Instruction::If(BlockType::Empty));
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
@@ -343,10 +318,41 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::Unreachable);
         function.instruction(&Instruction::End);
-        schema.store_js_throw_signal_exn(&mut function);
+        schema.store_js_throw_signal_exn(function);
         function.instruction(&Instruction::End);
-        schema.load_js_throw_signal_exn(&mut function);
+        schema.load_js_throw_signal_exn(function);
         function.instruction(&Instruction::ThrowRef);
+    }
+
+    /// Cold runtime helper throwing a 3-lane JS exception via the zero-payload
+    /// signal tag `$t0` and a cached per-Store singleton `exnref`.
+    pub(super) fn compile_js_throw_value_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowValue);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::JsThrowValueParameters>(&mut function);
+        let packed = schema.reserve_eqref_local(&mut function);
+        self.emit_pack_value_to_eqref(&parameters.value, &packed, &mut function);
+        packed.load(&mut function);
+        schema.store_js_active_thrown_value(&mut function);
+        packed.release(&mut function);
+        parameters.release(&mut function);
+        Self::emit_throw_cached_js_signal_exn(schema, &mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    /// Cold runtime helper throwing an already-packed JS `eqref` via `$t0`
+    /// without invoking `PackedEqPack`.
+    pub(super) fn compile_js_throw_eqref_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::JsThrowEqRef);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::JsThrowEqRefParameters>(&mut function);
+        parameters.value.load(&mut function);
+        schema.store_js_active_thrown_value(&mut function);
+        parameters.release(&mut function);
+        Self::emit_throw_cached_js_signal_exn(schema, &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }
@@ -369,14 +375,49 @@ impl<'a> FunctionBuilder<'a> {
         destination: &EqRefLocal,
         function: &mut Function,
     ) {
+        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
+            crate::gc_types::pack_value_to_eqref(
+                value,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        } else if let Some(base) = self.runtime_helper_base {
+            crate::gc_types::pack_value_ref_fast_or_call(
+                value,
+                destination,
+                self.runtime_schema(),
+                base,
+                function,
+            );
+        } else {
+            crate::gc_types::pack_value_to_eqref(
+                value,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        }
+    }
+
+    /// Compact 14-byte ref-fast pack for operands that are almost always GC
+    /// references (`callee`, `receiver`, `base`): handles `tag >= String`
+    /// inline with zero call and falls back to `helper::packed_eq_pack` only on
+    /// primitives, avoiding full 151-byte inline pack bloat at every call site.
+    pub(crate) fn emit_pack_ref_value_to_eqref(
+        &self,
+        value: &ValueLocals,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
         if let Some(base) = self.runtime_helper_base {
-            self.runtime_schema()
-                .call_helper(
-                    crate::runtime_helpers::PackedEqPackArguments::new(value),
-                    base,
-                    function,
-                )
-                .store(destination, function);
+            crate::gc_types::pack_value_ref_fast_or_call(
+                value,
+                destination,
+                self.runtime_schema(),
+                base,
+                function,
+            );
         } else {
             crate::gc_types::pack_value_to_eqref(
                 value,
@@ -393,7 +434,14 @@ impl<'a> FunctionBuilder<'a> {
         destination: &EqRefLocal,
         function: &mut Function,
     ) {
-        if let Some(base) = self.runtime_helper_base {
+        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
+            crate::gc_types::pack_number_bits_to_eqref(
+                bits,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+        } else if let Some(base) = self.runtime_helper_base {
             self.runtime_schema()
                 .call_helper(
                     crate::runtime_helpers::PackedEqPackNumberArguments::new(bits),
@@ -450,6 +498,84 @@ impl<'a> FunctionBuilder<'a> {
             self.runtime_schema(),
             function,
         );
+    }
+
+    /// Hot-path unpack: tries the call-free 7-type inline `br_on_cast` fast
+    /// path (`String`, `i31`, `BoxedNumber`, `OrdinaryObject`, `Array`,
+    /// `Function`, `PackedPrimitive`) before falling back to
+    /// `helper::packed_eq_unpack` on rare reference layouts.
+    pub(crate) fn emit_unpack_eqref_fast_into_value(
+        &self,
+        source: &EqRefLocal,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) {
+        if !self.outline_packed_eq_unpack || self.runtime_helper_base.is_none() {
+            crate::gc_types::unpack_eqref_into_value(
+                source,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+            return;
+        }
+        if self.is_builtin_guard_miss() {
+            self.emit_unpack_eqref_into_value(source, destination, function);
+            return;
+        }
+        let s = self.runtime_schema();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let slow = function.label_depth();
+        crate::gc_types::unpack_eqref_inline_fast_or_branch(source, destination, slow, s, function);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.emit_unpack_eqref_into_value(source, destination, function);
+        function.instruction(&Instruction::End);
+    }
+
+    /// Compact 1-check fast-path unpack for call sites with a dominant expected
+    /// return layout, falling back to `helper::packed_eq_unpack` on misses.
+    pub(crate) fn emit_unpack_eqref_expected_into_value(
+        &self,
+        expected: crate::gc_types::ExpectedEqKind,
+        source: &EqRefLocal,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) {
+        if !self.outline_packed_eq_unpack || self.runtime_helper_base.is_none() {
+            crate::gc_types::unpack_eqref_into_value(
+                source,
+                destination,
+                self.runtime_schema(),
+                function,
+            );
+            return;
+        }
+        if self.is_builtin_guard_miss() {
+            self.emit_unpack_eqref_into_value(source, destination, function);
+            return;
+        }
+        let s = self.runtime_schema();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        let slow = function.label_depth();
+        crate::gc_types::unpack_eqref_expected_or_branch(
+            expected,
+            source,
+            destination,
+            slow,
+            s,
+            function,
+        );
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.rarely_reached();
+        self.emit_unpack_eqref_into_value(source, destination, function);
+        function.instruction(&Instruction::End);
     }
 
     pub(crate) fn emit_unpack_eqref_to_stored_value(
@@ -521,6 +647,101 @@ impl<'a> FunctionBuilder<'a> {
                 destination.store(function);
                 return Ok(());
             }
+            scriptw_ir::ExprIr::GlobalPropertyRead { name } => {
+                if let Some(constant) = self.immutable_global_value(name) {
+                    constant.emit_packed_eq(destination, schema, function);
+                    return Ok(());
+                }
+            }
+            scriptw_ir::ExprIr::This => {
+                self.compile_this_to_packed_eq(destination, function)?;
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::NewTarget => {
+                self.compile_new_target_to_packed_eq(destination, function)?;
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::Arguments => {
+                if let Some(storage) = self.lookup_binding(LEXICAL_ARGUMENTS_NAME) {
+                    if self.binding_storage_prefers_packed(storage) {
+                        self.read_binding_to_packed_eq(storage, destination, function)?;
+                        return Ok(());
+                    }
+                }
+            }
+            scriptw_ir::ExprIr::Identifier(name) => {
+                if name == LEXICAL_THIS_NAME {
+                    self.compile_this_to_packed_eq(destination, function)?;
+                    return Ok(());
+                }
+                if let Some(storage) = self.lookup_binding(name) {
+                    if self.binding_storage_prefers_packed(storage) {
+                        self.read_binding_to_packed_eq(storage, destination, function)?;
+                        return Ok(());
+                    }
+                }
+            }
+            scriptw_ir::ExprIr::AssignIdentifier { name, value } => {
+                if let Some(storage) = self.lookup_binding(name) {
+                    if self.binding_storage_prefers_packed(storage) {
+                        self.emit_compile_expr_to_packed_eq(value, destination, function)?;
+                        self.write_binding_from_packed_eq_checked(storage, destination, function)?;
+                        self.mirror_binding_to_global_object(name, storage, function)?;
+                        return Ok(());
+                    }
+                }
+            }
+            scriptw_ir::ExprIr::PropertyRead {
+                target,
+                key: key @ scriptw_ir::PropertyKeyIr::StaticString(name),
+            } if self.plans_static_read(target, key)
+                && name != "length"
+                && name != "0"
+                && !(target.possible_kinds.contains(scriptw_ir::ValueKind::Array)
+                    && self
+                        .strings
+                        .intrinsic_named_data_property(
+                            crate::intrinsics::IntrinsicPropertyLayoutId::ArrayPrototype,
+                            name,
+                        )
+                        .is_some()) =>
+            {
+                let base = schema.reserve_eqref_local(function);
+                self.emit_compile_expr_to_packed_eq(target, &base, function)?;
+                let may_be_ordinary = target.possible_kinds.contains(scriptw_ir::ValueKind::Object);
+                self.emit_static_read_site_packed(
+                    name,
+                    may_be_ordinary,
+                    &base,
+                    destination,
+                    function,
+                )?;
+                base.release(function);
+                return Ok(());
+            }
+            scriptw_ir::ExprIr::OrdinaryPropertyAssignment(assignment)
+                if matches!(
+                    assignment.referenced_name(),
+                    scriptw_ir::PropertyKeyIr::StaticString(_)
+                ) =>
+            {
+                if let (Some(site), scriptw_ir::PropertyKeyIr::StaticString(name)) = (
+                    self.planned_property_write_site(
+                        assignment.base_and_receiver(),
+                        assignment.referenced_name(),
+                    )?,
+                    assignment.referenced_name(),
+                ) {
+                    self.compile_static_property_assignment_to_packed_eq(
+                        assignment,
+                        site,
+                        name,
+                        destination,
+                        function,
+                    )?;
+                    return Ok(());
+                }
+            }
             _ => {}
         }
 
@@ -528,35 +749,36 @@ impl<'a> FunctionBuilder<'a> {
         self.compile_expr_to_value(expr, &value, function)?;
         self.emit_propagate_current_throw_if_needed(function);
 
-        let kinds = expr.possible_kinds;
-        let only_direct_gc_ref = kinds != scriptw_ir::KindSet::EMPTY
-            && !kinds.contains(scriptw_ir::ValueKind::Undefined)
-            && !kinds.contains(scriptw_ir::ValueKind::Null)
-            && !kinds.contains(scriptw_ir::ValueKind::Boolean)
-            && !kinds.contains(scriptw_ir::ValueKind::Number);
-        if only_direct_gc_ref {
-            value.reference().load(function);
-            destination.store(function);
-        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Number) {
-            self.emit_pack_number_bits_to_eqref(value.scalar(), destination, function);
-        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Boolean) {
-            value.scalar().load(function);
-            function.instruction(&Instruction::I64Eqz);
-            function.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
-            let _ = schema.packed_false(function);
-            destination.store(function);
-            function.instruction(&Instruction::Else);
-            let _ = schema.packed_true(function);
-            destination.store(function);
-            function.instruction(&Instruction::End);
-        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Undefined) {
-            let _ = schema.packed_undefined(function);
-            destination.store(function);
-        } else if kinds == scriptw_ir::KindSet::from_kind(scriptw_ir::ValueKind::Null) {
-            let _ = schema.packed_null(function);
-            destination.store(function);
-        } else {
-            self.emit_pack_value_to_eqref(&value, destination, function);
+        // Only elide live-tag inspection for syntactically tag-guaranteed
+        // expression forms; `expr.possible_kinds` can be advisory (e.g.
+        // configurable `arguments.length` after deletion or getter install).
+        match &expr.expr {
+            scriptw_ir::ExprIr::ObjectLiteral(_)
+            | scriptw_ir::ExprIr::ArrayLiteral(_)
+            | scriptw_ir::ExprIr::FunctionValue(_)
+            | scriptw_ir::ExprIr::BigInt(_)
+            | scriptw_ir::ExprIr::TypeOf { .. }
+            | scriptw_ir::ExprIr::StringConcat { .. } => {
+                value.reference().load(function);
+                destination.store(function);
+            }
+            scriptw_ir::ExprIr::BinaryNumber { .. } => {
+                self.emit_pack_number_bits_to_eqref(value.scalar(), destination, function);
+            }
+            scriptw_ir::ExprIr::LogicalNot { .. } => {
+                value.scalar().load(function);
+                function.instruction(&Instruction::I64Eqz);
+                function.instruction(&Instruction::If(wasm_encoder::BlockType::Empty));
+                let _ = schema.packed_false(function);
+                destination.store(function);
+                function.instruction(&Instruction::Else);
+                let _ = schema.packed_true(function);
+                destination.store(function);
+                function.instruction(&Instruction::End);
+            }
+            _ => {
+                self.emit_pack_value_to_eqref(&value, destination, function);
+            }
         }
         value.clear(function);
         Ok(())
@@ -589,42 +811,42 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
-    /// Compiles observable ToPrimitive followed by primitive ToString, returning the complete result or original Throw.
+    /// Compiles observable ToPrimitive followed by primitive ToString, returning the complete result or throwing via `$t0`.
     pub(super) fn compile_value_to_string_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ValueToString);
         let parameters = self
             .helper_parameters::<crate::runtime_helpers::ValueToStringParameters>(&mut function);
         let result = self.runtime_schema().reserve_completion(&mut function);
         self.emit_value_to_string_payload(&parameters.input, &result, &mut function)?;
-        result.emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }
 
-    /// Compiles whole-value ToNumber with its trusted caller Environment and complete conversion result.
+    /// Compiles whole-value ToNumber with its trusted caller Environment, returning Value or throwing via `$t0`.
     pub(super) fn compile_value_to_number_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ValueToNumber);
         let parameters = self
             .helper_parameters::<crate::runtime_helpers::ValueToNumberParameters>(&mut function);
         let result = self.runtime_schema().reserve_completion(&mut function);
         self.emit_value_to_number_payload(&parameters.input, &result, &mut function)?;
-        result.emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }
 
-    /// Compiles whole-value ToNumeric, preserving the resulting Number/BigInt value and any original Throw.
+    /// Compiles whole-value ToNumeric, returning Number/BigInt Value or throwing via `$t0`.
     pub(super) fn compile_value_to_numeric_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::ValueToNumeric);
         let parameters = self
             .helper_parameters::<crate::runtime_helpers::ValueToNumericParameters>(&mut function);
         let result = self.runtime_schema().reserve_completion(&mut function);
         self.emit_value_to_numeric_locals(&parameters.input, &result, &mut function)?;
-        result.emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);
@@ -632,7 +854,7 @@ impl<'a> FunctionBuilder<'a> {
     }
 
     /// Three registered hint-specific entries consume their actual typed
-    /// parameter owners and return the complete conversion completion.
+    /// parameter owners and return Value or throw via `$t0`.
     pub(super) fn compile_value_to_primitive_helper(
         &mut self,
         hint: ToPrimitiveHint,
@@ -652,7 +874,7 @@ impl<'a> FunctionBuilder<'a> {
                     &result,
                     &mut function,
                 )?;
-                result.emit(&mut function);
+                self.emit_completion_return_values(&result, &mut function);
                 parameters.release(&mut function);
             }
             ToPrimitiveHint::Number => {
@@ -666,7 +888,7 @@ impl<'a> FunctionBuilder<'a> {
                     &result,
                     &mut function,
                 )?;
-                result.emit(&mut function);
+                self.emit_completion_return_values(&result, &mut function);
                 parameters.release(&mut function);
             }
             ToPrimitiveHint::String => {
@@ -680,7 +902,7 @@ impl<'a> FunctionBuilder<'a> {
                     &result,
                     &mut function,
                 )?;
-                result.emit(&mut function);
+                self.emit_completion_return_values(&result, &mut function);
                 parameters.release(&mut function);
             }
         }
@@ -701,7 +923,7 @@ impl<'a> FunctionBuilder<'a> {
             &result,
             &mut function,
         )?;
-        result.emit(&mut function);
+        self.emit_completion_return_values(&result, &mut function);
         result.clear(&mut function);
         parameters.release(&mut function);
         function.instruction(&Instruction::End);

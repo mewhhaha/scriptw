@@ -115,14 +115,17 @@ fn direct_reads_dispatch_the_live_getter_before_refill_and_entry_guards_stay_pur
                 else {
                     panic!("getter dispatch calls a typed function reference");
                 };
-                Some(signature.params().len())
+                Some((signature.params().len(), signature.params()[3]))
             }
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(
         entry_parameters,
-        [15, 11],
+        [
+            (7, wasmparser::ValType::Ref(wasmparser::RefType::EQREF)),
+            (7, wasmparser::ValType::I64),
+        ],
         "outlined global_getter_or_miss tries the two-lane local entry before the argument-vector entry"
     );
     let (miss_helper_index, _) = runtime.named("helper::global_read_site_miss");

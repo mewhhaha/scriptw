@@ -455,12 +455,7 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("PlainDateTime getter entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let code = match field {
             TemporalPlainDateTimeField::Date(date_field) => date_field.code(),
             TemporalPlainDateTimeField::Time(unit) => match unit {

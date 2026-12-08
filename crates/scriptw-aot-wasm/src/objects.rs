@@ -1117,19 +1117,18 @@ impl<'a> FunctionBuilder<'a> {
             )? {
                 self.compile_property_key_operand(key, &key_value, function)?;
             }
-            schema
-                .call_helper(
-                    crate::runtime_helpers::DynamicPropertyReadArguments::new(
-                        receiver,
-                        receiver,
-                        &key_value,
-                        self.current_environment(),
-                        self.current_program(),
-                    ),
-                    self.runtime_helper_base()?,
-                    function,
-                )
-                .store(&pending, function);
+            schema.call_eq_helper_catching(
+                crate::runtime_helpers::DynamicPropertyReadArguments::new(
+                    receiver,
+                    receiver,
+                    &key_value,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                &pending,
+                self.runtime_helper_base()?,
+                function,
+            );
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
             key_value.clear(function);

@@ -83,6 +83,14 @@ fn ordinary_and_arrow_number_callbacks_publish_real_scalar_thunks() {
         function.results(),
         &[wasmparser::ValType::I32, wasmparser::ValType::F64]
     );
+    let registered = runtime_module_globals_for_tests();
+    let schema = registered.globals().schema();
+    let depth_global =
+        imported_runtime_global(&artifact, schema.source_activation_depth_global())
+            .expect("P imports source activation depth global");
+    let limit_global =
+        imported_runtime_global(&artifact, schema.source_activation_limit_global())
+            .expect("P imports source activation limit global");
     let mut referenced = BTreeSet::new();
     let mut index = imported_function_count(&artifact);
     for payload in (|mut p: wasmparser::Parser| {
@@ -122,9 +130,13 @@ fn ordinary_and_arrow_number_callbacks_publish_real_scalar_thunks() {
                 1
             );
             assert!(
-                operators.windows(2).any(|pair| matches!(
-                    pair,
-                    [Operator::I32Const { value: 128 }, Operator::I32LtU]
+                operators.windows(3).any(|ops| matches!(
+                    ops,
+                    [
+                        Operator::GlobalGet { global_index: depth },
+                        Operator::GlobalGet { global_index: limit },
+                        Operator::I32LtU,
+                    ] if *depth == depth_global && *limit == limit_global
                 )),
                 "the P thunk owns source-depth admission"
             );

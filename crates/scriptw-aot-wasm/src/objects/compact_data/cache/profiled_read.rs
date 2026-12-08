@@ -17,15 +17,37 @@
 //! sends it to the miss kernel; every answer the guard gives is one the
 //! entry would give for the same receiver, from a record of the same chain.
 use super::entry::{
-    CompactLayout, CompactStorage, HolderStorage, ReadAnswer, ReceiverLayout, PRIMITIVE_RECEIVERS,
+    CompactLayout, CompactStorage, HolderStorage, ReadAnswer, ReadOutput, ReceiverLayout,
+    PRIMITIVE_RECEIVERS,
 };
 use super::holder::HolderReceiverKind;
 #[cfg(test)]
 use super::proof_trace::ProofStep;
 use super::*;
 use crate::emit::ControlTarget;
-use crate::gc_types::JavaScriptObject;
+use crate::gc_types::{EqRefLocal, JavaScriptObject};
 use crate::profile::{CompactStorageLayout, PlaceHolder, ReadSpecialisation, ReceiverHeader};
+
+#[derive(Clone, Copy)]
+enum ProfiledBase<'a> {
+    Value(&'a ValueLocals),
+    Packed(&'a EqRefLocal),
+}
+
+#[derive(Clone, Copy)]
+enum ProfiledTarget<'a> {
+    Value(&'a ValueLocals),
+    Packed(&'a EqRefLocal),
+}
+
+enum StagedOutput {
+    Value(ValueLocals, ControlTarget),
+    Packed {
+        dest: EqRefLocal,
+        scratch: ValueLocals,
+        hit: ControlTarget,
+    },
+}
 
 fn compact_layout(layout: CompactStorageLayout) -> CompactLayout {
     match layout {
@@ -93,18 +115,65 @@ impl FunctionBuilder<'_> {
         proof_step!(ProofStep::ProfiledRead);
         // The chain the guard walks is bounded by MAX_SITE_RECORDS.
         self.with_bounded_loops(|builder| {
-            builder.emit_profiled_read_guard(specialisation, base, record, value, done, f)
+            builder.emit_profiled_read_guard(
+                specialisation,
+                ProfiledBase::Value(base),
+                record,
+                ProfiledTarget::Value(value),
+                done,
+                f,
+            )
         })?;
         proof_step!(ProofStep::ProfiledReadEnd);
         Ok(())
     }
 
+    /// Packed `EqRefLocal` counterpart of [`Self::emit_profiled_read`].
+    pub(super) fn emit_profiled_read_packed(
+        &mut self,
+        specialisation: ReadSpecialisation,
+        base: &EqRefLocal,
+        record: &GcLocal<OwnDataReadCache>,
+        dest: &EqRefLocal,
+        done: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        proof_step!(ProofStep::ProfiledRead);
+        self.with_bounded_loops(|builder| {
+            builder.emit_profiled_read_guard(
+                specialisation,
+                ProfiledBase::Packed(base),
+                record,
+                ProfiledTarget::Packed(dest),
+                done,
+                f,
+            )
+        })?;
+        proof_step!(ProofStep::ProfiledReadEnd);
+        Ok(())
+    }
+
+    fn emit_profiled_layout_header_or_branch(
+        &mut self,
+        layout: ReceiverLayout,
+        base: ProfiledBase<'_>,
+        other: ControlTarget,
+        f: &mut Function,
+    ) -> crate::gc_types::GcStackReference<OrdinaryObject> {
+        match base {
+            ProfiledBase::Value(base) => self.emit_layout_header_or_branch(layout, base, other, f),
+            ProfiledBase::Packed(base) => {
+                self.emit_layout_header_eq_or_branch(layout, base, other, f)
+            }
+        }
+    }
+
     fn emit_profiled_read_guard(
         &mut self,
         specialisation: ReadSpecialisation,
-        base: &ValueLocals,
+        base: ProfiledBase<'_>,
         record: &GcLocal<OwnDataReadCache>,
-        value: &ValueLocals,
+        target: ProfiledTarget<'_>,
         done: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -122,14 +191,38 @@ impl FunctionBuilder<'_> {
             ReadSpecialisation::OwnCompact(_) | ReadSpecialisation::AbsentClosedTail(_) => None,
             ReadSpecialisation::ProtoPlaceCompact(..)
             | ReadSpecialisation::ProtoPlaceIntrinsic(_)
-            | ReadSpecialisation::StringPrototypePlace => Some((
-                s.reserve_value_local(f),
-                self.open_frame(ControlFrameKind::Block, f),
-            )),
+            | ReadSpecialisation::StringPrototypePlace => Some(match target {
+                ProfiledTarget::Value(_) => StagedOutput::Value(
+                    s.reserve_value_local(f),
+                    self.open_frame(ControlFrameKind::Block, f),
+                ),
+                ProfiledTarget::Packed(_) => StagedOutput::Packed {
+                    dest: s.reserve_eqref_local(f),
+                    scratch: s.reserve_value_local(f),
+                    hit: self.open_frame(ControlFrameKind::Block, f),
+                },
+            }),
         };
-        let (proved, hit) = staged
-            .as_ref()
-            .map_or((value, done), |(scratch, hit)| (scratch, *hit));
+        let (proved, hit) = match &staged {
+            None => match target {
+                ProfiledTarget::Value(v) => (ReadOutput::Value(v), done),
+                ProfiledTarget::Packed(dest) => (
+                    ReadOutput::Packed {
+                        dest,
+                        scratch: None,
+                    },
+                    done,
+                ),
+            },
+            Some(StagedOutput::Value(scratch, hit)) => (ReadOutput::Value(scratch), *hit),
+            Some(StagedOutput::Packed { dest, scratch, hit }) => (
+                ReadOutput::Packed {
+                    dest,
+                    scratch: Some(scratch),
+                },
+                *hit,
+            ),
+        };
         let answer = ReadAnswer::Branch(hit);
         match specialisation {
             ReadSpecialisation::OwnCompact(layout) => {
@@ -189,7 +282,12 @@ impl FunctionBuilder<'_> {
             }
             ReadSpecialisation::ProtoPlaceIntrinsic(header) => {
                 let object = s.reserve_non_null_gc_local(f).initialize(
-                    self.emit_layout_header_or_branch(receiver_layout(header), base, fallback, f),
+                    self.emit_profiled_layout_header_or_branch(
+                        receiver_layout(header),
+                        base,
+                        fallback,
+                        f,
+                    ),
                     f,
                 );
                 let storage = s
@@ -229,9 +327,17 @@ impl FunctionBuilder<'_> {
                     .into_iter()
                     .find(|(tag, _, _)| *tag == WasmRuntimeValueTag::String)
                     .expect("a String's records name its Realm's prototype");
-                base.tag().load(f);
-                f.instruction(&Instruction::I32Const(tag as i32));
-                f.instruction(&Instruction::I32Ne);
+                match base {
+                    ProfiledBase::Value(base) => {
+                        base.tag().load(f);
+                        f.instruction(&Instruction::I32Const(tag as i32));
+                        f.instruction(&Instruction::I32Ne);
+                    }
+                    ProfiledBase::Packed(base) => {
+                        base.test_reference::<StringValue>(s, f);
+                        f.instruction(&Instruction::I32Eqz);
+                    }
+                }
                 self.emit_branch_if_to_target(fallback, f);
                 // As in the entry: ToObject would box the String with the
                 // current Realm's prototype, which holds the place.
@@ -259,18 +365,38 @@ impl FunctionBuilder<'_> {
                 holder.clear(f);
             }
         }
-        if let Some((scratch, _)) = &staged {
-            self.emit_branch_to_target(fallback, f);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-            value.copy_from(scratch, f);
-            scratch.reference().clear(f);
-            self.emit_branch_to_target(done, f);
+        match &staged {
+            Some(StagedOutput::Value(scratch, _)) => {
+                self.emit_branch_to_target(fallback, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                if let ProfiledTarget::Value(value) = target {
+                    value.copy_from(scratch, f);
+                }
+                scratch.reference().clear(f);
+                self.emit_branch_to_target(done, f);
+            }
+            Some(StagedOutput::Packed { dest, scratch, .. }) => {
+                self.emit_branch_to_target(fallback, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                if let ProfiledTarget::Packed(out) = target {
+                    out.copy_from(dest, f);
+                }
+                scratch.reference().clear(f);
+                self.emit_branch_to_target(done, f);
+            }
+            None => {}
         }
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        if let Some((scratch, _)) = staged {
-            scratch.clear(f);
+        match staged {
+            Some(StagedOutput::Value(scratch, _)) => scratch.clear(f),
+            Some(StagedOutput::Packed { dest, scratch, .. }) => {
+                scratch.clear(f);
+                dest.release(f);
+            }
+            None => {}
         }
         Ok(())
     }
@@ -280,14 +406,14 @@ impl FunctionBuilder<'_> {
     /// its object section; anything else branches to `other`.
     fn emit_ordinary_compact_receiver(
         &mut self,
-        base: &ValueLocals,
+        base: ProfiledBase<'_>,
         layout: CompactLayout,
         other: ControlTarget,
         f: &mut Function,
     ) -> OrdinaryCompactReceiver {
         let s = self.runtime_schema();
         let object = s.reserve_non_null_gc_local(f).initialize(
-            self.emit_layout_header_or_branch(ReceiverLayout::Ordinary, base, other, f),
+            self.emit_profiled_layout_header_or_branch(ReceiverLayout::Ordinary, base, other, f),
             f,
         );
         let storage = self.emit_compact_storage_or_branch(layout, &object, other, f);
@@ -312,7 +438,7 @@ impl FunctionBuilder<'_> {
         object: &GcLocal<OrdinaryObject>,
         shape: Option<&GcLocal<CompactDataShape>>,
         storages: &[HolderStorage],
-        proved: &ValueLocals,
+        proved: ReadOutput<'_>,
         answer: ReadAnswer,
         f: &mut Function,
     ) -> Result<(), EmitError> {

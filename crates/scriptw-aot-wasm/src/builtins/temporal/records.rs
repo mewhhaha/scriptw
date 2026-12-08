@@ -57,13 +57,12 @@ impl FunctionBuilder<'_> {
         message: RuntimeErrorMessage,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         self.body_entry_locals()
             .ok_or_else(|| EmitError::unsupported("Temporal constructor entry absent"))?
-            .new_target()
-            .tag()
-            .load(function);
-        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Undefined.tag()));
-        function.instruction(&Instruction::I32Eq);
+            .new_target_eq()
+            .ok_or_else(|| EmitError::unsupported("Temporal constructor requires EqRef entry"))?
+            .is_undefined(schema, function);
         self.open_frame(ControlFrameKind::If, function);
         self.emit_temporal_error_and_return(
             scriptw_ir::NativeErrorKind::TypeError,
@@ -108,12 +107,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<T>, EmitError> {
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Temporal receiver has no callable entry"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&receiver, function)?;
         let record = self.emit_temporal_record_from_value::<T>(&receiver, function)?;
         receiver.clear(function);
         Ok(record)

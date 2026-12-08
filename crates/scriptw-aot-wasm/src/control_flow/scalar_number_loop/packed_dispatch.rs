@@ -746,10 +746,7 @@ impl DispatchProjection<'_> {
         let output = builder.runtime_schema().reserve_value_local(function);
         self.array
             .emit_value_at(self.slot, &output, builder, function);
-        builder
-            .local_binding(self.plan.alias)
-            .value()
-            .copy_from(&output, function);
+        builder.emit_write_local_binding_from_value(self.plan.alias, &output, function);
         output.clear(function);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

@@ -181,6 +181,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         self.replace_current_realm(&realm, function);
         let helper_base = self.runtime_helper_base()?;
+        let receiver_eq = schema.reserve_eqref_local(function);
+        let new_target_eq = schema.reserve_eqref_local(function);
+        self.emit_pack_value_to_eqref(&receiver, &receiver_eq, function);
+        self.emit_pack_value_to_eqref(new_target, &new_target_eq, function);
         function.instruction(&Instruction::Block(BlockType::Empty));
         let unwind_done = function.label_depth();
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
@@ -192,8 +196,8 @@ impl FunctionBuilder<'_> {
         ));
         entry.emit_call_catching(
             OrdinaryBodyInputs::construct(
-                &receiver,
-                new_target,
+                &receiver_eq,
+                &new_target_eq,
                 EntryArguments::new(arguments),
                 &caller_realm,
                 self.current_program(),
@@ -210,6 +214,8 @@ impl FunctionBuilder<'_> {
         self.replace_current_realm(&caller_realm, function);
         function.instruction(&Instruction::ThrowRef);
         function.instruction(&Instruction::End);
+        new_target_eq.release(function);
+        receiver_eq.release(function);
         self.replace_current_realm(&caller_realm, function);
         result.kind().load(function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw as i32));
@@ -314,7 +320,7 @@ impl FunctionBuilder<'_> {
                 .initialize(bound_ref, function);
             let record = self.emit_load_bound_function_record(&bound, function);
             current.copy_from(record.target(), function);
-            receiver.copy_from(record.this_value(), function);
+            self.emit_unpack_eqref_into_value(record.this_value(), &receiver, function);
             let forwarded = self.open_frame(ControlFrameKind::Block, function);
             self.emit_bound_call_forwarding(
                 &current,
@@ -655,7 +661,7 @@ impl FunctionBuilder<'_> {
                 let base = self.runtime_helper_base.ok_or_else(|| {
                     EmitError::unsupported("compiler invariant: FunctionCall helper is absent")
                 })?;
-                schema.return_call_value_helper(
+                schema.return_call_eq_helper(
                     crate::runtime_helpers::FunctionCallArguments::new(
                         &current,
                         receiver_or_new_target,

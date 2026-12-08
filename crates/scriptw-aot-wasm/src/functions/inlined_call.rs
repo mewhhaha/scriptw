@@ -241,9 +241,11 @@ impl FunctionBuilder<'_> {
         output: &ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        if !inline.strict
-            && inline.effects == InlineCallEffects::SloppyActivation
-            && !self.functions.program_omits_legacy_reflection()
+        if ((matches!(continuation, CallContinuation::Return)
+            && inline.effects != InlineCallEffects::Closed)
+            || (!inline.strict
+                && inline.effects == InlineCallEffects::SloppyActivation
+                && !self.functions.program_omits_legacy_reflection()))
             && !matches!(inline.callee.expr, ExprIr::Undefined)
         {
             debug_assert!(
@@ -281,6 +283,8 @@ impl FunctionBuilder<'_> {
             Some(local)
         };
 
+        let is_strict_ptc =
+            matches!(continuation, CallContinuation::Return) && self.strict && inline.strict;
         let guarded_frames = if !elided {
             let meta = self
                 .functions
@@ -309,6 +313,13 @@ impl FunctionBuilder<'_> {
                     .heap_type,
             ));
             function.instruction(&Instruction::I32And);
+            if !is_strict_ptc {
+                // A call at the implementation's source-depth bound must fall
+                // back to its ordinary checked boundary and throw RangeError,
+                // even when the inlined callee body is Closed.
+                schema.emit_source_activation_admission_test(function);
+                function.instruction(&Instruction::I32And);
+            }
             function.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(miss, function);
 
@@ -381,8 +392,6 @@ impl FunctionBuilder<'_> {
         }
 
         let needs_activation = inline.effects != InlineCallEffects::Closed;
-        let is_strict_ptc =
-            matches!(continuation, CallContinuation::Return) && self.strict && inline.strict;
         let depth = if needs_activation && !is_strict_ptc {
             schema.emit_source_activation_admission_test(function);
             function.instruction(&Instruction::I32Eqz);
@@ -830,21 +839,39 @@ impl FunctionBuilder<'_> {
         if matches!(continuation, CallContinuation::Continue) {
             if let Some(base) = self.runtime_helper_base {
                 let realm = self.load_current_realm(function);
-                let pending = schema.reserve_completion(function);
-                schema
-                    .call_helper(
-                        JsonStringifyGuarded1Arguments::new(
-                            callee,
-                            receiver,
-                            &arg_obj,
-                            &realm,
-                            self.current_environment(),
-                            self.current_program(),
-                        ),
-                        base,
+                let callee_eq = schema.reserve_eqref_local(function);
+                let receiver_eq = schema.reserve_eqref_local(function);
+                let arg_eq = schema.reserve_eqref_local(function);
+                self.emit_pack_ref_value_to_eqref(callee, &callee_eq, function);
+                self.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, function);
+                arg_eq.copy_from(arg_obj.reference(), function);
+                let call_args = JsonStringifyGuarded1Arguments::new(
+                    &callee_eq,
+                    &receiver_eq,
+                    &arg_eq,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                );
+                if self.can_emit_throwing_js_call() {
+                    self.emit_call_eq_helper_expected_value_or_propagate(
+                        crate::gc_types::ExpectedEqKind::String,
+                        call_args,
+                        output,
                         function,
-                    )
-                    .store(&pending, function);
+                    )?;
+                    arg_eq.release(function);
+                    receiver_eq.release(function);
+                    callee_eq.release(function);
+                    realm.clear(function);
+                    arg_obj.clear(function);
+                    return Ok(());
+                }
+                let pending = schema.reserve_completion(function);
+                schema.call_eq_helper_catching(call_args, &pending, base, function);
+                arg_eq.release(function);
+                receiver_eq.release(function);
+                callee_eq.release(function);
                 realm.clear(function);
                 arg_obj.clear(function);
                 let mut roots: Vec<&ValueLocals> = Vec::with_capacity(pre_evaluated.len() + 2);
@@ -1238,23 +1265,27 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         function.rarely_reached();
         self.emit_materialize_constant_table_if_needed(storage, &table, entries, function)?;
-        let pending = schema.reserve_completion(function);
-        schema
-            .call_helper(
-                crate::runtime_helpers::DynamicPropertyReadArguments::new(
-                    &table,
-                    &table,
-                    &key,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
+        let read_args = crate::runtime_helpers::DynamicPropertyReadArguments::new(
+            &table,
+            &table,
+            &key,
+            self.current_environment(),
+            self.current_program(),
+        );
+        if self.can_emit_throwing_js_call() {
+            self.emit_call_eq_helper_value_or_propagate(read_args, output, function)?;
+        } else {
+            let pending = schema.reserve_completion(function);
+            schema.call_eq_helper_catching(
+                read_args,
+                &pending,
                 self.runtime_helper_base()?,
                 function,
-            )
-            .store(&pending, function);
-        self.emit_propagate_pending_throw(&pending, &[&table, &key, pending.value()], function);
-        output.copy_from(pending.value(), function);
-        pending.clear(function);
+            );
+            self.emit_propagate_pending_throw(&pending, &[&table, &key, pending.value()], function);
+            output.copy_from(pending.value(), function);
+            pending.clear(function);
+        }
 
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);

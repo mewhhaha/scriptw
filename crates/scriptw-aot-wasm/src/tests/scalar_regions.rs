@@ -674,7 +674,7 @@ fn compact_row_misses_exit_before_body_effects_and_release_roots_before_resume()
         );
         let mut captured = Vec::new();
         for guard in [first_guard, next_guard] {
-            for index in [types.ordinary, types.array_compact, types.array] {
+            for index in [types.ordinary, types.array] {
                 let heap = wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index));
                 assert!(
                     guard.iter().any(|op| matches!(op,
@@ -686,6 +686,17 @@ fn compact_row_misses_exit_before_body_effects_and_release_roots_before_resume()
                     "both guards check actual own storage and nested Array identity"
                 );
             }
+            assert!(
+                guard.iter().any(|op| matches!(
+                    op,
+                    Operator::StructGet {
+                        struct_type_index,
+                        field_index
+                    } if *struct_type_index == types.ordinary
+                        && *field_index == crate::gc_types::OrdinaryObjectSchema::INLINE_SHAPE.ordinal().raw()
+                )),
+                "both guards check OrdinaryObject.INLINE_SHAPE directly"
+            );
             for field in [2, 3, 6, 7] {
                 assert_eq!(
                     guard
@@ -1310,15 +1321,26 @@ fn fixed_argument_count_does_not_grow_evaluation_tag_or_eqref_scratch() {
             "function invoke(input) {{ return globalThis.consume({arguments}); }} invoke(globalThis.input);"
         )
     }
+    // Local-argument calls (1..=12 args) evaluate arguments directly into
+    // packed EqRef lanes without adding scratch `i32` tags.
     let one = scalar_traffic(&source(1), "invoke");
-    let sixteen = scalar_traffic(&source(16), "invoke");
+    let twelve = scalar_traffic(&source(12), "invoke");
     assert!(
-        sixteen.0 <= one.0,
-        "fixed arguments add scratch tags: {one:?} -> {sixteen:?}"
+        twelve.0 <= one.0,
+        "local arguments add scratch tags: {one:?} -> {twelve:?}"
+    );
+    // Vector-argv calls (>12 args) evaluate arguments through a single reused
+    // scratch triple so increasing argument count adds neither tags nor eqref
+    // scratch locals.
+    let thirteen = scalar_traffic(&source(13), "invoke");
+    let thirty_two = scalar_traffic(&source(32), "invoke");
+    assert!(
+        thirty_two.0 <= thirteen.0,
+        "fixed arguments add scratch tags: {thirteen:?} -> {thirty_two:?}"
     );
     assert!(
-        sixteen.1 <= one.1,
-        "fixed arguments add scratch roots: {one:?} -> {sixteen:?}"
+        thirty_two.1 <= thirteen.1,
+        "fixed arguments add scratch roots: {thirteen:?} -> {thirty_two:?}"
     );
 }
 

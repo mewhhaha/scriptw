@@ -10,23 +10,72 @@ use wasmparser::{Operator, Validator, WasmFeatures};
 
 use super::property_read_plans::Module;
 
-/// The body's own Completion kind local: the Value-ABI epilogue tests
-/// `kind == Throw` before returning `(tag, scalar, reference)` (tail-calling
-/// `helper::js_throw_value` when Throw).
-fn completion_kind(body: &[Operator<'_>]) -> u32 {
+/// The body's own Completion kind local: the EqRef/Value-ABI epilogue tests
+/// `kind == Throw` before returning the normal result (tail-calling
+/// `helper::js_throw_value` when Throw). Returns `None` when early direct
+/// returns make the epilogue's `kind` constant-propagated.
+fn completion_kind(body: &[Operator<'_>]) -> Option<u32> {
     if let [Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::LocalGet { local_index }, Operator::LocalGet { .. }, Operator::End] =
         &body[body.len() - 6..]
     {
-        return *local_index;
+        return Some(*local_index);
     }
+    let is_value_lane = |op: &Operator<'_>| {
+        matches!(
+            op,
+            Operator::LocalGet { .. }
+                | Operator::I32Const { .. }
+                | Operator::I64Const { .. }
+                | Operator::RefNull { .. }
+        )
+    };
+    let kind_local = |op: &Operator<'_>| match op {
+        Operator::LocalGet { local_index } => Some(Some(*local_index)),
+        Operator::I32Const { value: 0 | 1 } => Some(None),
+        _ => None,
+    };
     if body.len() >= 13 {
-        if let [Operator::LocalGet { local_index }, Operator::I32Const { value: 1 }, Operator::I32Eq, Operator::If { .. }, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::ReturnCall { .. }, Operator::End, Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::LocalGet { .. }, Operator::LocalGet { .. }, Operator::End] =
+        if let [kind_op, Operator::I32Const { value: 1 }, Operator::I32Eq, Operator::If { .. }, t1, s1, r1, Operator::ReturnCall { .. }, Operator::End, t2, s2, r2, Operator::End] =
             &body[body.len() - 13..]
         {
-            return *local_index;
+            if let Some(kind) = kind_local(kind_op) {
+                if [t1, s1, r1, t2, s2, r2].into_iter().all(is_value_lane) {
+                    return kind;
+                }
+            }
         }
     }
-    panic!("source body returns one complete entry Value or Completion");
+    if let Some((Operator::End, mut rest)) = body.split_last() {
+        if matches!(
+            rest,
+            [.., Operator::RefNull { .. }, Operator::LocalSet { .. }]
+        ) {
+            rest = &rest[..rest.len() - 2];
+        }
+        if matches!(rest, [.., Operator::LocalTee { .. }]) {
+            rest = &rest[..rest.len() - 1];
+        } else if matches!(
+            rest,
+            [.., Operator::LocalSet { .. }, Operator::LocalGet { .. }]
+        ) {
+            rest = &rest[..rest.len() - 2];
+        }
+        if rest.len() >= 13 {
+            if let [kind_op, Operator::I32Const { value: 1 }, Operator::I32Eq, Operator::If { .. }, t1, s1, r1, Operator::ReturnCall { .. }, Operator::End, t2, s2, r2, Operator::Call { .. }] =
+                &rest[rest.len() - 13..]
+            {
+                if let Some(kind) = kind_local(kind_op) {
+                    if [t1, s1, r1, t2, s2, r2].into_iter().all(is_value_lane) {
+                        return kind;
+                    }
+                }
+            }
+        }
+    }
+    panic!(
+        "source body returns one complete entry EqRef, Value, or Completion; tail = {:?}",
+        &body[body.len().saturating_sub(24)..]
+    );
 }
 
 fn check_guards(body: &[Operator<'_>]) -> usize {
@@ -74,7 +123,7 @@ fn check_guards(body: &[Operator<'_>]) -> usize {
             // An operation's own result escapes its Throw before joining;
             // only the function's completion is re-tested after joins.
             all_guards += 1;
-            if *local_index == kind {
+            if Some(*local_index) == kind {
                 guards.insert(index, end);
             }
         }
@@ -90,7 +139,7 @@ fn check_guards(body: &[Operator<'_>]) -> usize {
         }
         match operator {
             Operator::LocalSet { local_index } | Operator::LocalTee { local_index }
-                if *local_index == kind =>
+                if Some(*local_index) == kind =>
             {
                 excluded = false
             }
@@ -134,24 +183,24 @@ fn source_completion_guards_survive_writes_and_joins_without_straight_line_repea
         .name("throw-guard-emission".into())
         .stack_size(64 * 1024 * 1024)
         .spawn(|| {
-            // Three formals retain the canonical vector entry. Dynamic keys
-            // keep two independent potentially throwing property operations.
+            // Three formals retain the canonical vector entry. `in` and `delete`
+            // retain Completion-ABI throw guards while property reads use `$t0`.
             let source = r#"
                 function straight(receiver, first, second) {
-                    receiver[first];
-                    return receiver[second];
+                    first in receiver;
+                    return second in receiver;
                 }
                 function joined(receiver, key, choose) {
-                    if (choose) { receiver[key]; } else { receiver[key]; }
-                    return receiver[key];
+                    if (choose) { key in receiver; } else { key in receiver; }
+                    return key in receiver;
                 }
                 function looped(receiver, key, count) {
-                    while (count-- > 0) { receiver[key]; }
-                    return receiver[key];
+                    while (count-- > 0) { key in receiver; }
+                    return key in receiver;
                 }
                 function handled(receiver, key, unused) {
-                    try { return receiver[key]; }
-                    catch (error) { return receiver.other; }
+                    try { return key in receiver; }
+                    catch (error) { return delete receiver.other; }
                 }
                 globalThis.retained = [straight, joined, looped, handled];
             "#;

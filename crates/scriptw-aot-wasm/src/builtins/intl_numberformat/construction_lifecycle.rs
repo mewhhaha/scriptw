@@ -17,14 +17,7 @@ impl FunctionBuilder<'_> {
         let prototype = schema.reserve_value_local(function);
         let pending = schema.reserve_completion(function);
         pending.initialize(function);
-        target.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("NumberFormat constructor lacks callable entry")
-                })?
-                .new_target(),
-            function,
-        );
+        self.emit_entry_new_target_into_value(&target, function)?;
         target.tag().load(function);
         function.instruction(&Instruction::I32Const(
             WasmRuntimeValueTag::Undefined as i32,

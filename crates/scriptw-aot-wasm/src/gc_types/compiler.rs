@@ -1249,6 +1249,15 @@ impl RuntimeSchema {
         self.clear_js_active_thrown_value(function);
     }
 
+    /// Reads and clears the active thrown packed JS `eqref` without unpacking.
+    pub(crate) fn emit_take_caught_js_exception_into_eqref(
+        &self,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        self.take_js_active_thrown_value(destination, function);
+    }
+
     /// Unpacks the active thrown JS value into `destination` (`kind = Throw`,
     /// `target = 0`) and immediately clears `js_active_thrown_value`.
     pub(crate) fn emit_take_caught_js_exception_into_completion(

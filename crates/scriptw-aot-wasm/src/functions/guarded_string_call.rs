@@ -2,7 +2,8 @@
 //! dispatch in R. P only saves the evaluated operands and consumes the result.
 use super::*;
 use crate::gc_types::{
-    CodeUnitArray, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema, ValueLocals,
+    CodeUnitArray, EqRefLocal, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema,
+    ValueLocals,
 };
 use crate::runtime_helpers::{
     HelperParameters, LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
@@ -68,6 +69,83 @@ impl GuardedStringCall {
         }
 
         let s = builder.runtime_schema();
+        // `slice` and `indexOf` are also hot Array.prototype methods. When a
+        // polymorphic receiver may be non-String (e.g. `visible.slice(0, n)` on
+        // an Array), gate the String helper on `receiver.tag == String` in P so
+        // Arrays dispatch directly without paying a wasted P->R miss into R.
+        let gate_non_string = receiver_may_be_non_string
+            && matches!(self, Self::Slice1 | Self::Slice2 | Self::IndexOf1)
+            && !builder.compact_source_operations();
+
+        macro_rules! call_eq {
+            ($expected:expr, $arguments:ident, $callee_eq:expr, $receiver_eq:expr, $realm:expr $(, $arg:expr)*) => {
+                builder.emit_call_eq_helper_expected_value_or_propagate(
+                    $expected,
+                    $arguments::new(
+                        $callee_eq,
+                        $receiver_eq,
+                        $($arg,)*
+                        $realm,
+                        builder.current_environment(),
+                        builder.current_program(),
+                    ),
+                    output,
+                    f,
+                )?
+            };
+        }
+
+        if !gate_non_string {
+            let mut saved = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                let arg_eq = s.reserve_eqref_local(f);
+                builder.emit_compile_expr_to_packed_eq(argument, &arg_eq, f)?;
+                saved.push(arg_eq);
+            }
+            let callee_eq = s.reserve_eqref_local(f);
+            builder.emit_pack_ref_value_to_eqref(callee, &callee_eq, f);
+            let receiver_eq = s.reserve_eqref_local(f);
+            builder.emit_pack_ref_value_to_eqref(receiver, &receiver_eq, f);
+            let realm = builder.load_current_realm(f);
+            match (self, saved.as_slice()) {
+                (Self::IndexOf1, [first]) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::I31, StringGuardedIndexOf1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                }
+                (Self::EndsWith1, [first]) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::Boolean, StringGuardedEndsWith1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                }
+                (Self::Split1, [first]) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::Array, StringGuardedSplit1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                }
+                (Self::Slice1, [first]) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedSlice1Arguments, &callee_eq, &receiver_eq, &realm, first)
+                }
+                (Self::Slice2, [first, second]) => call_eq!(
+                    crate::gc_types::ExpectedEqKind::String,
+                    StringGuardedSlice2Arguments,
+                    &callee_eq,
+                    &receiver_eq,
+                    &realm,
+                    first,
+                    second
+                ),
+                (Self::Trim0, []) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedTrim0Arguments, &callee_eq, &receiver_eq, &realm)
+                }
+                (Self::ToLowerCase0, []) => {
+                    call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedToLowerCase0Arguments, &callee_eq, &receiver_eq, &realm)
+                }
+                _ => unreachable!("guarded String call has its nominated arity"),
+            }
+            realm.clear(f);
+            receiver_eq.release(f);
+            callee_eq.release(f);
+            for arg_eq in saved.into_iter().rev() {
+                arg_eq.release(f);
+            }
+            return Ok(true);
+        }
+
         let mut saved = Vec::with_capacity(arguments.len());
         for argument in arguments {
             let value = s.reserve_value_local(f);
@@ -76,69 +154,60 @@ impl GuardedStringCall {
             saved.push(value);
         }
 
-        // `slice` and `indexOf` are also hot Array.prototype methods. When a
-        // polymorphic receiver may be non-String (e.g. `visible.slice(0, n)` on
-        // an Array), gate the String helper on `receiver.tag == String` in P so
-        // Arrays dispatch directly without paying a wasted P->R miss into R.
-        let gate_non_string = receiver_may_be_non_string
-            && matches!(self, Self::Slice1 | Self::Slice2 | Self::IndexOf1)
-            && !builder.compact_source_operations();
-        if gate_non_string {
-            receiver.tag().load(f);
-            f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-            f.instruction(&Instruction::I32Eq);
-            builder.open_frame(ControlFrameKind::If, f);
-        }
+        receiver.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32Eq);
+        builder.open_frame(ControlFrameKind::If, f);
 
-        let realm = builder.load_current_realm(f);
-        let base = builder.runtime_helper_base()?;
-        let result = s.reserve_completion(f);
-        macro_rules! call {
-            ($arguments:ident $(, $arg:ident)*) => {
-                s.call_helper(
-                    $arguments::new(
-                        callee,
-                        receiver,
-                        $($arg,)*
-                        &realm,
-                        builder.current_environment(),
-                        builder.current_program(),
-                    ),
-                    base,
-                    f,
-                )
-                .store(&result, f)
-            };
+        let callee_eq = s.reserve_eqref_local(f);
+        builder.emit_pack_ref_value_to_eqref(callee, &callee_eq, f);
+        let receiver_eq = s.reserve_eqref_local(f);
+        // Proved primitive String on this arm: direct reference copy.
+        receiver_eq.copy_from(receiver.reference(), f);
+        let mut arg_eqs = Vec::with_capacity(saved.len());
+        for arg in &saved {
+            let eq = s.reserve_eqref_local(f);
+            builder.emit_pack_value_to_eqref(arg, &eq, f);
+            arg_eqs.push(eq);
         }
-        match (self, saved.as_slice()) {
-            (Self::IndexOf1, [first]) => call!(StringGuardedIndexOf1Arguments, first),
-            (Self::EndsWith1, [first]) => call!(StringGuardedEndsWith1Arguments, first),
-            (Self::Split1, [first]) => call!(StringGuardedSplit1Arguments, first),
-            (Self::Slice1, [first]) => call!(StringGuardedSlice1Arguments, first),
-            (Self::Slice2, [first, second]) => call!(StringGuardedSlice2Arguments, first, second),
-            (Self::Trim0, []) => call!(StringGuardedTrim0Arguments),
-            (Self::ToLowerCase0, []) => call!(StringGuardedToLowerCase0Arguments),
-            _ => unreachable!("guarded String call has its nominated arity"),
+        let realm = builder.load_current_realm(f);
+        match (self, arg_eqs.as_slice()) {
+            (Self::IndexOf1, [first]) => {
+                call_eq!(crate::gc_types::ExpectedEqKind::I31, StringGuardedIndexOf1Arguments, &callee_eq, &receiver_eq, &realm, first)
+            }
+            (Self::Slice1, [first]) => {
+                call_eq!(crate::gc_types::ExpectedEqKind::String, StringGuardedSlice1Arguments, &callee_eq, &receiver_eq, &realm, first)
+            }
+            (Self::Slice2, [first, second]) => call_eq!(
+                crate::gc_types::ExpectedEqKind::String,
+                StringGuardedSlice2Arguments,
+                &callee_eq,
+                &receiver_eq,
+                &realm,
+                first,
+                second
+            ),
+            _ => unreachable!("gated guarded String call has its nominated arity"),
         }
         realm.clear(f);
-        builder.emit_propagate_pending_throw(&result, &[], f);
-        output.copy_from(result.value(), f);
-        result.clear(f);
-
-        if gate_non_string {
-            f.instruction(&Instruction::Else);
-            let args_refs: Vec<&ValueLocals> = saved.iter().collect();
-            builder.emit_pre_evaluated_fallback_call(
-                callee,
-                receiver,
-                &args_refs,
-                continuation,
-                output,
-                f,
-            )?;
-            builder.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+        for eq in arg_eqs.into_iter().rev() {
+            eq.release(f);
         }
+        receiver_eq.release(f);
+        callee_eq.release(f);
+
+        f.instruction(&Instruction::Else);
+        let args_refs: Vec<&ValueLocals> = saved.iter().collect();
+        builder.emit_pre_evaluated_fallback_call(
+            callee,
+            receiver,
+            &args_refs,
+            continuation,
+            output,
+            f,
+        )?;
+        builder.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
 
         for value in saved.into_iter().rev() {
             value.clear(f);
@@ -152,44 +221,46 @@ impl GuardedStringCall {
 macro_rules! guarded_string_helper {
     ($compile:ident, $parameters:ident, $builtin:ident,
      $fallback:ident [$($arg:ident),*],
-     $kernel:ident [$($kernel_arg:expr),*], $p:ident) => {
+     |$builder:ident, $p:ident, $string:ident, $result:ident, $miss:ident, $f:ident| $kernel:block) => {
         impl FunctionBuilder<'_> {
             pub(crate) fn $compile(&mut self) -> Result<Function, EmitError> {
-                let s = self.runtime_schema();
-                let mut f = self.begin_helper_body($parameters::ID);
-                let $p = s.helper_parameters::<$parameters>(&mut f);
-                let result = s.reserve_completion(&mut f);
-                let done = self.open_frame(ControlFrameKind::Block, &mut f);
-                let miss = self.open_frame(ControlFrameKind::Block, &mut f);
-                self.rarely_taken(miss, &mut f);
-                $p.this_value.tag().load(&mut f);
-                f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
-                f.instruction(&Instruction::I32Ne);
-                self.emit_branch_if_to_target(miss, &mut f);
-                self.emit_realm_standard_builtin_or_branch(
+                let $builder = self;
+                let s = $builder.runtime_schema();
+                let mut $f = $builder.begin_helper_body($parameters::ID);
+                let $p = s.helper_parameters::<$parameters>(&mut $f);
+                let $result = s.reserve_completion(&mut $f);
+                let done = $builder.open_frame(ControlFrameKind::Block, &mut $f);
+                let $miss = $builder.open_frame(ControlFrameKind::Block, &mut $f);
+                $builder.rarely_taken($miss, &mut $f);
+                // Check receiver before the native Realm RefEq guard so non-String
+                // receivers decline first (keeping BrIf ahead of RefEq).
+                $p.this_value.test_reference::<StringValue>(s, &mut $f);
+                $f.instruction(&Instruction::I32Eqz);
+                $builder.emit_branch_if_to_target($miss, &mut $f);
+                $builder.emit_realm_standard_builtin_eq_or_branch(
                     &$p.callee,
                     StandardBuiltinId::$builtin,
                     &$p.caller_execution_realm,
-                    miss,
-                    &mut f,
+                    $miss,
+                    &mut $f,
                 );
-                let string = s.reserve_gc_local(&mut f).initialize(
-                    $p.this_value.cast_reference::<StringValue>(s, &mut f),
-                    &mut f,
+                let $string = s.reserve_gc_local(&mut $f).initialize(
+                    $p.this_value.cast_reference::<StringValue>(s, &mut $f),
+                    &mut $f,
                 );
-                self.$kernel(&string, $($kernel_arg,)* &result, miss, &mut f)?;
-                string.clear(&mut f);
-                result.target().set_constant(0, &mut f);
-                self.emit_branch_to_target(done, &mut f);
-                self.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                f.rarely_reached();
+                $kernel
+                $string.clear(&mut $f);
+                $result.target().set_constant(0, &mut $f);
+                $builder.emit_branch_to_target(done, &mut $f);
+                $builder.pop_control(ControlFrameKind::Block);
+                $f.instruction(&Instruction::End);
+                $f.rarely_reached();
                 let program = ProgramInstanceLocals::bind(
                     s,
-                    $p.caller_program.load(s, &mut f),
-                    &mut f,
+                    $p.caller_program.load(s, &mut $f),
+                    &mut $f,
                 );
-                s.return_call_helper(
+                s.return_call_eq_helper(
                     $fallback::new(
                         &$p.callee,
                         &$p.this_value,
@@ -198,17 +269,17 @@ macro_rules! guarded_string_helper {
                         &$p.caller_environment,
                         &program,
                     ),
-                    self.runtime_helper_base()?,
-                    &mut f,
+                    $builder.runtime_helper_base()?,
+                    &mut $f,
                 );
-                program.clear(&mut f);
-                self.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                result.emit(&mut f);
-                result.clear(&mut f);
-                $p.release(&mut f);
-                f.instruction(&Instruction::End);
-                Ok(self.finish_function(f))
+                program.clear(&mut $f);
+                $builder.pop_control(ControlFrameKind::Block);
+                $f.instruction(&Instruction::End);
+                $builder.emit_completion_return_values(&$result, &mut $f);
+                $result.clear(&mut $f);
+                $p.release(&mut $f);
+                $f.instruction(&Instruction::End);
+                Ok($builder.finish_function($f))
             }
         }
     };
@@ -219,57 +290,110 @@ guarded_string_helper!(
     StringGuardedIndexOf1Parameters,
     StringPrototypeIndexOf,
     LocalCall1Arguments[first],
-    emit_guarded_string_index_of_1[&p.first],
-    p
+    |builder, p, string, result, miss, f| {
+        let first_val = builder.runtime_schema().reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_expected_into_value(
+            crate::gc_types::ExpectedEqKind::String,
+            &p.first,
+            &first_val,
+            &mut f,
+        );
+        builder.emit_guarded_string_index_of_1(&string, &first_val, &result, miss, &mut f)?;
+        first_val.clear(&mut f);
+    }
 );
 guarded_string_helper!(
     compile_string_guarded_slice1_helper,
     StringGuardedSlice1Parameters,
     StringPrototypeSlice,
-    LocalCall1Arguments [first],
-    emit_guarded_string_slice [&p.first, None],
-    p
+    LocalCall1Arguments[first],
+    |builder, p, string, result, miss, f| {
+        let first_val = builder.runtime_schema().reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_expected_into_value(
+            crate::gc_types::ExpectedEqKind::I31,
+            &p.first,
+            &first_val,
+            &mut f,
+        );
+        builder.emit_guarded_string_slice(&string, &first_val, None, &result, miss, &mut f)?;
+        first_val.clear(&mut f);
+    }
 );
 guarded_string_helper!(
     compile_string_guarded_slice2_helper,
     StringGuardedSlice2Parameters,
     StringPrototypeSlice,
-    LocalCall2Arguments [first, second],
-    emit_guarded_string_slice [&p.first, Some(&p.second)],
-    p
+    LocalCall2Arguments[first, second],
+    |builder, p, string, result, miss, f| {
+        let first_val = builder.runtime_schema().reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_expected_into_value(
+            crate::gc_types::ExpectedEqKind::I31,
+            &p.first,
+            &first_val,
+            &mut f,
+        );
+        let second_val = builder.runtime_schema().reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_expected_into_value(
+            crate::gc_types::ExpectedEqKind::I31,
+            &p.second,
+            &second_val,
+            &mut f,
+        );
+        builder.emit_guarded_string_slice(
+            &string,
+            &first_val,
+            Some(&second_val),
+            &result,
+            miss,
+            &mut f,
+        )?;
+        second_val.clear(&mut f);
+        first_val.clear(&mut f);
+    }
 );
 guarded_string_helper!(
     compile_string_guarded_trim0_helper,
     StringGuardedTrim0Parameters,
     StringPrototypeTrim,
-    LocalCall0Arguments [],
-    emit_guarded_string_trim_0 [],
-    p
+    LocalCall0Arguments[],
+    |builder, _p, string, result, miss, f| {
+        builder.emit_guarded_string_trim_0(&string, &result, miss, &mut f)?;
+    }
 );
 guarded_string_helper!(
     compile_string_guarded_to_lower_case0_helper,
     StringGuardedToLowerCase0Parameters,
     StringPrototypeToLowerCase,
-    LocalCall0Arguments [],
-    emit_latin1_to_lower_case [],
-    p
+    LocalCall0Arguments[],
+    |builder, _p, string, result, miss, f| {
+        builder.emit_latin1_to_lower_case(&string, &result, miss, &mut f)?;
+    }
 );
-
 guarded_string_helper!(
     compile_string_guarded_ends_with1_helper,
     StringGuardedEndsWith1Parameters,
     StringPrototypeEndsWith,
     LocalCall1Arguments[first],
-    emit_guarded_string_ends_with_unit[&p.first],
-    p
+    |builder, p, string, result, miss, f| {
+        builder.emit_guarded_string_ends_with_unit(&string, &p.first, &result, miss, &mut f)?;
+    }
 );
 guarded_string_helper!(
     compile_string_guarded_split1_helper,
     StringGuardedSplit1Parameters,
     StringPrototypeSplit,
     LocalCall1Arguments[first],
-    emit_guarded_string_split_1[&p.first],
-    p
+    |builder, p, string, result, miss, f| {
+        let first_val = builder.runtime_schema().reserve_value_local(&mut f);
+        builder.emit_unpack_eqref_expected_into_value(
+            crate::gc_types::ExpectedEqKind::String,
+            &p.first,
+            &first_val,
+            &mut f,
+        );
+        builder.emit_guarded_string_split_1(&string, &first_val, &result, miss, &mut f)?;
+        first_val.clear(&mut f);
+    }
 );
 
 impl FunctionBuilder<'_> {
@@ -278,7 +402,7 @@ impl FunctionBuilder<'_> {
     fn emit_guarded_string_ends_with_unit(
         &mut self,
         string: &crate::gc_types::GcLocal<StringValue>,
-        search: &ValueLocals,
+        search: &EqRefLocal,
         result: &crate::gc_types::CompletionLocals,
         miss: crate::emit::ControlTarget,
         f: &mut Function,

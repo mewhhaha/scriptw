@@ -610,12 +610,7 @@ impl<'a> FunctionBuilder<'a> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("PlainTime add/subtract entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let argument = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &argument, function);
         let mode = match operation {
@@ -976,12 +971,7 @@ impl<'a> FunctionBuilder<'a> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("PlainTime until/since entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let argument = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &argument, function);
@@ -1572,12 +1562,7 @@ impl<'a> FunctionBuilder<'a> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("PlainTime toString entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let options = schema.reserve_value_local(function);
         let mode_code = match mode {
             TemporalPlainTimeStringMode::ToString => {

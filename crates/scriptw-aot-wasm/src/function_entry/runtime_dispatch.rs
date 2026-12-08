@@ -74,30 +74,30 @@ impl RuntimeOrdinaryBodyEntry {
     pub(crate) fn emit_call_throwing(
         &self,
         inputs: OrdinaryBodyInputs<'_>,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         output: &ValueLocals,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        // Catch boundaries save and restore `active_source_function` on `$t0`
+        // unwind, so direct throwing calls need no per-site `try_table`.
         let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        let done = function.label_depth();
-        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
-            wasm_encoder::RefType::EXNREF,
-        ))));
-        function.instruction(&Instruction::TryTable(
-            BlockType::Empty,
-            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
-        ));
+        let packed = schema.reserve_eqref_local(function);
         inputs.emit(&self.callable, schema, function);
-        output.store_value_call(schema.call_value_reference(&self.code, function), function);
-        function.instruction(&Instruction::End);
-        function.branch_to_label(done);
-        function.instruction(&Instruction::End);
-        function.rarely_reached();
-        boundary.restore_in_place(schema, function);
-        function.instruction(&Instruction::ThrowRef);
-        function.instruction(&Instruction::End);
+        packed.store_eq_call(schema.call_eq_reference(&self.code, function), function);
         boundary.restore(schema, function);
+        if let Some(base) = helper_base {
+            schema
+                .call_helper(
+                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
+                    base,
+                    function,
+                )
+                .store(output, function);
+        } else {
+            crate::gc_types::unpack_eqref_into_value(&packed, output, schema, function);
+        }
+        packed.release(function);
     }
     pub(crate) fn emit_call_catching(
         &self,
@@ -107,6 +107,8 @@ impl RuntimeOrdinaryBodyEntry {
         runtime_helper_base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
     ) {
+        let saved_active_fn = schema.save_active_source_function_nullable(function);
+        let saved_realm = schema.save_current_realm_nullable(function);
         let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
         let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
             let saved = schema.reserve_i32_local(function);
@@ -114,6 +116,7 @@ impl RuntimeOrdinaryBodyEntry {
             saved.store(function);
             (depth_global, saved)
         });
+        let packed = schema.reserve_eqref_local(function);
         function.instruction(&Instruction::Block(BlockType::Empty));
         let done = function.label_depth();
         function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
@@ -131,11 +134,22 @@ impl RuntimeOrdinaryBodyEntry {
             ]),
         ));
         inputs.emit(&self.callable, schema, function);
-        destination.store_value_call(schema.call_value_reference(&self.code, function), function);
+        packed.store_eq_call(schema.call_eq_reference(&self.code, function), function);
         function.instruction(&Instruction::End); // try_table
+        schema
+            .call_helper(
+                crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
+                runtime_helper_base,
+                function,
+            )
+            .store(destination.value(), function);
+        destination.set_kind(crate::emit::CompletionKind::Normal, function);
+        destination.target().set_constant(0, function);
         function.branch_to_label(done);
         function.instruction(&Instruction::End); // $caught_js (label 0)
         function.rarely_reached();
+        schema.restore_current_realm_nullable(&saved_realm, function);
+        schema.restore_active_source_function_nullable(&saved_active_fn, function);
         if let Some((depth_global, saved)) = saved_counted_depth {
             saved.load(function);
             function.instruction(&Instruction::GlobalSet(depth_global));
@@ -151,10 +165,13 @@ impl RuntimeOrdinaryBodyEntry {
         boundary.restore_in_place(schema, function);
         function.instruction(&Instruction::ThrowRef);
         function.instruction(&Instruction::End); // $done
+        packed.release(function);
         if let Some((_, saved)) = saved_counted_depth {
             schema.release_i32_local(saved, function);
         }
         boundary.restore(schema, function);
+        saved_realm.clear(function);
+        saved_active_fn.clear(function);
     }
     pub(crate) fn emit_return_call(
         &self,
@@ -168,28 +185,12 @@ impl RuntimeOrdinaryBodyEntry {
         // its caller boundary around that whole body and restore it on both
         // normal return and exception unwind.
         let boundary = NativeCallerBoundary::enter(&self.callable, schema, function);
-        let value = schema.reserve_value_local(function);
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        let done = function.label_depth();
-        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
-            wasm_encoder::RefType::EXNREF,
-        ))));
-        function.instruction(&Instruction::TryTable(
-            BlockType::Empty,
-            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
-        ));
+        let packed = schema.reserve_eqref_local(function);
         inputs.emit(&self.callable, schema, function);
-        value.store_value_call(schema.call_value_reference(&self.code, function), function);
-        function.instruction(&Instruction::End);
-        function.branch_to_label(done);
-        function.instruction(&Instruction::End);
-        function.rarely_reached();
-        boundary.restore_in_place(schema, function);
-        function.instruction(&Instruction::ThrowRef);
-        function.instruction(&Instruction::End);
+        packed.store_eq_call(schema.call_eq_reference(&self.code, function), function);
         boundary.restore(schema, function);
-        value.emit(function);
-        value.clear(function);
+        packed.load(function);
+        packed.release(function);
         function.instruction(&Instruction::Return);
         function.instruction(&Instruction::End);
         inputs.emit(&self.callable, schema, function);

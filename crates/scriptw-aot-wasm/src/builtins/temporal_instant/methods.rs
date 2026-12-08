@@ -26,12 +26,7 @@ impl FunctionBuilder<'_> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(f);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Instant add/subtract entry absent"))?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&this_value, f)?;
         let input = schema.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &input, f);
         let mode = match operation {
@@ -167,12 +162,7 @@ impl FunctionBuilder<'_> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(f);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Instant until/since entry absent"))?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&this_value, f)?;
         let input = schema.reserve_value_local(f);
         let options = schema.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &input, f);

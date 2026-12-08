@@ -171,10 +171,20 @@ impl ProjectedLoop {
             function.instruction(&Instruction::End);
         }
         if let Some((outer, _)) = &self.outer {
-            let counter = builder.local_binding(outer.counter).value();
-            counter
-                .scalar()
-                .set_constant(f64::from(outer.limit).to_bits() as i64, function);
+            match builder.local_binding(outer.counter).storage() {
+                LocalBindingStorage::Unboxed(counter) => {
+                    counter
+                        .scalar()
+                        .set_constant(f64::from(outer.limit).to_bits() as i64, function);
+                }
+                LocalBindingStorage::Packed(_) => {
+                    let schema = builder.runtime_schema();
+                    let bits = schema.reserve_i64_local(function);
+                    bits.set_constant(f64::from(outer.limit).to_bits() as i64, function);
+                    builder.emit_write_local_binding_number_bits(outer.counter, bits, function);
+                    schema.release_i64_local(bits, function);
+                }
+            }
         }
     }
 

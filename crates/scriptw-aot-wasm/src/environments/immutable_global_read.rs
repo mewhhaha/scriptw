@@ -38,6 +38,35 @@ impl ImmutableGlobalValue {
             ),
         }
     }
+
+    pub(crate) fn emit_packed_eq(
+        self,
+        destination: &crate::gc_types::EqRefLocal,
+        schema: &crate::gc_types::RuntimeSchema,
+        function: &mut Function,
+    ) {
+        match self {
+            Self::Undefined => destination.set_undefined(schema, function),
+            Self::NaN => {
+                let _ = schema
+                    .struct_type::<crate::gc_types::BoxedNumber>()
+                    .construct(
+                        (crate::gc_types::GcOperand::i64(f64::NAN.to_bits() as i64),),
+                        function,
+                    );
+                destination.store(function);
+            }
+            Self::Infinity => {
+                let _ = schema
+                    .struct_type::<crate::gc_types::BoxedNumber>()
+                    .construct(
+                        (crate::gc_types::GcOperand::i64(f64::INFINITY.to_bits() as i64),),
+                        function,
+                    );
+                destination.store(function);
+            }
+        }
+    }
 }
 
 impl FunctionBuilder<'_> {

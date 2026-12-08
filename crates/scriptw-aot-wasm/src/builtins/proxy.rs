@@ -11,16 +11,14 @@ impl<'a> FunctionBuilder<'a> {
         &mut self,
         function: &mut Function,
     ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
         let execution_realm = self.emit_proxy_creation_execution_realm(function);
         let new_target = self
             .body_entry_locals()
             .ok_or_else(|| EmitError::unsupported("missing checked Proxy builtin entry"))?
-            .new_target();
-        new_target.tag().load(function);
-        function.instruction(&Instruction::I32Const(
-            WasmRuntimeValueTag::Undefined as i32,
-        ));
-        function.instruction(&Instruction::I32Eq);
+            .new_target_eq()
+            .ok_or_else(|| EmitError::unsupported("Proxy builtin entry must use EqRef ABI"))?;
+        new_target.is_undefined(schema, function);
         function.instruction(&Instruction::If(BlockType::Empty));
         self.emit_throw_proxy_creation_type_error(
             &execution_realm,
@@ -29,7 +27,6 @@ impl<'a> FunctionBuilder<'a> {
         )?;
         self.emit_return_current_completion(function);
         function.instruction(&Instruction::End);
-        let schema = self.runtime_schema();
         let target = schema.reserve_value_local(function);
         let handler = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &target, function);

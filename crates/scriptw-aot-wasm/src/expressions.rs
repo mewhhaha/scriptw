@@ -2,10 +2,11 @@ use super::*;
 use crate::gc_types::{
     pack_value_to_eqref, ArrayCompactDataStorage, ArrayCompactDataStorageSchema,
     ArrayIndexedStorageMode, ArrayObject, ArrayObjectSchema, CompactDataShape,
-    CompactDataShapeSchema, CompactShapeKeys, GcLocal, GcOperand, I32Local, NonNullable, Nullable,
-    NumberBitsI64Array, NumberPresenceU64Array, ObjectPropertyStorage, OrdinaryObject,
-    OrdinaryObjectSchema, PackedValueTable, PooledStringTable, ScalarValue, SplitJoinPlanTable,
-    StringValue, StringValueSchema, ValueLocals,
+    CompactDataShapeSchema, CompactShapeKeys, EqRefLocal, GcLocal, GcOperand, I32Local,
+    JavaScriptObject, NonNullable, Nullable, NumberBitsI64Array, NumberPresenceU64Array,
+    ObjectPropertyStorage, OrdinaryObject, OrdinaryObjectSchema, PackedValueTable,
+    PooledStringTable, ScalarValue, SplitJoinPlanTable, StringValue, StringValueSchema,
+    ValueLocals,
 };
 use crate::heap::DescriptorMask;
 use crate::operations::PropertyKeyLocals;
@@ -271,6 +272,41 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_propagate_current_throw_if_needed(function);
         target_object.copy_from(pending.value(), function);
         pending.clear(function);
+        Ok(target_object)
+    }
+
+    fn emit_coercible_target_object_packed(
+        &mut self,
+        base_and_receiver: &EqRefLocal,
+        nullish_message: RuntimeErrorMessage,
+        function: &mut Function,
+    ) -> Result<EqRefLocal, EmitError> {
+        let schema = self.runtime_schema();
+        let target_object = schema.reserve_eqref_local(function);
+        let done = self.open_frame(ControlFrameKind::Block, function);
+        base_and_receiver.test_reference::<JavaScriptObject>(schema, function);
+        self.open_frame(ControlFrameKind::If, function);
+        target_object.copy_from(base_and_receiver, function);
+        self.emit_branch_to_target(done, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        base_and_receiver.is_nullish(schema, function);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_expression_native_error(NativeErrorKind::TypeError, nullish_message, function)?;
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        let base_val = schema.reserve_value_local(function);
+        self.emit_unpack_eqref_into_value(base_and_receiver, &base_val, function);
+        let pending = schema.reserve_completion(function);
+        pending.initialize(function);
+        self.emit_value_to_object_locals(&base_val, &pending, function)?;
+        base_val.clear(function);
+        self.completion().copy_from(&pending, function);
+        self.emit_propagate_current_throw_if_needed(function);
+        target_object.copy_from(pending.value().reference(), function);
+        pending.clear(function);
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
         Ok(target_object)
     }
 
@@ -541,28 +577,29 @@ impl<'a> FunctionBuilder<'a> {
         )
     }
 
-    /// `base.name = rhs` at a static write site. The base, then the RHS; the
-    /// site's record then answers the [[Set]] of an existing writable own
-    /// data property, and otherwise the complete PutValue checks and boxes the
-    /// base. The site's String key, whose evaluation and ToPropertyKey observe
-    /// nothing, is the record's.
-    fn compile_static_property_assignment_to_value(
+    /// `base.name = rhs` at a static write site, keeping `base` and `rhs` in
+    /// packed `EqRefLocal` form with zero `PackedEqPack` on inline or IC stores.
+    pub(crate) fn compile_static_property_assignment_to_packed_eq(
         &mut self,
         assignment: &OrdinaryPropertyAssignmentIr,
         site: crate::gc_types::SiteRecordGlobal,
         name: &str,
-        output: &ValueLocals,
+        output: &EqRefLocal,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let base_and_receiver = schema.reserve_value_local(function);
-        self.compile_expr_to_value(assignment.base_and_receiver(), &base_and_receiver, function)?;
-        let rhs = schema.reserve_value_local(function);
-        self.compile_expr_to_value(assignment.rhs(), &rhs, function)?;
+        let base_and_receiver = schema.reserve_eqref_local(function);
+        self.emit_compile_expr_to_packed_eq(
+            assignment.base_and_receiver(),
+            &base_and_receiver,
+            function,
+        )?;
+        let rhs = schema.reserve_eqref_local(function);
+        self.emit_compile_expr_to_packed_eq(assignment.rhs(), &rhs, function)?;
         let done = self
             .inline_static_property_probe()
             .then(|| self.open_frame(ControlFrameKind::Block, function));
-        let record = self.emit_static_assignment_record(
+        let record = self.emit_static_assignment_record_packed(
             site,
             name,
             &base_and_receiver,
@@ -570,13 +607,13 @@ impl<'a> FunctionBuilder<'a> {
             done,
             function,
         )?;
-        let target_object = self.emit_coercible_target_object(
+        let target_object = self.emit_coercible_target_object_packed(
             &base_and_receiver,
             RuntimeErrorMessage::CANNOT_CONVERT_UNDEFINED_OR_NULL_TO_OBJECT,
             function,
         )?;
         let succeeded = schema.reserve_value_local(function);
-        self.emit_static_write_call(
+        self.emit_static_write_call_packed(
             &record,
             &target_object,
             &base_and_receiver,
@@ -598,9 +635,32 @@ impl<'a> FunctionBuilder<'a> {
         // Both the inline store and the complete PutValue retire the record.
         record.clear(function);
         output.copy_from(&rhs, function);
-        target_object.clear(function);
-        rhs.clear(function);
-        base_and_receiver.clear(function);
+        target_object.release(function);
+        rhs.release(function);
+        base_and_receiver.release(function);
+        Ok(())
+    }
+
+    /// `base.name = rhs` at a static write site. The base, then the RHS; the
+    /// site's record then answers the [[Set]] of an existing writable own
+    /// data property, and otherwise the complete PutValue checks and boxes the
+    /// base. The site's String key, whose evaluation and ToPropertyKey observe
+    /// nothing, is the record's.
+    fn compile_static_property_assignment_to_value(
+        &mut self,
+        assignment: &OrdinaryPropertyAssignmentIr,
+        site: crate::gc_types::SiteRecordGlobal,
+        name: &str,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let schema = self.runtime_schema();
+        let rhs_eq = schema.reserve_eqref_local(function);
+        self.compile_static_property_assignment_to_packed_eq(
+            assignment, site, name, &rhs_eq, function,
+        )?;
+        self.emit_unpack_eqref_into_value(&rhs_eq, output, function);
+        rhs_eq.release(function);
         Ok(())
     }
 
@@ -653,32 +713,25 @@ impl<'a> FunctionBuilder<'a> {
                 );
             }
         }
-        schema
-            .call_helper(
-                crate::runtime_helpers::ComputedPropertyWriteArguments::new(
-                    &base_and_receiver,
-                    &referenced_name,
-                    &rhs,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(self.completion(), function);
-        self.emit_propagate_current_throw_if_needed(function);
-        if strictness.throws_on_failed_set() {
-            self.completion().value().scalar().load(function);
-            function.instruction(&Instruction::I64Eqz);
-            self.open_frame(ControlFrameKind::If, function);
-            self.emit_expression_native_error(
-                NativeErrorKind::TypeError,
-                RuntimeErrorMessage::CANNOT_ASSIGN_TO_PROPERTY,
-                function,
-            )?;
-            self.pop_control(ControlFrameKind::If);
-            function.instruction(&Instruction::End);
-        }
+        let succeeded = schema.reserve_value_local(function);
+        self.emit_call_i32_bool_helper_or_propagate(
+            crate::runtime_helpers::ComputedPropertyWriteArguments::new(
+                &base_and_receiver,
+                &referenced_name,
+                &rhs,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            &succeeded,
+            function,
+        )?;
+        self.emit_failed_set_check(
+            &succeeded,
+            strictness,
+            RuntimeErrorMessage::CANNOT_ASSIGN_TO_PROPERTY,
+            function,
+        )?;
+        succeeded.clear(function);
         if done.is_some() {
             self.pop_control(ControlFrameKind::Block);
             function.instruction(&Instruction::End);
@@ -1735,15 +1788,24 @@ impl<'a> FunctionBuilder<'a> {
                         function,
                     )?;
                 } else {
-                    let rhs = schema.reserve_value_local(function);
-                    self.compile_expr_to_value(value, &rhs, function)?;
                     let storage = self.lookup_binding(name).ok_or_else(|| {
                         EmitError::unsupported(format!("unbound identifier `{name}`"))
                     })?;
-                    self.write_binding_from_locals_checked(storage, &rhs, function)?;
-                    self.mirror_binding_to_global_object(name, storage, function)?;
-                    output.copy_from(&rhs, function);
-                    rhs.clear(function);
+                    if self.binding_storage_prefers_packed(storage) {
+                        let rhs = schema.reserve_eqref_local(function);
+                        self.emit_compile_expr_to_packed_eq(value, &rhs, function)?;
+                        self.write_binding_from_packed_eq_checked(storage, &rhs, function)?;
+                        self.mirror_binding_to_global_object(name, storage, function)?;
+                        self.emit_unpack_eqref_into_value(&rhs, output, function);
+                        rhs.release(function);
+                    } else {
+                        let rhs = schema.reserve_value_local(function);
+                        self.compile_expr_to_value(value, &rhs, function)?;
+                        self.write_binding_from_locals_checked(storage, &rhs, function)?;
+                        self.mirror_binding_to_global_object(name, storage, function)?;
+                        output.copy_from(&rhs, function);
+                        rhs.clear(function);
+                    }
                 }
             }
             ExprIr::GlobalPropertyWrite {
@@ -2480,10 +2542,18 @@ impl<'a> FunctionBuilder<'a> {
         storage: BindingStorage,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let value = self.runtime_schema().reserve_value_local(function);
-        self.compile_expr_to_value(expr, &value, function)?;
-        self.write_binding_from_locals(storage, &value, function);
-        value.clear(function);
+        let schema = self.runtime_schema();
+        if self.binding_storage_prefers_packed(storage) {
+            let eq = schema.reserve_eqref_local(function);
+            self.emit_compile_expr_to_packed_eq(expr, &eq, function)?;
+            self.write_binding_from_packed_eq(storage, &eq, function);
+            eq.release(function);
+        } else {
+            let value = schema.reserve_value_local(function);
+            self.compile_expr_to_value(expr, &value, function)?;
+            self.write_binding_from_locals(storage, &value, function);
+            value.clear(function);
+        }
         Ok(())
     }
 

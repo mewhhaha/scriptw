@@ -86,14 +86,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<GcLocal<IntlDateTimeFormatObject>, EmitError> {
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(f);
-        value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("DateTimeFormat receiver lacks callable entry")
-                })?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&value, f)?;
         if operation.unwraps_legacy() {
             let unwrapped = self.emit_intl_unwrap_legacy_formatter(
                 IntlLegacyFormatterKind::DateTimeFormat,
@@ -426,12 +419,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let value = schema.reserve_value_local(f);
-        value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("Temporal locale entry absent"))?
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&value, f)?;
         self.emit_dtf_require_temporal_receiver(kind, &value, f)?;
         self.emit_intl_dtf_format_value_with_new_formatter(kind, &value, f)?;
         value.clear(f);

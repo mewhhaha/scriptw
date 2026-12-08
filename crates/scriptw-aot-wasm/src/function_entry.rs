@@ -311,7 +311,7 @@ impl PlannedBodyEntry<'_> {
     /// It never occupies a JS value, activation, Realm or eval-context slot.
     pub(super) fn program_parameter_index(&self) -> u32 {
         match self {
-            Self::Ordinary(_) => 10,
+            Self::Ordinary(_) => 6,
             Self::Generator(_) | Self::Async(_) | Self::AsyncGenerator(_) => 7,
             Self::PreparedScript(_) => 12,
         }

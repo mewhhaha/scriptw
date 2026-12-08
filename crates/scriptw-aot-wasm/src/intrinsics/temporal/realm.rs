@@ -46,14 +46,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<TemporalConstructorPrototypeLocals, EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        constructor.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| {
-                    EmitError::unsupported("Temporal constructor has no callable entry")
-                })?
-                .new_target(),
-            function,
-        );
+        self.emit_entry_new_target_into_value(&constructor, function)?;
         let completion = schema.reserve_completion(function);
         self.emit_get_prototype_from_constructor(
             &constructor,

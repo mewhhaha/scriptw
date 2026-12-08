@@ -3,9 +3,9 @@
 use super::*;
 use crate::gc_types::{
     AsyncActivation, AsyncGeneratorActivation, CompletionLocals, DirectEvalExecutionContext,
-    Environment, FunctionObject, GcCallResult, GcLocal, GcNullability, GeneratorActivation,
-    Nullable, PrivateEnvironment, ProgramInstanceLocals, RealmRecord, RuntimeSchema, ValueArray,
-    ValueLocals,
+    Environment, EqRefLocal, FunctionObject, GcCallResult, GcLocal, GcNullability,
+    GeneratorActivation, Nullable, PrivateEnvironment, ProgramInstanceLocals, RealmRecord,
+    RuntimeSchema, ValueArray, ValueLocals,
 };
 
 pub(crate) struct EntryArguments<'a>(&'a GcLocal<ValueArray>);
@@ -26,11 +26,11 @@ impl<'a> EntryArguments<'a> {
 
 enum NewTargetInput<'a> {
     Call,
-    Construct(&'a ValueLocals),
+    Construct(&'a EqRefLocal),
 }
 
 pub(crate) struct OrdinaryBodyInputs<'a> {
-    this_value: &'a ValueLocals,
+    this_value: &'a EqRefLocal,
     new_target: NewTargetInput<'a>,
     arguments: EntryArguments<'a>,
     caller_realm: &'a GcLocal<RealmRecord>,
@@ -39,7 +39,7 @@ pub(crate) struct OrdinaryBodyInputs<'a> {
 
 impl<'a> OrdinaryBodyInputs<'a> {
     pub(crate) fn call(
-        this_value: &'a ValueLocals,
+        this_value: &'a EqRefLocal,
         arguments: EntryArguments<'a>,
         caller_realm: &'a GcLocal<RealmRecord>,
         calling_program: &'a ProgramInstanceLocals,
@@ -54,8 +54,8 @@ impl<'a> OrdinaryBodyInputs<'a> {
     }
 
     pub(crate) fn construct(
-        this_value: &'a ValueLocals,
-        new_target: &'a ValueLocals,
+        this_value: &'a EqRefLocal,
+        new_target: &'a EqRefLocal,
         arguments: EntryArguments<'a>,
         caller_realm: &'a GcLocal<RealmRecord>,
         calling_program: &'a ProgramInstanceLocals,
@@ -76,17 +76,12 @@ impl<'a> OrdinaryBodyInputs<'a> {
         function: &mut Function,
     ) {
         callable.load(schema, function);
-        self.this_value.emit(function);
+        self.this_value.load(function);
         match &self.new_target {
             NewTargetInput::Call => {
-                function.instruction(&Instruction::I32Const(ValueKind::Undefined.tag() as i32));
-                function.instruction(&Instruction::I64Const(0));
-                function.instruction(&Instruction::RefNull(wasm_encoder::HeapType::Abstract {
-                    shared: false,
-                    ty: wasm_encoder::AbstractHeapType::Eq,
-                }));
+                let _ = schema.packed_undefined(function);
             }
-            NewTargetInput::Construct(value) => value.emit(function),
+            NewTargetInput::Construct(value) => value.load(function),
         }
         self.arguments.emit(schema, function);
         self.caller_realm.load(schema, function);
@@ -209,6 +204,7 @@ impl OrdinaryBodyEntry<'_> {
         &self,
         callable: &GcLocal<FunctionObject>,
         inputs: OrdinaryBodyInputs<'_>,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         output: &ValueLocals,
         schema: &RuntimeSchema,
         function: &mut Function,
@@ -218,7 +214,12 @@ impl OrdinaryBodyEntry<'_> {
             "only a source body enters without a native caller boundary"
         );
         inputs.emit(callable, schema, function);
-        output.store_value_call(schema.call_ordinary_entry(self.0, function), function);
+        output.store_eq_call(
+            schema.call_ordinary_entry(self.0, function),
+            schema,
+            helper_base,
+            function,
+        );
     }
 
     pub(crate) fn emit_source_call_catching(
@@ -234,7 +235,7 @@ impl OrdinaryBodyEntry<'_> {
             self.0.has_source_activation(),
             "only a source body enters without a native caller boundary"
         );
-        schema.emit_value_call_catching(
+        schema.emit_eq_call_catching(
             destination,
             Some(runtime_helper_base),
             function,

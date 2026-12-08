@@ -45,7 +45,7 @@ impl SourceActivation {
 }
 
 impl FunctionBuilder<'_> {
-    /// The one Throw of every rejected Value-ABI source entry, outlined from
+    /// The one Throw of every rejected EqRef-ABI source entry, outlined from
     /// each source body's depth guard: a RangeError of the rejected body's
     /// execution Realm, thrown via `JsThrowValue`. The body tail-calls it
     /// before any parameter, activation or reflection effect.
@@ -107,7 +107,7 @@ impl FunctionBuilder<'_> {
             self.emit_bind_local_sloppy_receiver(function)?;
         }
         let depth = schema.enter_source_activation_depth(function, |function| {
-            if runtime_owned || !self.is_value_return_abi() {
+            if runtime_owned || !self.is_eq_return_abi() {
                 let overflow = schema.reserve_completion(function);
                 self.emit_throw_runtime_error(
                     NativeErrorKind::RangeError,
@@ -115,7 +115,7 @@ impl FunctionBuilder<'_> {
                     &overflow,
                     function,
                 )?;
-                if self.is_value_return_abi() {
+                if self.is_throwing_return_abi() {
                     self.emit_js_throw_value(overflow.value(), function);
                     overflow.clear(function);
                     return Ok::<_, EmitError>(SourceDepthOverflow::Terminal);
@@ -472,12 +472,12 @@ impl FunctionBuilder<'_> {
         mask.load(&mut f);
         f.instruction(&Instruction::If(BlockType::Empty));
         for (index, field) in [
-            (0u32, Frame::ARG0_REF),
-            (1u32, Frame::ARG1_REF),
-            (2u32, Frame::ARG2_REF),
-            (3u32, Frame::ARG3_REF),
-            (4u32, Frame::ARG4_REF),
-            (5u32, Frame::ARG5_REF),
+            (0u32, Frame::ARG0),
+            (1u32, Frame::ARG1),
+            (2u32, Frame::ARG2),
+            (3u32, Frame::ARG3),
+            (4u32, Frame::ARG4),
+            (5u32, Frame::ARG5),
         ] {
             mask.load(&mut f);
             f.instruction(&Instruction::I32Const(1 << index));

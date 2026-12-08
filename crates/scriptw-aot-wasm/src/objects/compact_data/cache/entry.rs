@@ -38,11 +38,17 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, FunctionObject, FunctionObjectSchema, GcStackReference,
+    ArgumentsObject, ArgumentsObjectSchema, ArrayObject, ArrayObjectSchema, BigIntValue,
+    BoxedNumber, EqRefLocal, FunctionObject, FunctionObjectSchema, GcStackReference,
     JavaScriptObject, MapObject, MapObjectSchema, PrimitiveBox, PrimitiveBoxSchema, PromiseObject,
     PromiseObjectSchema, RealmRecord, ReferenceResultBlock, SetObject, SetObjectSchema,
-    WeakMapObject, WeakMapObjectSchema, WeakSetObject, WeakSetObjectSchema,
+    SymbolValue, WeakMapObject, WeakMapObjectSchema, WeakSetObject, WeakSetObjectSchema,
 };
+use crate::objects::compact_data::{INLINE_COMPACT_FIELDS, MAX_COMPACT_SHAPE_KEYS};
+
+const INITIAL_ARRAY_CAPACITY: i32 = 8;
+const LAYOUT_ROW_BYTES: i32 = crate::data::RPropertyLayoutRows::ROW_BYTES as i32;
+const LAYOUT_ROW_HASH_OFFSET: u64 = 32;
 pub(super) use crate::profile::dump_slot::{
     ReceiverLayout, ReceiverStorage, RECEIVER_LAYOUTS, RECEIVER_STORAGES,
 };
@@ -260,14 +266,14 @@ struct StorageSections {
 }
 
 /// What every section of a read entry shares: the site's first record, its
-/// key, the value and found word it answers with, and the label for a
-/// receiver that no record answers.
+/// key, the packed output and scratch locals it answers with, and the label
+/// for a receiver that no record answers.
 #[derive(Clone, Copy)]
 struct ReadReceiver<'a> {
     head: &'a GcLocal<OwnDataReadCache>,
     name: &'a GcLocal<StringValue>,
     key: &'a PropertyKeyLocals,
-    value: &'a ValueLocals,
+    output: ReadOutput<'a>,
     found: I32Local,
     exhausted: ControlTarget,
 }
@@ -281,6 +287,8 @@ impl FunctionBuilder<'_> {
         let f = &mut body;
         let s = self.runtime_schema();
         if self.is_pruned_runtime() {
+            let target_val = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&p.target, &target_val, f);
             let name = s.reserve_gc_local(f).initialize(
                 s.field(OwnDataReadCacheSchema::KEY)
                     .read(&p.record, s, f)
@@ -289,7 +297,7 @@ impl FunctionBuilder<'_> {
             );
             let key = PropertyKeyLocals::from_string(s, &name, f);
             let result = s.reserve_completion(f);
-            self.compile_nullish_tagged_i32(p.target.tag(), f)?;
+            self.compile_nullish_tagged_i32(target_val.tag(), f)?;
             self.open_frame(ControlFrameKind::If, f);
             self.emit_throw_runtime_error(
                 scriptw_ir::NativeErrorKind::TypeError,
@@ -299,21 +307,26 @@ impl FunctionBuilder<'_> {
             )?;
             f.instruction(&Instruction::Else);
             self.emit_dynamic_property_read_with_key_locals(
-                &p.target, &p.target, &key, &result, f,
+                &target_val,
+                &target_val,
+                &key,
+                &result,
+                f,
             )?;
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
-            result.emit(f);
+            self.emit_completion_return_values(&result, f);
             result.clear(f);
             key.clear(f);
             name.clear(f);
+            target_val.clear(f);
             p.release(f);
             f.instruction(&Instruction::End);
             proof_step!(ProofStep::ReadEntryEnd);
             return Ok(self.finish_function(body));
         }
         self.emit_read_entry(&p.target, &p.record, f)?;
-        s.return_call_helper(
+        s.return_call_eq_helper(
             crate::runtime_helpers::CachedPropertyReadMissArguments::new(
                 &p.target,
                 &p.record,
@@ -336,7 +349,7 @@ impl FunctionBuilder<'_> {
     /// tail call to the miss kernel.
     fn emit_read_entry(
         &mut self,
-        target: &ValueLocals,
+        target: &EqRefLocal,
         record: &GcLocal<OwnDataReadCache>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -359,7 +372,12 @@ impl FunctionBuilder<'_> {
             f,
         );
         let key = PropertyKeyLocals::from_string(s, &name, f);
-        let value = s.reserve_value_local(f);
+        let packed_out = s.reserve_eqref_local(f);
+        let scratch = s.reserve_value_local(f);
+        let output = ReadOutput::Packed {
+            dest: &packed_out,
+            scratch: Some(&scratch),
+        };
         let found = s.reserve_i32_local(f);
         // No record of the site answers this receiver.
         let exhausted = self.open_frame(ControlFrameKind::Block, f);
@@ -368,16 +386,30 @@ impl FunctionBuilder<'_> {
             (receiver, case)
         });
         for ((tag, _, _), case) in primitives.iter().rev() {
-            target.tag().load(f);
-            f.instruction(&Instruction::I32Const(*tag as i32));
-            f.instruction(&Instruction::I32Eq);
+            match *tag {
+                WasmRuntimeValueTag::String => {
+                    target.test_reference::<StringValue>(s, f);
+                }
+                WasmRuntimeValueTag::Number => {
+                    target.load(f);
+                    f.instruction(&Instruction::RefTestNonNull(
+                        wasm_encoder::HeapType::Abstract {
+                            shared: false,
+                            ty: wasm_encoder::AbstractHeapType::I31,
+                        },
+                    ));
+                    target.test_reference::<BoxedNumber>(s, f);
+                    f.instruction(&Instruction::I32Or);
+                }
+                _ => unreachable!("PRIMITIVE_RECEIVERS only holds String and Number"),
+            }
             self.emit_branch_if_to_target(*case, f);
         }
         let receiver = ReadReceiver {
             head: &head,
             name: &name,
             key: &key,
-            value: &value,
+            output,
             found,
             exhausted,
         };
@@ -398,7 +430,7 @@ impl FunctionBuilder<'_> {
                     candidate,
                     &holder,
                     &key,
-                    &value,
+                    output,
                     found,
                     next,
                     ReadAnswer::Return,
@@ -415,12 +447,14 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32GtS);
         self.emit_branch_if_to_target(miss, f);
-        self.emit_static_read_walk(target, &name, &value, miss, f);
-        emit_return_normal(&value, f);
+        self.emit_static_read_walk(target, &name, &packed_out, &scratch, miss, f);
+        packed_out.load(f);
+        f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i32_local(found, f);
-        value.clear(f);
+        scratch.clear(f);
+        packed_out.release(f);
         key.clear(f);
         name.clear(f);
         head.clear(f);
@@ -433,7 +467,7 @@ impl FunctionBuilder<'_> {
     /// storage and shape.
     fn emit_ordinary_compact_read_entry(
         &mut self,
-        target: &ValueLocals,
+        target: &EqRefLocal,
         head: &GcLocal<OwnDataReadCache>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -454,7 +488,12 @@ impl FunctionBuilder<'_> {
             .reserve_non_null_gc_local(f)
             .initialize(object.load(s, f), f);
         let slot = s.reserve_i32_local(f);
-        let value = s.reserve_value_local(f);
+        let packed = s.reserve_eqref_local(f);
+        let scratch = s.reserve_value_local(f);
+        let output = ReadOutput::Packed {
+            dest: &packed,
+            scratch: Some(&scratch),
+        };
         let compact_hit = self.open_frame(ControlFrameKind::Block, f);
 
         // Check `head` once (own slot, closed tail, and direct-prototype holder
@@ -488,14 +527,14 @@ impl FunctionBuilder<'_> {
         );
         self.emit_unchanged_object_prototype_or_branch(&prototype, closed_tail, f);
         prototype.clear(f);
-        value.set_undefined(f);
-        emit_return_normal(&value, f);
+        let _ = s.packed_undefined(f);
+        f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         self.emit_recorded_closed_tail_hit(
             &object,
             slot,
-            &value,
+            output,
             head_holder,
             ReadAnswer::Return,
             f,
@@ -508,7 +547,8 @@ impl FunctionBuilder<'_> {
             head,
             &result_owner,
             slot,
-            &value,
+            &packed,
+            &scratch,
             compact_hit,
             head_done,
             f,
@@ -545,7 +585,7 @@ impl FunctionBuilder<'_> {
         self.emit_recorded_closed_tail_hit(
             &object,
             slot,
-            &value,
+            output,
             holder_rule,
             ReadAnswer::Return,
             f,
@@ -561,7 +601,8 @@ impl FunctionBuilder<'_> {
             &record,
             &result_owner,
             slot,
-            &value,
+            &packed,
+            &scratch,
             compact_hit,
             next,
             f,
@@ -591,7 +632,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
 
         // An own or direct-prototype shape match proves the slot's bounds.
-        let packed = s.reserve_eqref_local(f);
         let loaded = self.open_frame(ControlFrameKind::Block, f);
         let array_path = self.open_frame(ControlFrameKind::Block, f);
         s.field(OrdinaryObjectSchema::INLINE_SHAPE)
@@ -617,33 +657,14 @@ impl FunctionBuilder<'_> {
             .store_eq(&packed, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        if self.outline_packed_eq_unpack {
-            let unpacked = self.open_frame(ControlFrameKind::Block, f);
-            let slow = self.open_frame(ControlFrameKind::Block, f);
-            crate::gc_types::unpack_eqref_inline_fast_or_branch(
-                &packed,
-                &value,
-                self.local_branch_label(slow),
-                s,
-                f,
-            );
-            self.emit_branch_to_target(unpacked, f);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-            f.rarely_reached();
-            self.emit_unpack_eqref_into_value(&packed, &value, f);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-        } else {
-            crate::gc_types::unpack_eqref_into_value(&packed, &value, s, f);
-        }
-        packed.release(f);
-        emit_return_normal(&value, f);
+        packed.load(f);
+        f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i32_local(remaining, f);
         record.clear(f);
-        value.clear(f);
+        scratch.clear(f);
+        packed.release(f);
         s.release_i32_local(slot, f);
         result_owner.clear(f);
         shape.clear(f);
@@ -663,7 +684,8 @@ impl FunctionBuilder<'_> {
         record: &GcLocal<OwnDataReadCache>,
         result_owner: &GcLocal<OrdinaryObject>,
         slot: I32Local,
-        value: &ValueLocals,
+        packed: &EqRefLocal,
+        scratch: &ValueLocals,
         compact_hit: ControlTarget,
         next: ControlTarget,
         f: &mut Function,
@@ -701,13 +723,15 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(next, f);
         let found = s.reserve_i32_local(f);
         found.set_constant(0, f);
-        self.emit_materialized_intrinsic_group(&holder.rows, slot, value, found, f);
+        self.emit_materialized_intrinsic_group(&holder.rows, slot, scratch, found, f);
+        holder.clear(f);
         found.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(next, f);
         s.release_i32_local(found, f);
-        holder.clear(f);
-        emit_return_normal(value, f);
+        self.emit_pack_value_to_eqref_alloc_free_or_branch(scratch, packed, next, f);
+        packed.load(f);
+        f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let holder = s.reserve_non_null_gc_local(f).initialize(
@@ -784,7 +808,7 @@ impl FunctionBuilder<'_> {
     /// enters a section hands it the storage as a non-null reference.
     fn emit_object_receiver_read(
         &mut self,
-        target: &ValueLocals,
+        target: &EqRefLocal,
         receiver: &ReadReceiver<'_>,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -836,7 +860,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::End);
             let proofs = layout.class().proofs();
             let object = s.reserve_non_null_gc_local(f).initialize(
-                self.emit_layout_header_or_branch(layout, target, unhinted, f),
+                self.emit_layout_header_eq_or_branch(layout, target, unhinted, f),
                 f,
             );
             header.replace(object.load(s, f).nullable(), f);
@@ -857,7 +881,7 @@ impl FunctionBuilder<'_> {
         for layout in RECEIVER_LAYOUTS {
             let next = self.open_frame(ControlFrameKind::Block, f);
             header.replace(
-                self.emit_layout_header_or_branch(layout, target, next, f)
+                self.emit_layout_header_eq_or_branch(layout, target, next, f)
                     .nullable(),
                 f,
             );
@@ -1052,7 +1076,7 @@ impl FunctionBuilder<'_> {
             head,
             name,
             key,
-            value,
+            output,
             found,
             exhausted,
         } = *receiver;
@@ -1073,7 +1097,7 @@ impl FunctionBuilder<'_> {
             if proofs == Proofs::Object {
                 let rule = builder.open_frame(ControlFrameKind::Block, f);
                 let slot = builder.emit_recorded_shape_slot_or_branch(candidate, &shape, rule, f);
-                builder.emit_recorded_own_slot_hit(&storage, slot, value, ReadAnswer::Return, f);
+                builder.emit_recorded_own_slot_hit(&storage, slot, output, ReadAnswer::Return, f);
                 // Only an actual ordinary object registers a closed tail.
                 class.load(f);
                 f.instruction(&Instruction::I32Const(ReceiverClass::Ordinary.word()));
@@ -1082,7 +1106,7 @@ impl FunctionBuilder<'_> {
                 builder.emit_recorded_closed_tail_hit(
                     &object,
                     slot,
-                    value,
+                    output,
                     rule,
                     ReadAnswer::Return,
                     f,
@@ -1105,7 +1129,7 @@ impl FunctionBuilder<'_> {
                 &object,
                 &prototype,
                 key,
-                value,
+                output,
                 found,
                 next,
                 ReadAnswer::Return,
@@ -1115,7 +1139,7 @@ impl FunctionBuilder<'_> {
         // A composite layout's own properties are never probed.
         if proofs == Proofs::Object {
             self.emit_unrecorded_shape_read(
-                head, &object, &storage, &shape, class, &prototype, name, key, value, found,
+                head, &object, &storage, &shape, class, &prototype, name, key, output, found,
                 exhausted, f,
             )?;
         }
@@ -1143,7 +1167,7 @@ impl FunctionBuilder<'_> {
             head,
             name,
             key,
-            value,
+            output,
             found,
             exhausted,
         } = *receiver;
@@ -1165,15 +1189,17 @@ impl FunctionBuilder<'_> {
                     &live,
                     position,
                     key,
-                    value,
+                    output.scratch(),
                     found,
                     RecipeValues::Decline,
                     f,
                 );
                 s.release_i32_local(position, f);
                 found.load(f);
-                f.instruction(&Instruction::If(BlockType::Empty));
-                emit_return_normal(value, f);
+                builder.open_frame(ControlFrameKind::If, f);
+                output.emit_from_scratch_or_branch(builder, next, f);
+                ReadAnswer::Return.emit(builder, output, f);
+                builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
             }
             builder.emit_empty_dictionary_or_branch(&live, next, f);
@@ -1189,7 +1215,7 @@ impl FunctionBuilder<'_> {
                 &object,
                 &prototype,
                 key,
-                value,
+                output,
                 found,
                 next,
                 ReadAnswer::Return,
@@ -1197,7 +1223,7 @@ impl FunctionBuilder<'_> {
             )
         })?;
         self.emit_probed_dictionary_read(
-            head, &object, &live, class, &prototype, name, key, value, found, exhausted, f,
+            head, &object, &live, class, &prototype, name, key, output, found, exhausted, f,
         )?;
         self.emit_branch_to_target(exhausted, f);
         live.clear(f);
@@ -1218,7 +1244,7 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let ReadReceiver {
             head,
-            value,
+            output,
             found,
             exhausted,
             ..
@@ -1239,11 +1265,13 @@ impl FunctionBuilder<'_> {
                 .read(candidate, s, f)
                 .store(group, f);
             found.set_constant(0, f);
-            builder.emit_materialized_intrinsic_group(&layout, group, value, found, f);
+            builder.emit_materialized_intrinsic_group(&layout, group, output.scratch(), found, f);
             s.release_i32_local(group, f);
             found.load(f);
-            f.instruction(&Instruction::If(BlockType::Empty));
-            emit_return_normal(value, f);
+            builder.open_frame(ControlFrameKind::If, f);
+            output.emit_from_scratch_or_branch(builder, next, f);
+            ReadAnswer::Return.emit(builder, output, f);
+            builder.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
             Ok(())
         })?;
@@ -1272,7 +1300,7 @@ impl FunctionBuilder<'_> {
         prototype: &GcLocal<JavaScriptObject, Nullable>,
         name: &GcLocal<StringValue>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         exhausted: ControlTarget,
         f: &mut Function,
@@ -1298,18 +1326,13 @@ impl FunctionBuilder<'_> {
         let slot = s.reserve_i32_local(f);
         let absent = self.open_frame(ControlFrameKind::Block, f);
         self.emit_walk_shape_slot_or_branch(shape, name, hash, slot, absent, exhausted, f);
-        match storage {
-            CompactStorage::Array(array) => self.emit_array_compact_value_at(array, slot, value, f),
-            CompactStorage::Inline(inline) => {
-                self.emit_inline_compact_value_at(inline, slot, value, f)
-            }
-        }
-        emit_return_normal(value, f);
+        output.emit_load_compact_slot(self, storage, slot, f);
+        ReadAnswer::Return.emit(self, output, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i32_local(slot, f);
         s.release_i64_local(hash, f);
-        self.emit_beyond_receiver_scan(head, object, class, prototype, key, value, found, f)
+        self.emit_beyond_receiver_scan(head, object, class, prototype, key, output, found, f)
     }
 
     /// A receiver on a dictionary that holds entries, which no shape
@@ -1329,7 +1352,7 @@ impl FunctionBuilder<'_> {
         prototype: &GcLocal<JavaScriptObject, Nullable>,
         name: &GcLocal<StringValue>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         exhausted: ControlTarget,
         f: &mut Function,
@@ -1360,7 +1383,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         entry.clear(f);
         s.release_i64_local(hash, f);
-        self.emit_beyond_receiver_scan(head, object, class, prototype, key, value, found, f)
+        self.emit_beyond_receiver_scan(head, object, class, prototype, key, output, found, f)
     }
 
     /// The read of a key that the receiver whose header is `object` has
@@ -1381,7 +1404,7 @@ impl FunctionBuilder<'_> {
         class: I32Local,
         prototype: &GcLocal<JavaScriptObject, Nullable>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         f: &mut Function,
     ) -> Result<(), EmitError> {
@@ -1407,8 +1430,8 @@ impl FunctionBuilder<'_> {
             builder.emit_branch_if_to_target(place, f);
             builder.emit_recorded_closed_tail_or_branch(object, tail, place, f)?;
             s.release_i32_local(tail, f);
-            value.set_undefined(f);
-            emit_return_normal(value, f);
+            output.set_undefined(s, f);
+            ReadAnswer::Return.emit(builder, output, f);
             builder.pop_control(ControlFrameKind::Block);
             f.instruction(&Instruction::End);
             s.field(OwnDataReadCacheSchema::RECEIVER_KIND)
@@ -1421,7 +1444,7 @@ impl FunctionBuilder<'_> {
                 object,
                 prototype,
                 key,
-                value,
+                output,
                 found,
                 next,
                 ReadAnswer::Return,
@@ -1511,6 +1534,38 @@ impl FunctionBuilder<'_> {
         }
     }
 
+    /// Packed `EqRefLocal` counterpart of [`Self::emit_layout_header_or_branch`].
+    pub(super) fn emit_layout_header_eq_or_branch(
+        &mut self,
+        layout: ReceiverLayout,
+        target: &EqRefLocal,
+        other: ControlTarget,
+        f: &mut Function,
+    ) -> GcStackReference<OrdinaryObject> {
+        proof_step!(ProofStep::LayoutHeader(layout));
+        let s = self.runtime_schema();
+        let label = self.local_branch_label(other);
+        macro_rules! composite {
+            ($layout:ty, $field:expr) => {{
+                let composite = target.sealed_reference_or_branch::<$layout>(s, label, f);
+                s.field($field).read_top(composite, f).reference()
+            }};
+        }
+        match layout {
+            ReceiverLayout::Ordinary => {
+                target.sealed_reference_or_branch::<OrdinaryObject>(s, label, f)
+            }
+            ReceiverLayout::Function => composite!(FunctionObject, FunctionObjectSchema::OBJECT),
+            ReceiverLayout::Array => composite!(ArrayObject, ArrayObjectSchema::OBJECT),
+            ReceiverLayout::PrimitiveBox => composite!(PrimitiveBox, PrimitiveBoxSchema::OBJECT),
+            ReceiverLayout::Map => composite!(MapObject, MapObjectSchema::OBJECT),
+            ReceiverLayout::WeakMap => composite!(WeakMapObject, WeakMapObjectSchema::OBJECT),
+            ReceiverLayout::Set => composite!(SetObject, SetObjectSchema::OBJECT),
+            ReceiverLayout::WeakSet => composite!(WeakSetObject, WeakSetObjectSchema::OBJECT),
+            ReceiverLayout::Promise => composite!(PromiseObject, PromiseObjectSchema::OBJECT),
+        }
+    }
+
     /// Records on a site's first record the header layout and the storage
     /// layout of the receiver the miss kernel met, which the hit entry then
     /// tests first. The word proves nothing: the entry admits a receiver and
@@ -1532,7 +1587,7 @@ impl FunctionBuilder<'_> {
         for layout in RECEIVER_LAYOUTS {
             let next = self.open_frame(ControlFrameKind::Block, f);
             header.replace(
-                self.emit_layout_header_or_branch(layout, target, next, f)
+                self.emit_layout_header_eq_or_branch(layout, target.reference(), next, f)
                     .nullable(),
                 f,
             );
@@ -1611,7 +1666,7 @@ impl FunctionBuilder<'_> {
         object: &GcLocal<OrdinaryObject>,
         prototype: &GcLocal<JavaScriptObject, Nullable>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         answer: ReadAnswer,
@@ -1623,7 +1678,7 @@ impl FunctionBuilder<'_> {
             object,
             prototype,
             key,
-            value,
+            output,
             found,
             miss,
             answer,
@@ -1641,7 +1696,7 @@ impl FunctionBuilder<'_> {
         object: &GcLocal<OrdinaryObject>,
         prototype: &GcLocal<JavaScriptObject, Nullable>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         answer: ReadAnswer,
@@ -1677,7 +1732,7 @@ impl FunctionBuilder<'_> {
                 &protected.header,
                 &protected.rows,
                 slot,
-                value,
+                output,
                 found,
                 miss,
                 answer,
@@ -1690,7 +1745,7 @@ impl FunctionBuilder<'_> {
         }
         let holder = self.emit_prototype_header_or_branch(prototype, miss, f);
         self.emit_recorded_place_hit_on(
-            storages, record, &holder, key, value, found, miss, answer, f,
+            storages, record, &holder, key, output, found, miss, answer, f,
         )?;
         holder.clear(f);
         Ok(())
@@ -1703,6 +1758,12 @@ impl FunctionBuilder<'_> {
         let f = &mut body;
         let s = self.runtime_schema();
         if self.is_pruned_runtime() {
+            let target_val = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&p.target, &target_val, f);
+            let receiver_val = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&p.receiver, &receiver_val, f);
+            let value_val = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&p.value, &value_val, f);
             let name = s.reserve_gc_local(f).initialize(
                 s.field(OwnDataReadCacheSchema::KEY)
                     .read(&p.record, s, f)
@@ -1710,20 +1771,27 @@ impl FunctionBuilder<'_> {
                 f,
             );
             let key = PropertyKeyLocals::from_string(s, &name, f);
-            s.return_call_helper(
+            let result = s.reserve_completion(f);
+            s.call_helper(
                 crate::runtime_helpers::OrdinarySetArguments::new(
-                    &p.target,
-                    &p.receiver,
+                    &target_val,
+                    &receiver_val,
                     &key,
-                    &p.value,
+                    &value_val,
                     self.current_environment(),
                     self.current_program(),
                 ),
                 self.runtime_helper_base()?,
                 f,
-            );
+            )
+            .store(&result, f);
+            self.emit_completion_return_values(&result, f);
+            result.clear(f);
             key.clear(f);
             name.clear(f);
+            value_val.clear(f);
+            receiver_val.clear(f);
+            target_val.clear(f);
             p.release(f);
             f.instruction(&Instruction::End);
             return Ok(self.finish_function(body));
@@ -1732,8 +1800,8 @@ impl FunctionBuilder<'_> {
         // OrdinarySet(O, P, V, O) on an actual OrdinaryObject, which answers
         // [[GetOwnProperty]], [[GetPrototypeOf]] and [[DefineOwnProperty]]
         // from its header.
-        p.target.reference().load(f);
-        p.receiver.reference().load(f);
+        p.target.load(f);
+        p.receiver.load(f);
         f.instruction(&Instruction::RefEq);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(miss, f);
@@ -1776,8 +1844,9 @@ impl FunctionBuilder<'_> {
             .reference()
             .is_null(f);
         self.emit_branch_if_to_target(array_path, f);
-        self.emit_inline_compact_store_at(&object, slot, &p.value, f);
-        emit_return_true(s, f);
+        s.emit_ordinary_inline_slot_write_dynamic(&object, slot, &p.value, f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         let array = s.reserve_non_null_gc_local(f).initialize(
@@ -1787,9 +1856,15 @@ impl FunctionBuilder<'_> {
                 .cast_subtype::<ArrayCompactDataStorage>(s, f),
             f,
         );
-        self.emit_array_compact_store_at(&array, slot, &p.value, f);
+        let values = s
+            .field(ArrayCompactDataStorageSchema::VALUES)
+            .read(&array, s, f)
+            .reference();
+        s.array_type::<PackedValueTable>()
+            .write_top(values, slot, GcOperand::eq_reference(&p.value), f);
         array.clear(f);
-        emit_return_true(s, f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::Return);
         s.release_i32_local(slot, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -1835,7 +1910,7 @@ impl FunctionBuilder<'_> {
         count.store(f);
         keys.clear(f);
         // Every precondition is proved; no code runs before the extension.
-        s.return_call_helper(
+        s.return_call_i32_helper(
             crate::runtime_helpers::CachedPropertyAddArguments::new(
                 &object, &child, count, &p.value,
             ),
@@ -1848,7 +1923,7 @@ impl FunctionBuilder<'_> {
         object.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.return_call_helper(
+        s.return_call_i32_helper(
             crate::runtime_helpers::CachedPropertyWriteMissArguments::new(
                 &p.target,
                 &p.receiver,
@@ -1866,29 +1941,170 @@ impl FunctionBuilder<'_> {
     }
 
     /// Extends a compact storage by one key whose add the write entry has
-    /// proved, and completes the [[Set]] with true.
+    /// proved, and completes the [[Set]] with true (`1`).
     pub(crate) fn compile_cached_property_add_helper(&mut self) -> Result<Function, EmitError> {
         let mut body = self.begin_helper_body(RuntimeHelperId::CachedPropertyAdd);
         let p = self
             .helper_parameters::<crate::runtime_helpers::CachedPropertyAddParameters>(&mut body);
         let f = &mut body;
-        let s = self.runtime_schema();
-        self.emit_compact_transition_with_shape(&p.object, &p.child, p.count, &p.value, f);
-        emit_return_true(s, f);
+        self.emit_compact_transition_with_shape_packed(&p.object, &p.child, p.count, &p.value, f);
+        f.instruction(&Instruction::I32Const(1));
         p.release(f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(body))
     }
 
-    /// A static read that no record answers: the call-free walk from the
-    /// live receiver, or from the current Realm's prototype for a primitive,
-    /// which ToObject would box with it. Falls through with the value of the
-    /// read; branches to `miss` for every case the walk cannot prove.
+    /// Packed `EqRefLocal` version of compact transition (`CachedPropertyAdd`):
+    /// writes `packed` straight into `SLOT[count]` or `PackedValueTable` with
+    /// zero `PackedEqPack`.
+    fn emit_compact_transition_with_shape_packed(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        child: &GcLocal<CompactDataShape>,
+        count: I32Local,
+        packed: &EqRefLocal,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let values_type = s.array_type::<PackedValueTable>();
+
+        count.load(f);
+        f.instruction(&Instruction::I32Const(INLINE_COMPACT_FIELDS as i32));
+        f.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, f);
+        s.emit_ordinary_inline_slot_write_dynamic(object, count, packed, f);
+        s.field(OrdinaryObjectSchema::INLINE_SHAPE).write(
+            object,
+            GcOperand::nullable_reference(child, s),
+            s,
+            f,
+        );
+        f.instruction(&Instruction::Else);
+        count.load(f);
+        f.instruction(&Instruction::I32Const(INLINE_COMPACT_FIELDS as i32));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        let capacity = s.reserve_i32_local(f);
+        capacity.set_constant(INITIAL_ARRAY_CAPACITY, f);
+        let values = s
+            .reserve_gc_local(f)
+            .initialize(values_type.filled(GcOperand::null_eq(), capacity, f), f);
+        s.release_i32_local(capacity, f);
+        let moved = s.reserve_eqref_local(f);
+        for ordinal in 0..INLINE_COMPACT_FIELDS as u32 {
+            s.emit_ordinary_inline_slot_read_const(object, ordinal, &moved, f);
+            values_type.write(
+                &values,
+                GcIndex::Constant(ordinal),
+                GcOperand::eq_reference(&moved),
+                s,
+                f,
+            );
+        }
+        moved.release(f);
+        values_type.write(
+            &values,
+            GcIndex::Constant(INLINE_COMPACT_FIELDS as u32),
+            GcOperand::eq_reference(packed),
+            s,
+            f,
+        );
+        let array = s.reserve_gc_local(f).initialize(
+            s.struct_type::<ArrayCompactDataStorage>().construct(
+                (
+                    GcOperand::reference(child, s),
+                    GcOperand::reference(&values, s),
+                ),
+                f,
+            ),
+            f,
+        );
+        self.emit_store_ordinary_properties(object, &array, f);
+        s.emit_clear_ordinary_inline_slots(object, f);
+        array.clear(f);
+        values.clear(f);
+        f.instruction(&Instruction::Else);
+        let array = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(object, s, f)
+                .reference()
+                .cast_subtype::<ArrayCompactDataStorage>(s, f),
+            f,
+        );
+        let values = s.reserve_gc_local(f).initialize(
+            s.field(ArrayCompactDataStorageSchema::VALUES)
+                .read(&array, s, f)
+                .reference(),
+            f,
+        );
+        let target_values = s
+            .reserve_gc_local::<PackedValueTable, NonNullable>(f)
+            .initialize(values.load(s, f), f);
+        count.load(f);
+        values_type.length(&values, s, f);
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        let new_capacity = s.reserve_i32_local(f);
+        count.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Shl);
+        new_capacity.store(f);
+        new_capacity.load(f);
+        f.instruction(&Instruction::I32Const(INITIAL_ARRAY_CAPACITY));
+        f.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, f);
+        new_capacity.set_constant(INITIAL_ARRAY_CAPACITY, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        new_capacity.load(f);
+        f.instruction(&Instruction::I32Const(MAX_COMPACT_SHAPE_KEYS));
+        f.instruction(&Instruction::I32GtU);
+        self.open_frame(ControlFrameKind::If, f);
+        new_capacity.set_constant(MAX_COMPACT_SHAPE_KEYS, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let grown = s
+            .reserve_gc_local(f)
+            .initialize(values_type.filled(GcOperand::null_eq(), new_capacity, f), f);
+        s.release_i32_local(new_capacity, f);
+        values_type.copy_prefix_from(&grown, &values, count, s, f);
+        target_values.replace(grown.load(s, f), f);
+        grown.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        values_type.write(&target_values, count, GcOperand::eq_reference(packed), s, f);
+        let next = s.reserve_gc_local(f).initialize(
+            s.struct_type::<ArrayCompactDataStorage>().construct(
+                (
+                    GcOperand::reference(child, s),
+                    GcOperand::reference(&target_values, s),
+                ),
+                f,
+            ),
+            f,
+        );
+        self.emit_store_ordinary_properties(object, &next, f);
+        next.clear(f);
+        target_values.clear(f);
+        values.clear(f);
+        array.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+    }
+
+    /// A static read that no record answers: the call-free, allocation-free
+    /// walk from the live receiver, or from the current Realm's prototype for
+    /// a primitive, which ToObject would box with it. Falls through with the
+    /// packed `EqRef` value of the read in `dest`; branches to `miss` for
+    /// every case the walk cannot prove without allocation or calls.
     fn emit_static_read_walk(
         &mut self,
-        target: &ValueLocals,
+        target: &EqRefLocal,
         key: &GcLocal<StringValue>,
-        value: &ValueLocals,
+        dest: &EqRefLocal,
+        scratch: &ValueLocals,
         miss: ControlTarget,
         f: &mut Function,
     ) {
@@ -1912,9 +2128,38 @@ impl FunctionBuilder<'_> {
             .initialize_null(s, f);
         let begin = self.open_frame(ControlFrameKind::Block, f);
         for (tag, slot) in WALKED_PRIMITIVES {
-            target.tag().load(f);
-            f.instruction(&Instruction::I32Const(tag as i32));
-            f.instruction(&Instruction::I32Eq);
+            match tag {
+                WasmRuntimeValueTag::String => {
+                    target.test_reference::<StringValue>(s, f);
+                }
+                WasmRuntimeValueTag::Number => {
+                    target.load(f);
+                    f.instruction(&Instruction::RefTestNonNull(
+                        wasm_encoder::HeapType::Abstract {
+                            shared: false,
+                            ty: wasm_encoder::AbstractHeapType::I31,
+                        },
+                    ));
+                    target.test_reference::<BoxedNumber>(s, f);
+                    f.instruction(&Instruction::I32Or);
+                }
+                WasmRuntimeValueTag::Boolean => {
+                    target.load(f);
+                    let _ = s.packed_true(f);
+                    f.instruction(&Instruction::RefEq);
+                    target.load(f);
+                    let _ = s.packed_false(f);
+                    f.instruction(&Instruction::RefEq);
+                    f.instruction(&Instruction::I32Or);
+                }
+                WasmRuntimeValueTag::Symbol => {
+                    target.test_reference::<SymbolValue>(s, f);
+                }
+                WasmRuntimeValueTag::BigInt => {
+                    target.test_reference::<BigIntValue>(s, f);
+                }
+                _ => unreachable!("WALKED_PRIMITIVES only holds primitives"),
+            }
             self.open_frame(ControlFrameKind::If, f);
             if tag == WasmRuntimeValueTag::String {
                 // A String owns its indices and "length".
@@ -1936,7 +2181,8 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
-        let header = self.emit_walk_receiver_header_or_branch(target, index_free, named, miss, f);
+        let header =
+            self.emit_walk_receiver_header_eq_or_branch(target, index_free, named, miss, f);
         start.replace(header.load(s, f).nullable(), f);
         header.clear(f);
         self.pop_control(ControlFrameKind::Block);
@@ -1945,19 +2191,452 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local(f)
             .initialize(start.load(s, f).require_non_null(f), f);
         start.clear(f);
-        self.emit_chain_walk(
-            &first,
-            ChainKey::String { name: key, hash },
-            named,
-            ChainAnswer::Get,
-            value,
-            miss,
-            f,
-        );
+        self.emit_chain_walk_packed_string(&first, key, hash, named, dest, scratch, miss, f);
         first.clear(f);
         s.release_i32_local(named, f);
         s.release_i32_local(index_free, f);
         s.release_i64_local(hash, f);
+    }
+
+    fn emit_walk_receiver_header_eq_or_branch(
+        &mut self,
+        target: &EqRefLocal,
+        index_free: I32Local,
+        named: I32Local,
+        other: ControlTarget,
+        f: &mut Function,
+    ) -> GcLocal<OrdinaryObject> {
+        let s = self.runtime_schema();
+        let header = s
+            .reserve_gc_local::<OrdinaryObject, Nullable>(f)
+            .initialize_null(s, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Block, f);
+        header.replace(
+            target
+                .sealed_reference_or_branch::<OrdinaryObject>(s, self.local_branch_label(next), f)
+                .nullable(),
+            f,
+        );
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        macro_rules! composite {
+            ($layout:ty, $field:expr) => {{
+                let next = self.open_frame(ControlFrameKind::Block, f);
+                let composite = s.reserve_gc_local(f).initialize(
+                    target.sealed_reference_or_branch::<$layout>(
+                        s,
+                        self.local_branch_label(next),
+                        f,
+                    ),
+                    f,
+                );
+                header.replace(
+                    s.field($field)
+                        .read(&composite, s, f)
+                        .reference()
+                        .nullable(),
+                    f,
+                );
+                composite.clear(f);
+                self.emit_branch_to_target(done, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+            }};
+        }
+        composite!(FunctionObject, FunctionObjectSchema::OBJECT);
+        composite!(MapObject, MapObjectSchema::OBJECT);
+        composite!(WeakMapObject, WeakMapObjectSchema::OBJECT);
+        composite!(SetObject, SetObjectSchema::OBJECT);
+        composite!(WeakSetObject, WeakSetObjectSchema::OBJECT);
+        composite!(PromiseObject, PromiseObjectSchema::OBJECT);
+        index_free.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(other, f);
+        composite!(ArgumentsObject, ArgumentsObjectSchema::OBJECT);
+        named.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(other, f);
+        composite!(ArrayObject, ArrayObjectSchema::OBJECT);
+        composite!(PrimitiveBox, PrimitiveBoxSchema::OBJECT);
+        self.emit_branch_to_target(other, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let object = s
+            .reserve_gc_local(f)
+            .initialize(header.load(s, f).require_non_null(f), f);
+        header.clear(f);
+        object
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_chain_walk_packed_string(
+        &mut self,
+        first: &GcLocal<OrdinaryObject>,
+        name: &GcLocal<StringValue>,
+        hash: I64Local,
+        named: I32Local,
+        dest: &EqRefLocal,
+        scratch: &ValueLocals,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let header = s
+            .reserve_gc_local::<OrdinaryObject, Nullable>(f)
+            .initialize(first.load(s, f).nullable(), f);
+        let prototype = s
+            .reserve_gc_local::<JavaScriptObject, Nullable>(f)
+            .initialize_null(s, f);
+        let answered = self.open_frame(ControlFrameKind::Block, f);
+        let hop = self.open_frame(ControlFrameKind::Loop, f);
+        let current = s
+            .reserve_gc_local(f)
+            .initialize(header.load(s, f).require_non_null(f), f);
+        self.emit_header_own_lookup_packed_string(
+            &current, name, hash, dest, scratch, answered, decline, f,
+        );
+        prototype.replace(
+            s.field(OrdinaryObjectSchema::PROTOTYPE)
+                .read(&current, s, f)
+                .reference(),
+            f,
+        );
+        current.clear(f);
+        prototype.load(s, f).is_null(f);
+        self.open_frame(ControlFrameKind::If, f);
+        dest.set_undefined(s, f);
+        self.emit_branch_to_target(answered, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let next = self.emit_walk_prototype_header_or_branch(&prototype, named, decline, f);
+        header.replace(next.load(s, f).nullable(), f);
+        next.clear(f);
+        self.emit_branch_to_target(hop, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        prototype.clear(f);
+        header.clear(f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_header_own_lookup_packed_string(
+        &mut self,
+        object: &GcLocal<OrdinaryObject>,
+        name: &GcLocal<StringValue>,
+        hash: I64Local,
+        dest: &EqRefLocal,
+        scratch: &ValueLocals,
+        found: ControlTarget,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let base = s
+            .reserve_gc_local::<ObjectPropertyStorage, Nullable>(f)
+            .initialize_null(s, f);
+        let absent = self.open_frame(ControlFrameKind::Block, f);
+        // Inline-compact storage (0..=4 keys).
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let inline_shape = s.reserve_gc_local(f).initialize(
+            s.field(OrdinaryObjectSchema::INLINE_SHAPE)
+                .read(object, s, f)
+                .reference()
+                .non_null_or_branch(self.local_branch_label(other), f),
+            f,
+        );
+        let slot = s.reserve_i32_local(f);
+        self.emit_walk_shape_slot_or_branch(&inline_shape, name, hash, slot, absent, decline, f);
+        s.emit_ordinary_inline_slot_read_dynamic(object, slot, dest, f);
+        s.release_i32_local(slot, f);
+        inline_shape.clear(f);
+        self.emit_branch_to_target(found, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        base.replace(
+            s.field(OrdinaryObjectSchema::PROPERTIES)
+                .read(object, s, f)
+                .reference(),
+            f,
+        );
+        // Out-of-line ArrayCompactDataStorage (>4 keys).
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let array = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<ArrayCompactDataStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
+            f,
+        );
+        let shape = s.reserve_gc_local(f).initialize(
+            s.field(ArrayCompactDataStorageSchema::SHAPE)
+                .read(&array, s, f)
+                .reference(),
+            f,
+        );
+        let slot = s.reserve_i32_local(f);
+        self.emit_walk_shape_slot_or_branch(&shape, name, hash, slot, absent, decline, f);
+        shape.clear(f);
+        let values = s
+            .field(ArrayCompactDataStorageSchema::VALUES)
+            .read(&array, s, f)
+            .reference();
+        s.array_type::<PackedValueTable>()
+            .read_top(values, slot, f)
+            .store_eq(dest, f);
+        s.release_i32_local(slot, f);
+        array.clear(f);
+        self.emit_branch_to_target(found, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        // Dictionary.
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let dictionary = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<OrdinaryPropertyStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
+            f,
+        );
+        let entry = s
+            .reserve_gc_local::<PropertyEntry, Nullable>(f)
+            .initialize_null(s, f);
+        self.emit_walk_dictionary_entry_or_branch(
+            &dictionary,
+            ChainKey::String { name, hash },
+            &entry,
+            absent,
+            decline,
+            f,
+        );
+        dictionary.clear(f);
+        let present = s
+            .reserve_gc_local(f)
+            .initialize(entry.load(s, f).require_non_null(f), f);
+        entry.clear(f);
+        let descriptor = s.reserve_gc_local(f).initialize(
+            s.field(PropertyEntrySchema::DESCRIPTOR)
+                .read(&present, s, f)
+                .reference(),
+            f,
+        );
+        present.clear(f);
+        s.field(PropertyDescriptorSchema::FLAGS)
+            .read(&descriptor, s, f);
+        f.instruction(&Instruction::I32Const(DescriptorMask::ACCESSOR.as_i32()));
+        f.instruction(&Instruction::I32And);
+        self.emit_branch_if_to_target(decline, f);
+        let data = s.reserve_gc_local(f).initialize(
+            s.field(PropertyDescriptorSchema::VALUE)
+                .read(&descriptor, s, f)
+                .reference(),
+            f,
+        );
+        descriptor.clear(f);
+        let stored = s.reserve_gc_local(f).initialize(
+            data.sealed_subtype_or_branch::<StoredValue>(s, self.local_branch_label(decline), f),
+            f,
+        );
+        data.clear(f);
+        self.emit_stored_value_to_locals(&stored, scratch, f);
+        stored.clear(f);
+        self.emit_pack_value_to_eqref_alloc_free_or_branch(scratch, dest, decline, f);
+        self.emit_branch_to_target(found, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        // Inline symbol storage holds no String keys.
+        let other = self.open_frame(ControlFrameKind::Block, f);
+        let symbols = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<InlineSymbolPropertyStorage>(
+                s,
+                self.local_branch_label(other),
+                f,
+            ),
+            f,
+        );
+        symbols.clear(f);
+        self.emit_branch_to_target(absent, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        // Intrinsic layout absence proof.
+        let intrinsic = s.reserve_gc_local(f).initialize(
+            base.sealed_subtype_or_branch::<IntrinsicPropertyStorage>(
+                s,
+                self.local_branch_label(decline),
+                f,
+            ),
+            f,
+        );
+        self.emit_walk_layout_string_absence_or_branch(&intrinsic, hash, decline, f);
+        intrinsic.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        base.clear(f);
+    }
+
+    fn emit_walk_layout_string_absence_or_branch(
+        &mut self,
+        intrinsic: &GcLocal<IntrinsicPropertyStorage>,
+        hash: I64Local,
+        decline: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let address = s.reserve_i32_local(f);
+        s.field(IntrinsicPropertyStorageSchema::ADDRESS)
+            .read(intrinsic, s, f)
+            .store(address, f);
+        let row = s.reserve_i32_local(f);
+        let mask = s.reserve_i32_local(f);
+        s.field(IntrinsicPropertyStorageSchema::INDEX_MASK)
+            .read(intrinsic, s, f)
+            .store(mask, f);
+        let index = s.reserve_i32_local(f);
+        s.field(IntrinsicPropertyStorageSchema::INDEX_ADDRESS)
+            .read(intrinsic, s, f)
+            .store(index, f);
+        let bucket = s.reserve_i32_local(f);
+        hash.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        mask.load(f);
+        f.instruction(&Instruction::I32And);
+        bucket.store(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let probe = self.open_frame(ControlFrameKind::Loop, f);
+        index.load(f);
+        bucket.load(f);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Load(wasm_encoder::MemArg {
+            offset: 0,
+            align: 2,
+            memory_index: 0,
+        }));
+        row.store(f);
+        row.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(done, f);
+        address.load(f);
+        row.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Sub);
+        f.instruction(&Instruction::I32Const(LAYOUT_ROW_BYTES));
+        f.instruction(&Instruction::I32Mul);
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I64Load(wasm_encoder::MemArg {
+            offset: LAYOUT_ROW_HASH_OFFSET,
+            align: 0,
+            memory_index: 0,
+        }));
+        hash.load(f);
+        f.instruction(&Instruction::I64Eq);
+        self.emit_branch_if_to_target(decline, f);
+        bucket.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        mask.load(f);
+        f.instruction(&Instruction::I32And);
+        bucket.store(f);
+        self.emit_branch_to_target(probe, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(bucket, f);
+        s.release_i32_local(index, f);
+        s.release_i32_local(mask, f);
+        s.release_i32_local(row, f);
+        s.release_i32_local(address, f);
+    }
+
+    /// Packs `value` into `dest` without any heap allocation (`StructNew`) or
+    /// helper calls: references, Smi Numbers, Booleans, Undefined, and Null
+    /// pack inline; non-Smi `f64` Numbers branch to `alloc_miss`.
+    pub(super) fn emit_pack_value_to_eqref_alloc_free_or_branch(
+        &mut self,
+        value: &ValueLocals,
+        dest: &EqRefLocal,
+        alloc_miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        f.instruction(&Instruction::I32GeS);
+        self.open_frame(ControlFrameKind::If, f);
+        dest.copy_from(value.reference(), f);
+        f.instruction(&Instruction::Else);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        let float_val = s.reserve_f64_local(f);
+        let int_val = s.reserve_i32_local(f);
+        value.scalar().load(f);
+        f.instruction(&Instruction::F64ReinterpretI64);
+        float_val.store(f);
+        float_val.load(f);
+        f.instruction(&Instruction::I32TruncSatF64S);
+        int_val.store(f);
+        int_val.load(f);
+        f.instruction(&Instruction::F64ConvertI32S);
+        float_val.load(f);
+        f.instruction(&Instruction::F64Eq);
+        int_val.load(f);
+        f.instruction(&Instruction::I32Const(0x4000_0000));
+        f.instruction(&Instruction::I32Add);
+        f.instruction(&Instruction::I32Const(0));
+        f.instruction(&Instruction::I32GeS);
+        f.instruction(&Instruction::I32And);
+        value.scalar().load(f);
+        f.instruction(&Instruction::I64Const(i64::MIN));
+        f.instruction(&Instruction::I64Ne);
+        f.instruction(&Instruction::I32And);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(alloc_miss, f);
+        int_val.load(f);
+        f.instruction(&Instruction::RefI31);
+        dest.store(f);
+        s.release_i32_local(int_val, f);
+        s.release_f64_local(float_val, f);
+        f.instruction(&Instruction::Else);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Boolean.tag()));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        value.scalar().load(f);
+        f.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let _ = s.packed_false(f);
+        dest.store(f);
+        f.instruction(&Instruction::Else);
+        let _ = s.packed_true(f);
+        dest.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        f.instruction(&Instruction::Else);
+        value.tag().load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        let _ = s.packed_undefined(f);
+        dest.store(f);
+        f.instruction(&Instruction::Else);
+        let _ = s.packed_null(f);
+        dest.store(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
     }
 
     /// The ordinary header of a prototype that is an actual ordinary
@@ -2210,7 +2889,7 @@ impl FunctionBuilder<'_> {
         record: &GcLocal<OwnDataReadCache>,
         holder: &GcLocal<OrdinaryObject>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         answer: ReadAnswer,
@@ -2221,7 +2900,7 @@ impl FunctionBuilder<'_> {
             record,
             holder,
             key,
-            value,
+            output,
             found,
             miss,
             answer,
@@ -2240,7 +2919,7 @@ impl FunctionBuilder<'_> {
         record: &GcLocal<OwnDataReadCache>,
         holder: &GcLocal<OrdinaryObject>,
         key: &PropertyKeyLocals,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         answer: ReadAnswer,
@@ -2288,7 +2967,7 @@ impl FunctionBuilder<'_> {
                         f,
                     );
                     self.emit_recorded_intrinsic_place(
-                        record, holder, &intrinsic, slot, value, found, miss, answer, f,
+                        record, holder, &intrinsic, slot, output, found, miss, answer, f,
                     )?;
                     intrinsic.clear(f);
                     self.pop_control(ControlFrameKind::Block);
@@ -2308,21 +2987,15 @@ impl FunctionBuilder<'_> {
                     slot.load(f);
                     f.instruction(&Instruction::I32Const(0));
                     f.instruction(&Instruction::I32GeS);
-                    f.instruction(&Instruction::If(BlockType::Empty));
-                    match &storage {
-                        CompactStorage::Array(array) => {
-                            self.emit_array_compact_value_at(array, slot, value, f)
-                        }
-                        CompactStorage::Inline(inline) => {
-                            self.emit_inline_compact_value_at(inline, slot, value, f)
-                        }
-                    }
+                    self.open_frame(ControlFrameKind::If, f);
+                    output.emit_load_compact_slot(self, &storage, slot, f);
                     found.set_constant(1, f);
                     f.instruction(&Instruction::Else);
-                    self.emit_recorded_holder_absence(holder, slot, value, found, miss, f)?;
+                    self.emit_recorded_holder_absence(holder, slot, output, found, miss, f)?;
+                    self.pop_control(ControlFrameKind::If);
                     f.instruction(&Instruction::End);
                     storage.clear(f);
-                    self.emit_found_answer_or_miss(found, value, miss, answer, f);
+                    self.emit_found_answer_or_miss(found, output, miss, answer, f);
                     self.pop_control(ControlFrameKind::Block);
                     f.instruction(&Instruction::End);
                 }
@@ -2344,13 +3017,20 @@ impl FunctionBuilder<'_> {
                         &dictionary,
                         slot,
                         key,
-                        value,
+                        output.scratch(),
                         found,
                         RecipeValues::Decline,
                         f,
                     );
                     dictionary.clear(f);
-                    self.emit_found_answer_or_miss(found, value, miss, answer, f);
+                    if output.needs_pack_from_scratch() {
+                        found.load(f);
+                        self.open_frame(ControlFrameKind::If, f);
+                        output.emit_from_scratch_or_branch(self, miss, f);
+                        self.pop_control(ControlFrameKind::If);
+                        f.instruction(&Instruction::End);
+                    }
+                    self.emit_found_answer_or_miss(found, output, miss, answer, f);
                 }
             }
         }
@@ -2372,7 +3052,7 @@ impl FunctionBuilder<'_> {
         holder: &GcLocal<OrdinaryObject>,
         intrinsic: &GcLocal<IntrinsicPropertyStorage>,
         slot: I32Local,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         answer: ReadAnswer,
@@ -2388,12 +3068,20 @@ impl FunctionBuilder<'_> {
         slot.load(f);
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32GeS);
-        f.instruction(&Instruction::If(BlockType::Empty));
-        self.emit_materialized_intrinsic_group(intrinsic, slot, value, found, f);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_materialized_intrinsic_group(intrinsic, slot, output.scratch(), found, f);
+        if output.needs_pack_from_scratch() {
+            found.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            output.emit_from_scratch_or_branch(self, miss, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
         f.instruction(&Instruction::Else);
-        self.emit_recorded_holder_absence(holder, slot, value, found, miss, f)?;
+        self.emit_recorded_holder_absence(holder, slot, output, found, miss, f)?;
+        self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.emit_found_answer_or_miss(found, value, miss, answer, f);
+        self.emit_found_answer_or_miss(found, output, miss, answer, f);
         Ok(())
     }
 
@@ -2405,13 +3093,13 @@ impl FunctionBuilder<'_> {
         &mut self,
         holder: &GcLocal<OrdinaryObject>,
         slot: I32Local,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         found: I32Local,
         miss: ControlTarget,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         self.emit_recorded_closed_tail_or_branch(holder, slot, miss, f)?;
-        value.set_undefined(f);
+        output.set_undefined(self.runtime_schema(), f);
         found.set_constant(1, f);
         Ok(())
     }
@@ -2419,14 +3107,14 @@ impl FunctionBuilder<'_> {
     fn emit_found_answer_or_miss(
         &self,
         found: I32Local,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         miss: ControlTarget,
         answer: ReadAnswer,
         f: &mut Function,
     ) {
         found.load(f);
         f.instruction(&Instruction::If(BlockType::Empty));
-        answer.emit(self, value, f);
+        answer.emit(self, output, f);
         f.instruction(&Instruction::End);
         self.emit_branch_to_target(miss, f);
     }
@@ -2463,7 +3151,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         storage: &CompactStorage,
         slot: I32Local,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         answer: ReadAnswer,
         f: &mut Function,
     ) {
@@ -2472,13 +3160,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(0));
         f.instruction(&Instruction::I32GeS);
         self.open_frame(ControlFrameKind::If, f);
-        match storage {
-            CompactStorage::Array(array) => self.emit_array_compact_value_at(array, slot, value, f),
-            CompactStorage::Inline(inline) => {
-                self.emit_inline_compact_value_at(inline, slot, value, f)
-            }
-        }
-        answer.emit(self, value, f);
+        output.emit_load_compact_slot(self, storage, slot, f);
+        answer.emit(self, output, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
     }
@@ -2491,21 +3174,104 @@ impl FunctionBuilder<'_> {
         &mut self,
         object: &GcLocal<OrdinaryObject>,
         slot: I32Local,
-        value: &ValueLocals,
+        output: ReadOutput<'_>,
         miss: ControlTarget,
         answer: ReadAnswer,
         f: &mut Function,
     ) -> Result<(), EmitError> {
         proof_step!(ProofStep::RecordedClosedTail);
         self.emit_recorded_closed_tail_or_branch(object, slot, miss, f)?;
-        value.set_undefined(f);
-        answer.emit(self, value, f);
+        output.set_undefined(self.runtime_schema(), f);
+        answer.emit(self, output, f);
         Ok(())
     }
 }
 
-/// Where a proof sends the value it proved: the hit entry returns it as its
-/// normal completion; a profiled P site branches with it to its join.
+/// Destination representation for shared read-proof emitters (`CachedPropertyRead`
+/// and profiled P read sites).
+#[derive(Clone, Copy)]
+pub(super) enum ReadOutput<'a> {
+    Value(&'a ValueLocals),
+    Packed {
+        dest: &'a EqRefLocal,
+        scratch: Option<&'a ValueLocals>,
+    },
+}
+
+impl<'a> ReadOutput<'a> {
+    fn scratch(self) -> &'a ValueLocals {
+        match self {
+            Self::Value(value) => value,
+            Self::Packed { scratch, .. } => scratch.expect("packed ReadOutput scratch required"),
+        }
+    }
+
+    fn needs_pack_from_scratch(self) -> bool {
+        matches!(self, Self::Packed { .. })
+    }
+
+    fn set_undefined(self, schema: &RuntimeSchema, f: &mut Function) {
+        match self {
+            Self::Value(value) => value.set_undefined(f),
+            Self::Packed { dest, .. } => dest.set_undefined(schema, f),
+        }
+    }
+
+    fn emit_from_scratch_or_branch(
+        self,
+        builder: &mut FunctionBuilder<'_>,
+        alloc_miss: ControlTarget,
+        f: &mut Function,
+    ) {
+        if let Self::Packed { dest, scratch } = self {
+            builder.emit_pack_value_to_eqref_alloc_free_or_branch(
+                scratch.expect("packed ReadOutput scratch required"),
+                dest,
+                alloc_miss,
+                f,
+            );
+        }
+    }
+
+    fn emit_load_compact_slot(
+        self,
+        builder: &FunctionBuilder<'_>,
+        storage: &CompactStorage,
+        slot: I32Local,
+        f: &mut Function,
+    ) {
+        match self {
+            Self::Value(value) => match storage {
+                CompactStorage::Array(array) => {
+                    builder.emit_array_compact_value_at(array, slot, value, f)
+                }
+                CompactStorage::Inline(inline) => {
+                    builder.emit_inline_compact_value_at(inline, slot, value, f)
+                }
+            },
+            Self::Packed { dest, .. } => {
+                let s = builder.runtime_schema();
+                match storage {
+                    CompactStorage::Inline(inline) => {
+                        s.emit_ordinary_inline_slot_read_dynamic(inline, slot, dest, f);
+                    }
+                    CompactStorage::Array(array) => {
+                        let values = s
+                            .field(ArrayCompactDataStorageSchema::VALUES)
+                            .read(array, s, f)
+                            .reference();
+                        s.array_type::<PackedValueTable>()
+                            .read_top(values, slot, f)
+                            .store_eq(dest, f);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Where a proof sends the value it proved: the hit entry returns its packed
+/// `EqRef`; a profiled P site branches with it to its join.
 #[derive(Clone, Copy)]
 pub(super) enum ReadAnswer {
     Return,
@@ -2513,26 +3279,18 @@ pub(super) enum ReadAnswer {
 }
 
 impl ReadAnswer {
-    fn emit(self, builder: &FunctionBuilder<'_>, value: &ValueLocals, f: &mut Function) {
+    fn emit(self, builder: &FunctionBuilder<'_>, output: ReadOutput<'_>, f: &mut Function) {
         match self {
-            Self::Return => emit_return_normal(value, f),
+            Self::Return => match output {
+                ReadOutput::Packed { dest, .. } => {
+                    dest.load(f);
+                    f.instruction(&Instruction::Return);
+                }
+                ReadOutput::Value(_) => {
+                    unreachable!("CachedPropertyRead returns EqRef")
+                }
+            },
             Self::Branch(join) => builder.emit_branch_to_target(join, f),
         }
     }
-}
-
-/// Returns `value` as the helper's normal completion.
-fn emit_return_normal(value: &ValueLocals, f: &mut Function) {
-    value.emit(f);
-    f.instruction(&Instruction::I32Const(crate::COMPLETION_KIND_NORMAL as i32));
-    f.instruction(&Instruction::I32Const(0));
-    f.instruction(&Instruction::Return);
-}
-
-/// Returns the normal completion `true` of a successful [[Set]].
-fn emit_return_true(schema: &RuntimeSchema, f: &mut Function) {
-    let stored = schema.reserve_value_local(f);
-    stored.set_scalar(crate::gc_types::ScalarValue::Boolean(true), f);
-    emit_return_normal(&stored, f);
-    stored.clear(f);
 }

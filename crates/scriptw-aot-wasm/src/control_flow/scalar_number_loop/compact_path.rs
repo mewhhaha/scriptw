@@ -251,7 +251,20 @@ impl<'a> CompactPathBorrow<'a> {
     ) {
         for (path, column) in self.paths.iter().zip(&self.columns) {
             if let (Some(id), Some(column)) = (path.input(), column) {
-                let bits = builder.local_binding(id).value().scalar();
+                let s = builder.runtime_schema();
+                let owned_bits = builder.local_binding(id).is_packed().then(|| {
+                    let bits = s.reserve_i64_local(function);
+                    builder.emit_read_local_binding_scalar_number_bits(id, bits, function);
+                    bits
+                });
+                let bits = match owned_bits {
+                    Some(bits) => bits,
+                    None => builder
+                        .local_binding(id)
+                        .unboxed_value()
+                        .expect("unboxed local binding")
+                        .scalar(),
+                };
                 // The enclosing scalar guard establishes Number/initialization.
                 for (bound, op) in [
                     (0.0, Instruction::F64Ge),
@@ -275,6 +288,9 @@ impl<'a> CompactPathBorrow<'a> {
                 function.instruction(&Instruction::F64ReinterpretI64);
                 function.instruction(&Instruction::I32TruncSatF64U);
                 column.store(function);
+                if let Some(bits) = owned_bits {
+                    s.release_i64_local(bits, function);
+                }
             }
         }
     }
@@ -554,9 +570,8 @@ impl<'a> CompactPathBorrow<'a> {
         function.instruction(&Instruction::Unreachable);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        let binding = builder.local_binding(id);
-        builder.emit_unpack_eqref_into_value(&slot, binding.value(), function);
-        binding.mark_initialized(function);
+        builder.emit_write_local_binding_from_packed_eq(id, &slot, function);
+        builder.local_binding(id).mark_initialized(function);
         slot.release(function);
         builder.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

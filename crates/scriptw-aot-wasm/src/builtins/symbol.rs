@@ -148,12 +148,7 @@ impl FunctionBuilder<'_> {
         match builtin {
             SymbolBuiltin::Constructor => {
                 let new_target = schema.reserve_value_local(function);
-                new_target.copy_from(
-                    self.body_entry_locals()
-                        .expect("Symbol builtin owns an entry")
-                        .new_target(),
-                    function,
-                );
+                self.emit_entry_new_target_into_value(&new_target, function).expect("callable entry");
                 new_target.tag().load(function);
                 function.instruction(&Instruction::I32Const(
                     WasmRuntimeValueTag::Undefined as i32,
@@ -437,12 +432,7 @@ impl FunctionBuilder<'_> {
                     }
                 };
                 let receiver = schema.reserve_value_local(function);
-                receiver.copy_from(
-                    self.body_entry_locals()
-                        .expect("Symbol method owns an entry")
-                        .this_value(),
-                    function,
-                );
+                self.emit_entry_this_into_value(&receiver, function).expect("callable entry");
                 let resolved =
                     self.emit_this_symbol_value(&receiver, &operation, &result, function)?;
                 result.kind().load(function);

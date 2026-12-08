@@ -146,22 +146,15 @@ fn dynamic_and_saved_compound_additions_use_actual_number_tags_before_the_runtim
             "the result publishes its actual Number tag"
         );
         // Inside loops, code_sink cannot prove fresh locals are still at their
-        // Wasm default values (null / 0), so it emits explicit reference clear
-        // and completion kind/target resets. Straight-line bodies elide those
-        // redundant default-value stores when the locals have never been written.
+        // Wasm default values (null / 0), so it emits an explicit reference
+        // clear on the Number arm. Throws propagate via native EH (`$t0`) on
+        // the fallback helper rather than writing completion kind/target lanes.
         if name == "in_loop" {
             assert!(
                 numeric
                     .iter()
                     .any(|op| matches!(op, Operator::RefNull { .. })),
                 "the Number result clears any previous strong reference"
-            );
-            assert!(
-                matches!(&numeric[numeric.len() - 4..],
-                [Operator::I32Const { value: normal }, Operator::LocalSet { .. },
-                 Operator::I32Const { value: 0 }, Operator::LocalSet { .. }]
-                if *normal == crate::COMPLETION_KIND_NORMAL as i32),
-                "the fast result resets both completion kind and target"
             );
         }
         assert_eq!(

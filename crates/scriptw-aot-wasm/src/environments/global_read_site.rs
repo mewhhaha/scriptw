@@ -698,10 +698,8 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let receiver = schema.reserve_value_local(function);
-        schema
-            .struct_type::<StoredValue>()
-            .read_into(&object, &receiver, schema, function);
+        let receiver = schema.reserve_eqref_local(function);
+        self.emit_pack_stored_value_to_eqref(&object, &receiver, function);
         object.clear(function);
         let context = schema
             .field(FunctionObjectSchema::CONTEXT)
@@ -733,8 +731,14 @@ impl FunctionBuilder<'_> {
             BlockType::Empty,
             std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
         ));
-        LocalArgumentCallInputs::call(&receiver, &[], &caller_realm, self.current_program())
-            .emit_call_catching(&callable, &entry, result, schema, helper_base, function);
+        LocalArgumentCallInputs::<LocalArgumentsCallable>::call(
+            &callable,
+            &receiver,
+            &[],
+            &caller_realm,
+            self.current_program(),
+        )
+        .call_published_catching(&entry, schema, Some(helper_base), result, function);
         function.instruction(&Instruction::End);
         function.branch_to_label(unwind_done);
         function.instruction(&Instruction::End);
@@ -791,7 +795,7 @@ impl FunctionBuilder<'_> {
         self.replace_current_realm(&caller_realm, function);
         caller_realm.clear(function);
         callee_realm.clear(function);
-        receiver.clear(function);
+        receiver.release(function);
         local.clear(function);
         callable.clear(function);
         Ok(())

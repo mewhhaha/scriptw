@@ -246,7 +246,14 @@ impl FunctionBuilder<'_> {
                     let entry = self
                         .body_entry_locals()
                         .expect("local projection belongs to a callable entry");
-                    assert!(entry.copy_local_argument(index as usize, output, function));
+                    // Projected fast reads must remain call-free (no PackedEqUnpack call).
+                    assert!(entry.copy_local_argument(
+                        index as usize,
+                        output,
+                        schema,
+                        None,
+                        function,
+                    ));
                 }
             },
             ProjectedStaticRead::Length => {

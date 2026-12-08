@@ -1,5 +1,6 @@
 //! Inspect resolved source reads, their returned constants, and rejected plans.
 use super::*;
+use crate::gc_types::{BoxedNumber, GcNullability};
 use scriptw_ir::{GlobalBindingPlan, GlobalPropertyInitializerIr};
 
 fn helper(artifact: &WasmArtifact, requested: &str) -> Option<u32> {
@@ -100,6 +101,7 @@ fn lookups(artifact: &WasmArtifact, name: &str) -> BTreeMap<String, Lookups> {
         "helper::global_identifier_read_strict",
         "helper::global_identifier_typeof_sloppy",
         "helper::global_identifier_typeof_strict",
+        "helper::global_read_site_miss",
     ]
     .into_iter()
     .filter_map(|name| helper(artifact, name))
@@ -207,88 +209,66 @@ fn check_lookup_elimination(canonical: &WasmArtifact, writable: &WasmArtifact, n
     assert!(controls.is_empty());
 }
 
-fn check_returned_constant(variant: &str, operators: &[Operator<'_>], tag: i32, bits: i64) {
-    let [.., out_tag, Operator::LocalGet {
-        local_index: scalar,
-    }, Operator::LocalGet {
-        local_index: reference,
-    }, out_kind, out_target, Operator::End] = operators
-    else {
-        panic!("{variant}: expected the actual five-result completion");
-    };
-    let returned = crate::COMPLETION_KIND_RETURN as i32;
-    let pushes = |op: &Operator<'_>, value: i32, local: u32| match op {
-        Operator::LocalGet { local_index } => *local_index == local,
-        Operator::I32Const { value: immediate } => *immediate == value,
-        _ => false,
-    };
-    // Find the source return that publishes into these actual result lanes.
-    // The normal fallthrough after its unconditional branch is unreachable
-    // from that return and can write other values to the same locals.
+fn check_returned_constant(
+    artifact: &WasmArtifact,
+    variant: &str,
+    operators: &[Operator<'_>],
+    tag: i32,
+    bits: i64,
+) {
+    let registered = runtime_module_globals_for_tests();
+    let schema = registered.globals().schema();
+    // Direct EqRef return produces either the packed `undefined` singleton
+    // global or a fresh `BoxedNumber(bits)`, stores it into a local, unwinds
+    // the activation, and returns that exact local.
     let mut returns = 0;
-    for (pos, window) in operators.windows(11).enumerate() {
-        let [in_tag, Operator::LocalSet {
-            local_index: tag_local,
-        }, in_bits, Operator::LocalSet {
-            local_index: scalar_local,
-        }, in_ref, Operator::LocalSet {
-            local_index: reference_local,
-        }, Operator::I32Const { value: kind }, Operator::LocalSet {
-            local_index: kind_local,
-        }, Operator::I32Const { value: 0 }, Operator::LocalSet {
-            local_index: target_local,
-        }, Operator::Br { relative_depth: 0 }] = window
-        else {
-            continue;
-        };
-        if *kind != returned
-            || scalar_local != scalar
-            || reference_local != reference
-            || !pushes(out_tag, tag, *tag_local)
-            || !pushes(out_kind, returned, *kind_local)
-            || !pushes(out_target, 0, *target_local)
-        {
-            continue;
-        }
-        for (part, operand) in [in_tag, in_bits, in_ref].into_iter().enumerate() {
-            let definition = if let Operator::LocalGet { local_index } = operand {
-                let writes = |op: &Operator<'_>| {
-                    matches!(op,
-                    Operator::LocalSet { local_index: dst } | Operator::LocalTee { local_index: dst }
-                        if dst == local_index)
-                };
-                match operators[..pos].iter().rposition(writes) {
-                    Some(i) => &operators[i - 1],
-                    None => {
-                        assert!(
-                            !operators.iter().any(writes),
-                            "{variant}: no incoming definition"
-                        );
-                        assert!(
-                            match part {
-                                0 => tag == 0,
-                                1 => bits == 0,
-                                _ => true,
-                            },
-                            "{variant}: unexpected default value in return lane {part}"
-                        );
-                        continue;
-                    }
+    if tag == WasmRuntimeValueTag::Undefined as i32 {
+        let packed_undefined = imported_runtime_global(artifact, schema.packed_undefined_global())
+            .expect("P imports packed_undefined global");
+        for (pos, window) in operators.windows(2).enumerate() {
+            if let [Operator::GlobalGet { global_index }, Operator::LocalSet { local_index }] =
+                window
+            {
+                if *global_index == packed_undefined
+                    && operators[pos + 2..].windows(2).any(|tail| {
+                        matches!(
+                            tail,
+                            [Operator::LocalGet { local_index: ret }, Operator::Return]
+                                if ret == local_index
+                        )
+                    })
+                {
+                    returns += 1;
                 }
-            } else {
-                operand
-            };
-            assert!(
-                match (part, definition) {
-                    (0, Operator::I32Const { value }) => *value == tag,
-                    (1, Operator::I64Const { value }) => *value == bits,
-                    (2, Operator::RefNull { .. }) => true,
-                    _ => false,
-                },
-                "{variant}: unexpected return lane {part}: {definition:?}"
-            );
+            }
         }
-        returns += 1;
+    } else if tag == WasmRuntimeValueTag::Number as i32 {
+        let wasm_encoder::HeapType::Concrete(boxed_number) = schema
+            .reference_type::<BoxedNumber>(GcNullability::NonNullable)
+            .heap_type
+        else {
+            panic!("BoxedNumber has a concrete registered type");
+        };
+        for (pos, window) in operators.windows(3).enumerate() {
+            if let [Operator::I64Const { value }, Operator::StructNew { struct_type_index }, Operator::LocalSet { local_index }] =
+                window
+            {
+                if *value == bits
+                    && *struct_type_index == boxed_number
+                    && operators[pos + 3..].windows(2).any(|tail| {
+                        matches!(
+                            tail,
+                            [Operator::LocalGet { local_index: ret }, Operator::Return]
+                                if ret == local_index
+                        )
+                    })
+                {
+                    returns += 1;
+                }
+            }
+        }
+    } else {
+        panic!("{variant}: unexpected constant tag {tag}");
     }
     assert_eq!(
         returns, 1,
@@ -318,7 +298,7 @@ fn canonical_primitive_reads_return_constants_without_global_lookup() {
             assert_eq!(lookup.global_reads, 0, "no global lookup in {variant}");
         }
         with_bodies(&canonical, "read", |variant, operators| {
-            check_returned_constant(variant, operators, tag as i32, bits);
+            check_returned_constant(&canonical, variant, operators, tag as i32, bits);
         });
     }
 }

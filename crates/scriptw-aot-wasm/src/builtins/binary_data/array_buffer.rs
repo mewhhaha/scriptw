@@ -253,12 +253,7 @@ impl FunctionBuilder<'_> {
         let length_arg = s.reserve_value_local(f);
         let options = s.reserve_value_local(f);
         let new_target = s.reserve_value_local(f);
-        new_target.copy_from(
-            self.body_entry_locals()
-                .expect("native constructor")
-                .new_target(),
-            f,
-        );
+        self.emit_entry_new_target_into_value(&new_target, f).expect("callable entry");
         let length = s.reserve_i64_local(f);
         let maximum = s.reserve_i64_local(f);
         let resizable = s.reserve_i32_local(f);
@@ -411,12 +406,7 @@ impl FunctionBuilder<'_> {
         let output = s.reserve_completion(f);
         output.initialize(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("native accessor")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let number = s.reserve_i64_local(f);
         let flag = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -530,12 +520,7 @@ impl FunctionBuilder<'_> {
         let output = s.reserve_completion(f);
         output.initialize(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("native accessor")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let number = s.reserve_i64_local(f);
         let flag = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
@@ -627,12 +612,7 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("native resize")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let argument = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &argument, f);
         let size = s.reserve_i64_local(f);
@@ -759,10 +739,10 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals().expect("native grow").this_value(),
-            f,
-        );
+        let base = self.runtime_helper_base;
+        self.body_entry_locals()
+            .expect("native grow")
+            .copy_this_value_into_value(&receiver, s, base, f);
         let argument = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &argument, f);
         let size = s.reserve_i64_local(f);
@@ -972,10 +952,10 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals().expect("native slice").this_value(),
-            f,
-        );
+        let base = self.runtime_helper_base;
+        self.body_entry_locals()
+            .expect("native slice")
+            .copy_this_value_into_value(&receiver, s, base, f);
         let start = s.reserve_value_local(f);
         let end = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &start, f);
@@ -1275,12 +1255,7 @@ impl FunctionBuilder<'_> {
         output.initialize(f);
         let pending = s.reserve_completion(f);
         let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("native transfer")
-                .this_value(),
-            f,
-        );
+        self.emit_entry_this_into_value(&receiver, f).expect("callable entry");
         let argument = s.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &argument, f);
         let length = s.reserve_i64_local(f);

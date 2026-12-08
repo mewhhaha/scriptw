@@ -354,10 +354,11 @@ impl FunctionBuilder<'_> {
         let index = s.reserve_i32_local(f);
         let numeric_length = s.reserve_i32_local(f);
         let number = s.reserve_f64_local(f);
+        let base = self.runtime_helper_base;
         let entry = self
             .body_entry_locals()
             .expect("Array constructor owns its native entry");
-        constructor.copy_from(entry.new_target(), f);
+        entry.copy_new_target_into_value(&constructor, s, base, f);
         entry.argument_count().load(f);
         count.store(f);
         let argv = s

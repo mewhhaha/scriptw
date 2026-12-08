@@ -14,6 +14,10 @@ struct CallShape {
 fn call_shape(source: &str, name: &str) -> CallShape {
     let artifact = emit_script(source).expect("constant leaf control emits");
     expect_valid_module(&artifact, 1);
+    let registered = runtime_module_globals_for_tests();
+    let schema = registered.globals().schema();
+    let depth_global = imported_runtime_global(&artifact, schema.source_activation_depth_global());
+    let limit_global = imported_runtime_global(&artifact, schema.source_activation_limit_global());
     let target = if name == "main" {
         Parser::new(0)
             .parse_all(&artifact.bytes)
@@ -43,19 +47,21 @@ fn call_shape(source: &str, name: &str) -> CallShape {
         if index == target {
             let operators = crate::tests::emitted_operators(&body);
             let mut shape = CallShape::default();
-            // The leaf combines the source-depth global's bound with the callee
-            // guard. String operations also compare local code units against 128.
-            for guard in operators.windows(4) {
-                if matches!(
-                    guard,
-                    [
-                        Operator::GlobalGet { .. },
-                        Operator::I32Const { value: 128 },
-                        Operator::I32LtU,
-                        Operator::I32And
-                    ]
-                ) {
-                    shape.depth_admissions += 1;
+            // The leaf combines the source-depth global's configurable limit
+            // bound with the callee guard.
+            if let (Some(depth_global), Some(limit_global)) = (depth_global, limit_global) {
+                for guard in operators.windows(4) {
+                    if matches!(
+                        guard,
+                        [
+                            Operator::GlobalGet { global_index: depth },
+                            Operator::GlobalGet { global_index: limit },
+                            Operator::I32LtU,
+                            Operator::I32And
+                        ] if *depth == depth_global && *limit == limit_global
+                    ) {
+                        shape.depth_admissions += 1;
+                    }
                 }
             }
             for operator in operators {
@@ -131,17 +137,37 @@ fn immutable_leaf_plans_validate_the_entire_ordinary_zero_arity_body() {
 
 #[test]
 fn unchanged_folded_string_workload_has_guarded_literal_return_and_call_fallback() {
+    // In the closed fixture `text` is a private local function that never
+    // escapes or is reassigned, so post-lowering IR inlining directly inlines
+    // it and dead-closure-eliminates `js::text#`.
+    let unchanged_source = include_str!(
+        "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/folded-string-4096.js"
+    );
+    let unchanged_artifact = emit_script(unchanged_source).expect("folded-string emits");
+    expect_valid_module(&unchanged_artifact, 1);
+    assert!(
+        !function_names(&unchanged_artifact)
+            .values()
+            .any(|name| name.starts_with("js::text#")),
+        "private local constant leaf `text` is directly inlined and dead-closure-eliminated"
+    );
+    let unchanged = call_shape(unchanged_source, "workload");
+    assert!(
+        unchanged.literal_reads >= 1,
+        "the inlined primitive return reads its checked literal pool: {unchanged:?}"
+    );
+
+    // When `text` is a mutable top-level global binding, the indirect call
+    // retains its depth, source-code, defining-P guards and fallback call.
     let shape = call_shape(
-        include_str!(
-            "../../../scriptw-cli/tests/fixtures/v8_execution_hotpaths/folded-string-4096.js"
-        ),
+        r#"function text(){return "a\ud800"+"\udc00b"+"\u0000c";}
+           function workload(){var s=0;for(var i=0;i<4096;i++)s+=text().length;return s;}
+           workload();"#,
         "workload",
     );
     assert!(
-        shape.depth_admissions >= 1
-            && shape.source_equalities >= 1
-            && shape.reference_equalities >= 1,
-        "the actual text() call needs depth, source-code and defining-P guards: {shape:?}"
+        shape.depth_admissions >= 1 && shape.reference_equalities >= 1,
+        "the actual text() call needs depth and cached ExecutableCode identity guards: {shape:?}"
     );
     assert!(
         shape.literal_reads >= 1,

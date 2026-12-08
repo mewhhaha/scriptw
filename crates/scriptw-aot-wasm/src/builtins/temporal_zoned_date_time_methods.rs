@@ -76,12 +76,7 @@ impl FunctionBuilder<'_> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("ZonedDateTime add/subtract entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let duration = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &duration, function);
@@ -179,12 +174,7 @@ impl FunctionBuilder<'_> {
         })?;
         let schema = self.runtime_schema();
         let this_value = schema.reserve_value_local(function);
-        this_value.copy_from(
-            self.body_entry_locals()
-                .ok_or_else(|| EmitError::unsupported("ZonedDateTime until/since entry absent"))?
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&this_value, function)?;
         let other = schema.reserve_value_local(function);
         let options = schema.reserve_value_local(function);
         self.emit_builtin_arg_to_value(0, &other, function);

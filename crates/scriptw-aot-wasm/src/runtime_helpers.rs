@@ -557,6 +557,18 @@ impl EqRefHelperResult {
     pub(crate) fn store(self, destination: &EqRefLocal, function: &mut Function) {
         destination.store(function);
     }
+    /// Unpacks the top-of-stack `EqRef` result directly through
+    /// `RuntimeHelperId::PackedEqUnpack` into `destination`, avoiding any
+    /// intermediate `EqRefLocal` store/load/clear.
+    pub(crate) fn unpack_into_value(
+        self,
+        destination: &ValueLocals,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        RuntimeHelperId::PackedEqUnpack.emit_invocation(base, function);
+        ValueHelperResult { private: () }.store(destination, function);
+    }
 }
 pub(crate) struct ValueHelperResult {
     private: (),
@@ -983,23 +995,19 @@ impl CountedNarrowUnpackCallResult {
     pub(crate) fn store(
         self,
         count: I32Local,
-        first: Option<&ValueLocals>,
-        second: Option<&ValueLocals>,
+        first: Option<&EqRefLocal>,
+        second: Option<&EqRefLocal>,
         function: &mut Function,
     ) {
         match second {
-            Some(lane) => lane.store_value_result(function),
+            Some(lane) => lane.store(function),
             None => {
-                function.instruction(&Instruction::Drop);
-                function.instruction(&Instruction::Drop);
                 function.instruction(&Instruction::Drop);
             }
         }
         match first {
-            Some(lane) => lane.store_value_result(function),
+            Some(lane) => lane.store(function),
             None => {
-                function.instruction(&Instruction::Drop);
-                function.instruction(&Instruction::Drop);
                 function.instruction(&Instruction::Drop);
             }
         }
@@ -1457,7 +1465,7 @@ macro_rules! helper_field {
     (@result_abi (Ref $ty:ident $null:ident)) => { vec![AbiType::Gc(GcLayout::$ty, GcNullability::$null)] };
     (@result_abi RegExpMatch) => { vec![AbiType::I32, AbiType::I64, AbiType::I64, AbiType::I32] };
     (@result_abi RegExpCompile) => { vec![AbiType::Gc(GcLayout::RegExpProgram, GcNullability::Nullable), AbiType::I32, AbiType::I64, AbiType::I64] };
-    (@result_abi CountedNarrowUnpack) => { vec![AbiType::I32, AbiType::I32, AbiType::I64, AbiType::EqRef, AbiType::I32, AbiType::I64, AbiType::EqRef] };
+    (@result_abi CountedNarrowUnpack) => { vec![AbiType::I32, AbiType::EqRef, AbiType::EqRef] };
     (@result_abi LegacyActivationEnterMapped) => { vec![AbiType::Gc(GcLayout::LegacyActivationFrame, GcNullability::NonNullable), AbiType::Gc(GcLayout::FunctionObject, GcNullability::Nullable), AbiType::Gc(GcLayout::Environment, GcNullability::NonNullable)] };
     (@result_abi StatusCompletion) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.push(AbiType::I32); types } };
     (@result_abi RealmImport) => { { let mut types = crate::module::COMPLETION_TYPES.to_vec(); types.extend([AbiType::I32, AbiType::I64, AbiType::EqRef]); types } };
@@ -1593,6 +1601,7 @@ macro_rules! runtime_helper_domain {
             pub(crate) const fn type_declaration(self) -> Self {
                 match self {
                     Self::ProxyConstruct => Self::EmbeddingCall,
+                    Self::JsThrowValue => Self::PackedEqPack,
                     Self::ClearJsThrowSignal => Self::PooledStringsInitialize,
                     Self::WithEnvironmentGetBindingValueSloppy
                     | Self::WithEnvironmentGetBindingValueStrict => Self::EmbeddingRead,
@@ -1604,9 +1613,7 @@ macro_rules! runtime_helper_domain {
                     Self::LiteralAccessRuntime => Self::PooledStringResolve,
                     Self::TemporalUmmAlQuraYear
                     | Self::DateUtcTimeClipFromMakeDate => Self::TransientByteAlloc,
-                    Self::ComputedPropertyWrite
-                    | Self::ObjectReadProxy
-                    | Self::DynamicPropertyRead
+                    Self::ObjectReadProxy
                     | Self::OrdinarySetDataOnReceiver => Self::ObjectRead,
                     Self::ObjectHeaderProjection => Self::CompactObjectAllocate,
                     Self::IntrinsicConstructorAllocate => Self::IntrinsicAccessorAllocate,
@@ -1627,20 +1634,17 @@ macro_rules! runtime_helper_domain {
                     Self::ObjectDefineProperties => Self::TemporalZonedDateTimeConvert,
                     Self::ValueToNumber
                     | Self::ValueToNumeric
-                    | Self::ObjectGetPrototypeOf
-                    | Self::ObjectIsExtensible
-                    | Self::ObjectPreventExtensions
                     | Self::ValueToPrimitiveDefault
                     | Self::ValueToPrimitiveNumber
                     | Self::ValueToPrimitiveString
                     | Self::ValueToPropertyKey => Self::ValueToString,
+                    Self::ObjectIsExtensible
+                    | Self::ObjectPreventExtensions => Self::ObjectGetPrototypeOf,
                     Self::RelationalComparison
-                    | Self::LooseEquality
-                    | Self::GlobalVarDeclarationCheck
-                    | Self::LocalCall0
-                    | Self::StringGuardedTrim0
-                    | Self::StringGuardedToLowerCase0
-                    | Self::DecodeUriComponentPlusToSpace => Self::CoerciveAdd,
+                    | Self::LooseEquality => Self::CoerciveAdd,
+                    Self::DecodeUriComponentPlusToSpace => Self::GlobalVarDeclarationCheck,
+                    Self::StringGuardedTrim0
+                    | Self::StringGuardedToLowerCase0 => Self::LocalCall0,
                     Self::TemporalDangiYear
                     | Self::DateComponentsFromTime => Self::TemporalChineseYear,
                     Self::TemporalPlainDateTimeConvert
@@ -1840,7 +1844,7 @@ runtime_helper_domain! {
     EmbeddingCall / EmbeddingCallArguments / EmbeddingCallParameters / "embedding_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     EmbeddingRead / EmbeddingReadArguments / EmbeddingReadParameters / "embedding_read" { target:Value,key:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     EmbeddingCheckpoint / EmbeddingCheckpointArguments / EmbeddingCheckpointParameters / "embedding_checkpoint" { caller_execution_realm:(Ref RealmRecord NonNullable),caller_program:Program } => Completion;
-    SourceDepthOverflow / SourceDepthOverflowArguments / SourceDepthOverflowParameters / "source_depth_overflow" { caller_execution_realm:(Ref RealmRecord NonNullable) } => Value;
+    SourceDepthOverflow / SourceDepthOverflowArguments / SourceDepthOverflowParameters / "source_depth_overflow" { caller_execution_realm:(Ref RealmRecord NonNullable) } => EqRef;
     EmbeddingString / EmbeddingStringArguments / EmbeddingStringParameters / "embedding_string" { units:(Ref CodeUnitArray NonNullable) } => Completion;
     EmbeddingBytes / EmbeddingBytesArguments / EmbeddingBytesParameters / "embedding_bytes" { bytes:(Ref ByteArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     EmbeddingBytesRead / EmbeddingBytesReadArguments / EmbeddingBytesReadParameters / "embedding_bytes_read" { value:Value } => (Ref ByteArray Nullable);
@@ -1885,16 +1889,16 @@ runtime_helper_domain! {
     ValueArray5 / ValueArray5Arguments / ValueArray5Parameters / "value_array_5" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable),fifth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     ValueArray6 / ValueArray6Arguments / ValueArray6Parameters / "value_array_6" { first:(Ref StoredValue NonNullable),second:(Ref StoredValue NonNullable),third:(Ref StoredValue NonNullable),fourth:(Ref StoredValue NonNullable),fifth:(Ref StoredValue NonNullable),sixth:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
     ArgumentListAppend / ArgumentListAppendArguments / ArgumentListAppendParameters / "argument_list_append" { values:(Ref ValueArray NonNullable),length:I32,stored:(Ref StoredValue NonNullable) } => (Ref ValueArray NonNullable);
-    CachedPropertyRead / CachedPropertyReadArguments / CachedPropertyReadParameters / "cached_property_read" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    SharedStaticPropertyRead / SharedStaticPropertyReadArguments / SharedStaticPropertyReadParameters / "shared_static_property_read" { target:Value,site:I32,ordinal:I32,runtime_key:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    CachedPropertyReadMiss / CachedPropertyReadMissArguments / CachedPropertyReadMissParameters / "cached_property_read_miss" { target:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    CachedPropertyWrite / CachedPropertyWriteArguments / CachedPropertyWriteParameters / "cached_property_write" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    CachedPropertyWriteMiss / CachedPropertyWriteMissArguments / CachedPropertyWriteMissParameters / "cached_property_write_miss" { target:Value,receiver:Value,value:Value,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    CachedPropertyAdd / CachedPropertyAddArguments / CachedPropertyAddParameters / "cached_property_add" { object:(Ref OrdinaryObject NonNullable),child:(Ref CompactDataShape NonNullable),count:I32,value:Value } => Completion;
+    CachedPropertyRead / CachedPropertyReadArguments / CachedPropertyReadParameters / "cached_property_read" { target:EqRef,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    SharedStaticPropertyRead / SharedStaticPropertyReadArguments / SharedStaticPropertyReadParameters / "shared_static_property_read" { target:EqRef,site:I32,ordinal:I32,runtime_key:I32,caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    CachedPropertyReadMiss / CachedPropertyReadMissArguments / CachedPropertyReadMissParameters / "cached_property_read_miss" { target:EqRef,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    CachedPropertyWrite / CachedPropertyWriteArguments / CachedPropertyWriteParameters / "cached_property_write" { target:EqRef,receiver:EqRef,value:EqRef,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
+    CachedPropertyWriteMiss / CachedPropertyWriteMissArguments / CachedPropertyWriteMissParameters / "cached_property_write_miss" { target:EqRef,receiver:EqRef,value:EqRef,record:(Ref OwnDataReadCache NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
+    CachedPropertyAdd / CachedPropertyAddArguments / CachedPropertyAddParameters / "cached_property_add" { object:(Ref OrdinaryObject NonNullable),child:(Ref CompactDataShape NonNullable),count:I32,value:EqRef } => I32;
     CachedPropertyRecord / CachedPropertyRecordArguments / CachedPropertyRecordParameters / "cached_property_record" { key:(Ref StringValue NonNullable) } => (Ref OwnDataReadCache NonNullable);
     CachedRuntimePropertyRecord / CachedRuntimePropertyRecordArguments / CachedRuntimePropertyRecordParameters / "cached_runtime_property_record" { ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
     CachedProgramPropertyRecord / CachedProgramPropertyRecordArguments / CachedProgramPropertyRecordParameters / "cached_program_property_record" { caller_program:Program,ordinal:I32 } => (Ref OwnDataReadCache NonNullable);
-    ComputedPropertyWrite / ComputedPropertyWriteArguments / ComputedPropertyWriteParameters / "computed_property_write" { target:Value,key:Value,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ComputedPropertyWrite / ComputedPropertyWriteArguments / ComputedPropertyWriteParameters / "computed_property_write" { target:Value,key:Value,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
     OrdinaryPropertyFind / OrdinaryPropertyFindArguments / OrdinaryPropertyFindParameters / "ordinary_property_find" { object:(Ref OrdinaryObject NonNullable),key:Key } => (Ref PropertyEntry Nullable);
     OrdinaryPropertyAppend / OrdinaryPropertyAppendArguments / OrdinaryPropertyAppendParameters / "ordinary_property_append" { object:(Ref OrdinaryObject NonNullable),key:Key,descriptor:(Ref PropertyDescriptor NonNullable) } => Void;
     OrdinaryPropertyPrepare / OrdinaryPropertyPrepareArguments / OrdinaryPropertyPrepareParameters / "ordinary_property_prepare" { storage:(Ref OrdinaryPropertyStorage NonNullable),count:I32 } => I32;
@@ -1921,7 +1925,7 @@ runtime_helper_domain! {
     ArrayIteratorElision / ArrayIteratorElisionArguments / ArrayIteratorElisionParameters / "array_iterator_elision" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ArrayIteratorClose / ArrayIteratorCloseArguments / ArrayIteratorCloseParameters / "array_iterator_close" { iterator:(Ref IteratorRecord NonNullable),pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ArrayAccumulationStepValue / ArrayAccumulationStepValueArguments / ArrayAccumulationStepValueParameters / "array_accumulation_step_value" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ProxyCall / ProxyCallArguments / ProxyCallParameters / "proxy_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ProxyCall / ProxyCallArguments / ProxyCallParameters / "proxy_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
     ProxyConstruct / ProxyConstructArguments / ProxyConstructParameters / "proxy_construct" { callee:Value,new_target:Value,arguments:(Ref ValueArray NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     StringEquality / StringEqualityArguments / StringEqualityParameters / "string_equality" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),ascii_fold:I32 } => I32;
     IntegerDecimalString / IntegerDecimalStringArguments / IntegerDecimalStringParameters / "integer_decimal_string" { magnitude:I64,negative:I32 } => (Ref StringValue NonNullable);
@@ -1930,24 +1934,24 @@ runtime_helper_domain! {
     StringConcatThree / StringConcatThreeArguments / StringConcatThreeParameters / "string_concat_three" { first:(Ref StringValue NonNullable),second:(Ref StringValue NonNullable),third:(Ref StringValue NonNullable) } => (Ref StringValue NonNullable);
     StringConcatStringNumber / StringConcatStringNumberArguments / StringConcatStringNumberParameters / "string_concat_string_number" { left:(Ref StringValue NonNullable),right_bits:I64 } => (Ref StringValue Nullable);
     StringConcatTwoStringsNumber / StringConcatTwoStringsNumberArguments / StringConcatTwoStringsNumberParameters / "string_concat_two_strings_number" { first:(Ref StringValue NonNullable),second:(Ref StringValue NonNullable),right_bits:I64 } => (Ref StringValue Nullable);
-    StringConcatChecked / StringConcatCheckedArguments / StringConcatCheckedParameters / "string_concat_checked" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
-    StringAppendValue / StringAppendValueArguments / StringAppendValueParameters / "string_append_value" { left:(Ref StringValue NonNullable),right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    StringConcatChecked / StringConcatCheckedArguments / StringConcatCheckedParameters / "string_concat_checked" { left:(Ref StringValue NonNullable),right:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable) } => Value;
+    StringAppendValue / StringAppendValueArguments / StringAppendValueParameters / "string_append_value" { left:(Ref StringValue NonNullable),right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     StringToNumber / StringToNumberArguments / StringToNumberParameters / "string_to_number" { input:(Ref StringValue NonNullable) } => I64;
-    ValueToString / ValueToStringArguments / ValueToStringParameters / "value_to_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToNumeric / ValueToNumericArguments / ValueToNumericParameters / "value_to_numeric" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ValueToString / ValueToStringArguments / ValueToStringParameters / "value_to_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToNumber / ValueToNumberArguments / ValueToNumberParameters / "value_to_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToNumeric / ValueToNumericArguments / ValueToNumericParameters / "value_to_numeric" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     LegacyReflectionResolve / LegacyReflectionResolveArguments / LegacyReflectionResolveParameters / "legacy_reflection_resolve" { value:(Ref DeferredLegacyArguments NonNullable) } => (Ref StoredValue NonNullable);
     LegacyParameterEnvironmentAllocate / LegacyParameterEnvironmentAllocateArguments / LegacyParameterEnvironmentAllocateParameters / "legacy_parameter_environment_allocate" {} => (Ref Environment NonNullable);
     ActivationEnvironment2 / ActivationEnvironment2Arguments / ActivationEnvironment2Parameters / "activation_environment_2" { parent:(Ref Environment Nullable) } => (Ref Environment NonNullable);
     ActivationEnvironmentAllocate / ActivationEnvironmentAllocateArguments / ActivationEnvironmentAllocateParameters / "activation_environment_allocate" { parent:(Ref Environment Nullable),count:I32,immutable_mask:I64,strict_mask:I64 } => (Ref Environment NonNullable);
-    CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    CoerciveAdd / CoerciveAddArguments / CoerciveAddParameters / "coercive_add" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     ObjectGetPrototypeOf / ObjectGetPrototypeOfArguments / ObjectGetPrototypeOfParameters / "object_get_prototype_of" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectIsExtensible / ObjectIsExtensibleArguments / ObjectIsExtensibleParameters / "object_is_extensible" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectPreventExtensions / ObjectPreventExtensionsArguments / ObjectPreventExtensionsParameters / "object_prevent_extensions" { target:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ObjectReadProxy / ObjectReadProxyArguments / ObjectReadProxyParameters / "object_read_proxy" { target:Value,receiver:Value,key:Key,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     RegExpMatcher / RegExpMatcherArguments / RegExpMatcherParameters / "regexp_matcher" { program:(Ref RegExpProgram NonNullable),input:(Ref StringValue NonNullable),start:I64,flags:I32,scratch:I64 } => RegExpMatch;
-    FunctionCall / FunctionCallArguments / FunctionCallParameters / "function_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
-    DynamicPropertyRead / DynamicPropertyReadArguments / DynamicPropertyReadParameters / "dynamic_property_read" { target:Value,receiver:Value,key:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    FunctionCall / FunctionCallArguments / FunctionCallParameters / "function_call" { callee:Value,this_value:Value,arguments:(Ref ValueArray NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    DynamicPropertyRead / DynamicPropertyReadArguments / DynamicPropertyReadParameters / "dynamic_property_read" { target:Value,receiver:Value,key:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
     OrdinarySetDataOnReceiver / OrdinarySetDataOnReceiverArguments / OrdinarySetDataOnReceiverParameters / "ordinary_set_data_on_receiver" { receiver:Value,key:Key,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     OrdinarySet / OrdinarySetArguments / OrdinarySetParameters / "ordinary_set" { target:Value,receiver:Value,key:Key,value:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     DecimalToBinary64 / DecimalToBinary64Arguments / DecimalToBinary64Parameters / "decimal_to_binary64" { input:(Ref StringValue NonNullable) } => I64;
@@ -2016,10 +2020,10 @@ runtime_helper_domain! {
     TemporalPlainMonthDayToString / TemporalPlainMonthDayToStringArguments / TemporalPlainMonthDayToStringParameters / "temporal_plain_month_day_to_string" { this_value:Value,first:Value,mode:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     IntlCreateDateTimeFormat / IntlCreateDateTimeFormatArguments / IntlCreateDateTimeFormatParameters / "intl_create_date_time_format" { header:(Ref OrdinaryObject NonNullable),purpose:I32,locales:Value,options:Value,forced_zone_identifier:(Ref StringValue Nullable),forced_zone_kind:I32,forced_zone_fixed_seconds:I64,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     IndexedElementRead / IndexedElementReadArguments / IndexedElementReadParameters / "indexed_element_read" { target:Value,index:I64,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToPrimitiveDefault / ValueToPrimitiveDefaultArguments / ValueToPrimitiveDefaultParameters / "value_to_primitive_default" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToPrimitiveNumber / ValueToPrimitiveNumberArguments / ValueToPrimitiveNumberParameters / "value_to_primitive_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToPrimitiveString / ValueToPrimitiveStringArguments / ValueToPrimitiveStringParameters / "value_to_primitive_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ValueToPropertyKey / ValueToPropertyKeyArguments / ValueToPropertyKeyParameters / "value_to_property_key" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ValueToPrimitiveDefault / ValueToPrimitiveDefaultArguments / ValueToPrimitiveDefaultParameters / "value_to_primitive_default" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToPrimitiveNumber / ValueToPrimitiveNumberArguments / ValueToPrimitiveNumberParameters / "value_to_primitive_number" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToPrimitiveString / ValueToPrimitiveStringArguments / ValueToPrimitiveStringParameters / "value_to_primitive_string" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    ValueToPropertyKey / ValueToPropertyKeyArguments / ValueToPropertyKeyParameters / "value_to_property_key" { input:Value,caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     ObjectHasProperty / ObjectHasPropertyArguments / ObjectHasPropertyParameters / "object_has_property" { target:Value,key:Key,caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     WithEnvironmentHasBinding / WithEnvironmentHasBindingArguments / WithEnvironmentHasBindingParameters / "with_environment_has_binding" { target:Value,name:(Ref StringValue NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     WithEnvironmentGetBindingValueSloppy / WithEnvironmentGetBindingValueSloppyArguments / WithEnvironmentGetBindingValueSloppyParameters / "with_environment_get_binding_value_sloppy" { target:Value,name:(Ref StringValue NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
@@ -2077,8 +2081,8 @@ runtime_helper_domain! {
     FrameFinishFinallyCompletion / FrameFinishFinallyCompletionArguments / FrameFinishFinallyCompletionParameters / "frame_finish_finally_completion" { frame:(Ref InvocationFrame NonNullable),current:Completion,async_gen:(Ref AsyncGeneratorActivation Nullable) } => Completion;
     FrameRetireIdentifierReferences / FrameRetireIdentifierReferencesArguments / FrameRetireIdentifierReferencesParameters / "frame_retire_identifier_references" { frame:(Ref InvocationFrame NonNullable) } => Void;
     GlobalGetterOrMiss / GlobalGetterOrMissArguments / GlobalGetterOrMissParameters / "global_getter_or_miss" { descriptor:(Ref PropertyDescriptor NonNullable),global:(Ref Environment Nullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
-    RelationalComparison / RelationalComparisonArguments / RelationalComparisonParameters / "relational_comparison" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    LooseEquality / LooseEqualityArguments / LooseEqualityParameters / "loose_equality" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    RelationalComparison / RelationalComparisonArguments / RelationalComparisonParameters / "relational_comparison" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
+    LooseEquality / LooseEqualityArguments / LooseEqualityParameters / "loose_equality" { left:Value,right:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Value;
     HasInstance / HasInstanceArguments / HasInstanceParameters / "has_instance" { entry:I32,object:Value,constructor:Value,site:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     InstanceofEntry / InstanceofEntryArguments / InstanceofEntryParameters / "instanceof_entry" { object_tag:I32,object:EqRef,constructor:EqRef,site:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_program:Program } => I32;
     InstanceofRecord / InstanceofRecordArguments / InstanceofRecordParameters / "instanceof_record" { constructor:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref InstanceofSiteRecord NonNullable);
@@ -2110,14 +2114,14 @@ runtime_helper_domain! {
     EmbeddingOwnedBytes / EmbeddingOwnedBytesArguments / EmbeddingOwnedBytesParameters / "embedding_owned_bytes" { bytes:(Ref ByteArray NonNullable),length:I32,caller_execution_realm:(Ref RealmRecord NonNullable) } => Completion;
     EmbeddingSetMaxSourceCallDepth / EmbeddingSetMaxSourceCallDepthArguments / EmbeddingSetMaxSourceCallDepthParameters / "embedding_set_max_source_call_depth" { limit:I32 } => I32;
     RuntimeErrorInRealm / RuntimeErrorInRealmArguments / RuntimeErrorInRealmParameters / "runtime_error_in_realm" { kind:NativeErrorKind,realm:(Ref RealmRecord NonNullable),message_ordinal:I32 } => (Ref NativeErrorObject NonNullable);
-    LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    LocalCall3 / LocalCall3Arguments / LocalCall3Parameters / "local_call_3" { callee:Value,this_value:Value,first:Value,second:Value,third:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    BoundLocalCall0 / BoundLocalCall0Arguments / BoundLocalCall0Parameters / "bound_local_call_0" { bound:(Ref BoundFunction NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    BoundLocalCall1 / BoundLocalCall1Arguments / BoundLocalCall1Parameters / "bound_local_call_1" { bound:(Ref BoundFunction NonNullable),first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    BoundLocalCall2 / BoundLocalCall2Arguments / BoundLocalCall2Parameters / "bound_local_call_2" { bound:(Ref BoundFunction NonNullable),first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    BoundLocalCall3 / BoundLocalCall3Arguments / BoundLocalCall3Parameters / "bound_local_call_3" { bound:(Ref BoundFunction NonNullable),first:Value,second:Value,third:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    LocalCall0 / LocalCall0Arguments / LocalCall0Parameters / "local_call_0" { callee:EqRef,this_value:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    LocalCall1 / LocalCall1Arguments / LocalCall1Parameters / "local_call_1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    LocalCall2 / LocalCall2Arguments / LocalCall2Parameters / "local_call_2" { callee:EqRef,this_value:EqRef,first:EqRef,second:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    LocalCall3 / LocalCall3Arguments / LocalCall3Parameters / "local_call_3" { callee:EqRef,this_value:EqRef,first:EqRef,second:EqRef,third:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    BoundLocalCall0 / BoundLocalCall0Arguments / BoundLocalCall0Parameters / "bound_local_call_0" { bound:(Ref BoundFunction NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    BoundLocalCall1 / BoundLocalCall1Arguments / BoundLocalCall1Parameters / "bound_local_call_1" { bound:(Ref BoundFunction NonNullable),first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    BoundLocalCall2 / BoundLocalCall2Arguments / BoundLocalCall2Parameters / "bound_local_call_2" { bound:(Ref BoundFunction NonNullable),first:EqRef,second:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    BoundLocalCall3 / BoundLocalCall3Arguments / BoundLocalCall3Parameters / "bound_local_call_3" { bound:(Ref BoundFunction NonNullable),first:EqRef,second:EqRef,third:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
     LiteralAccessProgram / LiteralAccessProgramArguments / LiteralAccessProgramParameters / "literal_access_program" { caller_program:Program,ordinal:I32 } => (Ref StringValue NonNullable);
     LiteralAccessRuntime / LiteralAccessRuntimeArguments / LiteralAccessRuntimeParameters / "literal_access_runtime" { ordinal:I32 } => (Ref StringValue NonNullable);
     EmbeddingHttpRequestAdmission / EmbeddingHttpRequestAdmissionArguments / EmbeddingHttpRequestAdmissionParameters / "embedding_http_request_admission" { callee:Value,entry_realm:(Ref RealmRecord NonNullable),entry_program:(Ref ProgramInstance NonNullable) } => I32;
@@ -2129,15 +2133,15 @@ runtime_helper_domain! {
     ProgramWaiterDrain / ProgramWaiterDrainArguments / ProgramWaiterDrainParameters / "program_waiter_drain" { pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => I32;
     CompactDataShapeResolve / CompactDataShapeResolveArguments / CompactDataShapeResolveParameters / "compact_data_shape_resolve" { caller_program:Program,site:I32,ordinals:(Ref OrdinaryPropertyIndex NonNullable),own_keys_ordered:I32,lacks_to_json:I32 } => (Ref CompactDataShape NonNullable);
     ForOfAbruptClose / ForOfAbruptCloseArguments / ForOfAbruptCloseParameters / "for_of_abrupt_close" { fast_array:(Ref ArrayObject Nullable),fast_index:I64,iterator:(Ref IteratorRecord Nullable),pending:Completion,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ArrayGuardedPush1 / ArrayGuardedPush1Arguments / ArrayGuardedPush1Parameters / "array_guarded_push1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    JsonStringifyGuarded1 / JsonStringifyGuarded1Arguments / JsonStringifyGuarded1Parameters / "json_stringify_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    JsonParseGuarded1 / JsonParseGuarded1Arguments / JsonParseGuarded1Parameters / "json_parse_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringCoerceGuarded1 / StringCoerceGuarded1Arguments / StringCoerceGuarded1Parameters / "string_coerce_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedIndexOf1 / StringGuardedIndexOf1Arguments / StringGuardedIndexOf1Parameters / "string_guarded_index_of1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedSlice1 / StringGuardedSlice1Arguments / StringGuardedSlice1Parameters / "string_guarded_slice1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedSlice2 / StringGuardedSlice2Arguments / StringGuardedSlice2Parameters / "string_guarded_slice2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:Value,this_value:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    ArrayGuardedPush1 / ArrayGuardedPush1Arguments / ArrayGuardedPush1Parameters / "array_guarded_push1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    JsonStringifyGuarded1 / JsonStringifyGuarded1Arguments / JsonStringifyGuarded1Parameters / "json_stringify_guarded1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    JsonParseGuarded1 / JsonParseGuarded1Arguments / JsonParseGuarded1Parameters / "json_parse_guarded1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringCoerceGuarded1 / StringCoerceGuarded1Arguments / StringCoerceGuarded1Parameters / "string_coerce_guarded1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedIndexOf1 / StringGuardedIndexOf1Arguments / StringGuardedIndexOf1Parameters / "string_guarded_index_of1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedSlice1 / StringGuardedSlice1Arguments / StringGuardedSlice1Parameters / "string_guarded_slice1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedSlice2 / StringGuardedSlice2Arguments / StringGuardedSlice2Parameters / "string_guarded_slice2" { callee:EqRef,this_value:EqRef,first:EqRef,second:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedTrim0 / StringGuardedTrim0Arguments / StringGuardedTrim0Parameters / "string_guarded_trim0" { callee:EqRef,this_value:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedToLowerCase0 / StringGuardedToLowerCase0Arguments / StringGuardedToLowerCase0Parameters / "string_guarded_to_lower_case0" { callee:EqRef,this_value:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
     DecodeUriComponentPlusToSpace / DecodeUriComponentPlusToSpaceArguments / DecodeUriComponentPlusToSpaceParameters / "decode_uri_component_plus_to_space" { callee:Value,input:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     MainFunctionAllocate / MainFunctionAllocateArguments / MainFunctionAllocateParameters / "main_function_allocate" { code:(Ref ExecutableCode NonNullable),realm:(Ref RealmRecord NonNullable),env:(Ref Environment Nullable),template:(Ref TemplateSource Nullable),source_ordinal:I32,strict:I32,name:(Ref StringValue NonNullable),length_bits:I64,program:Program } => (Ref FunctionObject NonNullable);
     ForOfArrayAcquire / ForOfArrayAcquireArguments / ForOfArrayAcquireParameters / "for_of_array_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref ArrayObject Nullable);
@@ -2145,13 +2149,13 @@ runtime_helper_domain! {
     ForOfIteratorAcquire / ForOfIteratorAcquireArguments / ForOfIteratorAcquireParameters / "for_of_iterator_acquire" { source:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef IteratorRecord);
     ForOfIteratorStep / ForOfIteratorStepArguments / ForOfIteratorStepParameters / "for_of_iterator_step" { iterator:(Ref IteratorRecord NonNullable),caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     ProgramLiteralsInitialize / ProgramLiteralsInitializeArguments / ProgramLiteralsInitializeParameters / "program_literals_initialize" { caller_program:Program,count:I32 } => Void;
-    MapGetGuarded / MapGetGuardedArguments / MapGetGuardedParameters / "map_get_guarded" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    MapSetGuarded / MapSetGuardedArguments / MapSetGuardedParameters / "map_set_guarded" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    ObjectHasOwnGuarded2 / ObjectHasOwnGuarded2Arguments / ObjectHasOwnGuarded2Parameters / "object_has_own_guarded2" { callee:Value,this_value:Value,first:Value,second:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
-    StringGuardedSplit1 / StringGuardedSplit1Arguments / StringGuardedSplit1Parameters / "string_guarded_split1" { callee:Value,this_value:Value,first:Value,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
+    MapGetGuarded / MapGetGuardedArguments / MapGetGuardedParameters / "map_get_guarded" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    MapSetGuarded / MapSetGuardedArguments / MapSetGuardedParameters / "map_set_guarded" { callee:EqRef,this_value:EqRef,first:EqRef,second:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    ObjectHasOwnGuarded2 / ObjectHasOwnGuarded2Arguments / ObjectHasOwnGuarded2Parameters / "object_has_own_guarded2" { callee:EqRef,this_value:EqRef,first:EqRef,second:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    NumberIsIntegerGuarded1 / NumberIsIntegerGuarded1Arguments / NumberIsIntegerGuarded1Parameters / "number_is_integer_guarded1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    NumberIsFiniteGuarded1 / NumberIsFiniteGuarded1Arguments / NumberIsFiniteGuarded1Parameters / "number_is_finite_guarded1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedEndsWith1 / StringGuardedEndsWith1Arguments / StringGuardedEndsWith1Parameters / "string_guarded_ends_with1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
+    StringGuardedSplit1 / StringGuardedSplit1Arguments / StringGuardedSplit1Parameters / "string_guarded_split1" { callee:EqRef,this_value:EqRef,first:EqRef,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => EqRef;
     DateComponentsFromTime / DateComponentsFromTimeArguments / DateComponentsFromTimeParameters / "date_components_from_time" { time:I64 } => DateComponents;
     DateMakeDateFromComponents / DateMakeDateFromComponentsArguments / DateMakeDateFromComponentsParameters / "date_make_date_from_components" { year:I64,month:I64,date:I64,hour:I64,minute:I64,second:I64,ms:I64 } => I64;
     DateLocalOffset / DateLocalOffsetArguments / DateLocalOffsetParameters / "date_local_offset" { payload:I64 } => DateLocalOffset;
@@ -2167,12 +2171,13 @@ runtime_helper_domain! {
     ArrayFromAsyncDrive / ArrayFromAsyncDriveArguments / ArrayFromAsyncDriveParameters / "array_from_async_drive" { state:(Ref ArrayFromAsyncState NonNullable),too_many:I32,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Void;
     ArrayFromAsyncAwait / ArrayFromAsyncAwaitArguments / ArrayFromAsyncAwaitParameters / "array_from_async_await" { state:(Ref ArrayFromAsyncState NonNullable),stage:I32,value:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => Completion;
     GlobalReadSiteMiss / GlobalReadSiteMissArguments / GlobalReadSiteMissParameters / "global_read_site_miss" { record:(Ref GlobalReadSiteRecord Nullable),name:(Ref StringValue NonNullable),global_environment:(Ref Environment NonNullable),mode:I32,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (CompletionRef GlobalReadSiteRecord);
-    CountedNarrowUnpack / CountedNarrowUnpackArguments / CountedNarrowUnpackParameters / "counted_narrow_unpack" { vector:(Ref ValueArray Nullable),declared_count:I64 } => CountedNarrowUnpack;
+    CountedNarrowUnpack / CountedNarrowUnpackArguments / CountedNarrowUnpackParameters / "counted_narrow_unpack" { vector:(Ref ValueArray Nullable) } => CountedNarrowUnpack;
     LegacyActivationEnterMapped / LegacyActivationEnterMappedArguments / LegacyActivationEnterMappedParameters / "legacy_activation_enter_mapped" { callable:(Ref FunctionObject NonNullable),parent_environment:(Ref Environment Nullable) } => LegacyActivationEnterMapped;
     LegacyActivationLeaveMapped / LegacyActivationLeaveMappedArguments / LegacyActivationLeaveMappedParameters / "legacy_activation_leave_mapped" { frame:(Ref LegacyActivationFrame NonNullable),previous_function:(Ref FunctionObject Nullable),spec:I32 } => Void;
     AsyncFromSyncIteratorMethod / AsyncFromSyncIteratorMethodArguments / AsyncFromSyncIteratorMethodParameters / "async_from_sync_iterator_method" { record:(Ref IteratorRecord NonNullable),method_kind:I32,argument:OptionalValue,caller_execution_realm:(Ref RealmRecord NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => (Ref PromiseObject NonNullable);
     AsyncGeneratorYieldStarStep / AsyncGeneratorYieldStarStepArguments / AsyncGeneratorYieldStarStepParameters / "async_generator_yield_star_step" { activation:(Ref AsyncGeneratorActivation NonNullable),resume_point:I32,is_entry:I32,delegation_kind:I32,initial_source:Value,caller_function_context:(Ref FunctionContext NonNullable),caller_environment:(Ref Environment Nullable),caller_program:Program } => StatusCompletion;
-    JsThrowValue / JsThrowValueArguments / JsThrowValueParameters / "js_throw_value" { value:Value } => Value;
+    JsThrowValue / JsThrowValueArguments / JsThrowValueParameters / "js_throw_value" { value:Value } => EqRef;
+    JsThrowEqRef / JsThrowEqRefArguments / JsThrowEqRefParameters / "js_throw_eqref" { value:EqRef } => EqRef;
     ClearJsThrowSignal / ClearJsThrowSignalArguments / ClearJsThrowSignalParameters / "clear_js_throw_signal" {} => Void;
     JsonStringifyValue / JsonStringifyValueArguments / JsonStringifyValueParameters / "json_stringify_value" { holder:Value,key:Value,fetched:I32,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
     JsonStringifyPlainValue / JsonStringifyPlainValueArguments / JsonStringifyPlainValueParameters / "json_stringify_plain_value" { value:Value,key:Value,member:I32,context:(Ref JsonStringifyContext NonNullable),indent:I64,caller_program:Program } => Completion;
@@ -2530,6 +2535,7 @@ impl RuntimeHelperId {
             | Self::AsyncFromSyncIteratorMethod
             | Self::AsyncGeneratorYieldStarStep
             | Self::JsThrowValue
+            | Self::JsThrowEqRef
             | Self::ClearJsThrowSignal => HelperOwner::Runtime,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
@@ -2865,6 +2871,7 @@ impl RuntimeHelperId {
             | Self::AsyncFromSyncIteratorMethod
             | Self::AsyncGeneratorYieldStarStep
             | Self::JsThrowValue
+            | Self::JsThrowEqRef
             | Self::ClearJsThrowSignal => true,
             Self::JsonStringifyValue
             | Self::JsonStringifyPlainValue
@@ -2874,6 +2881,63 @@ impl RuntimeHelperId {
             }
             Self::CompactArrayLiteral => true,
             Self::InitializeInstanceElements => true,
+        }
+    }
+    /// Returns the throwing native-EH return ABI for helpers that signal JS
+    /// throws via `$t0` instead of returning a 5-lane `Completion` tuple.
+    pub(crate) const fn throwing_return_abi(self) -> Option<crate::emit::FunctionReturnAbi> {
+        use crate::emit::FunctionReturnAbi;
+        match self {
+            Self::SourceDepthOverflow
+            | Self::ProxyCall
+            | Self::FunctionCall
+            | Self::JsThrowValue
+            | Self::JsThrowEqRef
+            | Self::CachedPropertyRead
+            | Self::SharedStaticPropertyRead
+            | Self::CachedPropertyReadMiss
+            | Self::DynamicPropertyRead
+            | Self::LocalCall0
+            | Self::LocalCall1
+            | Self::LocalCall2
+            | Self::LocalCall3
+            | Self::BoundLocalCall0
+            | Self::BoundLocalCall1
+            | Self::BoundLocalCall2
+            | Self::BoundLocalCall3
+            | Self::ArrayGuardedPush1
+            | Self::JsonStringifyGuarded1
+            | Self::JsonParseGuarded1
+            | Self::StringCoerceGuarded1
+            | Self::MapGetGuarded
+            | Self::MapSetGuarded
+            | Self::ObjectHasOwnGuarded2
+            | Self::NumberIsIntegerGuarded1
+            | Self::NumberIsFiniteGuarded1
+            | Self::StringGuardedIndexOf1
+            | Self::StringGuardedEndsWith1
+            | Self::StringGuardedSplit1
+            | Self::StringGuardedSlice1
+            | Self::StringGuardedSlice2
+            | Self::StringGuardedTrim0
+            | Self::StringGuardedToLowerCase0 => Some(FunctionReturnAbi::EqRef),
+            Self::CachedPropertyWrite
+            | Self::CachedPropertyWriteMiss
+            | Self::CachedPropertyAdd
+            | Self::ComputedPropertyWrite => Some(FunctionReturnAbi::I32),
+            Self::CoerciveAdd
+            | Self::RelationalComparison
+            | Self::LooseEquality
+            | Self::StringConcatChecked
+            | Self::StringAppendValue
+            | Self::ValueToString
+            | Self::ValueToNumber
+            | Self::ValueToNumeric
+            | Self::ValueToPropertyKey
+            | Self::ValueToPrimitiveDefault
+            | Self::ValueToPrimitiveNumber
+            | Self::ValueToPrimitiveString => Some(FunctionReturnAbi::Value),
+            _ => None,
         }
     }
     /// Whether the body is generated from the program and so sits after
@@ -2946,6 +3010,188 @@ impl RuntimeSchema {
         );
         arguments.emit_arguments(self, function);
         function.instruction(&Instruction::ReturnCall(A::ID.index(base)));
+    }
+    /// Tail dispatch from a single-word EqRef-ABI body to an EqRef-result helper.
+    pub(crate) fn return_call_eq_helper<A: HelperArguments<Result = EqRefHelperResult>>(
+        &self,
+        arguments: A,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        assert!(
+            matches!(A::ID.owner(), HelperOwner::Runtime | HelperOwner::Program),
+            "a hook cannot use a direct tail-call route"
+        );
+        arguments.emit_arguments(self, function);
+        function.instruction(&Instruction::ReturnCall(A::ID.index(base)));
+    }
+    /// Tail dispatch from an I32-ABI throwing helper to an I32-result helper.
+    pub(crate) fn return_call_i32_helper<A: HelperArguments<Result = I32HelperResult>>(
+        &self,
+        arguments: A,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        assert!(
+            matches!(A::ID.owner(), HelperOwner::Runtime | HelperOwner::Program),
+            "a hook cannot use a direct tail-call route"
+        );
+        arguments.emit_arguments(self, function);
+        function.instruction(&Instruction::ReturnCall(A::ID.index(base)));
+    }
+    /// Calls a throwing `=> EqRef` helper inside `try_table (catch 0)`,
+    /// unpacking normal results as `Normal` and caught `$t0` throws as `Throw`
+    /// into `destination` (restoring any active counted native recursion depth).
+    pub(crate) fn call_eq_helper_catching<A: HelperArguments<Result = EqRefHelperResult>>(
+        &self,
+        arguments: A,
+        destination: &CompletionLocals,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        let saved_realm = self.save_current_realm_nullable(function);
+        let saved_active_fn = self.save_active_source_function_nullable(function);
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = self.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        let packed = self.reserve_eqref_local(function);
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            wasm_encoder::BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                tag: self.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        self.call_helper(arguments, base, function)
+            .store(&packed, function);
+        function.instruction(&Instruction::End);
+        self.call_helper(PackedEqUnpackArguments::new(&packed), base, function)
+            .store(destination.value(), function);
+        destination.set_kind(crate::emit::CompletionKind::Normal, function);
+        destination.target().set_constant(0, function);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        self.restore_current_realm_nullable(&saved_realm, function);
+        self.restore_active_source_function_nullable(&saved_active_fn, function);
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        self.emit_take_caught_js_exception_into_completion(Some(base), destination, function);
+        function.instruction(&Instruction::End);
+        packed.release(function);
+        if let Some((_, saved)) = saved_counted_depth {
+            self.release_i32_local(saved, function);
+        }
+        saved_active_fn.clear(function);
+        saved_realm.clear(function);
+    }
+    /// Calls a throwing `=> Value` helper inside `try_table (catch 0)`,
+    /// storing normal results as `Normal` and caught `$t0` throws as `Throw`
+    /// into `destination` (restoring any active counted native recursion depth).
+    pub(crate) fn call_value_helper_catching<A: HelperArguments<Result = ValueHelperResult>>(
+        &self,
+        arguments: A,
+        destination: &CompletionLocals,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        let saved_realm = self.save_current_realm_nullable(function);
+        let saved_active_fn = self.save_active_source_function_nullable(function);
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = self.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            wasm_encoder::BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                tag: self.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        self.call_helper(arguments, base, function)
+            .store(destination.value(), function);
+        destination.set_kind(crate::emit::CompletionKind::Normal, function);
+        destination.target().set_constant(0, function);
+        function.instruction(&Instruction::End);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        self.restore_current_realm_nullable(&saved_realm, function);
+        self.restore_active_source_function_nullable(&saved_active_fn, function);
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        self.emit_take_caught_js_exception_into_completion(Some(base), destination, function);
+        function.instruction(&Instruction::End);
+        if let Some((_, saved)) = saved_counted_depth {
+            self.release_i32_local(saved, function);
+        }
+        saved_active_fn.clear(function);
+        saved_realm.clear(function);
+    }
+    /// Calls a throwing `=> I32` boolean helper inside `try_table (catch 0)`,
+    /// storing the boolean result as `Normal` and caught `$t0` throws as
+    /// `Throw` into `destination`.
+    pub(crate) fn call_i32_bool_helper_catching<A: HelperArguments<Result = I32HelperResult>>(
+        &self,
+        arguments: A,
+        destination: &CompletionLocals,
+        base: RuntimeHelperFunctionBase,
+        function: &mut Function,
+    ) {
+        let saved_realm = self.save_current_realm_nullable(function);
+        let saved_active_fn = self.save_active_source_function_nullable(function);
+        let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
+            let saved = self.reserve_i32_local(function);
+            function.instruction(&Instruction::GlobalGet(depth_global));
+            saved.store(function);
+            (depth_global, saved)
+        });
+        let flag = self.reserve_i32_local(function);
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        function.instruction(&Instruction::TryTable(
+            wasm_encoder::BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::One {
+                tag: self.js_exception_tag_index(),
+                label: 0,
+            }]),
+        ));
+        self.call_helper(arguments, base, function)
+            .store(flag, function);
+        function.instruction(&Instruction::End);
+        destination.value().set_boolean(flag, function);
+        destination.set_kind(crate::emit::CompletionKind::Normal, function);
+        destination.target().set_constant(0, function);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        self.restore_current_realm_nullable(&saved_realm, function);
+        self.restore_active_source_function_nullable(&saved_active_fn, function);
+        if let Some((depth_global, saved)) = saved_counted_depth {
+            saved.load(function);
+            function.instruction(&Instruction::GlobalSet(depth_global));
+        }
+        self.emit_take_caught_js_exception_into_completion(Some(base), destination, function);
+        function.instruction(&Instruction::End);
+        self.release_i32_local(flag, function);
+        if let Some((_, saved)) = saved_counted_depth {
+            self.release_i32_local(saved, function);
+        }
+        saved_active_fn.clear(function);
+        saved_realm.clear(function);
     }
 
     /// The token owns the actual installed function root and borrows its owner.

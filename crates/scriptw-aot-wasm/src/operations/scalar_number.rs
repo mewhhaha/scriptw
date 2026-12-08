@@ -108,8 +108,7 @@ impl FunctionBuilder<'_> {
                     unreachable!("the scalar read guard selects an actual local binding")
                 };
                 self.check_local_binding_initialized(id, function)?;
-                self.local_binding(id).value().scalar().load(function);
-                output.store(function);
+                self.emit_read_local_binding_scalar_number_bits(id, output, function);
             }
             ExprIr::BinaryNumber { op, lhs, rhs } if expression.kind == ValueKind::Number => {
                 self.compile_number_arithmetic_payload(*op, lhs, rhs, output, function)?;

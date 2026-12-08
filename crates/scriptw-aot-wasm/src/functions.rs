@@ -533,6 +533,7 @@ impl FunctionBuilder<'_> {
             saved.store(function);
             (depth_global, saved)
         });
+        let packed = schema.reserve_eqref_local(function);
         function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
         let done = function.label_depth();
         function.instruction(&Instruction::Block(wasm_encoder::BlockType::Result(
@@ -562,10 +563,11 @@ impl FunctionBuilder<'_> {
                 base,
                 function,
             )
-            .store(result.value(), function);
+            .store(&packed, function);
+        function.instruction(&Instruction::End); // try_table
+        self.emit_unpack_eqref_into_value(&packed, result.value(), function);
         result.set_kind(CompletionKind::Normal, function);
         result.target().set_constant(0, function);
-        function.instruction(&Instruction::End); // try_table
         function.branch_to_label(done);
         function.instruction(&Instruction::End); // $caught_js (label 0)
         function.rarely_reached();
@@ -580,9 +582,59 @@ impl FunctionBuilder<'_> {
         self.replace_current_realm(&caller_realm, function);
         function.instruction(&Instruction::ThrowRef);
         function.instruction(&Instruction::End); // $done
+        packed.release(function);
         if let Some((_, saved)) = saved_counted_depth {
             schema.release_i32_local(saved, function);
         }
+        self.replace_current_realm(&caller_realm, function);
+        caller_realm.clear(function);
+        Ok(())
+    }
+
+    /// Invokes `ProxyCall` directly in a throwing caller, writing its packed
+    /// `EqRef` result straight into `output` and propagating any JS throw while
+    /// preserving the caller's execution Realm on unwind.
+    pub(crate) fn emit_function_or_proxy_call_with_argv_packed_throwing(
+        &mut self,
+        callee: &crate::gc_types::ValueLocals,
+        this_value: &crate::gc_types::ValueLocals,
+        arguments: &crate::gc_types::GcLocal<crate::gc_types::ValueArray>,
+        output: &crate::gc_types::EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let caller_realm = self.load_current_realm(function);
+        let base = self.runtime_helper_base()?;
+        let schema = self.runtime_schema();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Empty));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(wasm_encoder::BlockType::Result(
+            wasm_encoder::ValType::Ref(wasm_encoder::RefType::EXNREF),
+        )));
+        function.instruction(&Instruction::TryTable(
+            wasm_encoder::BlockType::Empty,
+            std::borrow::Cow::Borrowed(&[wasm_encoder::Catch::AllRef { label: 0 }]),
+        ));
+        schema
+            .call_helper(
+                crate::runtime_helpers::ProxyCallArguments::new(
+                    callee,
+                    this_value,
+                    arguments,
+                    &caller_realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                base,
+                function,
+            )
+            .store(output, function);
+        function.instruction(&Instruction::End); // try_table
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End); // $unwind (label 0, result exnref)
+        function.rarely_reached();
+        self.replace_current_realm(&caller_realm, function);
+        function.instruction(&Instruction::ThrowRef);
+        function.instruction(&Instruction::End); // $done
         self.replace_current_realm(&caller_realm, function);
         caller_realm.clear(function);
         Ok(())
@@ -985,23 +1037,23 @@ impl FunctionBuilder<'_> {
         output: &crate::gc_types::ValueLocals,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let undefined_receiver = this_value.is_none().then(|| {
-            let value = self.runtime_schema().reserve_value_local(function);
-            value.set_undefined(function);
-            value
-        });
-        let receiver = this_value
-            .or(undefined_receiver.as_ref())
-            .expect("an implicit receiver has an undefined value");
         if !self.try_emit_local_argument_call(
             callee,
-            receiver,
+            this_value,
             arguments,
             known_target,
             continuation,
             output,
             function,
         )? {
+            let undefined_receiver = this_value.is_none().then(|| {
+                let value = self.runtime_schema().reserve_value_local(function);
+                value.set_undefined(function);
+                value
+            });
+            let receiver = this_value
+                .or(undefined_receiver.as_ref())
+                .expect("an implicit receiver has an undefined value");
             let list = self.emit_call_args_vector(arguments, function)?;
             self.emit_argv_call_to_value(
                 callee,
@@ -1013,9 +1065,9 @@ impl FunctionBuilder<'_> {
                 function,
             )?;
             list.clear(function);
-        }
-        if let Some(value) = undefined_receiver {
-            value.clear(function);
+            if let Some(value) = undefined_receiver {
+                value.clear(function);
+            }
         }
         Ok(())
     }

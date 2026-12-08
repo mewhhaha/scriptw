@@ -93,12 +93,7 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let constructor = schema.reserve_value_local(function);
-        constructor.copy_from(
-            self.body_entry_locals()
-                .expect("keyed Promise entry")
-                .this_value(),
-            function,
-        );
+        self.emit_entry_this_into_value(&constructor, function).expect("callable entry");
         let materialization =
             self.emit_current_function_promise_internal_function_materialization_context(function);
         let capability =

@@ -43,7 +43,7 @@ impl LocalArgumentsArity {
     }
 
     const fn argument_parameters_end(self) -> u32 {
-        7 + 3 * self.slot_count() as u32
+        3 + self.slot_count() as u32
     }
 
     pub(super) const fn caller_realm_parameter(self) -> u32 {
@@ -834,10 +834,10 @@ impl PlannedLocalArgumentsEntry {
         }
     }
 
-    // Both narrow roles use the same physical Wasm signature. In the counted
-    // role operands 4..7 are the argument transport, not a JS value triple.
-    // Inline calls set operand 4 to argc. The argv adapter uses this sentinel,
-    // passes the full count and vector in 5 and 6, and passes new.target at 7.
+    // Counted narrow bodies use the distinct 8-parameter CountedNarrowFunction
+    // signature: fast calls pass argc in 0..=2 at param 2, newTarget at 3, and
+    // arg0/arg1 at 4/5. The argv adapter passes this sentinel (-1) at param 2,
+    // the nullable ValueArray vector at 3, newTarget at 4, and undefined at 5.
     pub(crate) const COUNTED_NARROW_VECTOR: i32 = -1;
 
     pub(crate) fn binds_sloppy_this(&self) -> bool {
@@ -848,7 +848,23 @@ impl PlannedLocalArgumentsEntry {
     }
 
     pub(crate) fn signature(&self) -> StaticSignature {
-        self.arity().signature()
+        if self.counted_narrow_formals().is_some() {
+            StaticSignature::CountedNarrowFunction
+        } else {
+            self.arity().signature()
+        }
+    }
+
+    pub(super) fn caller_realm_parameter(&self) -> u32 {
+        if self.counted_narrow_formals().is_some() {
+            6
+        } else {
+            self.arity().caller_realm_parameter()
+        }
+    }
+
+    pub(super) fn program_parameter(&self) -> u32 {
+        self.caller_realm_parameter() + 1
     }
 
     pub(crate) fn identity(&self) -> FunctionIdentity {

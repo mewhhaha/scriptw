@@ -1,7 +1,9 @@
 //! Inspect encoded source bodies: closed loops snapshot unwritten captured
 //! cells at entry, and root-relative cell tables are computed once.
 use super::*;
-use crate::gc_types::{Environment, GcNullability, GlobalLedger, RuntimeModuleTypes};
+use crate::gc_types::{
+    BindingCellTable, Environment, GcNullability, GlobalLedger, RuntimeModuleTypes,
+};
 
 /// Applies `inspect` to every encoded body whose Wasm name is `js::{name}#`.
 fn each_body<R>(
@@ -157,58 +159,151 @@ struct EnvironmentReads {
 fn root_relative_cell_tables_are_walked_once_per_invocation() {
     let environment_reads = |source: &str| {
         let artifact = emit_script(source).expect("captured reads emit");
+        expect_valid_module(&artifact, 1);
         let registered =
             RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Program(
                 artifact.runtime().expect("heap program links a runtime"),
             ))
             .finalize_globals(GlobalLedger::new(), false, 0);
-        let wasm_encoder::HeapType::Concrete(environment) = registered
-            .globals()
-            .schema()
+        let schema = registered.globals().schema();
+        let wasm_encoder::HeapType::Concrete(environment) = schema
             .reference_type::<Environment>(GcNullability::NonNullable)
             .heap_type
         else {
             panic!("Environment has a concrete registered type");
         };
-        each_body(&artifact, "readCaptured", |body| {
-            let mut reads = EnvironmentReads::default();
-            let mut frames: Vec<Option<u32>> = Vec::new();
-            for (index, operator) in body.iter().enumerate() {
-                match operator {
-                    Operator::If { .. } => {
-                        let fill = match index.checked_sub(2).map(|start| &body[start..index]) {
-                            Some([Operator::LocalGet { local_index }, Operator::RefIsNull]) => {
-                                Some(*local_index)
-                            }
-                            _ => None,
-                        };
-                        if let Some(local) = fill {
-                            *reads.fills.entry(local).or_default() += 1;
+        let wasm_encoder::HeapType::Concrete(cell_table) = schema
+            .reference_type::<BindingCellTable>(GcNullability::NonNullable)
+            .heap_type
+        else {
+            panic!("BindingCellTable has a concrete registered type");
+        };
+        let cell_table_heap =
+            wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(cell_table));
+        let names = function_names(&artifact)
+            .into_iter()
+            .filter(|(_, function)| function.starts_with("js::readCaptured#"))
+            .collect::<BTreeMap<_, _>>();
+        assert!(!names.is_empty(), "named source body `readCaptured` is emitted");
+        let mut param_counts = Vec::new();
+        let mut defined_types = Vec::new();
+        let mut imported = 0u32;
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
+            match payload.expect("module parses") {
+                Payload::TypeSection(groups) => {
+                    for group in groups {
+                        for sub in group.expect("type group decodes").types() {
+                            let count = match &sub.composite_type.inner {
+                                wasmparser::CompositeInnerType::Func(f) => f.params().len() as u32,
+                                _ => 0,
+                            };
+                            param_counts.push(count);
                         }
-                        frames.push(fill);
                     }
-                    Operator::Block { .. } | Operator::Loop { .. } | Operator::TryTable { .. } => {
-                        frames.push(None)
-                    }
-                    Operator::End => {
-                        frames.pop();
-                    }
-                    Operator::StructGet {
-                        struct_type_index, ..
-                    } if *struct_type_index == environment
-                        && !frames.iter().any(Option::is_some) =>
-                    {
-                        reads.unguarded += 1;
-                    }
-                    _ => {}
                 }
+                Payload::ImportSection(imports) => {
+                    for import in imports.into_imports() {
+                        if matches!(
+                            import.expect("import decodes").ty,
+                            wasmparser::TypeRef::Func(_) | wasmparser::TypeRef::FuncExact(_)
+                        ) {
+                            imported += 1;
+                        }
+                    }
+                }
+                Payload::FunctionSection(functions) => {
+                    defined_types.extend(functions.into_iter().map(Result::unwrap));
+                }
+                _ => {}
             }
-            reads
-        })
+        }
+        let mut index = imported;
+        let mut defined_pos = 0usize;
+        let mut results = Vec::new();
+        for payload in (|mut p: wasmparser::Parser| {
+            p.set_features(crate::runtime_identity::required_wasm_features());
+            p
+        })(Parser::new(0))
+        .parse_all(&artifact.bytes)
+        {
+            let Payload::CodeSectionEntry(body) = payload.expect("module parses") else {
+                continue;
+            };
+            if names.contains_key(&index) {
+                let mut cell_table_locals = BTreeSet::new();
+                let mut next_local = param_counts[defined_types[defined_pos] as usize];
+                for entry in body.get_locals_reader().expect("locals parse") {
+                    let (count, val_type) = entry.expect("local parses");
+                    let is_cell_table = matches!(
+                        val_type,
+                        wasmparser::ValType::Ref(rt) if rt.heap_type() == cell_table_heap
+                    );
+                    if is_cell_table {
+                        for local in next_local..next_local + count {
+                            cell_table_locals.insert(local);
+                        }
+                    }
+                    next_local += count;
+                }
+                let operators = crate::tests::emitted_operators(&body);
+                let mut reads = EnvironmentReads::default();
+                let mut frames: Vec<Option<u32>> = Vec::new();
+                for (op_index, operator) in operators.iter().enumerate() {
+                    match operator {
+                        Operator::If { .. } => {
+                            let fill = match op_index
+                                .checked_sub(2)
+                                .map(|start| &operators[start..op_index])
+                            {
+                                Some([Operator::LocalGet { local_index }, Operator::RefIsNull])
+                                    if cell_table_locals.contains(local_index) =>
+                                {
+                                    Some(*local_index)
+                                }
+                                _ => None,
+                            };
+                            if let Some(local) = fill {
+                                *reads.fills.entry(local).or_default() += 1;
+                            }
+                            frames.push(fill);
+                        }
+                        Operator::Block { .. }
+                        | Operator::Loop { .. }
+                        | Operator::TryTable { .. } => frames.push(None),
+                        Operator::End => {
+                            frames.pop();
+                        }
+                        Operator::StructGet {
+                            struct_type_index, ..
+                        } if *struct_type_index == environment
+                            && !frames.iter().any(Option::is_some) =>
+                        {
+                            reads.unguarded += 1;
+                        }
+                        _ => {}
+                    }
+                }
+                results.push(reads);
+            }
+            index += 1;
+            defined_pos += 1;
+        }
+        assert_eq!(results.len(), names.len(), "inspect every physical variant");
+        results
     };
+    // Keep `a` genuinely mutable so `capture_licm` cannot promote it to a
+    // single entry-cached immutable local; every read must still go through the
+    // root-relative cell table, whose fill arm walks parent links at most once
+    // per invocation.
     let program = |reads: &str| {
         format!(
-            "function outer(a) {{ function mid() {{ var m = 1; function readCaptured() {{ {reads} }} \
+            "function outer(a) {{ globalThis.bump = function () {{ a = a + 1; }}; \
+             function mid() {{ var m = 1; function readCaptured() {{ {reads} }} \
              return function () {{ return m; }}, readCaptured; }} return mid; }} outer(1)()();"
         )
     };
@@ -219,15 +314,32 @@ fn root_relative_cell_tables_are_walked_once_per_invocation() {
         // links only in a fill arm of the one table, which runs at most once
         // per invocation; no unguarded walk is added per read.
         assert_eq!(once.unguarded, thrice.unguarded, "{once:?} / {thrice:?}");
-        // Exactly the one root table gains a fill arm per added read.
-        let grown = thrice
-            .fills
-            .iter()
-            .filter(|(local, count)| once.fills.get(local).copied().unwrap_or(0) != **count)
-            .collect::<Vec<_>>();
-        assert_eq!(grown.len(), 1, "{once:?} / {thrice:?}");
-        let (local, count) = grown[0];
-        assert_eq!(*count, once.fills.get(local).copied().unwrap_or(0) + 2);
-        assert!(once.fills.contains_key(local), "{once:?} / {thrice:?}");
+        // Exactly one root cell-table local exists, and it gains two fill arms
+        // (local packing may shift its index when `x`/`y` add scalar locals).
+        assert_eq!(once.fills.len(), 1, "{once:?} / {thrice:?}");
+        assert_eq!(thrice.fills.len(), 1, "{once:?} / {thrice:?}");
+        let once_count = *once.fills.values().next().unwrap();
+        let thrice_count = *thrice.fills.values().next().unwrap();
+        assert_eq!(thrice_count, once_count + 2, "{once:?} / {thrice:?}");
+    }
+    // Conversely, an effectively-immutable captured binding is cached once at
+    // entry by `capture_licm`, adding zero additional cell-table fills per read.
+    let immutable_program = |reads: &str| {
+        format!(
+            "function outer(a) {{ function mid() {{ var m = 1; function readCaptured() {{ {reads} }} \
+             return function () {{ return m; }}, readCaptured; }} return mid; }} outer(1)()();"
+        )
+    };
+    let imm_once = environment_reads(&immutable_program("return a;"));
+    let imm_thrice =
+        environment_reads(&immutable_program("var x = a; var y = a; var z = a; return z;"));
+    for (once, thrice) in imm_once.iter().zip(&imm_thrice) {
+        assert_eq!(once.unguarded, thrice.unguarded, "{once:?} / {thrice:?}");
+        let once_counts: Vec<_> = once.fills.values().copied().collect();
+        let thrice_counts: Vec<_> = thrice.fills.values().copied().collect();
+        assert_eq!(
+            once_counts, thrice_counts,
+            "effectively-immutable capture is read once at entry: {once:?} / {thrice:?}"
+        );
     }
 }

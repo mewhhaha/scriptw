@@ -102,6 +102,8 @@ impl FunctionBuilder<'_> {
         &mut self,
     ) -> Result<Function, EmitError> {
         let mut f = self.begin_helper_body(RuntimeHelperId::JsonStringifyPlainValue);
+        let prev_outline = self.outline_packed_eq_unpack;
+        self.outline_packed_eq_unpack = false;
         let parameters = self.helper_parameters::<JsonStringifyPlainValueParameters>(&mut f);
         self.completion().initialize(&mut f);
         let s = self.runtime_schema();
@@ -173,6 +175,7 @@ impl FunctionBuilder<'_> {
         realm.clear(&mut f);
         parameters.release(&mut f);
         f.instruction(&Instruction::End);
+        self.outline_packed_eq_unpack = prev_outline;
         Ok(self.finish_function(f))
     }
 

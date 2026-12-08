@@ -1,7 +1,7 @@
 use super::*;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, GcIndex, GcLocal, GcNullability, GcOperand, I32Local,
-    StoredValue, ValueArray, ValueLocals,
+    ArrayObject, ArrayObjectSchema, EqRefLocal, GcIndex, GcLocal, GcNullability, GcOperand,
+    I32Local, StoredValue, ValueArray, ValueLocals,
 };
 
 /// A private GC buffer snapshots each evaluated value once. Capacity is never
@@ -565,17 +565,16 @@ impl FunctionBuilder<'_> {
         length_key.clear(function);
         self.emit_bind_metadata_abrupt_exit(&pending, result, exit, function);
         length_value.copy_from(pending.value(), function);
-        schema
-            .call_helper(
-                ValueToNumberArguments::new(
-                    &length_value,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                base,
-                function,
-            )
-            .store(&pending, function);
+        schema.call_value_helper_catching(
+            ValueToNumberArguments::new(
+                &length_value,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            &pending,
+            base,
+            function,
+        );
         self.emit_bind_metadata_abrupt_exit(&pending, result, exit, function);
         function.instruction(&Instruction::I32Const(0));
         count.store(function);
@@ -747,7 +746,22 @@ impl FunctionBuilder<'_> {
         let entry = self
             .body_entry_locals()
             .expect("callable owns its declared entry");
-        if entry.copy_local_argument(index, destination, function) {
+        if self.compares_string_lengths_inline && !self.is_builtin_guard_miss() {
+            let packed = self.runtime_schema().reserve_eqref_local(function);
+            let copied = entry.copy_local_argument_into_packed_eq(index, &packed, function);
+            if copied {
+                self.emit_unpack_eqref_fast_into_value(&packed, destination, function);
+                packed.release(function);
+                return;
+            }
+            packed.release(function);
+        } else if entry.copy_local_argument(
+            index,
+            destination,
+            self.runtime_schema(),
+            self.runtime_helper_base,
+            function,
+        ) {
             return;
         }
         let schema = self.runtime_schema();
@@ -765,6 +779,63 @@ impl FunctionBuilder<'_> {
             function,
         );
         schema.release_i32_local(index_local, function);
+    }
+
+    /// Reads formal/builtin argument `index` directly into a packed `EqRefLocal`
+    /// without unpacking/repacking local-argument lanes.
+    pub(crate) fn emit_builtin_arg_to_packed_eq(
+        &self,
+        index: usize,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let entry = self
+            .body_entry_locals()
+            .expect("callable owns its declared entry");
+        if entry.copy_local_argument_into_packed_eq(index, destination, function) {
+            return;
+        }
+        let schema = self.runtime_schema();
+        let index = u32::try_from(index).expect("builtin argument index fits a GC array");
+        let index_local = schema.reserve_i32_local(function);
+        function.instruction(&Instruction::I32Const(index as i32));
+        index_local.store(function);
+        let entry = self
+            .body_entry_locals()
+            .expect("builtin owns its declared callable entry");
+        self.emit_argument_vector_entry_to_packed_eq(
+            entry.arguments(),
+            index_local,
+            destination,
+            function,
+        );
+        schema.release_i32_local(index_local, function);
+    }
+
+    /// Reads an argument vector slot into a packed `EqRefLocal`, defaulting
+    /// out-of-range indices to canonical packed `undefined`.
+    pub(crate) fn emit_argument_vector_entry_to_packed_eq(
+        &self,
+        arguments: &GcLocal<ValueArray>,
+        index: I32Local,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let array = schema.array_type::<ValueArray>();
+        index.load(function);
+        array.length(arguments, schema, function);
+        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        let stored = schema.reserve_gc_local(function).initialize(
+            array.read(arguments, index, schema, function).reference(),
+            function,
+        );
+        self.emit_pack_stored_value_to_eqref(&stored, destination, function);
+        stored.clear(function);
+        function.instruction(&Instruction::Else);
+        destination.set_undefined(schema, function);
+        function.instruction(&Instruction::End);
     }
 
     /// An omitted argument is canonical Undefined. In-range entries copy all
@@ -834,7 +905,7 @@ impl FunctionBuilder<'_> {
         function.branch_table_to_labels(cases.into_iter().rev(), overflow);
         for lane in arguments.lanes() {
             function.instruction(&Instruction::End);
-            destination.copy_from(lane, function);
+            self.emit_unpack_eqref_into_value(lane, destination, function);
             function.branch_to_label(done);
         }
         function.instruction(&Instruction::End);
@@ -877,10 +948,9 @@ impl FunctionBuilder<'_> {
                     function.branch_if_to_label(done);
                     function.instruction(&Instruction::Drop);
 
-                    let stored_type = schema.struct_type::<StoredValue>();
                     let array = schema.array_type::<ValueArray>();
                     let first = schema.reserve_gc_local(function).initialize(
-                        stored_type.from_value(&arguments.lanes()[0], function),
+                        self.emit_unpack_eqref_to_stored_value(&arguments.lanes()[0], function),
                         function,
                     );
                     let list = schema.reserve_gc_local(function).initialize(
@@ -893,9 +963,10 @@ impl FunctionBuilder<'_> {
                         function.instruction(&Instruction::I32Const(index as i32));
                         function.instruction(&Instruction::I32GtU);
                         function.instruction(&Instruction::If(BlockType::Empty));
-                        let value = schema
-                            .reserve_gc_local(function)
-                            .initialize(stored_type.from_value(lane, function), function);
+                        let value = schema.reserve_gc_local(function).initialize(
+                            self.emit_unpack_eqref_to_stored_value(lane, function),
+                            function,
+                        );
                         array.write(
                             &list,
                             GcIndex::Constant(index as u32),
@@ -1036,6 +1107,34 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(count, function);
         schema.release_i32_local(length, function);
         result
+    }
+
+    pub(crate) fn emit_pre_evaluated_eq_arg_vector(
+        &self,
+        arguments: &[&EqRefLocal],
+        function: &mut Function,
+    ) -> GcLocal<ValueArray> {
+        let schema = self.runtime_schema();
+        if arguments.is_empty() {
+            return schema
+                .reserve_gc_local(function)
+                .initialize(schema.empty_value_array(function), function);
+        }
+
+        let stored: Vec<GcLocal<StoredValue>> = arguments
+            .iter()
+            .map(|value| {
+                schema.reserve_gc_local(function).initialize(
+                    self.emit_unpack_eqref_to_stored_value(value, function),
+                    function,
+                )
+            })
+            .collect();
+        let vector = self.emit_argument_vector_from_snapshots(&stored, function);
+        for value in stored.into_iter().rev() {
+            value.clear(function);
+        }
+        vector
     }
 
     pub(crate) fn emit_pre_evaluated_arg_vector(

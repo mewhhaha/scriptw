@@ -24,9 +24,11 @@ pub(crate) use code_unit_kernels::{
     emit_code_unit_find_kernel, emit_json_parse_plain_run_kernel, emit_json_plain_run_helper_body,
 };
 pub(crate) use packed_eq_value::{
-    emit_pack_number_bits_to_stack, emit_packed_eq_is_nullish, pack_number_bits_to_eqref,
-    pack_stored_value_to_eqref, pack_value_to_eqref, unpack_eqref_inline_fast_or_branch,
-    unpack_eqref_into_value, unpack_eqref_to_stored_value,
+    emit_pack_number_bits_to_stack, emit_packed_eq_is_nullish, emit_packed_eq_truthy_i32,
+    pack_number_bits_to_eqref, pack_stored_value_to_eqref, pack_value_ref_fast_or_call,
+    pack_value_to_eqref, pack_value_to_eqref_stack, unpack_eqref_expected_or_branch,
+    unpack_eqref_inline_fast_or_branch, unpack_eqref_into_value, unpack_eqref_to_stored_value,
+    ExpectedEqKind,
 };
 pub(crate) use packed_value_list::PackedValueListConstruction;
 pub(crate) use program_instance::{
@@ -281,6 +283,130 @@ impl EqRefLocal {
             other,
             function,
         )
+    }
+    /// Stores the non-null packed `undefined` singleton into this local.
+    pub(crate) fn set_undefined(&self, schema: &RuntimeSchema, function: &mut Function) {
+        let _ = schema.packed_undefined(function);
+        self.store(function);
+    }
+    /// Stores a non-null JS reference directly into this packed `eqref` local.
+    pub(crate) fn set_reference<T: JavaScriptReference>(
+        &self,
+        source: &GcLocal<T>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        source.load(schema, function);
+        self.store(function);
+    }
+    /// Consumes a single-word `EqRef` call result into this local.
+    pub(crate) fn store_eq_call(&self, result: GcEqCallResult, function: &mut Function) {
+        let GcEqCallResult { .. } = result;
+        self.store(function);
+    }
+    /// Pushes `1` if this packed `eqref` holds `undefined`, `0` otherwise.
+    pub(crate) fn is_undefined(&self, schema: &RuntimeSchema, function: &mut Function) {
+        self.load(function);
+        let _ = schema.packed_undefined(function);
+        function.instruction(&Instruction::RefEq);
+    }
+    /// Pushes `1` if this packed `eqref` holds `null`, `0` otherwise.
+    pub(crate) fn is_null_value(&self, schema: &RuntimeSchema, function: &mut Function) {
+        self.load(function);
+        let _ = schema.packed_null(function);
+        function.instruction(&Instruction::RefEq);
+    }
+    /// Pushes `1` if this packed `eqref` holds `undefined` or `null`.
+    pub(crate) fn is_nullish(&self, schema: &RuntimeSchema, function: &mut Function) {
+        self.is_undefined(schema, function);
+        self.is_null_value(schema, function);
+        function.instruction(&Instruction::I32Or);
+    }
+    /// Pushes `1` if this packed `eqref` holds a non-null `T` reference.
+    pub(crate) fn test_reference<T: GcHeapType>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        self.load(function);
+        function.instruction(&Instruction::RefTestNonNull(
+            schema
+                .reference_type::<T>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+    }
+    /// Casts this packed `eqref` to a non-null `T` reference.
+    pub(crate) fn cast_reference<T: JavaScriptReference>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<T> {
+        self.load(function);
+        function.instruction(&Instruction::RefCastNonNull(
+            schema
+                .reference_type::<T>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
+    }
+    /// Runs `then` with the proved sealed `T` reference when this packed `eqref`
+    /// holds one.
+    pub(crate) fn if_sealed_reference<T: JavaScriptReference>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut Function),
+    ) {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        match try_if_cast::<T, core::convert::Infallible>(
+            Instruction::LocalGet(self.index),
+            RefType::EQREF,
+            schema,
+            function,
+            |matched, function| {
+                then(matched, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
+    }
+    /// Runs `then` with the proved sealed `T` reference when this packed `eqref`
+    /// holds one, or `otherwise` for every other value, null included.
+    pub(crate) fn if_sealed_reference_else<T: JavaScriptReference, C>(
+        &self,
+        schema: &RuntimeSchema,
+        context: &mut C,
+        function: &mut Function,
+        then: impl FnOnce(GcStackReference<T>, &mut C, &mut Function),
+        otherwise: impl FnOnce(&mut C, &mut Function),
+    ) {
+        assert!(
+            T::LAYOUT.sealed_descendants().is_empty(),
+            "one inline test identifies only a sealed layout"
+        );
+        match try_if_cast_else::<T, C, core::convert::Infallible>(
+            Instruction::LocalGet(self.index),
+            RefType::EQREF,
+            schema,
+            context,
+            function,
+            |matched, context, function| {
+                then(matched, context, function);
+                Ok(())
+            },
+            |context, function| {
+                otherwise(context, function);
+                Ok(())
+            },
+        ) {
+            Ok(()) => {}
+            Err(never) => match never {},
+        }
     }
     /// Clears a parameter-owned local and returns its slot.
     pub(crate) fn release(self, function: &mut Function) {
@@ -2342,9 +2468,37 @@ impl ValueLocals {
         self.scalar.store(function);
         self.tag.store(function);
     }
-    pub(crate) fn store_value_call(&self, result: GcValueCallResult, function: &mut Function) {
-        let GcValueCallResult { .. } = result;
-        self.store_value_result(function);
+    pub(crate) fn store_eq_call(
+        &self,
+        result: GcEqCallResult,
+        schema: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        function: &mut Function,
+    ) {
+        let GcEqCallResult { .. } = result;
+        let packed = schema.reserve_eqref_local(function);
+        packed.store(function);
+        if let Some(base) = helper_base {
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            let done = function.label_depth();
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            let slow = function.label_depth();
+            unpack_eqref_inline_fast_or_branch(&packed, self, slow, schema, function);
+            function.branch_to_label(done);
+            function.instruction(&Instruction::End);
+            function.rarely_reached();
+            schema
+                .call_helper(
+                    crate::runtime_helpers::PackedEqUnpackArguments::new(&packed),
+                    base,
+                    function,
+                )
+                .store(self, function);
+            function.instruction(&Instruction::End);
+        } else {
+            unpack_eqref_into_value(&packed, self, schema, function);
+        }
+        packed.release(function);
     }
     pub(crate) fn store_call_result(
         &self,
@@ -2447,8 +2601,14 @@ impl CompletionLocals {
         self.value
             .store_call_result(self.kind, self.target, function);
     }
-    pub(crate) fn store_value_call(&self, result: GcValueCallResult, function: &mut Function) {
-        self.value.store_value_call(result, function);
+    pub(crate) fn store_eq_call(
+        &self,
+        result: GcEqCallResult,
+        schema: &RuntimeSchema,
+        helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        function: &mut Function,
+    ) {
+        self.value.store_eq_call(result, schema, helper_base, function);
         self.set_kind(crate::emit::CompletionKind::Normal, function);
         self.target.set_constant(0, function);
     }
@@ -2474,12 +2634,12 @@ impl GcCallResult {
     }
 }
 
-/// Created only by a call whose registered result is the 3-lane Value ABI
+/// Created only by a call whose registered result is the single-word EqRef ABI
 /// (ordinary JS callables, whose abrupt throws unwind via `$t0`).
-pub(crate) struct GcValueCallResult {
+pub(crate) struct GcEqCallResult {
     private: (),
 }
-impl GcValueCallResult {
+impl GcEqCallResult {
     pub(super) fn emitted() -> Self {
         Self { private: () }
     }
@@ -2819,6 +2979,11 @@ impl RuntimeSchema {
         GcStackReference::new()
     }
 
+    #[cfg(test)]
+    pub(crate) fn packed_undefined_global(&self) -> u32 {
+        self.packed_primitives.undefined_index()
+    }
+
     pub(crate) fn packed_null(&self, function: &mut Function) -> GcStackReference<PackedPrimitive> {
         function.instruction(&Instruction::GlobalGet(
             self.packed_primitives.null_index(),
@@ -3117,6 +3282,40 @@ impl RuntimeSchema {
         realm.load(self, function);
         emit_root_set(function, self.current_realm);
     }
+    /// Saves the active `current_realm` root (allowing null during early
+    /// bootstrap) so a JS exception catch boundary can restore it on unwind.
+    pub(crate) fn save_current_realm_nullable(
+        &self,
+        function: &mut Function,
+    ) -> GcLocal<RealmRecord, Nullable> {
+        emit_root_get(function, self.current_realm);
+        self.reserve_gc_local::<RealmRecord, Nullable>(function)
+            .initialize(GcStackReference::new(), function)
+    }
+    pub(crate) fn restore_current_realm_nullable(
+        &self,
+        realm: &GcLocal<RealmRecord, Nullable>,
+        function: &mut Function,
+    ) {
+        realm.load(self, function);
+        emit_root_set(function, self.current_realm);
+    }
+    /// Saves `active_source_function` so a JS exception catch boundary can
+    /// restore it on unwind without per-call-site `try_table (catch_all_ref)`.
+    pub(crate) fn save_active_source_function_nullable(
+        &self,
+        function: &mut Function,
+    ) -> GcLocal<FunctionObject, Nullable> {
+        self.reserve_gc_local::<FunctionObject, Nullable>(function)
+            .initialize(self.load_active_source_function(function), function)
+    }
+    pub(crate) fn restore_active_source_function_nullable(
+        &self,
+        callable: &GcLocal<FunctionObject, Nullable>,
+        function: &mut Function,
+    ) {
+        self.replace_active_source_function(callable, function);
+    }
     pub(crate) fn clear_throw_diagnostic(
         &self,
         role: crate::module::ThrowDiagnosticRole,
@@ -3264,7 +3463,7 @@ impl RuntimeSchema {
                 entry.body(),
                 crate::function_entry::PlannedBodyEntry::Ordinary(_)
             ),
-            "ordinary entries return 3-lane Value ABI, not Completion"
+            "ordinary entries return single-word EqRef ABI, not Completion"
         );
         entry.emit_direct_call_instruction(function);
         GcCallResult::emitted()
@@ -3273,24 +3472,24 @@ impl RuntimeSchema {
         &self,
         entry: &crate::function_entry::PlannedFunctionEntry,
         function: &mut Function,
-    ) -> GcValueCallResult {
+    ) -> GcEqCallResult {
         assert!(
             matches!(
                 entry.body(),
                 crate::function_entry::PlannedBodyEntry::Ordinary(_)
             ),
-            "only ordinary entries return 3-lane Value ABI"
+            "only ordinary entries return single-word EqRef ABI"
         );
         entry.emit_direct_call_instruction(function);
-        GcValueCallResult::emitted()
+        GcEqCallResult::emitted()
     }
     pub(crate) fn call_local_arguments_entry(
         &self,
         entry: &crate::function_entry::PlannedLocalArgumentsEntry,
         function: &mut Function,
-    ) -> GcValueCallResult {
+    ) -> GcEqCallResult {
         entry.emit_direct_call_instruction(function);
-        GcValueCallResult::emitted()
+        GcEqCallResult::emitted()
     }
     pub(crate) fn call_completion_reference<R: GcCompletionEntryRole>(
         &self,
@@ -3301,26 +3500,28 @@ impl RuntimeSchema {
         function.instruction(&Instruction::CallRef(R::SIGNATURE.type_index()));
         GcCallResult::emitted()
     }
-    pub(crate) fn call_value_reference<R: GcValueEntryRole>(
+    pub(crate) fn call_eq_reference<R: GcEqEntryRole>(
         &self,
         callee: &FunctionLocal<R>,
         function: &mut Function,
-    ) -> GcValueCallResult {
+    ) -> GcEqCallResult {
         callee.load(function);
         function.instruction(&Instruction::CallRef(R::SIGNATURE.type_index()));
-        GcValueCallResult::emitted()
+        GcEqCallResult::emitted()
     }
-    /// Emits a `Value`-ABI call (including its argument pushes) wrapped in
-    /// `try_table (catch 0 $caught)`, storing normal 3-lane results as `Normal`
-    /// and caught `$t0` throws as `Throw` into `destination` (restoring any
-    /// active counted native recursion depth on catch).
-    pub(crate) fn emit_value_call_catching(
+    /// Emits a single-word `EqRef`-ABI call (including its argument pushes)
+    /// wrapped in `try_table (catch 0 $caught)`, unpacking normal `EqRef`
+    /// results as `Normal` and caught `$t0` throws as `Throw` into
+    /// `destination` (restoring any active counted native recursion depth).
+    pub(crate) fn emit_eq_call_catching(
         &self,
         destination: &CompletionLocals,
         helper_base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
         function: &mut Function,
-        emit_call: impl FnOnce(&mut Function) -> GcValueCallResult,
+        emit_call: impl FnOnce(&mut Function) -> GcEqCallResult,
     ) {
+        let saved_realm = self.save_current_realm_nullable(function);
+        let saved_active_fn = self.save_active_source_function_nullable(function);
         let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
             let saved = self.reserve_i32_local(function);
             function.instruction(&Instruction::GlobalGet(depth_global));
@@ -3338,10 +3539,12 @@ impl RuntimeSchema {
             }]),
         ));
         let result = emit_call(function);
-        destination.store_value_call(result, function);
+        destination.store_eq_call(result, self, helper_base, function);
         function.instruction(&Instruction::End);
         function.branch_to_label(done);
         function.instruction(&Instruction::End);
+        self.restore_current_realm_nullable(&saved_realm, function);
+        self.restore_active_source_function_nullable(&saved_active_fn, function);
         if let Some((depth_global, saved)) = saved_counted_depth {
             saved.load(function);
             function.instruction(&Instruction::GlobalSet(depth_global));
@@ -3351,9 +3554,11 @@ impl RuntimeSchema {
         if let Some((_, saved)) = saved_counted_depth {
             self.release_i32_local(saved, function);
         }
+        saved_active_fn.clear(function);
+        saved_realm.clear(function);
     }
 
-    /// Ordinary JavaScript/native bodies return the 3-lane Value ABI.
+    /// Ordinary JavaScript/native bodies return the single-word EqRef ABI.
     /// Resumable entries retain their activation-specific call continuation.
     #[allow(dead_code)]
     pub(crate) fn return_call_ordinary_reference(
@@ -3365,6 +3570,18 @@ impl RuntimeSchema {
         function.instruction(&Instruction::ReturnCallRef(
             OrdinaryCallable::SIGNATURE.type_index(),
         ));
+    }
+
+    /// Casts a top-of-stack `eqref` to a non-null concrete GC layout `T`.
+    pub(crate) fn cast_top_eqref<T: GcHeapType>(
+        &self,
+        function: &mut Function,
+    ) -> GcStackReference<T> {
+        function.instruction(&Instruction::RefCastNonNull(
+            self.reference_type::<T>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
     }
 
     /// Consumes only a registered typed helper's already-emitted reference.
@@ -3601,19 +3818,19 @@ impl RuntimeSchema {
         GcStackReference::new()
     }
 
-    /// The counted narrow entry's vector route shares a physical eqref
-    /// operand with the ordinary narrow signature.
+    /// The counted narrow entry's vector route passes the nullable `ValueArray`
+    /// in parameter 3 (`new_target_or_vector: eqref`).
     pub(crate) fn load_counted_narrow_vector(
         &self,
         function: &mut Function,
     ) -> GcStackReference<ValueArray, Nullable> {
-        let vector = self.parameter_eqref(6, function);
+        let vector = self.parameter_eqref(3, function);
         vector.load(function);
         function.instruction(&Instruction::RefCastNullable(
             self.reference_type::<ValueArray>(GcNullability::Nullable)
                 .heap_type,
         ));
-        vector.clear(function);
+        vector.release(function);
         GcStackReference::new()
     }
 

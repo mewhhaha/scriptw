@@ -92,27 +92,89 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let left = schema.reserve_value_local(function);
         let right = schema.reserve_value_local(function);
-        let result = schema.reserve_completion(function);
         match (!self.compact_source_operations())
             .then(|| StringAddSite::for_operands(lhs, rhs))
             .flatten()
         {
             Some(site) => {
-                self.compile_string_add_site(site, lhs, rhs, &left, &right, &result, function)?
+                let result = schema.reserve_completion(function);
+                self.compile_string_add_site(site, lhs, rhs, &left, &right, &result, function)?;
+                right.clear(function);
+                left.clear(function);
+                self.finish_coercive_add_completion(&result, function)?;
+                output.copy_from(result.value(), function);
+                result.clear(function);
             }
             None => {
                 // Both GetValue operations complete before the first
                 // ToPrimitive call.
                 self.compile_expr_to_value(lhs, &left, function)?;
                 self.compile_expr_to_value(rhs, &right, function)?;
-                self.emit_coercive_add_completion_from_values(&left, &right, &result, function)?;
+                self.emit_coercive_add_to_value(&left, &right, output, function)?;
+                right.clear(function);
+                left.clear(function);
             }
         }
-        right.clear(function);
-        left.clear(function);
-        self.finish_coercive_add_completion(&result, function)?;
-        output.copy_from(result.value(), function);
-        result.clear(function);
+        Ok(())
+    }
+
+    fn emit_coercive_add_to_value(
+        &mut self,
+        left: &ValueLocals,
+        right: &ValueLocals,
+        output: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        if self.functions.property_access.shares_loops() {
+            let realm = self.emit_execution_realm(function);
+            self.emit_call_value_helper_or_propagate(
+                CoerciveAddArguments::new(
+                    left,
+                    right,
+                    &realm,
+                    self.current_environment(),
+                    self.current_program(),
+                ),
+                output,
+                function,
+            )?;
+            realm.clear(function);
+            return Ok(());
+        }
+        left.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
+        function.instruction(&Instruction::I32Eq);
+        right.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number as i32));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::I32And);
+        self.open_frame(ControlFrameKind::If, function);
+        left.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        right.scalar().load(function);
+        function.instruction(&Instruction::F64ReinterpretI64);
+        function.instruction(&Instruction::F64Add);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        output.scalar().store(function);
+        output.set_number(output.scalar(), function);
+        function.instruction(&Instruction::Else);
+        // Operands that are not both Numbers go to R's complete addition.
+        function.rarely_reached();
+        let realm = self.emit_execution_realm(function);
+        self.emit_call_value_helper_or_propagate(
+            CoerciveAddArguments::new(
+                left,
+                right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            output,
+            function,
+        )?;
+        realm.clear(function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
         Ok(())
     }
 
@@ -150,20 +212,20 @@ impl FunctionBuilder<'_> {
         // Operands that are not both Numbers go to R's complete addition.
         function.rarely_reached();
         let realm = self.emit_execution_realm(function);
-        self.runtime_schema()
-            .call_helper(
-                CoerciveAddArguments::new(
-                    left,
-                    right,
-                    &realm,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(result, function);
+        self.emit_call_value_helper_or_propagate(
+            CoerciveAddArguments::new(
+                left,
+                right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            result.value(),
+            function,
+        )?;
         realm.clear(function);
+        result.set_kind(CompletionKind::Normal, function);
+        result.target().set_constant(0, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         Ok(())
@@ -329,7 +391,6 @@ impl FunctionBuilder<'_> {
                 self.emit_coercive_add_kernel_call(&inner_left, &inner_right, result, function)?;
                 inner_right.reference().clear(function);
                 inner_left.reference().clear(function);
-                self.finish_coercive_add_completion(result, function)?;
                 left.copy_from(result.value(), function);
                 self.pop_control(ControlFrameKind::Block);
                 function.instruction(&Instruction::End);
@@ -655,20 +716,20 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let realm = self.emit_execution_realm(function);
-        self.runtime_schema()
-            .call_helper(
-                CoerciveAddArguments::new(
-                    left,
-                    right,
-                    &realm,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                self.runtime_helper_base()?,
-                function,
-            )
-            .store(result, function);
+        self.emit_call_value_helper_or_propagate(
+            CoerciveAddArguments::new(
+                left,
+                right,
+                &realm,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            result.value(),
+            function,
+        )?;
         realm.clear(function);
+        result.set_kind(CompletionKind::Normal, function);
+        result.target().set_constant(0, function);
         Ok(())
     }
 
@@ -1027,7 +1088,7 @@ impl FunctionBuilder<'_> {
         self.pop_scope();
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
-        self.completion().emit(&mut function);
+        self.emit_completion_return_values(self.completion(), &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }
@@ -1106,17 +1167,16 @@ impl FunctionBuilder<'_> {
         fused.clear(&mut function);
         self.emit_branch_to_target(done, &mut function);
         function.instruction(&Instruction::Else);
-        schema
-            .call_helper(
-                crate::runtime_helpers::ValueToStringArguments::new(
-                    &parameters.right,
-                    self.current_environment(),
-                    self.current_program(),
-                ),
-                helper_base,
-                &mut function,
-            )
-            .store(&pending, &mut function);
+        schema.call_value_helper_catching(
+            crate::runtime_helpers::ValueToStringArguments::new(
+                &parameters.right,
+                self.current_environment(),
+                self.current_program(),
+            ),
+            &pending,
+            helper_base,
+            &mut function,
+        );
         pending.kind().load(&mut function);
         function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
         function.instruction(&Instruction::I32Eq);
@@ -1184,7 +1244,7 @@ impl FunctionBuilder<'_> {
         self.clear_helper_execution_realm(&mut function);
         self.clear_entry_program(&mut function);
         parameters.release(&mut function);
-        self.completion().emit(&mut function);
+        self.emit_completion_return_values(self.completion(), &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }
@@ -1214,7 +1274,7 @@ impl FunctionBuilder<'_> {
         self.pop_scope();
         self.clear_helper_execution_realm(&mut function);
         parameters.release(&mut function);
-        self.completion().emit(&mut function);
+        self.emit_completion_return_values(self.completion(), &mut function);
         function.instruction(&Instruction::End);
         Ok(self.finish_function(function))
     }

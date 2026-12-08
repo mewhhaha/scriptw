@@ -123,8 +123,13 @@ pub(crate) struct LocalBindingId {
     ordinal: usize,
 }
 
+pub(crate) enum LocalBindingStorage {
+    Unboxed(ValueLocals),
+    Packed(EqRefLocal),
+}
+
 pub(crate) struct LocalBindingLocals {
-    value: ValueLocals,
+    storage: LocalBindingStorage,
     initialization: LocalBindingInitialization,
     role: LocalBindingRole,
 }
@@ -146,8 +151,23 @@ enum LocalBindingRole {
     CompilerTemporary,
 }
 impl LocalBindingLocals {
-    pub(crate) fn value(&self) -> &ValueLocals {
-        &self.value
+    pub(crate) fn storage(&self) -> &LocalBindingStorage {
+        &self.storage
+    }
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self.storage, LocalBindingStorage::Packed(_))
+    }
+    pub(crate) fn unboxed_value(&self) -> Option<&ValueLocals> {
+        match &self.storage {
+            LocalBindingStorage::Unboxed(value) => Some(value),
+            LocalBindingStorage::Packed(_) => None,
+        }
+    }
+    pub(crate) fn packed_eq(&self) -> Option<&EqRefLocal> {
+        match &self.storage {
+            LocalBindingStorage::Packed(eq) => Some(eq),
+            LocalBindingStorage::Unboxed(_) => None,
+        }
     }
     pub(crate) fn is_unchecked_lexical(&self) -> bool {
         matches!(
@@ -195,12 +215,14 @@ pub(crate) enum ReturnAbi {
     ProgramInstance,
 }
 
-/// Whether this emitted Wasm function returns a 5-lane `COMPLETION_TYPES` tuple
-/// or a 3-lane `VALUE_TYPES` tuple (signaling throws via `JsThrowValue` / `$t0`).
+/// Return ABI of an emitted Wasm function. Throwing variants (`EqRef`, `Value`,
+/// `I32`) signal abrupt JS throws via `JsThrowValue` / `JsThrowEqRef` (`$t0`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FunctionReturnAbi {
     Completion,
+    EqRef,
     Value,
+    I32,
 }
 
 /// Active `try_table (catch 0)` catch region paired with an enclosing JS
@@ -210,6 +232,8 @@ pub(crate) struct JsThrowCatchRegion {
     no_exn: LabelDepth,
     saved_env: GcLocal<Environment, Nullable>,
     saved_private_env: GcLocal<PrivateEnvironment, Nullable>,
+    saved_realm: GcLocal<RealmRecord, Nullable>,
+    saved_active_fn: GcLocal<FunctionObject, Nullable>,
     saved_counted_depth: Option<(u32, I32Local)>,
 }
 
@@ -248,15 +272,14 @@ impl<'a> FunctionModuleState<'a> {
                     crate::function_entry::PlannedBodyEntry::Ordinary(_)
                 ) =>
             {
-                FunctionReturnAbi::Value
+                FunctionReturnAbi::EqRef
             }
-            Self::RuntimeOperation(RuntimeHelperId::ProxyCall | RuntimeHelperId::FunctionCall) => {
-                FunctionReturnAbi::Value
-            }
+            Self::RuntimeOperation(helper) => helper
+                .throwing_return_abi()
+                .unwrap_or(FunctionReturnAbi::Completion),
             Self::Internal(_)
             | Self::Main(_, _)
             | Self::PreparedScript(_, _)
-            | Self::RuntimeOperation(_)
             | Self::ProgramInitialize => FunctionReturnAbi::Completion,
         }
     }
@@ -1269,6 +1292,13 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
+    /// Non-escaping local bindings stay unboxed 3-lane `ValueLocals` in Wasm
+    /// registers: packing them into `EqRefLocal` saves zero heap bytes while
+    /// forcing pack/unpack boundaries on every expression and control-flow read.
+    pub(crate) fn should_pack_local_binding(&self, _kind: ValueKind) -> bool {
+        false
+    }
+
     pub(crate) fn allocate_local_binding(
         &mut self,
         _mode: scriptw_ir::BindingMode,
@@ -1283,7 +1313,29 @@ impl<'a> FunctionBuilder<'a> {
             ordinal: self.local_bindings.len(),
         };
         self.local_bindings.push(Some(LocalBindingLocals {
-            value,
+            storage: LocalBindingStorage::Unboxed(value),
+            initialization: LocalBindingInitialization::Checked(initialized),
+            role: LocalBindingRole::Source {
+                private_argument_list: None,
+            },
+        }));
+        BindingStorage::Local(id)
+    }
+    pub(crate) fn allocate_packed_local_binding(
+        &mut self,
+        _mode: scriptw_ir::BindingMode,
+        function: &mut Function,
+    ) -> BindingStorage {
+        let eq = self.schema.reserve_eqref_local(function);
+        eq.set_undefined(self.schema, function);
+        let initialized = self.schema.reserve_i32_local(function);
+        function.instruction(&Instruction::I32Const(0));
+        initialized.store(function);
+        let id = LocalBindingId {
+            ordinal: self.local_bindings.len(),
+        };
+        self.local_bindings.push(Some(LocalBindingLocals {
+            storage: LocalBindingStorage::Packed(eq),
             initialization: LocalBindingInitialization::Checked(initialized),
             role: LocalBindingRole::Source {
                 private_argument_list: None,
@@ -1304,7 +1356,25 @@ impl<'a> FunctionBuilder<'a> {
             ordinal: self.local_bindings.len(),
         };
         self.local_bindings.push(Some(LocalBindingLocals {
-            value,
+            storage: LocalBindingStorage::Unboxed(value),
+            initialization: LocalBindingInitialization::GuaranteedBeforeUse,
+            role: LocalBindingRole::Source {
+                private_argument_list: None,
+            },
+        }));
+        BindingStorage::Local(id)
+    }
+    pub(crate) fn allocate_packed_unchecked_lexical_binding(
+        &mut self,
+        function: &mut Function,
+    ) -> BindingStorage {
+        let eq = self.schema.reserve_eqref_local(function);
+        eq.set_undefined(self.schema, function);
+        let id = LocalBindingId {
+            ordinal: self.local_bindings.len(),
+        };
+        self.local_bindings.push(Some(LocalBindingLocals {
+            storage: LocalBindingStorage::Packed(eq),
             initialization: LocalBindingInitialization::GuaranteedBeforeUse,
             role: LocalBindingRole::Source {
                 private_argument_list: None,
@@ -1314,6 +1384,10 @@ impl<'a> FunctionBuilder<'a> {
     }
     /// FunctionDeclarationInstantiation initializes every new local var to
     /// undefined before its name becomes visible to source body emission.
+    /// Hoisted `var` bindings stay unboxed `ValueLocals` because hoisted
+    /// declarations lack `ValueKind::Number` annotations at entry and
+    /// unboxed locals avoid `PackedEqUnpack` overhead on legacy numeric
+    /// `var` chains (`if/else if`, large arithmetic chains).
     pub(crate) fn allocate_initialized_var_binding(
         &mut self,
         function: &mut Function,
@@ -1324,7 +1398,7 @@ impl<'a> FunctionBuilder<'a> {
             ordinal: self.local_bindings.len(),
         };
         self.local_bindings.push(Some(LocalBindingLocals {
-            value,
+            storage: LocalBindingStorage::Unboxed(value),
             initialization: LocalBindingInitialization::HoistedVar,
             role: LocalBindingRole::Source {
                 private_argument_list: None,
@@ -1345,7 +1419,24 @@ impl<'a> FunctionBuilder<'a> {
             ordinal: self.local_bindings.len(),
         };
         self.local_bindings.push(Some(LocalBindingLocals {
-            value,
+            storage: LocalBindingStorage::Unboxed(value),
+            initialization: LocalBindingInitialization::CompilerTemporary,
+            role: LocalBindingRole::CompilerTemporary,
+        }));
+        BindingStorage::Local(id)
+    }
+    pub(crate) fn allocate_packed_compiler_temporary_binding(
+        &mut self,
+        source: &EqRefLocal,
+        function: &mut Function,
+    ) -> BindingStorage {
+        let eq = self.schema.reserve_eqref_local(function);
+        eq.copy_from(source, function);
+        let id = LocalBindingId {
+            ordinal: self.local_bindings.len(),
+        };
+        self.local_bindings.push(Some(LocalBindingLocals {
+            storage: LocalBindingStorage::Packed(eq),
             initialization: LocalBindingInitialization::CompilerTemporary,
             role: LocalBindingRole::CompilerTemporary,
         }));
@@ -1355,6 +1446,191 @@ impl<'a> FunctionBuilder<'a> {
         self.local_bindings[id.ordinal]
             .as_ref()
             .expect("live local binding owner")
+    }
+    pub(crate) fn emit_read_local_binding_into_value(
+        &self,
+        id: LocalBindingId,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => destination.copy_from(value, function),
+            LocalBindingStorage::Packed(eq) => {
+                self.emit_unpack_eqref_into_value(eq, destination, function)
+            }
+        }
+    }
+    pub(crate) fn emit_read_local_binding_into_packed_eq(
+        &self,
+        id: LocalBindingId,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Packed(eq) => destination.copy_from(eq, function),
+            LocalBindingStorage::Unboxed(value) => {
+                self.emit_pack_value_to_eqref(value, destination, function)
+            }
+        }
+    }
+    pub(crate) fn emit_write_local_binding_from_value(
+        &self,
+        id: LocalBindingId,
+        source: &ValueLocals,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => value.copy_from(source, function),
+            LocalBindingStorage::Packed(eq) => self.emit_pack_value_to_eqref(source, eq, function),
+        }
+    }
+    pub(crate) fn emit_write_local_binding_from_packed_eq(
+        &self,
+        id: LocalBindingId,
+        source: &EqRefLocal,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Packed(eq) => eq.copy_from(source, function),
+            LocalBindingStorage::Unboxed(value) => {
+                self.emit_unpack_eqref_into_value(source, value, function)
+            }
+        }
+    }
+    pub(crate) fn emit_set_local_binding_undefined(
+        &self,
+        id: LocalBindingId,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => value.set_undefined(function),
+            LocalBindingStorage::Packed(eq) => eq.set_undefined(self.schema, function),
+        }
+    }
+    /// Unpacks a packed `eqref` holding a JS Number (`i31ref` Smi or `BoxedNumber`)
+    /// into IEEE-754 f64 bits in `dest`, branching to `miss` (empty stack) on
+    /// any non-Number value.
+    pub(crate) fn emit_unpack_eqref_number_bits_or_branch(
+        &self,
+        source: &EqRefLocal,
+        dest: I64Local,
+        miss: LabelDepth,
+        function: &mut Function,
+    ) {
+        let schema = self.schema;
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::I64)));
+        let done = function.label_depth();
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+            wasm_encoder::RefType::EQREF,
+        ))));
+        let not_smi = function.label_depth();
+        source.load(function);
+        function.branch_on_cast_fail_to_label(
+            not_smi,
+            wasm_encoder::RefType::EQREF,
+            wasm_encoder::RefType {
+                nullable: false,
+                heap_type: wasm_encoder::HeapType::Abstract {
+                    shared: false,
+                    ty: wasm_encoder::AbstractHeapType::I31,
+                },
+            },
+        );
+        function.instruction(&Instruction::I31GetS);
+        function.instruction(&Instruction::F64ConvertI32S);
+        function.instruction(&Instruction::I64ReinterpretF64);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+        function.instruction(&Instruction::Drop);
+        let boxed = source.cast_or_branch::<BoxedNumber>(schema, miss, function);
+        schema
+            .field(BoxedNumberSchema::BITS)
+            .read_top(boxed, function);
+        function.instruction(&Instruction::End);
+        dest.store(function);
+    }
+    /// Reads IEEE-754 f64 bits from a local binding, branching to `miss` if the
+    /// local does not currently hold a Number.
+    pub(crate) fn emit_read_local_binding_number_bits_or_branch(
+        &self,
+        id: LocalBindingId,
+        dest: I64Local,
+        miss: LabelDepth,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => {
+                value.tag().load(function);
+                function.instruction(&Instruction::I32Const(ValueKind::Number.tag()));
+                function.instruction(&Instruction::I32Ne);
+                function.branch_if_to_label(miss);
+                value.scalar().load(function);
+                dest.store(function);
+            }
+            LocalBindingStorage::Packed(eq) => {
+                self.emit_unpack_eqref_number_bits_or_branch(eq, dest, miss, function);
+            }
+        }
+    }
+    /// Reads IEEE-754 f64 bits from a local binding statically proved to hold a Number.
+    pub(crate) fn emit_read_local_binding_scalar_number_bits(
+        &self,
+        id: LocalBindingId,
+        dest: I64Local,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => {
+                value.scalar().load(function);
+                dest.store(function);
+            }
+            LocalBindingStorage::Packed(eq) => {
+                let schema = self.schema;
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::I64)));
+                let done = function.label_depth();
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EQREF,
+                ))));
+                let not_smi = function.label_depth();
+                eq.load(function);
+                function.branch_on_cast_fail_to_label(
+                    not_smi,
+                    wasm_encoder::RefType::EQREF,
+                    wasm_encoder::RefType {
+                        nullable: false,
+                        heap_type: wasm_encoder::HeapType::Abstract {
+                            shared: false,
+                            ty: wasm_encoder::AbstractHeapType::I31,
+                        },
+                    },
+                );
+                function.instruction(&Instruction::I31GetS);
+                function.instruction(&Instruction::F64ConvertI32S);
+                function.instruction(&Instruction::I64ReinterpretF64);
+                function.branch_to_label(done);
+                function.instruction(&Instruction::End);
+                let boxed = schema.cast_top_eqref::<BoxedNumber>(function);
+                schema
+                    .field(BoxedNumberSchema::BITS)
+                    .read_top(boxed, function);
+                function.instruction(&Instruction::End);
+                dest.store(function);
+            }
+        }
+    }
+    /// Writes IEEE-754 f64 bits back to a local binding.
+    pub(crate) fn emit_write_local_binding_number_bits(
+        &self,
+        id: LocalBindingId,
+        bits: I64Local,
+        function: &mut Function,
+    ) {
+        match self.local_binding(id).storage() {
+            LocalBindingStorage::Unboxed(value) => value.set_number(bits, function),
+            LocalBindingStorage::Packed(eq) => {
+                self.emit_pack_number_bits_to_eqref(bits, eq, function)
+            }
+        }
     }
     pub(crate) fn release_local_binding(&mut self, id: LocalBindingId, function: &mut Function) {
         let binding = self.local_bindings[id.ordinal]
@@ -1370,7 +1646,10 @@ impl<'a> FunctionBuilder<'a> {
         if let Some(initialized) = initialized {
             self.schema.release_i32_local(initialized, function);
         }
-        binding.value.clear(function);
+        match binding.storage {
+            LocalBindingStorage::Unboxed(value) => value.clear(function),
+            LocalBindingStorage::Packed(eq) => eq.release(function),
+        }
     }
     /// The paired IR capture has compiler-private storage. Its ValueArray is
     /// never encoded as a JavaScript Array or a StoredValue reference.
@@ -2701,20 +2980,28 @@ impl<'a> FunctionBuilder<'a> {
         self.completion_exit.return_abi()
     }
 
-    pub(crate) const fn is_value_return_abi(&self) -> bool {
-        matches!(self.function_return_abi, FunctionReturnAbi::Value)
+    pub(crate) const fn function_return_abi(&self) -> FunctionReturnAbi {
+        self.function_return_abi
     }
 
-    /// Whether a `Value`-ABI JS call at this point can let a thrown `$t0`
-    /// propagate directly (zero per-call `try_table`) rather than catching it
-    /// into a `CompletionLocals`.
+    pub(crate) const fn is_eq_return_abi(&self) -> bool {
+        matches!(self.function_return_abi, FunctionReturnAbi::EqRef)
+    }
+
+    pub(crate) const fn is_throwing_return_abi(&self) -> bool {
+        !matches!(self.function_return_abi, FunctionReturnAbi::Completion)
+    }
+
+    /// Whether a throwing `$t0` JS call or helper at this point can let a thrown
+    /// `$t0` propagate directly (zero per-call `try_table`) rather than catching
+    /// it into a `CompletionLocals`.
     pub(crate) fn can_emit_throwing_js_call(&self) -> bool {
         if !self.uses_heap || self.runtime_helper_base.is_none() {
             return false;
         }
         match self.active_throw_target() {
             None => {
-                self.is_value_return_abi()
+                self.is_throwing_return_abi()
                     || self
                         .completion_exit
                         .main_job_checkpoint_target()
@@ -2726,58 +3013,320 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// Tail-calls `JsThrowValue` (signature `(Value) -> Value`, terminal via
-    /// `throw_ref`) to store `value` in `js_active_thrown_value` and throw the
-    /// cached `$t0` signal exception. Using `return_call` exits the current
-    /// `Value`-ABI frame immediately without re-entering its own `try_table`.
+    /// Throws a 3-lane `Value` via `JsThrowValue` (`$t0`). In `EqRef`-ABI
+    /// functions, tail-calls `JsThrowValue` directly; in `Value`/`I32`-ABI
+    /// throwing helpers (called outside any `$t0` catch region), emits
+    /// `call $js_throw_value; drop; unreachable;`.
     pub(crate) fn emit_js_throw_value(&self, value: &ValueLocals, function: &mut Function) {
         let base = self
             .runtime_helper_base
             .expect("throwing JS exception requires runtime helper base");
-        self.schema.return_call_value_helper(
-            crate::runtime_helpers::JsThrowValueArguments::new(value),
-            base,
-            function,
-        );
+        if self.is_eq_return_abi() {
+            self.schema.return_call_eq_helper(
+                crate::runtime_helpers::JsThrowValueArguments::new(value),
+                base,
+                function,
+            );
+        } else {
+            let _ = self.schema.call_helper(
+                crate::runtime_helpers::JsThrowValueArguments::new(value),
+                base,
+                function,
+            );
+            function.instruction(&Instruction::Drop);
+            function.instruction(&Instruction::Unreachable);
+        }
     }
 
-    /// Exits the current function with `completion`: for `Value`-ABI functions,
-    /// tail-throws via `JsThrowValue` when `kind == Throw` and returns 3-lane
-    /// `Value` otherwise; for `Completion`-ABI functions, returns 5-lane
-    /// `Completion`.
+    /// Throws a packed `EqRef` via `JsThrowEqRef` (`$t0`) without repacking.
+    pub(crate) fn emit_js_throw_eqref(&self, value: &EqRefLocal, function: &mut Function) {
+        let base = self
+            .runtime_helper_base
+            .expect("throwing JS exception requires runtime helper base");
+        if self.is_eq_return_abi() {
+            self.schema.return_call_eq_helper(
+                crate::runtime_helpers::JsThrowEqRefArguments::new(value),
+                base,
+                function,
+            );
+        } else {
+            let _ = self.schema.call_helper(
+                crate::runtime_helpers::JsThrowEqRefArguments::new(value),
+                base,
+                function,
+            );
+            function.instruction(&Instruction::Drop);
+            function.instruction(&Instruction::Unreachable);
+        }
+    }
+
+    /// Emits the function's return values for `completion` onto the Wasm stack
+    /// (without `Return`), throwing via `JsThrowValue` when `kind == Throw` in
+    /// any throwing-ABI body.
+    pub(crate) fn emit_completion_return_values(
+        &self,
+        completion: &CompletionLocals,
+        function: &mut Function,
+    ) {
+        match self.function_return_abi {
+            FunctionReturnAbi::Completion => {
+                completion.emit(function);
+            }
+            FunctionReturnAbi::EqRef => {
+                completion.kind().load(function);
+                function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+                function.instruction(&Instruction::I32Eq);
+                function.unlikely(&Instruction::If(BlockType::Empty));
+                self.emit_js_throw_value(completion.value(), function);
+                function.instruction(&Instruction::End);
+                if let Some(base) = self.runtime_helper_base {
+                    let _ = self.schema.call_helper(
+                        crate::runtime_helpers::PackedEqPackArguments::new(completion.value()),
+                        base,
+                        function,
+                    );
+                } else {
+                    crate::gc_types::pack_value_to_eqref_stack(
+                        completion.value(),
+                        self.schema,
+                        function,
+                    );
+                }
+            }
+            FunctionReturnAbi::Value => {
+                completion.kind().load(function);
+                function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+                function.instruction(&Instruction::I32Eq);
+                function.unlikely(&Instruction::If(BlockType::Empty));
+                self.emit_js_throw_value(completion.value(), function);
+                function.instruction(&Instruction::End);
+                completion.value().emit(function);
+            }
+            FunctionReturnAbi::I32 => {
+                completion.kind().load(function);
+                function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
+                function.instruction(&Instruction::I32Eq);
+                function.unlikely(&Instruction::If(BlockType::Empty));
+                self.emit_js_throw_value(completion.value(), function);
+                function.instruction(&Instruction::End);
+                completion.value().scalar().load(function);
+                function.instruction(&Instruction::I64Eqz);
+                function.instruction(&Instruction::I32Eqz);
+            }
+        }
+    }
+
+    /// Exits the current function with `completion`: throwing-ABI functions
+    /// throw via `JsThrowValue` when `kind == Throw` and return their native
+    /// result (`EqRef`, `Value`, or `I32`); `Completion`-ABI functions return
+    /// 5-lane `Completion`.
     pub(crate) fn emit_exit_value_or_throw(
         &self,
         completion: &CompletionLocals,
         function: &mut Function,
     ) {
-        if self.is_value_return_abi() {
-            completion.kind().load(function);
-            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-            function.instruction(&Instruction::I32Eq);
-            function.unlikely(&Instruction::If(BlockType::Empty));
-            self.emit_js_throw_value(completion.value(), function);
-            function.instruction(&Instruction::End);
-            completion.value().emit(function);
-            function.instruction(&Instruction::Return);
-        } else {
-            completion.emit(function);
-            function.instruction(&Instruction::Return);
-        }
+        self.emit_completion_return_values(completion, function);
+        function.instruction(&Instruction::Return);
     }
 
     /// Emits the final body return values onto the Wasm stack before `begin_exit`.
     pub(crate) fn emit_final_body_completion(&self, function: &mut Function) {
-        if self.is_value_return_abi() {
-            self.completion.kind().load(function);
-            function.instruction(&Instruction::I32Const(CompletionKind::Throw.code() as i32));
-            function.instruction(&Instruction::I32Eq);
-            function.unlikely(&Instruction::If(BlockType::Empty));
-            self.emit_js_throw_value(self.completion.value(), function);
-            function.instruction(&Instruction::End);
-            self.completion.value().emit(function);
+        self.emit_completion_return_values(&self.completion, function);
+    }
+
+    /// Calls a throwing `=> EqRef` helper, storing its packed result directly
+    /// into `destination` and propagating any throw to the active handler.
+    pub(crate) fn emit_entry_this_into_value(
+        &self,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let entry = self
+            .body_entry_locals()
+            .ok_or_else(|| EmitError::unsupported("missing callable entry"))?;
+        entry.copy_this_value_into_value(
+            destination,
+            self.schema,
+            self.runtime_helper_base,
+            function,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn emit_entry_new_target_into_value(
+        &self,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let entry = self
+            .body_entry_locals()
+            .ok_or_else(|| EmitError::unsupported("missing callable entry"))?;
+        entry.copy_new_target_into_value(
+            destination,
+            self.schema,
+            self.runtime_helper_base,
+            function,
+        );
+        Ok(())
+    }
+
+    pub(crate) fn emit_call_eq_helper_packed_or_propagate<
+        A: crate::runtime_helpers::HelperArguments<Result = crate::runtime_helpers::EqRefHelperResult>,
+    >(
+        &self,
+        arguments: A,
+        destination: &EqRefLocal,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        if self.can_emit_throwing_js_call() {
+            self.schema
+                .call_helper(arguments, base, function)
+                .store(destination, function);
         } else {
-            self.completion.emit(function);
+            let pending = self.schema.reserve_completion(function);
+            self.schema
+                .call_eq_helper_catching(arguments, &pending, base, function);
+            self.emit_propagate_pending_throw(&pending, &[], function);
+            self.emit_pack_value_to_eqref(pending.value(), destination, function);
+            pending.clear(function);
         }
+        Ok(())
+    }
+
+    pub(crate) fn is_builtin_guard_miss(&self) -> bool {
+        matches!(self.builtin_entry_guard, Some(BuiltinGuardRegion::Miss))
+    }
+
+    /// Calls a throwing `=> EqRef` helper, unpacking its normal result into
+    /// `destination: &ValueLocals` and propagating any throw to the active handler.
+    pub(crate) fn emit_call_eq_helper_value_or_propagate<
+        A: crate::runtime_helpers::HelperArguments<Result = crate::runtime_helpers::EqRefHelperResult>,
+    >(
+        &self,
+        arguments: A,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        if self.can_emit_throwing_js_call() {
+            if self.outline_packed_eq_unpack
+                && (!self.compares_string_lengths_inline || self.is_builtin_guard_miss())
+            {
+                self.schema
+                    .call_helper(arguments, base, function)
+                    .unpack_into_value(destination, base, function);
+            } else {
+                let packed = self.schema.reserve_eqref_local(function);
+                self.schema
+                    .call_helper(arguments, base, function)
+                    .store(&packed, function);
+                self.emit_unpack_eqref_fast_into_value(&packed, destination, function);
+                packed.release(function);
+            }
+        } else {
+            let pending = self.schema.reserve_completion(function);
+            self.schema
+                .call_eq_helper_catching(arguments, &pending, base, function);
+            self.emit_propagate_pending_throw(&pending, &[], function);
+            destination.copy_from(pending.value(), function);
+            pending.clear(function);
+        }
+        Ok(())
+    }
+
+    /// Calls a throwing `=> EqRef` helper whose hot path produces `expected`,
+    /// unpacking via a compact 1-check fast path (12–20 B Wasm) before falling
+    /// back to `helper::packed_eq_unpack` on unexpected layouts.
+    pub(crate) fn emit_call_eq_helper_expected_value_or_propagate<
+        A: crate::runtime_helpers::HelperArguments<Result = crate::runtime_helpers::EqRefHelperResult>,
+    >(
+        &self,
+        expected: crate::gc_types::ExpectedEqKind,
+        arguments: A,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        if self.can_emit_throwing_js_call() {
+            if self.outline_packed_eq_unpack
+                && (!self.compares_string_lengths_inline || self.is_builtin_guard_miss())
+            {
+                self.schema
+                    .call_helper(arguments, base, function)
+                    .unpack_into_value(destination, base, function);
+            } else {
+                let packed = self.schema.reserve_eqref_local(function);
+                self.schema
+                    .call_helper(arguments, base, function)
+                    .store(&packed, function);
+                self.emit_unpack_eqref_expected_into_value(expected, &packed, destination, function);
+                packed.release(function);
+            }
+        } else {
+            let pending = self.schema.reserve_completion(function);
+            self.schema
+                .call_eq_helper_catching(arguments, &pending, base, function);
+            self.emit_propagate_pending_throw(&pending, &[], function);
+            destination.copy_from(pending.value(), function);
+            pending.clear(function);
+        }
+        Ok(())
+    }
+
+    /// Calls a throwing `=> Value` helper, storing its normal result into
+    /// `destination: &ValueLocals` and propagating any throw to the active handler.
+    pub(crate) fn emit_call_value_helper_or_propagate<
+        A: crate::runtime_helpers::HelperArguments<Result = crate::runtime_helpers::ValueHelperResult>,
+    >(
+        &self,
+        arguments: A,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        if self.can_emit_throwing_js_call() {
+            self.schema
+                .call_helper(arguments, base, function)
+                .store(destination, function);
+        } else {
+            let pending = self.schema.reserve_completion(function);
+            self.schema
+                .call_value_helper_catching(arguments, &pending, base, function);
+            self.emit_propagate_pending_throw(&pending, &[], function);
+            destination.copy_from(pending.value(), function);
+            pending.clear(function);
+        }
+        Ok(())
+    }
+
+    /// Calls a throwing `=> I32` boolean helper, storing its boolean result
+    /// into `destination: &ValueLocals` and propagating any throw.
+    pub(crate) fn emit_call_i32_bool_helper_or_propagate<
+        A: crate::runtime_helpers::HelperArguments<Result = crate::runtime_helpers::I32HelperResult>,
+    >(
+        &self,
+        arguments: A,
+        destination: &ValueLocals,
+        function: &mut Function,
+    ) -> Result<(), EmitError> {
+        let base = self.runtime_helper_base()?;
+        if self.can_emit_throwing_js_call() {
+            let flag = self.schema.reserve_i32_local(function);
+            self.schema
+                .call_helper(arguments, base, function)
+                .store(flag, function);
+            destination.set_boolean(flag, function);
+            self.schema.release_i32_local(flag, function);
+        } else {
+            let pending = self.schema.reserve_completion(function);
+            self.schema
+                .call_i32_bool_helper_catching(arguments, &pending, base, function);
+            self.emit_propagate_pending_throw(&pending, &[], function);
+            destination.copy_from(pending.value(), function);
+            pending.clear(function);
+        }
+        Ok(())
     }
 
     /// Opens a `try_table (catch 0)` region that routes any uncaught `$t0` JS
@@ -2802,6 +3351,8 @@ impl<'a> FunctionBuilder<'a> {
                 self.current_private_environment.load(schema, function),
                 function,
             );
+        let saved_realm = schema.save_current_realm_nullable(function);
+        let saved_active_fn = schema.save_active_source_function_nullable(function);
         let saved_counted_depth = function.active_counted_call_depth().map(|depth_global| {
             let saved = schema.reserve_i32_local(function);
             function.instruction(&Instruction::GlobalGet(depth_global));
@@ -2824,6 +3375,8 @@ impl<'a> FunctionBuilder<'a> {
             no_exn,
             saved_env,
             saved_private_env,
+            saved_realm,
+            saved_active_fn,
             saved_counted_depth,
         })
     }
@@ -2845,6 +3398,8 @@ impl<'a> FunctionBuilder<'a> {
         function.branch_to_label(region.no_exn);
         function.instruction(&Instruction::End); // $caught
         function.rarely_reached();
+        schema.restore_current_realm_nullable(&region.saved_realm, function);
+        schema.restore_active_source_function_nullable(&region.saved_active_fn, function);
         if let Some((depth_global, saved_depth)) = region.saved_counted_depth {
             saved_depth.load(function);
             function.instruction(&Instruction::GlobalSet(depth_global));
@@ -2861,6 +3416,8 @@ impl<'a> FunctionBuilder<'a> {
         if let Some((_, saved_depth)) = region.saved_counted_depth {
             schema.release_i32_local(saved_depth, function);
         }
+        region.saved_active_fn.clear(function);
+        region.saved_realm.clear(function);
         region.saved_private_env.clear(function);
         region.saved_env.clear(function);
     }

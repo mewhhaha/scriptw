@@ -2,7 +2,7 @@
 use super::*;
 use crate::gc_types::{
     ArgumentsObject, BindingCell, DeferredLegacyArguments, Environment, GcNullability,
-    GlobalLedger, LegacyActivationFrame, RuntimeModuleTypes,
+    LegacyActivationFrame,
 };
 
 #[derive(Debug, Default)]
@@ -46,8 +46,14 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
     };
     let append_export = runtime_export("helper::ordinary_property_append");
     let reusable_env_export = runtime_export("helper::legacy_parameter_environment_allocate");
+    let mapped_enter_export = runtime_export("helper::legacy_activation_enter_mapped");
+    let activation_env_2_export = runtime_export("helper::activation_environment_2");
+    let activation_env_alloc_export = runtime_export("helper::activation_environment_allocate");
     let mut append_import = None;
     let mut reusable_env_import = None;
+    let mut mapped_enter_import = None;
+    let mut activation_env_2_import = None;
+    let mut activation_env_alloc_import = None;
     let mut imported = 0;
     for payload in (|mut p: wasmparser::Parser| {
         p.set_features(crate::runtime_identity::required_wasm_features());
@@ -67,6 +73,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
                             append_import = Some(imported);
                         } else if import.name == reusable_env_export {
                             reusable_env_import = Some(imported);
+                        } else if import.name == mapped_enter_export {
+                            mapped_enter_import = Some(imported);
+                        } else if import.name == activation_env_2_export {
+                            activation_env_2_import = Some(imported);
+                        } else if import.name == activation_env_alloc_export {
+                            activation_env_alloc_import = Some(imported);
                         }
                     }
                     imported += 1;
@@ -75,9 +87,12 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
         }
     }
     // An unused R import can be absent from the final compacted P.
-    let registered = RuntimeModuleTypes::register(crate::tests::standalone_kind())
-        .finalize_globals(GlobalLedger::new(), false, 0);
+    let registered = runtime_module_globals_for_tests();
     let schema = registered.globals().schema();
+    let depth_global =
+        imported_runtime_global(&artifact, schema.source_activation_depth_global());
+    let limit_global =
+        imported_runtime_global(&artifact, schema.source_activation_limit_global());
     let wasm_encoder::HeapType::Concrete(arguments) = schema
         .reference_type::<ArgumentsObject>(GcNullability::NonNullable)
         .heap_type
@@ -124,11 +139,10 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
         };
         if index == make {
             let mut traffic = ActivationTraffic::default();
-            let mut source_limit = false;
-            let mut limit_comparison = false;
+            let operators = crate::tests::emitted_operators(&body);
             let mut global_writes = 0;
-            for operator in body.get_operators_reader().expect("body operators open") {
-                match operator.expect("body operator decodes") {
+            for operator in &operators {
+                match *operator {
                     Operator::StructNew { struct_type_index }
                     | Operator::StructNewDefault { struct_type_index } => {
                         traffic.arguments += usize::from(struct_type_index == arguments);
@@ -146,16 +160,35 @@ fn activation_traffic(source: &str) -> ActivationTraffic {
                     Operator::Call { function_index } => {
                         traffic.metadata_appends +=
                             usize::from(append_import == Some(function_index));
-                        traffic.reusable_env_allocs +=
-                            usize::from(reusable_env_import == Some(function_index));
+                        traffic.reusable_env_allocs += usize::from(
+                            reusable_env_import == Some(function_index)
+                                || mapped_enter_import == Some(function_index),
+                        );
+                        if activation_env_2_import == Some(function_index)
+                            || activation_env_alloc_import == Some(function_index)
+                        {
+                            traffic.environments += 1;
+                            traffic.cells += 1;
+                        }
                     }
-                    Operator::I32Const { value: 128 } => source_limit = true,
-                    Operator::I32GeU => limit_comparison = true,
-                    Operator::GlobalSet { .. } => global_writes += 1,
+                    Operator::GlobalSet { global_index } if Some(global_index) == depth_global => {
+                        global_writes += 1;
+                    }
                     _ => {}
                 }
             }
-            traffic.depth_guard = source_limit && limit_comparison && global_writes >= 2;
+            let limit_check = limit_global.is_some_and(|limit_global| {
+                operators.windows(2).any(|ops| {
+                    matches!(
+                        ops,
+                        [
+                            Operator::GlobalGet { global_index },
+                            Operator::I32GeU,
+                        ] if *global_index == limit_global
+                    )
+                })
+            });
+            traffic.depth_guard = limit_check && global_writes >= 2;
             return traffic;
         }
         index += 1;

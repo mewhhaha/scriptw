@@ -141,9 +141,9 @@ fn check_projection(body: &[Operator<'_>], arguments: u32, stored: u32, vector_e
 fn actual_observed_workload_and_five_formals_keep_vector_abi_with_count_guarded_reads() {
     std::thread::Builder::new().name("strict-arguments-projection".into()).stack_size(64*1024*1024).spawn(|| {
         for (source, actual, expected_params) in [
-            (include_str!("../fixtures/strict_arguments_observed.js"), true, 29usize),
-            ("export function projected(a,b,c,d,e) { a=b; return [arguments[0],arguments.length]; }\nexport function escaped(a) { return arguments; }\nexport function reference(a) { return arguments[0](); }", false, 29usize),
-            ("export function projected(a,b,c,d,e,f,g) { a=b; return [arguments[0],arguments.length]; }", false, 11usize),
+            (include_str!("../fixtures/strict_arguments_observed.js"), true, 13usize),
+            ("export function projected(a,b,c,d,e) { a=b; return [arguments[0],arguments.length]; }\nexport function escaped(a) { return arguments; }\nexport function reference(a) { return arguments[0](); }", false, 13usize),
+            ("export function projected(a,b,c,d,e,f,g) { a=b; return [arguments[0],arguments.length]; }", false, 7usize),
         ] {
             let ir = lower(&parse(source, ParseOptions::module()).unwrap());
             assert!(ir.is_wasm_supported(), "{:?}", ir.diagnostics);
@@ -163,10 +163,10 @@ fn actual_observed_workload_and_five_formals_keep_vector_abi_with_count_guarded_
             let arguments=runtime.witness_type(GcSnapshotLayout::Arguments);
             let stored=runtime.witness_type(GcSnapshotLayout::Stored);
             let (index,body)=program.named(&format!("js::{}#{}",source_function.name,source_function.id));
-            assert_eq!(program.function_type(index).params().len(),expected_params,"expected wide-local (29) or vector (11) ABI");
-            assert_eq!(program.function_type(index).results().len(),3,"ordinary JS callable uses 3-lane Value ABI");
-            check_projection(body,arguments,stored,expected_params == 11);
-            if !actual && expected_params == 29 {
+            assert_eq!(program.function_type(index).params().len(),expected_params,"expected wide-local (13) or vector (7) ABI");
+            assert_eq!(program.function_type(index).results().len(),1,"ordinary JS callable uses single-word EqRef ABI");
+            check_projection(body,arguments,stored,expected_params == 7);
+            if !actual && expected_params == 13 {
                 for name in ["escaped","reference"] {
                     let (_,body)=program.named(&format!("js::{name}#"));
                     assert_eq!(allocations(body,arguments),1);

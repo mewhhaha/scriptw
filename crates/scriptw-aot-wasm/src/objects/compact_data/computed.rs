@@ -456,7 +456,7 @@ impl FunctionBuilder<'_> {
         lookup.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        result.emit(f);
+        self.emit_completion_return_values(&result, f);
         result.clear(f);
         s.release_i32_local(succeeded, f);
         p.release(f);
@@ -744,11 +744,14 @@ impl FunctionBuilder<'_> {
             child.non_null_or_branch(self.local_branch_label(define), f),
             f,
         );
-        s.return_call_helper(
-            crate::runtime_helpers::CachedPropertyAddArguments::new(&object, &next, count, value),
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &packed, f);
+        s.return_call_i32_helper(
+            crate::runtime_helpers::CachedPropertyAddArguments::new(&object, &next, count, &packed),
             self.runtime_helper_base()?,
             f,
         );
+        packed.release(f);
         next.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -771,11 +774,14 @@ impl FunctionBuilder<'_> {
             f,
         );
         child.clear(f);
-        s.return_call_helper(
-            crate::runtime_helpers::CachedPropertyAddArguments::new(&object, &next, count, value),
+        let packed = s.reserve_eqref_local(f);
+        self.emit_pack_value_to_eqref(value, &packed, f);
+        s.return_call_i32_helper(
+            crate::runtime_helpers::CachedPropertyAddArguments::new(&object, &next, count, &packed),
             self.runtime_helper_base()?,
             f,
         );
+        packed.release(f);
         next.clear(f);
         s.release_i32_local(count, f);
         s.release_i64_local(hash, f);

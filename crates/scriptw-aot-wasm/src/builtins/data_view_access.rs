@@ -29,22 +29,15 @@ impl FunctionBuilder<'_> {
         let out = s.reserve_completion(f);
         out.initialize(f);
         let pending = s.reserve_completion(f);
-        let receiver = s.reserve_value_local(f);
-        receiver.copy_from(
-            self.body_entry_locals()
-                .expect("DataView method")
-                .this_value(),
-            f,
-        );
-        let index_arg = s.reserve_value_local(f);
+        let index_eq = s.reserve_eqref_local(f);
         let value = s.reserve_value_local(f);
-        let endian = s.reserve_value_local(f);
-        self.emit_builtin_arg_to_value(0, &index_arg, f);
+        let endian_eq = s.reserve_eqref_local(f);
+        self.emit_builtin_arg_to_packed_eq(0, &index_eq, f);
         match operation {
-            DataViewAccess::Get(_) => self.emit_builtin_arg_to_value(1, &endian, f),
+            DataViewAccess::Get(_) => self.emit_builtin_arg_to_packed_eq(1, &endian_eq, f),
             DataViewAccess::Set(_) => {
                 self.emit_builtin_arg_to_value(1, &value, f);
-                self.emit_builtin_arg_to_value(2, &endian, f);
+                self.emit_builtin_arg_to_packed_eq(2, &endian_eq, f);
             }
         }
         let index = s.reserve_i64_local(f);
@@ -58,13 +51,31 @@ impl FunctionBuilder<'_> {
         let valid = s.reserve_i32_local(f);
         let byte = s.reserve_i32_local(f);
         let exit = self.open_frame(ControlFrameKind::Block, f);
-        let object = self.emit_binary_require_ref::<DataViewObject>(
-            &receiver,
+        let receiver_eq = self
+            .body_entry_locals()
+            .expect("DataView method")
+            .this_value_eq()
+            .expect("DataView method uses EqRef entry");
+        receiver_eq.test_reference::<DataViewObject>(s, f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        self.emit_throw_runtime_error(
+            scriptw_ir::NativeErrorKind::TypeError,
             RuntimeErrorMessage::DATAVIEW_ACCESSOR_REQUIRES_DATAVIEW,
             &out,
-            exit,
             f,
         )?;
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        let object = s.reserve_gc_local(f).initialize(
+            self.body_entry_locals()
+                .expect("DataView method")
+                .this_value_eq()
+                .expect("DataView method uses EqRef entry")
+                .cast_reference::<DataViewObject>(s, f),
+            f,
+        );
         let view = s.reserve_gc_local(f).initialize(
             s.field(DataViewObjectSchema::VIEW)
                 .read(&object, s, f)
@@ -89,20 +100,105 @@ impl FunctionBuilder<'_> {
             self.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);
         }
-        self.emit_to_index_i64_from_value_locals(
-            &index_arg,
-            index,
-            operation.index_error(),
-            &pending,
-            f,
-        )?;
-        self.emit_binary_abrupt_exit(&pending, &out, exit, f);
+        // Inline fast path for non-negative `i31ref` Smi byteOffset: avoids
+        // `packed_eq_unpack` and floating-point `ToIndex` on hot DataView calls.
+        {
+            let idx_done = self.open_frame(ControlFrameKind::Block, f);
+            let idx_slow = self.open_frame(ControlFrameKind::Block, f);
+            let smi = s.reserve_i32_local(f);
+            {
+                let got_smi = self.open_frame(ControlFrameKind::Block, f);
+                f.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(
+                    wasm_encoder::RefType::EQREF,
+                ))));
+                let not_smi = f.label_depth();
+                index_eq.load(f);
+                f.branch_on_cast_fail_to_label(
+                    not_smi,
+                    wasm_encoder::RefType::EQREF,
+                    wasm_encoder::RefType {
+                        nullable: false,
+                        heap_type: wasm_encoder::HeapType::Abstract {
+                            shared: false,
+                            ty: wasm_encoder::AbstractHeapType::I31,
+                        },
+                    },
+                );
+                f.instruction(&Instruction::I31GetS);
+                smi.store(f);
+                self.emit_branch_to_target(got_smi, f);
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::Drop);
+                self.emit_branch_to_target(idx_slow, f);
+                self.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+            }
+            smi.load(f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32LtS);
+            self.emit_branch_if_to_target(idx_slow, f);
+            smi.load(f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            index.store(f);
+            s.release_i32_local(smi, f);
+            self.emit_branch_to_target(idx_done, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            f.rarely_reached();
+            let index_arg = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&index_eq, &index_arg, f);
+            self.emit_to_index_i64_from_value_locals(
+                &index_arg,
+                index,
+                operation.index_error(),
+                &pending,
+                f,
+            )?;
+            index_arg.clear(f);
+            self.emit_binary_abrupt_exit(&pending, &out, exit, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        }
         if matches!(operation, DataViewAccess::Set(_)) {
             self.emit_data_view_value_to_word(operation.element(), &value, word, &pending, f)?;
             self.emit_binary_abrupt_exit(&pending, &out, exit, f);
         }
-        self.compile_truthy_tagged_i32(&endian, f)?;
-        little.store(f);
+        // Inline fast path for `littleEndian` boolean/nullish packed singletons.
+        {
+            let end_done = self.open_frame(ControlFrameKind::Block, f);
+            endian_eq.load(f);
+            let _ = s.packed_true(f);
+            f.instruction(&Instruction::RefEq);
+            self.open_frame(ControlFrameKind::If, f);
+            little.set_constant(1, f);
+            self.emit_branch_to_target(end_done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            endian_eq.load(f);
+            let _ = s.packed_false(f);
+            f.instruction(&Instruction::RefEq);
+            endian_eq.load(f);
+            let _ = s.packed_undefined(f);
+            f.instruction(&Instruction::RefEq);
+            f.instruction(&Instruction::I32Or);
+            endian_eq.load(f);
+            let _ = s.packed_null(f);
+            f.instruction(&Instruction::RefEq);
+            f.instruction(&Instruction::I32Or);
+            self.open_frame(ControlFrameKind::If, f);
+            little.set_constant(0, f);
+            self.emit_branch_to_target(end_done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            f.rarely_reached();
+            let endian = s.reserve_value_local(f);
+            self.emit_unpack_eqref_into_value(&endian_eq, &endian, f);
+            self.compile_truthy_tagged_i32(&endian, f)?;
+            little.store(f);
+            endian.clear(f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        }
         let access = self.emit_binary_buffer_access(&owner, f);
         self.emit_binary_view_length(&view, &access, length, valid, f);
         valid.load(f);
@@ -213,7 +309,12 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::End);
         }
         if matches!(operation, DataViewAccess::Get(_)) {
-            self.emit_data_view_word_to_value(operation.element(), word, out.value(), f);
+            if self.is_eq_return_abi() && self.source_activation.is_none() {
+                self.emit_data_view_word_to_eqref_stack(operation.element(), word, f);
+                f.instruction(&Instruction::Return);
+            } else {
+                self.emit_data_view_word_to_value(operation.element(), word, out.value(), f);
+            }
         }
         access.clear(s, f);
         owner.clear(f);
@@ -232,10 +333,9 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(length, f);
         s.release_i64_local(word, f);
         s.release_i64_local(index, f);
-        endian.clear(f);
+        endian_eq.release(f);
         value.clear(f);
-        index_arg.clear(f);
-        receiver.clear(f);
+        index_eq.release(f);
         pending.clear(f);
         out.clear(f);
         Ok(())
@@ -515,6 +615,114 @@ impl FunctionBuilder<'_> {
             out.set_number(bits, f);
         }
         s.release_i64_local(bits, f);
+    }
+
+    /// Directly pushes a non-null `PackedEqValue` (`eqref`) for a `DataView`
+    /// getter word, avoiding `f64` conversion and `BoxedNumber` allocation on
+    /// 8/16-bit integers and Smi-range 32-bit integers.
+    fn emit_data_view_word_to_eqref_stack(
+        &mut self,
+        element: DataViewElement,
+        word: I64Local,
+        f: &mut Function,
+    ) {
+        use DataViewElement::*;
+        let s = self.runtime_schema();
+        let eq_ty = ValType::Ref(wasm_encoder::RefType::EQREF);
+        match element {
+            Int8 => {
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::I32Extend8S);
+                f.instruction(&Instruction::RefI31);
+            }
+            Uint8 => {
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::RefI31);
+            }
+            Int16 => {
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::I32Extend16S);
+                f.instruction(&Instruction::RefI31);
+            }
+            Uint16 => {
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::RefI31);
+            }
+            Int32 => {
+                let raw = s.reserve_i32_local(f);
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                raw.store(f);
+                raw.load(f);
+                f.instruction(&Instruction::I32Const(0x4000_0000));
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Const(0));
+                f.instruction(&Instruction::I32GeS);
+                f.instruction(&Instruction::If(BlockType::Result(eq_ty)));
+                raw.load(f);
+                f.instruction(&Instruction::RefI31);
+                f.instruction(&Instruction::Else);
+                let bits = s.reserve_i64_local(f);
+                raw.load(f);
+                f.instruction(&Instruction::F64ConvertI32S);
+                f.instruction(&Instruction::I64ReinterpretF64);
+                bits.store(f);
+                let _ = s
+                    .struct_type::<BoxedNumber>()
+                    .construct((GcOperand::i64_local(bits),), f);
+                s.release_i64_local(bits, f);
+                f.instruction(&Instruction::End);
+                s.release_i32_local(raw, f);
+            }
+            Uint32 => {
+                let raw = s.reserve_i32_local(f);
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                raw.store(f);
+                raw.load(f);
+                f.instruction(&Instruction::I32Const(0x4000_0000));
+                f.instruction(&Instruction::I32LtU);
+                f.instruction(&Instruction::If(BlockType::Result(eq_ty)));
+                raw.load(f);
+                f.instruction(&Instruction::RefI31);
+                f.instruction(&Instruction::Else);
+                let bits = s.reserve_i64_local(f);
+                word.load(f);
+                f.instruction(&Instruction::F64ConvertI64U);
+                f.instruction(&Instruction::I64ReinterpretF64);
+                bits.store(f);
+                let _ = s
+                    .struct_type::<BoxedNumber>()
+                    .construct((GcOperand::i64_local(bits),), f);
+                s.release_i64_local(bits, f);
+                f.instruction(&Instruction::End);
+                s.release_i32_local(raw, f);
+            }
+            Float64 => {
+                crate::gc_types::emit_pack_number_bits_to_stack(word, s, f);
+            }
+            Float32 => {
+                let bits = s.reserve_i64_local(f);
+                word.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                f.instruction(&Instruction::F32ReinterpretI32);
+                f.instruction(&Instruction::F64PromoteF32);
+                f.instruction(&Instruction::I64ReinterpretF64);
+                bits.store(f);
+                crate::gc_types::emit_pack_number_bits_to_stack(bits, s, f);
+                s.release_i64_local(bits, f);
+            }
+            Float16 | BigInt64 | BigUint64 => {
+                let tmp = s.reserve_value_local(f);
+                self.emit_data_view_word_to_value(element, word, &tmp, f);
+                crate::gc_types::pack_value_to_eqref_stack(&tmp, s, f);
+                tmp.clear(f);
+            }
+        }
     }
 }
 
