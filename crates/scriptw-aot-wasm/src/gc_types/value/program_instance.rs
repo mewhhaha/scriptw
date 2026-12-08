@@ -708,7 +708,7 @@ impl ProgramInstanceLocals {
         &self,
         schema: &RuntimeSchema,
         ordinal: I32Local,
-        packed: bool,
+        _packed: bool,
         function: &mut Function,
     ) -> GcLocal<StringValue> {
         let descriptors = schema.reserve_gc_local(function).initialize(
@@ -720,17 +720,13 @@ impl ProgramInstanceLocals {
         );
         let row = ProgramStringDescriptorRowLocals::read(schema, &descriptors, ordinal, function);
         descriptors.clear(function);
-        let construction = StringConstruction::from_program_pooled_row(
-            schema,
-            schema.reserve_gc_local(function),
-            &row,
-            packed,
-            function,
-        );
-        row.release(schema, function);
         let string = schema
             .reserve_gc_local::<StringValue, NonNullable>(function)
-            .initialize(construction.publish(schema, function), function);
+            .initialize(
+                StringConstruction::publish_program_pooled_row(schema, &row, function),
+                function,
+            );
+        row.release(schema, function);
         let table = schema
             .reserve_gc_local(function)
             .initialize(self.literal_table(schema, function), function);

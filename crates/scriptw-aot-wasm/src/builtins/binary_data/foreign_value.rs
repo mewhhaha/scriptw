@@ -35,12 +35,9 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(input.cast_reference::<StringValue>(s, f), f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&text, s, f)
-                .reference(),
-            f,
-        );
+        let units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(&text, f), f);
         let copy = self.emit_foreign_copy_string_units(&units, f)?;
         units.clear(f);
         text.clear(f);

@@ -8,6 +8,8 @@ pub(super) struct NativeGlobalScriptSignature {
     pub(super) completion: Vec<ValType>,
     pub(super) program: StructType,
     pub(super) realm: StructType,
+    #[allow(dead_code)]
+    pub(super) source_string: StructType,
     pub(super) string: StructType,
     pub(super) units: ArrayType,
 }
@@ -30,20 +32,25 @@ impl NativeGlobalScriptSignature {
                 "Completion payload is not an actual nullable eqref",
             ));
         }
-        let string = struct_reference(source, false, GcHostLayout::String)?;
-        let message = struct_reference(message, true, GcHostLayout::String)?;
-        if !StructType::eq(&string, &message) {
+        let source_string = struct_reference(source, false, GcHostLayout::String)?;
+        checked_field(&source_string, GcHostField::StringRawKeyHash)?;
+        checked_field(&source_string, GcHostField::StringLength)?;
+        checked_field(&source_string, GcHostField::StringEntryHint)?;
+        let string = struct_reference(message, true, GcHostLayout::Utf16String)?;
+        if !string.matches(&source_string) {
             return Err(abi_error(
-                "source and syntax String types are not canonical peers",
+                "syntax Utf16String is not a subtype of source StringValue",
             ));
         }
         let realm = struct_reference(realm, false, GcHostLayout::RealmRecord)?;
         let program = struct_reference(program, false, GcHostLayout::ProgramInstance)?;
-        checked_field(&string, GcHostField::StringRawKeyHash)?;
-        checked_field(&string, GcHostField::StringEntryHint)?;
-        let field = checked_field(&string, GcHostField::StringCodeUnits)?;
+        checked_field(&string, GcHostField::Utf16StringRawKeyHash)?;
+        checked_field(&string, GcHostField::Utf16StringLength)?;
+        checked_field(&string, GcHostField::Utf16StringEntryHint)?;
+        checked_field(&string, GcHostField::Utf16StringOffset)?;
+        let field = checked_field(&string, GcHostField::Utf16StringUnits)?;
         let StorageType::ValType(ValType::Ref(units)) = field.element_type() else {
-            return Err(abi_error("source String has no typed code-unit array"));
+            return Err(abi_error("syntax Utf16String has no typed code-unit array"));
         };
         if units.is_nullable() {
             return Err(abi_error("String code-unit array is nullable"));
@@ -72,6 +79,7 @@ impl NativeGlobalScriptSignature {
             completion: results[..5].to_vec(),
             program,
             realm,
+            source_string,
             string,
             units,
         })

@@ -233,21 +233,16 @@ fn primitive_length_branches<'a>(
     else {
         panic!("the actual String guard uses its registered concrete type");
     };
-    let units = crate::GcSnapshotField::StringUnits.index();
+    let length = crate::GcSnapshotField::StringLength.index();
     operators.windows(4).enumerate().filter_map(|(i, window)| match window {
         [Operator::LocalGet { .. } | Operator::I32Const { .. }, Operator::I32Const { value }, Operator::I32Eq, Operator::If { .. }]
             if *value == WasmRuntimeValueTag::String as i32 => {
                 let branch = then_branch(operators, i + 4);
-                // ArrayLen also bounds packed storage and compact shape keys.
-                // Only this actual String's rooted UTF-16 units prove length.
-                // `array.len` itself traps on null; no separate
-                // ref.as_non_null precedes it.
-                branch.windows(5).any(|ops| matches!(ops,
+                // StringValue carries its immutable LENGTH field directly on the base struct.
+                branch.windows(2).any(|ops| matches!(ops,
                     [Operator::StructGet { struct_type_index, field_index },
-                     Operator::LocalSet { local_index: stored },
-                     Operator::LocalGet { local_index: loaded },
-                     Operator::ArrayLen, Operator::I64ExtendI32U]
-                    if *struct_type_index == string && *field_index == units && stored == loaded
+                     Operator::I64ExtendI32U]
+                    if *struct_type_index == string && *field_index == length
                 )).then_some(branch)
             }
         _ => None,
@@ -291,14 +286,50 @@ fn array_length_branches<'a>(
     }).collect()
 }
 
-fn concat_length_branch<'a>(operators: &'a [Operator<'a>]) -> Option<&'a [Operator<'a>]> {
+fn string_type_and_length_field(artifact: &WasmArtifact) -> (u32, u32) {
+    use crate::gc_types::{GcNullability, GlobalLedger, RuntimeModuleTypes, StringValue};
+    let registered = RuntimeModuleTypes::register(crate::runtime_artifact::ModuleKind::Program(
+        artifact
+            .runtime()
+            .expect("actual String consumers retain R"),
+    ))
+    .finalize_globals(GlobalLedger::new(), false, 0);
+    let wasm_encoder::HeapType::Concrete(string) = registered
+        .globals()
+        .schema()
+        .reference_type::<StringValue>(GcNullability::NonNullable)
+        .heap_type
+    else {
+        panic!("the actual String guard uses its registered concrete type");
+    };
+    (string, crate::GcSnapshotField::StringLength.index())
+}
+
+fn concat_length_branch<'a>(
+    artifact: &WasmArtifact,
+    operators: &'a [Operator<'a>],
+) -> Option<&'a [Operator<'a>]> {
+    let (string, length) = string_type_and_length_field(artifact);
     operators.windows(8).enumerate().find_map(|(i, window)| match window {
         [Operator::LocalGet { .. }, Operator::I32Const { value: left }, Operator::I32Eq,
          Operator::LocalGet { .. }, Operator::I32Const { value: right }, Operator::I32Eq,
          Operator::I32And, Operator::If { .. }]
             if *left == WasmRuntimeValueTag::String as i32 && *right == *left => {
                 let branch = then_branch(operators, i + 8);
-                (branch.iter().filter(|op| matches!(op, Operator::ArrayLen)).count() == 2).then_some(branch)
+                (branch
+                    .iter()
+                    .filter(|op| {
+                        matches!(
+                            op,
+                            Operator::StructGet {
+                                struct_type_index,
+                                field_index
+                            } if *struct_type_index == string && *field_index == length
+                        )
+                    })
+                    .count()
+                    == 2)
+                    .then_some(branch)
             }
         _ => None,
     })
@@ -384,7 +415,7 @@ fn whole_function_local_concat_length_elides_only_the_single_unobserved_value() 
         let artifact = emit_script(&source).unwrap();
         validate_program(&artifact);
         let operators = source_body(&artifact, "read");
-        let branch = concat_length_branch(&operators).expect(
+        let branch = concat_length_branch(&artifact, &operators).expect(
             "the complete local definition and sole return use reach the real fused consumer",
         );
         assert!(
@@ -419,7 +450,7 @@ fn whole_function_local_concat_length_elides_only_the_single_unobserved_value() 
     ] {
         let artifact = emit_script(source).unwrap();
         validate_program(&artifact);
-        assert!(concat_length_branch(&source_body(&artifact, "read")).is_none(),
+        assert!(concat_length_branch(&artifact, &source_body(&artifact, "read")).is_none(),
             "another reference, capture, eval, TDZ, effectful operand or resumable body retains the original local: {source}");
     }
 }
@@ -475,9 +506,18 @@ fn static_and_canonical_get_v_length_read_actual_strings_and_arrays_before_looku
         );
         let fallback =
             imported_helper(&artifact, generic).expect("ordinary fallback remains imported");
+        let (string, length) = string_type_and_length_field(&artifact);
         let first_length = operators
             .iter()
-            .position(|op| matches!(op, Operator::ArrayLen))
+            .position(|op| {
+                matches!(
+                    op,
+                    Operator::StructGet {
+                        struct_type_index,
+                        field_index
+                    } if *struct_type_index == string && *field_index == length
+                )
+            })
             .unwrap();
         let generic_call = operators
             .iter()
@@ -529,7 +569,7 @@ fn concat_length_has_two_actual_tag_guards_no_allocation_and_one_saved_operand_f
     .unwrap();
     validate_program(&artifact);
     let operators = source_body(&artifact, "consume");
-    let branch = concat_length_branch(&operators)
+    let branch = concat_length_branch(&artifact, &operators)
         .expect("actual canonical outer consumer reaches the fused branch");
     assert!(branch.iter().any(|op| matches!(op, Operator::I64Add)));
     assert!(
@@ -591,7 +631,7 @@ fn original_string_and_join_shapes_reach_real_primitive_consumers() {
     let string_concat = imported_helper(&artifact, "helper::string_concat");
     let folded_eight = 8.0_f64.to_bits();
     assert!(
-        concat_length_branch(&dynamic_body).is_some()
+        concat_length_branch(&artifact, &dynamic_body).is_some()
             || (dynamic_body.iter().any(|op| {
                 matches!(op, Operator::I64Const { value } if *value as u64 == folded_eight)
                     || matches!(op, Operator::F64Const { value } if value.bits() == folded_eight)
@@ -644,6 +684,7 @@ fn object_read_length_key_rejects_symbols_and_other_extents_before_pool_resoluti
     let target = named("helper::object_read");
     let resolver = named("helper::pooled_string_resolve");
     let string_equal = named("helper::string_equality");
+    let (string_type, length_field) = string_type_and_length_field(&artifact);
     let mut index = imported_function_count_in_bytes(bytes);
     let mut checked = 0;
     for payload in (|mut p: wasmparser::Parser| {
@@ -670,11 +711,14 @@ fn object_read_length_key_rejects_symbols_and_other_extents_before_pool_resoluti
                     matches!(
                         ops,
                         [
-                            Operator::ArrayLen,
+                            Operator::StructGet {
+                                struct_type_index,
+                                field_index
+                            },
                             Operator::I32Const { value: 6 },
                             Operator::I32Eq,
                             Operator::If { .. }
-                        ]
+                        ] if *struct_type_index == string_type && *field_index == length_field
                     )
                 }) else {
                     continue;

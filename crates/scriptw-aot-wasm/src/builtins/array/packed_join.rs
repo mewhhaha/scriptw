@@ -1,9 +1,11 @@
 //! Exact-size join for a stable packed snapshot of present primitive strings,
-//! null and undefined. Unsupported values return to the ordered generic loop.
+//! null and undefined. Stays 100% 1-byte Latin-1 when separator and all element
+//! strings are Latin-1; unsupported values return to the ordered generic loop.
 use super::*;
 use crate::gc_types::{
-    emit_packed_eq_is_nullish, CodeUnitArray, EqRefLocal, Nullable, PackedValueTable,
-    StringConstruction, StringValue, StringValueSchema,
+    emit_packed_eq_is_nullish, ByteArray, EqRefLocal, GcIndex, Latin1String,
+    Latin1StringConstruction, Latin1StringSchema, Nullable, PackedValueTable, StringConstruction,
+    StringValue,
 };
 use crate::runtime_helpers::{
     ArrayPackedJoinArguments, ArrayPackedJoinParameters, HelperParameters,
@@ -107,17 +109,16 @@ impl FunctionBuilder<'_> {
         let part_length = s.reserve_i32_local(f);
         let separator_length = s.reserve_i32_local(f);
         let offset = s.reserve_i32_local(f);
-        let separator_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(separator, s, f)
-                .reference(),
-            f,
-        );
-        s.array_type::<CodeUnitArray>()
-            .length(&separator_units, s, f);
+        let all_latin1 = s.reserve_i32_local(f);
+        self.emit_string_length_i32(separator, f);
         separator_length.store(f);
-        let first_units = s
-            .reserve_gc_local::<CodeUnitArray, Nullable>(f)
+        separator_length.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_string_is_latin1_i32(separator, f);
+        f.instruction(&Instruction::I32Or);
+        all_latin1.store(f);
+        let first_string = s
+            .reserve_gc_local::<StringValue, Nullable>(f)
             .initialize_null(s, f);
         self.emit_with_packed_array_snapshot(
             receiver,
@@ -168,10 +169,22 @@ impl FunctionBuilder<'_> {
                     &values,
                     count32,
                     slot,
-                    &first_units,
+                    &first_string,
                     part_length,
                     f,
                 );
+                slot.load(f);
+                builder.open_frame(ControlFrameKind::If, f);
+                let first_str = s
+                    .reserve_gc_local(f)
+                    .initialize(first_string.load(s, f).require_non_null(f), f);
+                all_latin1.load(f);
+                builder.emit_string_is_latin1_i32(&first_str, f);
+                f.instruction(&Instruction::I32And);
+                all_latin1.store(f);
+                first_str.clear(f);
+                builder.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
                 // The validated prefix contributes one length times its count.
                 // With at most u32::MAX elements of at most u32::MAX units,
                 // that product plus the checked separator sum fits in u64.
@@ -194,28 +207,34 @@ impl FunctionBuilder<'_> {
                     .store_eq(&packed_slot, f);
                 packed_slot.non_null_or_branch(builder.local_branch_label(decline), f);
                 let element_checked = builder.open_frame(ControlFrameKind::Block, f);
-                let not_string = builder.open_frame(ControlFrameKind::Block, f);
-                let text = s.reserve_gc_local(f).initialize(
-                    packed_slot.sealed_reference_or_branch::<StringValue>(
-                        s,
-                        builder.local_branch_label(not_string),
-                        f,
-                    ),
+                // Hot 1-cast path: Latin1String needs no second cast or all_latin1 update.
+                let not_latin1 = builder.open_frame(ControlFrameKind::Block, f);
+                let l = packed_slot.sealed_reference_or_branch::<Latin1String>(
+                    s,
+                    builder.local_branch_label(not_latin1),
                     f,
                 );
-                let units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&text, s, f)
-                        .reference(),
-                    f,
-                );
-                s.array_type::<CodeUnitArray>().length(&units, s, f);
+                s.field(Latin1StringSchema::LENGTH).read_top(l, f);
                 f.instruction(&Instruction::I64ExtendI32U);
                 total.load(f);
                 f.instruction(&Instruction::I64Add);
                 total.store(f);
-                units.clear(f);
-                text.clear(f);
+                builder.emit_branch_to_target(element_checked, f);
+                builder.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                let not_utf16 = builder.open_frame(ControlFrameKind::Block, f);
+                let u = packed_slot.sealed_reference_or_branch::<crate::gc_types::Utf16String>(
+                    s,
+                    builder.local_branch_label(not_utf16),
+                    f,
+                );
+                s.field(crate::gc_types::Utf16StringSchema::LENGTH)
+                    .read_top(u, f);
+                f.instruction(&Instruction::I64ExtendI32U);
+                total.load(f);
+                f.instruction(&Instruction::I64Add);
+                total.store(f);
+                all_latin1.set_constant(0, f);
                 builder.emit_branch_to_target(element_checked, f);
                 builder.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
@@ -267,203 +286,421 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::Else);
                 uniform.load(f);
                 builder.open_frame(ControlFrameKind::If, f);
-                let units = s
+                let first_str = s
                     .reserve_gc_local(f)
-                    .initialize(first_units.load(s, f).require_non_null(f), f);
+                    .initialize(first_string.load(s, f).require_non_null(f), f);
                 let output_length = s.reserve_i32_local(f);
                 total.load(f);
                 f.instruction(&Instruction::I32WrapI64);
                 output_length.store(f);
                 builder.emit_uniform_packed_join(
-                    &units,
+                    &first_str,
                     part_length,
-                    &separator_units,
+                    separator,
                     separator_length,
                     output_length,
+                    all_latin1,
                     result,
                     f,
                 );
                 s.release_i32_local(output_length, f);
-                units.clear(f);
+                first_str.clear(f);
                 f.instruction(&Instruction::Else);
-                total.load(f);
-                f.instruction(&Instruction::I32WrapI64);
-                part_length.store(f);
-                let construction =
-                    StringConstruction::allocate(s, s.reserve_gc_local(f), part_length, f);
-                let copy_complete = builder.open_frame(ControlFrameKind::Block, f);
-                // The all-string empty-separator case needs neither a tag
-                // read nor separator handling while copying.
-                all_strings.load(f);
-                separator_length.load(f);
-                f.instruction(&Instruction::I32Eqz);
-                f.instruction(&Instruction::I32And);
+                all_latin1.load(f);
                 builder.open_frame(ControlFrameKind::If, f);
-                slot.set_constant(0, f);
-                offset.set_constant(0, f);
-                builder.emit_copy_packed_join_strings(
-                    &construction,
-                    &values,
-                    count32,
-                    slot,
-                    offset,
-                    part_length,
-                    None,
-                    f,
-                );
-                builder.emit_branch_to_target(copy_complete, f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                let single_sep = s.reserve_i32_local(f);
-                let sep_unit = s.reserve_i32_local(f);
-                separator_length.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Eq);
-                single_sep.store(f);
-                single_sep.load(f);
-                builder.open_frame(ControlFrameKind::If, f);
-                slot.set_constant(0, f);
-                s.array_type::<CodeUnitArray>()
-                    .read(&separator_units, slot, s, f)
-                    .store(sep_unit, f);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                offset.set_constant(0, f);
-                all_strings.load(f);
-                single_sep.load(f);
-                f.instruction(&Instruction::I32And);
-                builder.open_frame(ControlFrameKind::If, f);
-                // Fast loop for all-String arrays joined by a 1-unit
-                // separator: hoist element 0 before the loop so every iteration
-                // writes sep_unit and copies the element without tag/index tests.
-                slot.set_constant(0, f);
-                builder.emit_copy_packed_join_string(
-                    &construction,
-                    &values,
-                    slot,
-                    offset,
-                    part_length,
-                    f,
-                );
-                slot.set_constant(1, f);
-                builder.emit_copy_packed_join_strings(
-                    &construction,
-                    &values,
-                    count32,
-                    slot,
-                    offset,
-                    part_length,
-                    Some(sep_unit),
-                    f,
-                );
+                // Fast Latin-1 output path: separator (when non-empty) and every
+                // String element are proven `Latin1String`.
+                {
+                    total.load(f);
+                    f.instruction(&Instruction::I32WrapI64);
+                    part_length.store(f);
+                    let construction = Latin1StringConstruction::allocate(
+                        s,
+                        s.reserve_gc_local(f),
+                        part_length,
+                        f,
+                    );
+                    let copy_complete = builder.open_frame(ControlFrameKind::Block, f);
+                    all_strings.load(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Eqz);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    offset.set_constant(0, f);
+                    builder.emit_copy_packed_join_strings_latin1(
+                        &construction,
+                        &values,
+                        count32,
+                        slot,
+                        offset,
+                        part_length,
+                        None,
+                        f,
+                    );
+                    builder.emit_branch_to_target(copy_complete, f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    let single_sep = s.reserve_i32_local(f);
+                    let sep_byte = s.reserve_i32_local(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Eq);
+                    single_sep.store(f);
+                    single_sep.load(f);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    let sep_l = s.reserve_gc_local(f).initialize(
+                        separator.load(s, f).cast_subtype::<Latin1String>(s, f),
+                        f,
+                    );
+                    let sep_b = s.reserve_gc_local(f).initialize(
+                        s.field(Latin1StringSchema::BYTES)
+                            .read(&sep_l, s, f)
+                            .reference(),
+                        f,
+                    );
+                    s.field(Latin1StringSchema::OFFSET)
+                        .read(&sep_l, s, f)
+                        .store(slot, f);
+                    sep_l.clear(f);
+                    s.array_type::<ByteArray>()
+                        .read(&sep_b, slot, s, f)
+                        .store(sep_byte, f);
+                    sep_b.clear(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    offset.set_constant(0, f);
+                    all_strings.load(f);
+                    single_sep.load(f);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    builder.emit_copy_packed_join_string_latin1(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        f,
+                    );
+                    slot.set_constant(1, f);
+                    builder.emit_copy_packed_join_strings_latin1(
+                        &construction,
+                        &values,
+                        count32,
+                        slot,
+                        offset,
+                        part_length,
+                        Some(sep_byte),
+                        f,
+                    );
+                    f.instruction(&Instruction::Else);
+                    single_sep.load(f);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    builder.emit_copy_packed_join_maybe_string_latin1(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    slot.set_constant(1, f);
+                    let mixed_done = builder.open_frame(ControlFrameKind::Block, f);
+                    let mixed_loop = builder.open_frame(ControlFrameKind::Loop, f);
+                    slot.load(f);
+                    count32.load(f);
+                    f.instruction(&Instruction::I32GeU);
+                    builder.emit_branch_if_to_target(mixed_done, f);
+                    construction.write(offset, sep_byte, s, f);
+                    offset.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Add);
+                    offset.store(f);
+                    builder.emit_copy_packed_join_maybe_string_latin1(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    slot.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Add);
+                    slot.store(f);
+                    builder.emit_branch_to_target(mixed_loop, f);
+                    builder.pop_control(ControlFrameKind::Loop);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    f.instruction(&Instruction::Else);
+                    let sep_bytes = s
+                        .reserve_gc_local::<ByteArray, Nullable>(f)
+                        .initialize_null(s, f);
+                    let sep_offset = s.reserve_i32_local(f);
+                    sep_offset.set_constant(0, f);
+                    separator_length.load(f);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    let sep_l = s.reserve_gc_local(f).initialize(
+                        separator.load(s, f).cast_subtype::<Latin1String>(s, f),
+                        f,
+                    );
+                    sep_bytes.replace(
+                        s.field(Latin1StringSchema::BYTES)
+                            .read(&sep_l, s, f)
+                            .reference()
+                            .nullable(),
+                        f,
+                    );
+                    s.field(Latin1StringSchema::OFFSET)
+                        .read(&sep_l, s, f)
+                        .store(sep_offset, f);
+                    sep_l.clear(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    index.set_constant(0, f);
+                    let copied = builder.open_frame(ControlFrameKind::Block, f);
+                    let copy = builder.open_frame(ControlFrameKind::Loop, f);
+                    index.load(f);
+                    length.load(f);
+                    f.instruction(&Instruction::I64GeU);
+                    builder.emit_branch_if_to_target(copied, f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Const(0));
+                    f.instruction(&Instruction::I32Ne);
+                    index.load(f);
+                    f.instruction(&Instruction::I64Eqz);
+                    f.instruction(&Instruction::I32Eqz);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    let sep_b = s
+                        .reserve_gc_local(f)
+                        .initialize(sep_bytes.load(s, f).require_non_null(f), f);
+                    construction.copy_concatenated_bytes_from(
+                        offset,
+                        &sep_b,
+                        sep_offset,
+                        separator_length,
+                        s,
+                        f,
+                    );
+                    sep_b.clear(f);
+                    offset.load(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Add);
+                    offset.store(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    index.load(f);
+                    f.instruction(&Instruction::I32WrapI64);
+                    slot.store(f);
+                    builder.emit_copy_packed_join_maybe_string_latin1(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    builder.emit_increment_local(index, 1, f);
+                    builder.emit_branch_to_target(copy, f);
+                    builder.pop_control(ControlFrameKind::Loop);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    s.release_i32_local(sep_offset, f);
+                    sep_bytes.clear(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    s.release_i32_local(sep_byte, f);
+                    s.release_i32_local(single_sep, f);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    let text = s
+                        .reserve_gc_local(f)
+                        .initialize(construction.publish(s, f), f);
+                    result.set_reference(&text, s, f);
+                    text.clear(f);
+                }
                 f.instruction(&Instruction::Else);
-                single_sep.load(f);
-                builder.open_frame(ControlFrameKind::If, f);
-                // Fast i32 loop for mixed (String/null/undefined) arrays joined
-                // by a 1-unit separator: hoist element 0 so every iteration
-                // writes sep_unit unconditionally without index/separator tests.
-                slot.set_constant(0, f);
-                builder.emit_copy_packed_join_maybe_string(
-                    &construction,
-                    &values,
-                    slot,
-                    offset,
-                    part_length,
-                    &packed_slot,
-                    f,
-                );
-                slot.set_constant(1, f);
-                let mixed_done = builder.open_frame(ControlFrameKind::Block, f);
-                let mixed_loop = builder.open_frame(ControlFrameKind::Loop, f);
-                slot.load(f);
-                count32.load(f);
-                f.instruction(&Instruction::I32GeU);
-                builder.emit_branch_if_to_target(mixed_done, f);
-                construction.write(offset, sep_unit, s, f);
-                offset.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
-                builder.emit_copy_packed_join_maybe_string(
-                    &construction,
-                    &values,
-                    slot,
-                    offset,
-                    part_length,
-                    &packed_slot,
-                    f,
-                );
-                slot.load(f);
-                f.instruction(&Instruction::I32Const(1));
-                f.instruction(&Instruction::I32Add);
-                slot.store(f);
-                builder.emit_branch_to_target(mixed_loop, f);
-                builder.pop_control(ControlFrameKind::Loop);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                f.instruction(&Instruction::Else);
-                index.set_constant(0, f);
-                let copied = builder.open_frame(ControlFrameKind::Block, f);
-                let copy = builder.open_frame(ControlFrameKind::Loop, f);
-                index.load(f);
-                length.load(f);
-                f.instruction(&Instruction::I64GeU);
-                builder.emit_branch_if_to_target(copied, f);
-                separator_length.load(f);
-                f.instruction(&Instruction::I32Const(0));
-                f.instruction(&Instruction::I32Ne);
-                index.load(f);
-                f.instruction(&Instruction::I64Eqz);
-                f.instruction(&Instruction::I32Eqz);
-                f.instruction(&Instruction::I32And);
-                builder.open_frame(ControlFrameKind::If, f);
-                construction.copy_concatenated_units_from(
-                    offset,
-                    &separator_units,
-                    separator_length,
-                    s,
-                    f,
-                );
-                offset.load(f);
-                separator_length.load(f);
-                f.instruction(&Instruction::I32Add);
-                offset.store(f);
+                // UTF-16 output path: handles mixed Latin-1 + UTF-16 elements.
+                {
+                    total.load(f);
+                    f.instruction(&Instruction::I32WrapI64);
+                    part_length.store(f);
+                    let construction =
+                        StringConstruction::allocate(s, s.reserve_gc_local(f), part_length, f);
+                    let copy_complete = builder.open_frame(ControlFrameKind::Block, f);
+                    all_strings.load(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Eqz);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    offset.set_constant(0, f);
+                    builder.emit_copy_packed_join_strings(
+                        &construction,
+                        &values,
+                        count32,
+                        slot,
+                        offset,
+                        part_length,
+                        None,
+                        f,
+                    );
+                    builder.emit_branch_to_target(copy_complete, f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    let single_sep = s.reserve_i32_local(f);
+                    let sep_unit = s.reserve_i32_local(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Eq);
+                    single_sep.store(f);
+                    single_sep.load(f);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    builder.emit_string_code_unit_at_i32(separator, GcIndex::Constant(0), f);
+                    sep_unit.store(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    offset.set_constant(0, f);
+                    all_strings.load(f);
+                    single_sep.load(f);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    builder.emit_copy_packed_join_string(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        f,
+                    );
+                    slot.set_constant(1, f);
+                    builder.emit_copy_packed_join_strings(
+                        &construction,
+                        &values,
+                        count32,
+                        slot,
+                        offset,
+                        part_length,
+                        Some(sep_unit),
+                        f,
+                    );
+                    f.instruction(&Instruction::Else);
+                    single_sep.load(f);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    slot.set_constant(0, f);
+                    builder.emit_copy_packed_join_maybe_string(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    slot.set_constant(1, f);
+                    let mixed_done = builder.open_frame(ControlFrameKind::Block, f);
+                    let mixed_loop = builder.open_frame(ControlFrameKind::Loop, f);
+                    slot.load(f);
+                    count32.load(f);
+                    f.instruction(&Instruction::I32GeU);
+                    builder.emit_branch_if_to_target(mixed_done, f);
+                    construction.write(offset, sep_unit, s, f);
+                    offset.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Add);
+                    offset.store(f);
+                    builder.emit_copy_packed_join_maybe_string(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    slot.load(f);
+                    f.instruction(&Instruction::I32Const(1));
+                    f.instruction(&Instruction::I32Add);
+                    slot.store(f);
+                    builder.emit_branch_to_target(mixed_loop, f);
+                    builder.pop_control(ControlFrameKind::Loop);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    f.instruction(&Instruction::Else);
+                    index.set_constant(0, f);
+                    let copied = builder.open_frame(ControlFrameKind::Block, f);
+                    let copy = builder.open_frame(ControlFrameKind::Loop, f);
+                    index.load(f);
+                    length.load(f);
+                    f.instruction(&Instruction::I64GeU);
+                    builder.emit_branch_if_to_target(copied, f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Const(0));
+                    f.instruction(&Instruction::I32Ne);
+                    index.load(f);
+                    f.instruction(&Instruction::I64Eqz);
+                    f.instruction(&Instruction::I32Eqz);
+                    f.instruction(&Instruction::I32And);
+                    builder.open_frame(ControlFrameKind::If, f);
+                    construction.copy_string_from(
+                        offset,
+                        separator,
+                        builder.runtime_helper_base,
+                        s,
+                        f,
+                    );
+                    offset.load(f);
+                    separator_length.load(f);
+                    f.instruction(&Instruction::I32Add);
+                    offset.store(f);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    index.load(f);
+                    f.instruction(&Instruction::I32WrapI64);
+                    slot.store(f);
+                    builder.emit_copy_packed_join_maybe_string(
+                        &construction,
+                        &values,
+                        slot,
+                        offset,
+                        part_length,
+                        &packed_slot,
+                        f,
+                    );
+                    builder.emit_increment_local(index, 1, f);
+                    builder.emit_branch_to_target(copy, f);
+                    builder.pop_control(ControlFrameKind::Loop);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    builder.pop_control(ControlFrameKind::If);
+                    f.instruction(&Instruction::End);
+                    s.release_i32_local(sep_unit, f);
+                    s.release_i32_local(single_sep, f);
+                    builder.pop_control(ControlFrameKind::Block);
+                    f.instruction(&Instruction::End);
+                    let text = s
+                        .reserve_gc_local(f)
+                        .initialize(construction.publish(s, f), f);
+                    result.set_reference(&text, s, f);
+                    text.clear(f);
+                }
                 builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
-                // No user code occurs between proof and these reads. The backing,
-                // separator and construction remain GC roots across allocation.
-                index.load(f);
-                f.instruction(&Instruction::I32WrapI64);
-                slot.store(f);
-                builder.emit_copy_packed_join_maybe_string(
-                    &construction,
-                    &values,
-                    slot,
-                    offset,
-                    part_length,
-                    &packed_slot,
-                    f,
-                );
-                builder.emit_increment_local(index, 1, f);
-                builder.emit_branch_to_target(copy, f);
-                builder.pop_control(ControlFrameKind::Loop);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                builder.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                s.release_i32_local(sep_unit, f);
-                s.release_i32_local(single_sep, f);
-                builder.pop_control(ControlFrameKind::Block);
-                f.instruction(&Instruction::End);
-                let text = s
-                    .reserve_gc_local(f)
-                    .initialize(construction.publish(s, f), f);
-                result.set_reference(&text, s, f);
-                text.clear(f);
                 builder.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
                 builder.pop_control(ControlFrameKind::If);
@@ -479,8 +716,8 @@ impl FunctionBuilder<'_> {
                 Ok(())
             },
         )?;
-        first_units.clear(f);
-        separator_units.clear(f);
+        first_string.clear(f);
+        s.release_i32_local(all_latin1, f);
         packed_slot.release(f);
         s.release_i32_local(offset, f);
         s.release_i32_local(separator_length, f);
@@ -488,6 +725,133 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(total, f);
         s.release_i64_local(index, f);
         Ok(handled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_strings_latin1(
+        &mut self,
+        construction: &Latin1StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        count: I32Local,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        separator: Option<I32Local>,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        slot.load(f);
+        count.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        if let Some(byte) = separator {
+            construction.write(offset, byte, s, f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            offset.store(f);
+        }
+        self.emit_copy_packed_join_string_latin1(construction, values, slot, offset, part_length, f);
+        slot.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        slot.store(f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_string_latin1(
+        &self,
+        construction: &Latin1StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let text = s.reserve_gc_local(f).initialize(
+            s.array_type::<PackedValueTable>()
+                .read(values, slot, s, f)
+                .cast_reference::<Latin1String>(s, f),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&text, s, f)
+                .reference(),
+            f,
+        );
+        let src_offset = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&text, s, f)
+            .store(src_offset, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&text, s, f)
+            .store(part_length, f);
+        construction.copy_concatenated_bytes_from(offset, &bytes, src_offset, part_length, s, f);
+        offset.load(f);
+        part_length.load(f);
+        f.instruction(&Instruction::I32Add);
+        offset.store(f);
+        s.release_i32_local(src_offset, f);
+        bytes.clear(f);
+        text.clear(f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_copy_packed_join_maybe_string_latin1(
+        &mut self,
+        construction: &Latin1StringConstruction,
+        values: &GcLocal<PackedValueTable>,
+        slot: I32Local,
+        offset: I32Local,
+        part_length: I32Local,
+        packed_slot: &EqRefLocal,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        s.array_type::<PackedValueTable>()
+            .read(values, slot, s, f)
+            .store_eq(packed_slot, f);
+        let skip = self.open_frame(ControlFrameKind::Block, f);
+        let text = s.reserve_gc_local(f).initialize(
+            packed_slot.sealed_reference_or_branch::<Latin1String>(
+                s,
+                self.local_branch_label(skip),
+                f,
+            ),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&text, s, f)
+                .reference(),
+            f,
+        );
+        let src_offset = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&text, s, f)
+            .store(src_offset, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&text, s, f)
+            .store(part_length, f);
+        construction.copy_concatenated_bytes_from(offset, &bytes, src_offset, part_length, s, f);
+        offset.load(f);
+        part_length.load(f);
+        f.instruction(&Instruction::I32Add);
+        offset.store(f);
+        s.release_i32_local(src_offset, f);
+        bytes.clear(f);
+        text.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -530,7 +894,7 @@ impl FunctionBuilder<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn emit_copy_packed_join_string(
-        &self,
+        &mut self,
         construction: &StringConstruction,
         values: &GcLocal<PackedValueTable>,
         slot: I32Local,
@@ -539,27 +903,75 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let text = s.reserve_gc_local(f).initialize(
-            s.array_type::<PackedValueTable>()
-                .read(values, slot, s, f)
-                .cast_reference::<StringValue>(s, f),
+        let src_offset = s.reserve_i32_local(f);
+        let packed_slot = s.reserve_eqref_local(f);
+        s.array_type::<PackedValueTable>()
+            .read(values, slot, s, f)
+            .store_eq(&packed_slot, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let not_latin1 = self.open_frame(ControlFrameKind::Block, f);
+        let l = s.reserve_gc_local(f).initialize(
+            packed_slot.sealed_reference_or_branch::<Latin1String>(
+                s,
+                self.local_branch_label(not_latin1),
+                f,
+            ),
             f,
         );
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&text, s, f)
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&l, s, f)
                 .reference(),
             f,
         );
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
-        part_length.store(f);
-        construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&l, s, f)
+            .store(src_offset, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&l, s, f)
+            .store(part_length, f);
+        l.clear(f);
+        crate::gc_types::emit_latin1_widen_range(
+            construction.units_local(),
+            offset,
+            &bytes,
+            src_offset,
+            part_length,
+            self.runtime_helper_base,
+            s,
+            f,
+        );
+        bytes.clear(f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let u = s.reserve_gc_local(f).initialize(
+            packed_slot.cast_reference::<crate::gc_types::Utf16String>(s, f),
+            f,
+        );
+        let units = s.reserve_gc_local(f).initialize(
+            s.field(crate::gc_types::Utf16StringSchema::UNITS)
+                .read(&u, s, f)
+                .reference(),
+            f,
+        );
+        s.field(crate::gc_types::Utf16StringSchema::OFFSET)
+            .read(&u, s, f)
+            .store(src_offset, f);
+        s.field(crate::gc_types::Utf16StringSchema::LENGTH)
+            .read(&u, s, f)
+            .store(part_length, f);
+        u.clear(f);
+        construction.copy_units_range_from(offset, &units, src_offset, part_length, s, f);
+        units.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        packed_slot.release(f);
         offset.load(f);
         part_length.load(f);
         f.instruction(&Instruction::I32Add);
         offset.store(f);
-        units.clear(f);
-        text.clear(f);
+        s.release_i32_local(src_offset, f);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -586,20 +998,13 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&text, s, f)
-                .reference(),
-            f,
-        );
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(&text, f);
         part_length.store(f);
-        construction.copy_concatenated_units_from(offset, &units, part_length, s, f);
+        construction.copy_string_from(offset, &text, self.runtime_helper_base, s, f);
         offset.load(f);
         part_length.load(f);
         f.instruction(&Instruction::I32Add);
         offset.store(f);
-        units.clear(f);
         text.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -611,7 +1016,7 @@ impl FunctionBuilder<'_> {
         values: &GcLocal<PackedValueTable>,
         count: I32Local,
         slot: I32Local,
-        first_units: &GcLocal<CodeUnitArray, Nullable>,
+        first_string: &GcLocal<StringValue, Nullable>,
         part_length: I32Local,
         f: &mut Function,
     ) -> I32Local {
@@ -623,7 +1028,7 @@ impl FunctionBuilder<'_> {
         s.array_type::<PackedValueTable>()
             .read(values, slot, s, f)
             .store_eq(&first, f);
-        let first_string = s.reserve_gc_local(f).initialize(
+        let first_str = s.reserve_gc_local(f).initialize(
             first.sealed_reference_or_branch::<StringValue>(
                 s,
                 self.local_branch_label(complete),
@@ -631,16 +1036,10 @@ impl FunctionBuilder<'_> {
             ),
             f,
         );
-        first_units.replace(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&first_string, s, f)
-                .reference()
-                .nullable(),
-            f,
-        );
-        first_string.clear(f);
-        s.array_type::<CodeUnitArray>().length(first_units, s, f);
+        self.emit_string_length_i32(&first_str, f);
         part_length.store(f);
+        first_string.replace(first_str.load(s, f).nullable(), f);
+        first_str.clear(f);
         slot.set_constant(1, f);
         let next = self.open_frame(ControlFrameKind::Loop, f);
         slot.load(f);
@@ -672,14 +1071,16 @@ impl FunctionBuilder<'_> {
     }
 
     /// Seed the private result with the first element, then fill its
-    /// remaining UTF-16 span by doubling copies of `separator + element`.
+    /// remaining span by doubling copies of `separator + element`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_uniform_packed_join(
         &mut self,
-        units: &GcLocal<CodeUnitArray>,
+        first_str: &GcLocal<StringValue>,
         part_length: I32Local,
-        separator: &GcLocal<CodeUnitArray>,
+        separator: &GcLocal<StringValue>,
         separator_length: I32Local,
         length: I32Local,
+        all_latin1: I32Local,
         result: &ValueLocals,
         f: &mut Function,
     ) {
@@ -691,35 +1092,134 @@ impl FunctionBuilder<'_> {
         part_length.load(f);
         f.instruction(&Instruction::I32Sub);
         extent.store(f);
-        let output = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
-        output.copy_units_from(zero, units, part_length, s, f);
-        let pattern = s.reserve_gc_local(f).initialize(units.load(s, f), f);
-        separator_length.load(f);
+
+        all_latin1.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        part_length.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        let period = s.reserve_i32_local(f);
-        separator_length.load(f);
-        part_length.load(f);
-        f.instruction(&Instruction::I32Add);
-        period.store(f);
-        let seed = StringConstruction::allocate(s, s.reserve_gc_local(f), period, f);
-        seed.copy_units_from(zero, separator, separator_length, s, f);
-        seed.copy_units_from(separator_length, units, part_length, s, f);
-        pattern.replace(seed.publish_units(s, f), f);
-        s.release_i32_local(period, f);
+        {
+            let first_l = s
+                .reserve_gc_local(f)
+                .initialize(first_str.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let first_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&first_l, s, f)
+                    .reference(),
+                f,
+            );
+            let first_offset = s.reserve_i32_local(f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&first_l, s, f)
+                .store(first_offset, f);
+            first_l.clear(f);
+            let output = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+            output.copy_bytes_range_from(zero, &first_bytes, first_offset, part_length, s, f);
+            let pattern = s.reserve_gc_local(f).initialize(first_bytes.load(s, f), f);
+            let pattern_offset = s.reserve_i32_local(f);
+            let pattern_len = s.reserve_i32_local(f);
+            first_offset.load(f);
+            pattern_offset.store(f);
+            part_length.load(f);
+            pattern_len.store(f);
+            separator_length.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let sep_l = s
+                .reserve_gc_local(f)
+                .initialize(separator.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let sep_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&sep_l, s, f)
+                    .reference(),
+                f,
+            );
+            let sep_offset = s.reserve_i32_local(f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&sep_l, s, f)
+                .store(sep_offset, f);
+            sep_l.clear(f);
+            part_length.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            separator_length.load(f);
+            part_length.load(f);
+            f.instruction(&Instruction::I32Add);
+            pattern_len.store(f);
+            let seed =
+                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), pattern_len, f);
+            seed.copy_bytes_range_from(zero, &sep_bytes, sep_offset, separator_length, s, f);
+            seed.copy_bytes_range_from(
+                separator_length,
+                &first_bytes,
+                first_offset,
+                part_length,
+                s,
+                f,
+            );
+            pattern.replace(seed.publish_bytes(s, f), f);
+            pattern_offset.set_constant(0, f);
+            f.instruction(&Instruction::Else);
+            pattern.replace(sep_bytes.load(s, f), f);
+            sep_offset.load(f);
+            pattern_offset.store(f);
+            separator_length.load(f);
+            pattern_len.store(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            s.release_i32_local(sep_offset, f);
+            sep_bytes.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            output.copy_repeated_bytes_from(
+                part_length,
+                &pattern,
+                pattern_offset,
+                pattern_len,
+                extent,
+                s,
+                f,
+            );
+            s.release_i32_local(pattern_len, f);
+            s.release_i32_local(pattern_offset, f);
+            pattern.clear(f);
+            s.release_i32_local(first_offset, f);
+            first_bytes.clear(f);
+            let text = s.reserve_gc_local(f).initialize(output.publish(s, f), f);
+            result.set_reference(&text, s, f);
+            text.clear(f);
+        }
         f.instruction(&Instruction::Else);
-        pattern.replace(separator.load(s, f), f);
+        {
+            let output = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+            output.copy_string_from(zero, first_str, self.runtime_helper_base, s, f);
+            let pattern = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_string_code_units(first_str, f), f);
+            separator_length.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            part_length.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            let period = s.reserve_i32_local(f);
+            separator_length.load(f);
+            part_length.load(f);
+            f.instruction(&Instruction::I32Add);
+            period.store(f);
+            let seed = StringConstruction::allocate(s, s.reserve_gc_local(f), period, f);
+            seed.copy_string_from(zero, separator, self.runtime_helper_base, s, f);
+            seed.copy_string_from(separator_length, first_str, self.runtime_helper_base, s, f);
+            pattern.replace(seed.publish_units(s, f), f);
+            s.release_i32_local(period, f);
+            f.instruction(&Instruction::Else);
+            pattern.replace(self.emit_string_code_units(separator, f), f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            output.copy_repeated_units_from(part_length, &pattern, extent, s, f);
+            pattern.clear(f);
+            let text = s.reserve_gc_local(f).initialize(output.publish(s, f), f);
+            result.set_reference(&text, s, f);
+            text.clear(f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        output.copy_repeated_units_from(part_length, &pattern, extent, s, f);
-        pattern.clear(f);
         s.release_i32_local(extent, f);
         s.release_i32_local(zero, f);
-        let text = s.reserve_gc_local(f).initialize(output.publish(s, f), f);
-        result.set_reference(&text, s, f);
-        text.clear(f);
     }
 }

@@ -36,6 +36,8 @@ use unicode_case_tables::UnicodeCaseTablesGlobal;
 
 mod value;
 pub(crate) use value::*;
+mod string_view;
+pub(crate) use string_view::*;
 mod native_recursion_depth;
 use native_recursion_depth::NativeRecursionDepthGlobal;
 mod builtin_fact_epoch;

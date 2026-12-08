@@ -1511,18 +1511,8 @@ impl FunctionBuilder<'_> {
             primitive.cast_reference::<crate::gc_types::StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<crate::gc_types::StringValue>()
-                .field(crate::gc_types::StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
         index.load(function);
-        schema
-            .array_type::<crate::gc_types::CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(&string, function);
         function.instruction(&Instruction::I32LtU);
         valid.load(function);
         function.instruction(&Instruction::I32And);
@@ -1534,10 +1524,8 @@ impl FunctionBuilder<'_> {
         length.store(function);
         function.instruction(&Instruction::I32Const(0));
         zero.store(function);
-        schema
-            .array_type::<crate::gc_types::CodeUnitArray>()
-            .read(&units, index, schema, function)
-            .store(unit, function);
+        self.emit_string_code_unit_at_i32(&string, index, function);
+        unit.store(function);
         let construction = crate::gc_types::StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -1573,7 +1561,6 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(length, function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        units.clear(function);
         string.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

@@ -2,7 +2,7 @@
 //! boxing. Keys have already completed ToPropertyKey; no prototype or accessor
 //! lookup can be bypassed by these concrete representation guards.
 use super::*;
-use crate::gc_types::{CodeUnitArray, GcLayout, StringValue, StringValueSchema};
+use crate::gc_types::{GcLayout, StringValue};
 
 impl FunctionBuilder<'_> {
     /// An actual String is already a PropertyKey. Probe only own data on a
@@ -77,20 +77,10 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        let text = schema.reserve_gc_local(function).initialize(
+        self.emit_string_length_top_i32(
             key.value().cast_reference::<StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&text, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
         function.instruction(&Instruction::I32Const(6));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
@@ -105,8 +95,6 @@ impl FunctionBuilder<'_> {
         name.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
-        units.clear(function);
-        text.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         Ok(matches)

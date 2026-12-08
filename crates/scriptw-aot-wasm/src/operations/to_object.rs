@@ -80,18 +80,8 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
         let length = schema.reserve_value_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(string, function);
         function.instruction(&Instruction::F64ConvertI32U);
         function.instruction(&Instruction::I64ReinterpretF64);
         length.scalar().store(function);
@@ -107,7 +97,6 @@ impl FunctionBuilder<'_> {
         key.clear(function);
         name.clear(function);
         length.clear(function);
-        units.clear(function);
         Ok(())
     }
 

@@ -709,3 +709,169 @@ fn legacy_activation_frame_and_bound_function_fit_copying_collector_records() {
         5
     );
 }
+
+#[test]
+fn string_value_hierarchy_has_non_final_base_and_sealed_subtypes_under_copying_layouts() {
+    let (runtime, bytes) = encoded(ModuleKind::Runtime(
+        crate::RuntimeSourceCompilationProfile::Portable,
+    ));
+    let (types, _, _) = declarations(&bytes);
+    let schema = runtime.globals().schema();
+    let index = |layout| schema.layouts().layout_index(layout);
+    let reference = |layout, nullable| {
+        wasmparser::StorageType::Val(wasmparser::ValType::Ref(
+            wasmparser::RefType::new(
+                nullable,
+                wasmparser::HeapType::Concrete(wasmparser::UnpackedIndex::Module(index(layout))),
+            )
+            .unwrap(),
+        ))
+    };
+
+    let base_index = index(GcLayout::StringValue);
+    let latin1_index = index(GcLayout::Latin1String);
+    let utf16_index = index(GcLayout::Utf16String);
+
+    let base_ty = &types[base_index as usize];
+    assert!(
+        !base_ty.is_final,
+        "StringValue must remain a non-final base sum type"
+    );
+    assert!(base_ty.supertype_idx.is_none());
+    let CompositeInnerType::Struct(base) = &base_ty.composite_type.inner else {
+        panic!("StringValue must be a GC struct");
+    };
+    assert_eq!(base.fields.len(), 3);
+    assert_eq!(StringValueSchema::RAW_KEY_HASH.ordinal().raw(), 0);
+    assert_eq!(StringValueSchema::LENGTH.ordinal().raw(), 1);
+    assert_eq!(StringValueSchema::ENTRY_HINT.ordinal().raw(), 2);
+    assert_eq!(
+        base.fields
+            .iter()
+            .map(|field| (field.element_type, field.mutable))
+            .collect::<Vec<_>>(),
+        vec![
+            (wasmparser::StorageType::Val(wasmparser::ValType::I64), true),
+            (
+                wasmparser::StorageType::Val(wasmparser::ValType::I32),
+                false
+            ),
+            (wasmparser::StorageType::Val(wasmparser::ValType::I32), true),
+        ]
+    );
+    let base_layout = copying_struct_layout(&types, base_index);
+    assert_eq!(base_layout.size, 32);
+    assert_eq!(base_layout.align, 16);
+    assert_eq!(base_layout.fields.len(), 3);
+    assert_eq!(
+        base_layout
+            .fields
+            .iter()
+            .map(|field| field.offset)
+            .collect::<Vec<_>>(),
+        vec![16, 24, 28]
+    );
+    assert_eq!(
+        base_layout
+            .fields
+            .iter()
+            .filter(|field| field.is_gc_ref)
+            .count(),
+        0
+    );
+
+    let mut direct_subtypes = types
+        .iter()
+        .enumerate()
+        .filter(|(_, ty)| {
+            ty.supertype_idx.map(|parent| parent.unpack())
+                == Some(wasmparser::UnpackedIndex::Module(base_index))
+        })
+        .map(|(ty_index, ty)| {
+            assert!(ty.is_final, "StringValue subtypes must be sealed");
+            ty_index as u32
+        })
+        .collect::<Vec<_>>();
+    direct_subtypes.sort_unstable();
+    let mut expected_subtypes = vec![latin1_index, utf16_index];
+    expected_subtypes.sort_unstable();
+    assert_eq!(direct_subtypes, expected_subtypes);
+
+    // Under CopyingTypeLayouts (16 B header, 4 B GC ref, 16 B alignment):
+    // 16 + 8 (RAW_KEY_HASH) + 4 (LENGTH) + 4 (ENTRY_HINT) + 4 (BYTES/UNITS) + 4 (OFFSET) = 40 B -> 48 B.
+    // Payload itself is 24 B (fitting 32 B under an 8 B runtime header).
+    for (subtype_index, backing_layout, host_fields) in [
+        (
+            latin1_index,
+            GcLayout::ByteArray,
+            [
+                GcHostField::Latin1StringRawKeyHash,
+                GcHostField::Latin1StringLength,
+                GcHostField::Latin1StringEntryHint,
+                GcHostField::Latin1StringBytes,
+                GcHostField::Latin1StringOffset,
+            ],
+        ),
+        (
+            utf16_index,
+            GcLayout::CodeUnitArray,
+            [
+                GcHostField::Utf16StringRawKeyHash,
+                GcHostField::Utf16StringLength,
+                GcHostField::Utf16StringEntryHint,
+                GcHostField::Utf16StringUnits,
+                GcHostField::Utf16StringOffset,
+            ],
+        ),
+    ] {
+        let CompositeInnerType::Struct(record) = &types[subtype_index as usize].composite_type.inner
+        else {
+            panic!("StringValue subtype must be a GC struct");
+        };
+        assert_eq!(record.fields.len(), 5);
+        assert_eq!(
+            record
+                .fields
+                .iter()
+                .map(|field| (field.element_type, field.mutable))
+                .collect::<Vec<_>>(),
+            vec![
+                (wasmparser::StorageType::Val(wasmparser::ValType::I64), true),
+                (
+                    wasmparser::StorageType::Val(wasmparser::ValType::I32),
+                    false
+                ),
+                (wasmparser::StorageType::Val(wasmparser::ValType::I32), true),
+                (reference(backing_layout, false), false),
+                (
+                    wasmparser::StorageType::Val(wasmparser::ValType::I32),
+                    false
+                ),
+            ]
+        );
+        for (ordinal, host_field) in host_fields.into_iter().enumerate() {
+            assert_eq!(host_field.definition().index(), ordinal as u32);
+        }
+        let layout = copying_struct_layout(&types, subtype_index);
+        assert_eq!(layout.size, 48);
+        assert_eq!(layout.align, 16);
+        assert_eq!(layout.fields.len(), 5);
+        assert_eq!(
+            layout
+                .fields
+                .iter()
+                .map(|field| field.offset)
+                .collect::<Vec<_>>(),
+            vec![16, 24, 28, 32, 36]
+        );
+        assert_eq!(
+            layout.fields.iter().filter(|field| field.is_gc_ref).count(),
+            1
+        );
+        assert!(layout.fields[3].is_gc_ref);
+    }
+    assert_eq!(Latin1StringSchema::BYTES.ordinal().raw(), 3);
+    assert_eq!(Latin1StringSchema::OFFSET.ordinal().raw(), 4);
+    assert_eq!(Utf16StringSchema::UNITS.ordinal().raw(), 3);
+    assert_eq!(Utf16StringSchema::OFFSET.ordinal().raw(), 4);
+}

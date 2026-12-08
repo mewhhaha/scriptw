@@ -131,22 +131,11 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64ExtendI32U);
                 word.store(f);
                 message.append_u64(word, schema, f);
-                let units = schema.reserve_gc_local(f).initialize(
-                    schema
-                        .struct_type::<StringValue>()
-                        .field(StringValueSchema::CODE_UNITS)
-                        .read(numbering, schema, f)
-                        .reference(),
-                    f,
-                );
-                schema
-                    .array_type::<CodeUnitArray>()
-                    .length(&units, schema, f);
+                self.emit_string_length_i32(numbering, f);
                 f.instruction(&Instruction::I32Eqz);
                 f.instruction(&Instruction::I32Eqz);
                 f.instruction(&Instruction::I64ExtendI32U);
                 word.store(f);
-                units.clear(f);
                 message.append_u64(word, schema, f);
                 word.load(f);
                 f.instruction(&Instruction::I64Eqz);

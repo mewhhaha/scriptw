@@ -5297,21 +5297,9 @@ impl<'a> FunctionBuilder<'a> {
         length: I64Local,
         function: &mut Function,
     ) {
-        let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(input, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(input, function);
         function.instruction(&Instruction::I64ExtendI32U);
         length.store(function);
-        units.clear(function);
     }
     pub(in crate::builtins) fn emit_temporal_load_code_unit(
         &self,

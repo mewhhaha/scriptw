@@ -19,6 +19,7 @@ struct BoundedOutput {
     limit: I32Local,
     offset: I32Local,
     unit: I32Local,
+    has_utf16: I32Local,
 }
 
 impl BoundedOutput {
@@ -236,11 +237,14 @@ impl FunctionBuilder<'_> {
         mark.load(f);
         f.instruction(&Instruction::I32WrapI64);
         base.store(f);
+        let has_utf16 = s.reserve_i32_local(f);
+        has_utf16.set_constant(0, f);
         let output = BoundedOutput {
             base,
             limit,
             offset,
             unit: s.reserve_i32_local(f),
+            has_utf16,
         };
         offset.set_constant(0, f);
         // All exits from the lease restore its original mark. Decimal and
@@ -265,6 +269,17 @@ impl FunctionBuilder<'_> {
         fragments.set_null(s, f);
         let uncached = self.open_frame(ControlFrameKind::Block, f);
         let cache = self.emit_json_key_cache_or_branch(&current.shape, uncached, f);
+        // Word 0 bit 31 is `all_keys_latin1`; if clear, mark output UTF-16.
+        let prefix = s.reserve_i64_local(f);
+        s.array_type::<CompactScalarArray>()
+            .read(&cache, crate::gc_types::GcIndex::Constant(0), s, f)
+            .store_i64(prefix, f);
+        super::key_cache::JsonKeyFragment::prefix_all_latin1(prefix, f);
+        f.instruction(&Instruction::I32Eqz);
+        output.has_utf16.load(f);
+        f.instruction(&Instruction::I32Or);
+        output.has_utf16.store(f);
+        s.release_i64_local(prefix, f);
         fragments.replace(cache.load(s, f).nullable(), f);
         cache.clear(f);
         self.pop_control(ControlFrameKind::Block);
@@ -459,7 +474,7 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(limit, f);
         s.release_i32_local(base, f);
         s.release_i64_local(mark, f);
-        for local in [output.unit, offset, depth, index] {
+        for local in [output.has_utf16, output.unit, offset, depth, index] {
             s.release_i32_local(local, f);
         }
         for cell in recent {

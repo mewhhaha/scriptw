@@ -297,16 +297,11 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) {
         use crate::data::RUNTIME_REGEXP_CANDIDATE_KEY_PRIME;
-        use crate::gc_types::{CodeUnitArray, StringValueSchema};
+        use crate::gc_types::CodeUnitArray;
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(text, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(text, function), function);
         let length = schema.reserve_i32_local(function);
         schema
             .array_type::<CodeUnitArray>()

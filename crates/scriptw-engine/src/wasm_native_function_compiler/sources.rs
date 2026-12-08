@@ -69,7 +69,19 @@ impl ConvertedRequest {
             let string = reference
                 .as_struct(&*store)?
                 .ok_or_else(|| abi_error("source String is not a struct"))?;
-            if !StructType::eq(&string.ty(&*store)?, &signature.string) {
+            let string_ty = string.ty(&*store)?;
+            let is_utf16 = StructType::eq(&string_ty, &signature.string);
+            let is_latin1 = scriptw_aot_wasm::GcHostLayout::Latin1String.field_count()
+                == Some(string_ty.fields().len() as u32)
+                && string_ty
+                    .field(GcHostField::Latin1StringBytes.definition().index() as usize)
+                    .is_some_and(|field| {
+                        wasm_gc_completion::storage_matches(
+                            GcHostField::Latin1StringBytes.definition().storage(),
+                            field.element_type(),
+                        )
+                    });
+            if !is_utf16 && !is_latin1 {
                 return Err(abi_error("source String has a different canonical type"));
             }
             let reference = string.to_eqref();

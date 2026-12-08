@@ -96,7 +96,7 @@ fn backend_classifies_dynamic_keys_and_preserves_prototype_fallback() {
         descriptor.contains("self.emit_property_key_array_index(key, index, valid, function)?;")
     );
     assert!(descriptor.contains("Instruction::I32LtU"));
-    assert!(descriptor.contains("StringValueSchema::CODE_UNITS"));
+    assert!(descriptor.contains("self.emit_string_code_unit_at_i32("));
     assert!(descriptor.contains("writable: false,"));
     assert!(descriptor.contains("enumerable: true,"));
     assert!(descriptor.contains("configurable: false,"));

@@ -941,18 +941,12 @@ impl FunctionBuilder<'_> {
         let flags = s
             .reserve_gc_local(f)
             .initialize(converted.value().cast_reference::<StringValue>(s, f), f);
-        let source_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&source, s, f)
-                .reference(),
-            f,
-        );
-        let flags_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&flags, s, f)
-                .reference(),
-            f,
-        );
+        let source_units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(&source, f), f);
+        let flags_units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(&flags, f), f);
         let source_len = s.reserve_i32_local(f);
         let flags_len = s.reserve_i32_local(f);
         let total = s.reserve_i32_local(f);

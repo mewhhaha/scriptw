@@ -1944,7 +1944,11 @@ fn emit_script_module_with_factory(
         register_runtime_helper!(
             AsciiNarrow, compile_ascii_narrow_helper;
             AsciiWiden, compile_ascii_widen_helper;
+            Latin1Widen, compile_latin1_widen_helper;
+            EnsureStringCodeUnits, compile_ensure_string_code_units_helper;
+            StringRawHash, compile_string_raw_hash_helper;
             CodeUnitEqual, compile_code_unit_equal_helper;
+            Latin1Equal, compile_latin1_equal_helper;
             PackedEqPack, compile_packed_eq_pack_helper;
             PackedEqPackNumber, compile_packed_eq_pack_number_helper;
             PackedEqUnpack, compile_packed_eq_unpack_helper;
@@ -1952,18 +1956,21 @@ fn emit_script_module_with_factory(
             JsThrowEqRef, compile_js_throw_eqref_helper;
             ClearJsThrowSignal, compile_clear_js_throw_signal_helper;
             CodeUnitFind, compile_code_unit_find_helper;
+            Latin1Find, compile_latin1_find_helper;
             StringSplitJoin, compile_string_split_join_helper
         );
         register_runtime_helper_if!(
             uses_json_stringify,
-            JsonPlainRun, compile_json_plain_run_helper
+            JsonPlainRun, compile_json_plain_run_helper;
+            JsonPlainRunLatin1, compile_json_plain_run_latin1_helper
         );
         let uses_json_parse = uses_json_stringify
             || compiled_standard_builtins.contains(&StandardBuiltinId::JsonParse)
             || compiled_standard_builtins.contains(&StandardBuiltinId::JsonRawJson);
         register_runtime_helper_if!(
             uses_json_parse,
-            JsonParsePlainRun, compile_json_parse_plain_run_helper
+            JsonParsePlainRun, compile_json_parse_plain_run_helper;
+            JsonParsePlainRunLatin1, compile_json_parse_plain_run_latin1_helper
         );
         if uses_json_parse {
             use crate::runtime_helpers::HelperParameters as _;

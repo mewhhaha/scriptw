@@ -3530,21 +3530,11 @@ impl<'a> FunctionBuilder<'a> {
                 .cast_reference::<crate::gc_types::StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<crate::gc_types::StringValue>()
-                .field(crate::gc_types::StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
         let length = schema.reserve_i32_local(function);
         let cursor = schema.reserve_i32_local(function);
         let digit = schema.reserve_i32_local(function);
         let number = schema.reserve_i64_local(function);
-        schema
-            .array_type::<crate::gc_types::CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(&string, function);
         length.store(function);
         let finished = self.open_frame(ControlFrameKind::Block, function);
         length.load(function);
@@ -3555,10 +3545,8 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Or);
         self.emit_branch_if_to_target(finished, function);
         cursor.set_constant(0, function);
-        schema
-            .array_type::<crate::gc_types::CodeUnitArray>()
-            .read(&units, cursor, schema, function)
-            .store(digit, function);
+        self.emit_string_code_unit_at_i32(&string, cursor, function);
+        digit.store(function);
         digit.load(function);
         function.instruction(&Instruction::I32Const(48));
         function.instruction(&Instruction::I32Eq);
@@ -3575,10 +3563,8 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Const(0));
         number.store(function);
         let digits = self.open_frame(ControlFrameKind::Loop, function);
-        schema
-            .array_type::<crate::gc_types::CodeUnitArray>()
-            .read(&units, cursor, schema, function)
-            .store(digit, function);
+        self.emit_string_code_unit_at_i32(&string, cursor, function);
+        digit.store(function);
         digit.load(function);
         function.instruction(&Instruction::I32Const(48));
         function.instruction(&Instruction::I32Sub);
@@ -3621,7 +3607,6 @@ impl<'a> FunctionBuilder<'a> {
         for local in [digit, cursor, length] {
             schema.release_i32_local(local, function);
         }
-        units.clear(function);
         string.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);

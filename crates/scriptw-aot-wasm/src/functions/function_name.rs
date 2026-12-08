@@ -1,7 +1,7 @@
 use super::*;
 use crate::gc_types::{
     CodeUnitArray, FunctionObject, GcLocal, GcStackReference, Nullable, StringConstruction,
-    StringValue, StringValueSchema, SymbolValue, SymbolValueSchema,
+    StringValue, SymbolValue, SymbolValueSchema,
 };
 use crate::operations::PropertyKeyLocals;
 use crate::runtime_helpers::HelperParameters;
@@ -32,30 +32,13 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
         let schema = self.runtime_schema();
-        let units = schema.array_type::<CodeUnitArray>();
-        let left_units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(left, schema, function)
-                .reference(),
-            function,
-        );
-        let right_units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(right, schema, function)
-                .reference(),
-            function,
-        );
         let left_length = schema.reserve_i32_local(function);
         let right_length = schema.reserve_i32_local(function);
         let total = schema.reserve_i32_local(function);
         let destination_index = schema.reserve_i32_local(function);
-        units.length(&left_units, schema, function);
+        self.emit_string_length_i32(left, function);
         left_length.store(function);
-        units.length(&right_units, schema, function);
+        self.emit_string_length_i32(right, function);
         right_length.store(function);
         left_length.load(function);
         right_length.load(function);
@@ -79,6 +62,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::Else);
         left_length.load(function);
         function.instruction(&Instruction::If(BlockType::Empty));
+        let left_units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(left, function), function);
+        let right_units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(right, function), function);
         let output = StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
@@ -104,14 +93,14 @@ impl FunctionBuilder<'_> {
             function,
         );
         result.replace(output.publish(schema, function), function);
+        right_units.clear(function);
+        left_units.clear(function);
         function.instruction(&Instruction::End);
         function.instruction(&Instruction::End);
         schema.release_i32_local(destination_index, function);
         schema.release_i32_local(total, function);
         schema.release_i32_local(right_length, function);
         schema.release_i32_local(left_length, function);
-        right_units.clear(function);
-        left_units.clear(function);
         let value = result.load(schema, function);
         result.clear(function);
         value
@@ -126,14 +115,9 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let units = schema.array_type::<CodeUnitArray>();
         let sources = parts.map(|part| {
-            schema.reserve_gc_local(function).initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(part, schema, function)
-                    .reference(),
-                function,
-            )
+            schema
+                .reserve_gc_local(function)
+                .initialize(self.emit_string_code_units(part, function), function)
         });
         let lengths = [(); 3].map(|()| schema.reserve_i32_local(function));
         let total = schema.reserve_i32_local(function);

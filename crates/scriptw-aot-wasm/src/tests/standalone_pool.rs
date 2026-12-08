@@ -82,13 +82,17 @@ fn standalone_literal_units_copy_one_exact_passive_image_into_a_fresh_array() {
             }
         }
         assert_eq!(copies, [(0, length as i32, 0)]);
-        let expected = units
-            .iter()
-            .flat_map(|unit| unit.to_le_bytes())
-            .collect::<Vec<_>>();
+        let expected = if units.iter().all(|&unit| unit <= 0xff) {
+            units.iter().map(|&unit| unit as u8).collect::<Vec<_>>()
+        } else {
+            units
+                .iter()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect::<Vec<_>>()
+        };
         assert_eq!(images, [expected]);
         // Only offset and length constants grow; copying the passive image
-        // does not emit an instruction or native store per UTF-16 unit.
+        // does not emit an instruction or native store per unit.
         assert!(body_bytes.unwrap() <= 512, "{length}");
         assert!(
             artifact.bytes.len() <= empty_size + 2 * length + 128,
@@ -99,7 +103,7 @@ fn standalone_literal_units_copy_one_exact_passive_image_into_a_fresh_array() {
     expect_valid_module(&ordered, 0);
     assert!(ordered.runtime().is_none());
     assert_eq!(wire_data_segment_counts(&ordered.bytes), (1, 0));
-    assert_eq!(data_segment_at(&ordered.bytes, 0), b"a\0z\0");
+    assert_eq!(data_segment_at(&ordered.bytes, 0), b"az");
 }
 
 #[test]
@@ -143,7 +147,6 @@ fn standalone_primitive_expressions_validate_without_runtime_or_linear_images() 
                     for segment in section {
                         let segment = segment.unwrap();
                         assert!(matches!(segment.kind, wasmparser::DataKind::Passive));
-                        assert_eq!(segment.data.len() % 2, 0);
                         data_segments += 1;
                     }
                 }

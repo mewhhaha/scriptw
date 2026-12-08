@@ -41,8 +41,7 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Const((offset + 1) as i32));
             f.instruction(&Instruction::I32Add);
             pos.store(f);
-            s.array_type::<CodeUnitArray>()
-                .read(&cursor.units, pos, s, f);
+            cursor.read_at(pos, s, f);
             f.instruction(&Instruction::I32Const(i32::from(byte)));
             f.instruction(&Instruction::I32Ne);
             mismatch.load(f);

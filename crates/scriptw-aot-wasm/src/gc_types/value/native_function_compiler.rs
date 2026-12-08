@@ -27,7 +27,10 @@ impl DeclaredGcHostImport {
         self.emit_call_instruction(function);
         let syntax = schema
             .reserve_gc_local::<StringValue, Nullable>(function)
-            .initialize(GcStackReference::new(), function);
+            .initialize(
+                GcStackReference::<Utf16String, Nullable>::new().upcast(),
+                function,
+            );
         completion.store_call(GcCallResult::emitted(), function);
         Ok(syntax)
     }

@@ -82,24 +82,13 @@ impl FunctionBuilder<'_> {
     /// its first code unit is no decimal digit, as every array index's is.
     pub(crate) fn emit_index_free_key_i32(&self, name: &GcLocal<StringValue>, f: &mut Function) {
         let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(name, s, f)
-                .reference(),
-            f,
-        );
         let first = s.reserve_i32_local(f);
         first.set_constant(0, f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(name, f);
         f.instruction(&Instruction::If(BlockType::Empty));
-        let zero = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, zero, s, f)
-            .store(first, f);
-        s.release_i32_local(zero, f);
+        self.emit_string_code_unit_at_i32(name, GcIndex::Constant(0), f);
+        first.store(f);
         f.instruction(&Instruction::End);
-        units.clear(f);
         first.load(f);
         f.instruction(&Instruction::I32Const(i32::from(b'0')));
         f.instruction(&Instruction::I32Sub);

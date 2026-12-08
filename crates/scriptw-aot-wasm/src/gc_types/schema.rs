@@ -642,11 +642,28 @@ macro_rules! with_gc_layout_schema {
             // Zero is unprepared; a real zero hash is safely recomputed.
             // Keep the 8-byte field first to avoid copying-GC padding.
             RAW_KEY_HASH: I64Value, Mutable, NonNullable;
-            CODE_UNITS: GcRef<CodeUnitArray>, Immutable, NonNullable;
+            // UTF-16 code unit count; identical across Latin1String and Utf16String.
+            LENGTH: I32Value, Immutable, NonNullable;
             // Where a dictionary last held an entry keyed by this very String
             // object. Only a guess: a lookup uses it after finding this
             // object as the key of the live entry at that position.
             ENTRY_HINT: I32Value, Mutable, NonNullable;
+        }
+        // Sealed 32B Latin-1 string (1 byte/unit; OFFSET supports retention-safe slices).
+        struct Latin1String: StringValue => Latin1StringSchema {
+            RAW_KEY_HASH: I64Value, Mutable, NonNullable;
+            LENGTH: I32Value, Immutable, NonNullable;
+            ENTRY_HINT: I32Value, Mutable, NonNullable;
+            BYTES: GcRef<ByteArray>, Immutable, NonNullable;
+            OFFSET: I32Value, Immutable, NonNullable;
+        }
+        // Sealed 32B UTF-16 string (2 bytes/unit; OFFSET supports retention-safe slices).
+        struct Utf16String: StringValue => Utf16StringSchema {
+            RAW_KEY_HASH: I64Value, Mutable, NonNullable;
+            LENGTH: I32Value, Immutable, NonNullable;
+            ENTRY_HINT: I32Value, Mutable, NonNullable;
+            UNITS: GcRef<CodeUnitArray>, Immutable, NonNullable;
+            OFFSET: I32Value, Immutable, NonNullable;
         }
         array CodeUnitArray => CodeUnitArraySchema { ELEMENT: I16Value, Mutable, NonNullable; }
         struct BigIntValue => BigIntValueSchema {
@@ -1344,9 +1361,11 @@ macro_rules! with_gc_layout_schema {
             PARENT: GcRef<JsonReviverFrame>, Immutable, Nullable;
             ROLE: crate::builtins::JsonReviverPropertyRole, Immutable, NonNullable;
         }
-        // One serialization's private UTF-16 output; units past LENGTH are spare.
+        // One serialization's private output; starts Latin-1 in BYTES (UNITS == null)
+        // and lazily widens once to UNITS (BYTES == null) on the first >0xFF unit.
         struct StringAccumulator => StringAccumulatorSchema {
-            UNITS: GcRef<CodeUnitArray>, Mutable, NonNullable;
+            BYTES: GcRef<ByteArray>, Mutable, Nullable;
+            UNITS: GcRef<CodeUnitArray>, Mutable, Nullable;
             LENGTH: I32Value, Mutable, NonNullable;
         }
         array JsonStringifyStack => JsonStringifyStackSchema { ELEMENT: AnyGcRef, Mutable, Nullable; }

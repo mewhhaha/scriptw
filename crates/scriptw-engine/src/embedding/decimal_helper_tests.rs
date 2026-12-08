@@ -9,7 +9,7 @@ fn gc_shared_decimal_helper_executes_the_full_unsigned_magnitude_domain() {
     crate::configure_compilation_jobs(1).unwrap();
     let compiler = Engine::new(RealmBuilder::new().build());
     let unit = compiler
-        .compile_script("String(0);", CompileOptions::default())
+        .compile_script("String(0); ({});", CompileOptions::default())
         .unwrap();
     let artifact = compiler.emit_wasm(&unit).unwrap();
     let raw = artifact.runtime.as_ref().unwrap().bytes();
@@ -87,27 +87,51 @@ fn gc_shared_decimal_helper_executes_the_full_unsigned_magnitude_domain() {
                 panic!("actual StringValue result");
             };
             let string = string.as_struct(&store).unwrap().unwrap();
-            let Val::AnyRef(Some(units)) = string
+            let Val::I32(declared_length) = string
                 .field(
                     &mut store,
-                    scriptw_aot_wasm::GcSnapshotField::StringUnits.index() as usize,
+                    scriptw_aot_wasm::GcSnapshotField::Latin1StringLength.index() as usize,
                 )
                 .unwrap()
             else {
-                panic!("actual immutable UTF16 backing");
+                panic!("actual Latin1String length");
             };
-            let units = units.as_array(&store).unwrap().unwrap();
-            let length = units.len(&store).unwrap();
+            let Val::I32(offset) = string
+                .field(
+                    &mut store,
+                    scriptw_aot_wasm::GcSnapshotField::Latin1StringOffset.index() as usize,
+                )
+                .unwrap()
+            else {
+                panic!("actual Latin1String offset");
+            };
+            assert_eq!(offset, 0);
+            let Val::AnyRef(Some(bytes)) = string
+                .field(
+                    &mut store,
+                    scriptw_aot_wasm::GcSnapshotField::Latin1StringBytes.index() as usize,
+                )
+                .unwrap()
+            else {
+                panic!("actual Latin1String ByteArray backing");
+            };
+            let bytes = bytes.as_array(&store).unwrap().unwrap();
+            assert!(matches!(
+                bytes.ty(&store).unwrap().element_type(),
+                wasmtime::StorageType::I8
+            ));
+            let length = bytes.len(&store).unwrap();
+            assert_eq!(declared_length as u32, length);
             let actual = (0..length)
                 .map(|index| {
-                    let Val::I32(unit) = units.get(&mut store, index).unwrap() else {
-                        panic!("packed code unit");
+                    let Val::I32(byte) = bytes.get(&mut store, index).unwrap() else {
+                        panic!("packed Latin-1 byte");
                     };
-                    u16::try_from(unit).unwrap()
+                    u8::try_from(byte).unwrap()
                 })
                 .collect::<Vec<_>>();
             let expected = format!("{}{magnitude}", if negative == 1 { "-" } else { "" });
-            assert_eq!(String::from_utf16(&actual).unwrap(), expected);
+            assert_eq!(String::from_utf8(actual).unwrap(), expected);
             assert_eq!(
                 length as usize,
                 expected.len(),

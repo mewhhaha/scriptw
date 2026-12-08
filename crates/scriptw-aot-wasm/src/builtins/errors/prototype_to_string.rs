@@ -110,20 +110,12 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         result.value().set_reference(&name, schema, function);
         function.instruction(&Instruction::Else);
-        let name_units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&name, schema, function)
-                .reference(),
-            function,
-        );
-        let message_units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&message, schema, function)
-                .reference(),
-            function,
-        );
+        let name_units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(&name, function), function);
+        let message_units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(&message, function), function);
         let name_len = schema.reserve_i32_local(function);
         let message_len = schema.reserve_i32_local(function);
         let total = schema.reserve_i32_local(function);

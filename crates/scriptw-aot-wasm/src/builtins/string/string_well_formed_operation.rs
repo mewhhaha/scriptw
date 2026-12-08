@@ -26,13 +26,9 @@ impl FunctionBuilder<'_> {
     ) -> Result<(), EmitError> {
         self.emit_with_native_string_receiver(f, |b, string, output, _, f| {
             let s = b.runtime_schema();
-            let units = s.reserve_gc_local(f).initialize(
-                s.struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(string, s, f)
-                    .reference(),
-                f,
-            );
+            let units = s
+                .reserve_gc_local(f)
+                .initialize(b.emit_string_code_units(string, f), f);
             let length = s.reserve_i64_local(f);
             let allocation_length = s.reserve_i32_local(f);
             let index = s.reserve_i64_local(f);

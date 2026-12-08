@@ -66,14 +66,8 @@ impl FunctionBuilder<'_> {
                 let input = s
                     .reserve_gc_local(f)
                     .initialize(parameters.input.cast_reference::<StringValue>(s, f), f);
-                let units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(&input, s, f)
-                        .reference(),
-                    f,
-                );
                 let length = s.reserve_i64_local(f);
-                s.array_type::<CodeUnitArray>().length(&units, s, f);
+                b.emit_string_length_i32(&input, f);
                 f.instruction(&Instruction::I64ExtendI32U);
                 length.store(f);
                 // Join enforces its implementation limit before decode can
@@ -82,6 +76,16 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::I64Const(MAX_STRING_LENGTH));
                 f.instruction(&Instruction::I64GtU);
                 b.emit_branch_if_to_target(exit, f);
+                b.emit_uri_decode_fast_latin1(
+                    DecodeMode::FormComponent,
+                    &input,
+                    &output,
+                    exit,
+                    f,
+                )?;
+                let units = s
+                    .reserve_gc_local(f)
+                    .initialize(b.emit_string_code_units(&input, f), f);
                 b.emit_uri_decode_input(
                     DecodeMode::FormComponent,
                     &input,
@@ -91,8 +95,8 @@ impl FunctionBuilder<'_> {
                     exit,
                     f,
                 )?;
-                s.release_i64_local(length, f);
                 units.clear(f);
+                s.release_i64_local(length, f);
                 input.clear(f);
                 Ok(())
             },
@@ -105,6 +109,258 @@ impl FunctionBuilder<'_> {
         parameters.release(&mut f);
         f.instruction(&Instruction::End);
         Ok(self.finish_function(f))
+    }
+
+    /// Fast native `Latin1String` path for `decodeURIComponent` and
+    /// `DecodeUriComponentPlusToSpace`: returns `input` unchanged with zero
+    /// allocation when no `%` or `+` is present, and decodes `+` and ASCII
+    /// `%00..%7F` escapes directly into a `Latin1String`. Falls through to the
+    /// general UTF-16 decoder on non-Latin-1 input, non-ASCII `%80..%FF`,
+    /// malformed `%`, or inputs longer than `SHORT_URI_DECODE_UNITS`.
+    fn emit_uri_decode_fast_latin1(
+        &mut self,
+        mode: DecodeMode,
+        input: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        use crate::gc_types::{
+            ByteArray, Latin1String, Latin1StringConstruction, Latin1StringSchema,
+        };
+        if matches!(mode, DecodeMode::Uri) {
+            return Ok(());
+        }
+        let s = self.runtime_schema();
+        let fallback = self.open_frame(ControlFrameKind::Block, f);
+        let latin1 = s.reserve_gc_local(f).initialize(
+            input.sealed_subtype_or_branch::<Latin1String>(
+                s,
+                self.local_branch_label(fallback),
+                f,
+            ),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&latin1, s, f)
+                .reference(),
+            f,
+        );
+        let off = s.reserve_i32_local(f);
+        let len = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&latin1, s, f)
+            .store(off, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&latin1, s, f)
+            .store(len, f);
+        latin1.clear(f);
+        off.load(f);
+        len.load(f);
+        f.instruction(&Instruction::I32Add);
+        end.store(f);
+
+        let pos = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        let byte_array = s.array_type::<ByteArray>();
+        off.load(f);
+        pos.store(f);
+        let scanned = self.open_frame(ControlFrameKind::Block, f);
+        let scan = self.open_frame(ControlFrameKind::Loop, f);
+        pos.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(scanned, f);
+        byte_array.read(&bytes, pos, s, f).store(unit, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b'%')));
+        f.instruction(&Instruction::I32Eq);
+        if matches!(mode, DecodeMode::FormComponent) {
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(i32::from(b'+')));
+            f.instruction(&Instruction::I32Eq);
+            f.instruction(&Instruction::I32Or);
+        }
+        self.emit_branch_if_to_target(scanned, f);
+        increment_i32(pos, f);
+        self.emit_branch_to_target(scan, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        // No `%` (or `+` in form mode): reuse `input` directly with zero allocation.
+        pos.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        output.value().set_reference(input, s, f);
+        output.set_kind(CompletionKind::Normal, f);
+        self.emit_branch_to_target(exit, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        // Bound speculative Latin-1 buffer to SHORT_URI_DECODE_UNITS (256 B).
+        len.load(f);
+        f.instruction(&Instruction::I32Const(SHORT_URI_DECODE_UNITS));
+        f.instruction(&Instruction::I32GtU);
+        self.emit_branch_if_to_target(fallback, f);
+
+        let prefix_len = s.reserve_i32_local(f);
+        let written = s.reserve_i32_local(f);
+        let zero = s.reserve_i32_local(f);
+        let hi = s.reserve_i32_local(f);
+        let lo = s.reserve_i32_local(f);
+        let tmp = s.reserve_i32_local(f);
+        zero.set_constant(0, f);
+        pos.load(f);
+        off.load(f);
+        f.instruction(&Instruction::I32Sub);
+        prefix_len.store(f);
+
+        let construction = Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), len, f);
+        prefix_len.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        construction.copy_bytes_range_from(zero, &bytes, off, prefix_len, s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        prefix_len.load(f);
+        written.store(f);
+
+        let emit_hex_nibble = |b: &mut FunctionBuilder<'_>,
+                               idx: I32Local,
+                               dst: I32Local,
+                               bail: ControlTarget,
+                               f: &mut Function| {
+            byte_array.read(&bytes, idx, s, f).store(dst, f);
+            // '0'..'9' -> 0..9; 'A'..'F'/'a'..'f' -> 10..15; else bail.
+            let ok = b.open_frame(ControlFrameKind::Block, f);
+            dst.load(f);
+            f.instruction(&Instruction::I32Const(i32::from(b'0')));
+            f.instruction(&Instruction::I32Sub);
+            tmp.store(f);
+            tmp.load(f);
+            f.instruction(&Instruction::I32Const(10));
+            f.instruction(&Instruction::I32LtU);
+            b.open_frame(ControlFrameKind::If, f);
+            tmp.load(f);
+            dst.store(f);
+            b.emit_branch_to_target(ok, f);
+            b.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            dst.load(f);
+            f.instruction(&Instruction::I32Const(0x20));
+            f.instruction(&Instruction::I32Or);
+            f.instruction(&Instruction::I32Const(i32::from(b'a')));
+            f.instruction(&Instruction::I32Sub);
+            tmp.store(f);
+            tmp.load(f);
+            f.instruction(&Instruction::I32Const(6));
+            f.instruction(&Instruction::I32GeU);
+            b.emit_branch_if_to_target(bail, f);
+            tmp.load(f);
+            f.instruction(&Instruction::I32Const(10));
+            f.instruction(&Instruction::I32Add);
+            dst.store(f);
+            b.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+        };
+
+        let decoded = self.open_frame(ControlFrameKind::Block, f);
+        let decode_loop = self.open_frame(ControlFrameKind::Loop, f);
+        pos.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(decoded, f);
+        byte_array.read(&bytes, pos, s, f).store(unit, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(i32::from(b'%')));
+        f.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, f);
+        // Require `%XX` with two hex digits and decoded octet `< 0x80` (ASCII).
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
+        tmp.store(f);
+        tmp.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(fallback, f);
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(1));
+        f.instruction(&Instruction::I32Add);
+        lo.store(f);
+        emit_hex_nibble(self, lo, hi, fallback, f);
+        // Non-ASCII UTF-8 lead byte (`hi >= 8` => octet `>= 0x80`): delegate to UTF-16 decoder.
+        hi.load(f);
+        f.instruction(&Instruction::I32Const(8));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(fallback, f);
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(2));
+        f.instruction(&Instruction::I32Add);
+        tmp.store(f);
+        emit_hex_nibble(self, tmp, lo, fallback, f);
+        hi.load(f);
+        f.instruction(&Instruction::I32Const(4));
+        f.instruction(&Instruction::I32Shl);
+        lo.load(f);
+        f.instruction(&Instruction::I32Or);
+        unit.store(f);
+        construction.write(written, unit, s, f);
+        increment_i32(written, f);
+        pos.load(f);
+        f.instruction(&Instruction::I32Const(3));
+        f.instruction(&Instruction::I32Add);
+        pos.store(f);
+        f.instruction(&Instruction::Else);
+        if matches!(mode, DecodeMode::FormComponent) {
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(i32::from(b'+')));
+            f.instruction(&Instruction::I32Eq);
+            self.open_frame(ControlFrameKind::If, f);
+            unit.set_constant(i32::from(b' '), f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+        construction.write(written, unit, s, f);
+        increment_i32(written, f);
+        increment_i32(pos, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(decode_loop, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+
+        let result = s
+            .reserve_gc_local(f)
+            .initialize(construction.publish_prefix(written, s, f), f);
+        output.value().set_reference(&result, s, f);
+        output.set_kind(CompletionKind::Normal, f);
+        result.clear(f);
+        self.emit_branch_to_target(exit, f);
+
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        for l in [tmp, lo, hi, zero, written, prefix_len, unit, pos, end, len, off] {
+            s.release_i32_local(l, f);
+        }
+        bytes.clear(f);
+        Ok(())
+    }
+
+    pub(super) fn emit_uri_decode_component_fast_latin1(
+        &mut self,
+        input: &GcLocal<StringValue>,
+        output: &CompletionLocals,
+        exit: ControlTarget,
+        f: &mut Function,
+    ) -> Result<(), EmitError> {
+        self.emit_uri_decode_fast_latin1(DecodeMode::Component, input, output, exit, f)
     }
 
     pub(super) fn emit_uri_decode(

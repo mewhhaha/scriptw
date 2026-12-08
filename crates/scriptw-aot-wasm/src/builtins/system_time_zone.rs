@@ -1,7 +1,7 @@
 //! One checked projection of the immutable defining-Realm system-zone snapshot.
 use crate::builtins::intl_provider_wire::IntlByteArrayReader;
 use crate::gc_types::{
-    CodeUnitArray, GcHostImport, GcLocal, I32Local, I64Local, StringValue, StringValueSchema,
+    CodeUnitArray, GcHostImport, GcLocal, I32Local, I64Local, StringValue,
 };
 use crate::{emit::FunctionBuilder, *};
 use scriptw_intl::{
@@ -77,14 +77,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I64GtU);
         function.instruction(&Instruction::I32Or);
         corrupt_if(function);
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&identifier, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(&identifier, function), function);
         let length = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         let unit = schema.reserve_i32_local(function);

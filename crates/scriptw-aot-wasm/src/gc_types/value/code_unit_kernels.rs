@@ -12,6 +12,11 @@ use super::*;
 const I16X8_LANES: i32 = 8;
 const I16X8_SIMD_THRESHOLD: i32 = 2 * I16X8_LANES;
 const I8X16_LANES: i32 = 16;
+const I8X16_SIMD_THRESHOLD: i32 = 2 * I8X16_LANES;
+
+const fn splat_u8(byte: u8) -> i128 {
+    u128::from_ne_bytes([byte; 16]) as i128
+}
 
 const fn splat_u16(unit: u16) -> i128 {
     let lane = unit as u128;
@@ -705,24 +710,32 @@ fn emit_json_parse_scalar_run(
     unit.release(schema, function);
 }
 
-/// Leaves `1` if the first `length` units match and `0` at a mismatch.
+/// Leaves `1` if the `length` units at `left[left_start..]` and `right[right_start..]` match.
 pub(crate) fn emit_code_unit_equal_kernel(
     left: &GcLocal<CodeUnitArray>,
+    left_start: I32Local,
     right: &GcLocal<CodeUnitArray>,
+    right_start: I32Local,
     length: I32Local,
     schema: &RuntimeSchema,
     function: &mut Function,
 ) {
-    let index = schema.reserve_i32_local(function);
-    function.instruction(&Instruction::I32Const(0));
-    index.store(function);
+    let left_index = schema.reserve_i32_local(function);
+    let right_index = schema.reserve_i32_local(function);
+    let remaining = schema.reserve_i32_local(function);
+    left_start.load(function);
+    left_index.store(function);
+    right_start.load(function);
+    right_index.store(function);
+    length.load(function);
+    remaining.store(function);
 
     function.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
     let done = function.label_depth();
 
     function.instruction(&Instruction::Block(BlockType::Empty));
     let scalar_tail = function.label_depth();
-    length.load(function);
+    remaining.load(function);
     function.instruction(&Instruction::I32Const(I16X8_SIMD_THRESHOLD));
     function.instruction(&Instruction::I32LtU);
     function.branch_if_to_label(scalar_tail);
@@ -731,15 +744,13 @@ pub(crate) fn emit_code_unit_equal_kernel(
     let rhs_vec = function.reserve_typed_local(ValType::V128);
     function.instruction(&Instruction::Loop(BlockType::Empty));
     let simd_loop = function.label_depth();
-    length.load(function);
-    index.load(function);
-    function.instruction(&Instruction::I32Sub);
+    remaining.load(function);
     function.instruction(&Instruction::I32Const(I16X8_LANES));
     function.instruction(&Instruction::I32LtU);
     function.branch_if_to_label(scalar_tail);
 
-    emit_load_code_unit_x8(left, index, lhs_vec, schema, function);
-    emit_load_code_unit_x8(right, index, rhs_vec, schema, function);
+    emit_load_code_unit_x8(left, left_index, lhs_vec, schema, function);
+    emit_load_code_unit_x8(right, right_index, rhs_vec, schema, function);
     function.instruction(&Instruction::LocalGet(lhs_vec));
     function.instruction(&Instruction::LocalGet(rhs_vec));
     function.instruction(&Instruction::V128Xor);
@@ -748,29 +759,503 @@ pub(crate) fn emit_code_unit_equal_kernel(
     function.instruction(&Instruction::I32Const(0));
     function.branch_to_label(done);
     function.instruction(&Instruction::End);
-    add_const(index, I16X8_LANES, function);
+    add_const(left_index, I16X8_LANES, function);
+    add_const(right_index, I16X8_LANES, function);
+    add_const(remaining, -I16X8_LANES, function);
     function.branch_to_label(simd_loop);
     function.instruction(&Instruction::End);
     function.release_typed_local(rhs_vec);
     function.release_typed_local(lhs_vec);
     function.instruction(&Instruction::End);
 
-    open_scan(index, length, function);
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    remaining.load(function);
+    function.instruction(&Instruction::I32Eqz);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::Loop(BlockType::Empty));
     let _ = schema
         .array_type::<CodeUnitArray>()
-        .read(left, index, schema, function);
+        .read(left, left_index, schema, function);
     let _ = schema
         .array_type::<CodeUnitArray>()
-        .read(right, index, schema, function);
+        .read(right, right_index, schema, function);
     function.instruction(&Instruction::I32Ne);
     function.instruction(&Instruction::BrIf(1));
-    increment(index, function);
-    close_scan(index, length, function);
-    length.load(function);
-    function.instruction(&Instruction::I32Eq);
+    increment(left_index, function);
+    increment(right_index, function);
+    add_const(remaining, -1, function);
+    remaining.load(function);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+    remaining.load(function);
+    function.instruction(&Instruction::I32Eqz);
     function.instruction(&Instruction::End);
 
-    schema.release_i32_local(index, function);
+    schema.release_i32_local(remaining, function);
+    schema.release_i32_local(right_index, function);
+    schema.release_i32_local(left_index, function);
+}
+
+/// Leaves `1` if the `length` bytes at `left[left_start..]` and `right[right_start..]` match.
+pub(crate) fn emit_latin1_equal_kernel(
+    left: &GcLocal<ByteArray>,
+    left_start: I32Local,
+    right: &GcLocal<ByteArray>,
+    right_start: I32Local,
+    length: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let left_index = schema.reserve_i32_local(function);
+    let right_index = schema.reserve_i32_local(function);
+    let remaining = schema.reserve_i32_local(function);
+    left_start.load(function);
+    left_index.store(function);
+    right_start.load(function);
+    right_index.store(function);
+    length.load(function);
+    remaining.store(function);
+
+    function.instruction(&Instruction::Block(BlockType::Result(ValType::I32)));
+    let done = function.label_depth();
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let scalar_tail = function.label_depth();
+    remaining.load(function);
+    function.instruction(&Instruction::I32Const(I8X16_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    let lhs_vec = function.reserve_typed_local(ValType::V128);
+    let rhs_vec = function.reserve_typed_local(ValType::V128);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    remaining.load(function);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    emit_load_byte_x16(left, left_index, lhs_vec, schema, function);
+    emit_load_byte_x16(right, right_index, rhs_vec, schema, function);
+    function.instruction(&Instruction::LocalGet(lhs_vec));
+    function.instruction(&Instruction::LocalGet(rhs_vec));
+    function.instruction(&Instruction::V128Xor);
+    function.instruction(&Instruction::V128AnyTrue);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    function.instruction(&Instruction::I32Const(0));
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+    add_const(left_index, I8X16_LANES, function);
+    add_const(right_index, I8X16_LANES, function);
+    add_const(remaining, -I8X16_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    function.release_typed_local(rhs_vec);
+    function.release_typed_local(lhs_vec);
+    function.instruction(&Instruction::End);
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    remaining.load(function);
+    function.instruction(&Instruction::I32Eqz);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let _ = schema
+        .array_type::<ByteArray>()
+        .read(left, left_index, schema, function);
+    let _ = schema
+        .array_type::<ByteArray>()
+        .read(right, right_index, schema, function);
+    function.instruction(&Instruction::I32Ne);
+    function.instruction(&Instruction::BrIf(1));
+    increment(left_index, function);
+    increment(right_index, function);
+    add_const(remaining, -1, function);
+    remaining.load(function);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+    remaining.load(function);
+    function.instruction(&Instruction::I32Eqz);
+    function.instruction(&Instruction::End);
+
+    schema.release_i32_local(remaining, function);
+    schema.release_i32_local(right_index, function);
+    schema.release_i32_local(left_index, function);
+}
+
+/// Unconditionally widens `bytes[start..end]` (0..=255) into `units[at..]`.
+pub(crate) fn emit_latin1_widen_helper_body(
+    parameters: &crate::runtime_helpers::Latin1WidenParameters,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let bytes = &parameters.bytes;
+    let start = parameters.start;
+    let end = parameters.end;
+    let units = &parameters.units;
+    let at = parameters.at;
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let simd_done = function.label_depth();
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(simd_done);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let code_units = schema.array_type::<CodeUnitArray>();
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(simd_done);
+
+    emit_load_byte_x16(bytes, start, vector, schema, function);
+    for lane in 0..I8X16_LANES as u8 {
+        units.access(function);
+        at.load(function);
+        if lane != 0 {
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+        }
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::I8x16ExtractLaneU(lane));
+        code_units.emit_set(function);
+    }
+    add_const(start, I8X16_LANES, function);
+    add_const(at, I8X16_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    function.release_typed_local(vector);
+    function.instruction(&Instruction::End);
+
+    let byte_array = schema.array_type::<ByteArray>();
+    let code_units = schema.array_type::<CodeUnitArray>();
+    open_scan(start, end, function);
+    units.access(function);
+    at.load(function);
+    bytes.access(function);
+    start.load(function);
+    byte_array.emit_get(function);
+    code_units.emit_set(function);
+    increment(start, function);
+    increment(at, function);
+    close_scan_advance(start, end, function);
+}
+
+/// Leaves the first index of `byte` in `bytes[start..end]`, or `end`.
+pub(crate) fn emit_latin1_find_kernel(
+    bytes: &GcLocal<ByteArray>,
+    start: I32Local,
+    end: I32Local,
+    byte: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let scalar_tail = function.label_depth();
+
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(done);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    let needle = function.reserve_typed_local(ValType::V128);
+    let vector = function.reserve_typed_local(ValType::V128);
+    let matches = schema.reserve_i32_local(function);
+    byte.load(function);
+    function.instruction(&Instruction::I8x16Splat);
+    function.instruction(&Instruction::LocalSet(needle));
+
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(scalar_tail);
+
+    emit_load_byte_x16(bytes, start, vector, schema, function);
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::LocalGet(needle));
+    function.instruction(&Instruction::I8x16Eq);
+    function.instruction(&Instruction::I8x16Bitmask);
+    matches.store(function);
+    matches.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    matches.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    start.store(function);
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+    add_const(start, I8X16_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+
+    schema.release_i32_local(matches, function);
+    function.release_typed_local(vector);
+    function.release_typed_local(needle);
+    function.instruction(&Instruction::End);
+
+    open_scan(start, end, function);
+    let _ = schema
+        .array_type::<ByteArray>()
+        .read(bytes, start, schema, function);
+    byte.load(function);
+    function.instruction(&Instruction::I32Eq);
+    function.instruction(&Instruction::BrIf(1));
+    increment(start, function);
+    close_scan_advance(start, end, function);
+    function.instruction(&Instruction::End);
+    start.load(function);
+}
+
+/// Copies `source[start..end]` into `target[at..]` while every Latin-1 byte is
+/// JSON-plain (`>= 0x20`, not `"` and not `\`), returning the stopped source index.
+pub(crate) fn emit_json_plain_run_latin1_helper_body(
+    parameters: &crate::runtime_helpers::JsonPlainRunLatin1Parameters,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let source = &parameters.source;
+    let start = parameters.start;
+    let end = parameters.end;
+    let target = &parameters.target;
+    let at = parameters.at;
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let done = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let use_scalar = function.label_depth();
+
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.branch_if_to_label(use_scalar);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_SIMD_THRESHOLD));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(use_scalar);
+
+    let span_start = schema.reserve_i32_local(function);
+    start.load(function);
+    span_start.store(function);
+
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let copy = function.label_depth();
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    let tail = function.label_depth();
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let stops = schema.reserve_i32_local(function);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    let simd_loop = function.label_depth();
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.branch_if_to_label(tail);
+
+    emit_load_byte_x16(source, start, vector, schema, function);
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(splat_u8(0x20)));
+    function.instruction(&Instruction::I8x16LtU);
+    for escaped in [b'"', b'\\'] {
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::V128Const(splat_u8(escaped)));
+        function.instruction(&Instruction::I8x16Eq);
+        function.instruction(&Instruction::V128Or);
+    }
+    function.instruction(&Instruction::I8x16Bitmask);
+    stops.store(function);
+    stops.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    stops.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    start.store(function);
+    function.branch_to_label(copy);
+    function.instruction(&Instruction::End);
+    add_const(start, I8X16_LANES, function);
+    function.branch_to_label(simd_loop);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(stops, function);
+    function.release_typed_local(vector);
+    function.instruction(&Instruction::End);
+
+    // Scalar tail scan
+    let byte = KernelUnit::reserve(schema, function);
+    open_scan(start, end, function);
+    schema
+        .array_type::<ByteArray>()
+        .read(source, start, schema, function)
+        .store(byte.0, function);
+    byte.0.load(function);
+    function.instruction(&Instruction::I32Const(0x20));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(1));
+    for escaped in [0x22, 0x5c] {
+        byte.0.load(function);
+        function.instruction(&Instruction::I32Const(escaped));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::BrIf(1));
+    }
+    increment(start, function);
+    close_scan_advance(start, end, function);
+    byte.release(schema, function);
+    function.instruction(&Instruction::End);
+
+    let count = schema.reserve_i32_local(function);
+    start.load(function);
+    span_start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    count.store(function);
+    count.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    emit_byte_copy(
+        target,
+        Some(at),
+        source,
+        Some(span_start),
+        count,
+        INLINE_CODE_UNIT_COPY_LIMIT,
+        schema,
+        function,
+    );
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(count, function);
+    schema.release_i32_local(span_start, function);
+    function.branch_to_label(done);
+    function.instruction(&Instruction::End);
+
+    // Short scalar copy path
+    let byte = KernelUnit::reserve(schema, function);
+    open_scan(start, end, function);
+    schema
+        .array_type::<ByteArray>()
+        .read(source, start, schema, function)
+        .store(byte.0, function);
+    byte.0.load(function);
+    function.instruction(&Instruction::I32Const(0x20));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(1));
+    for escaped in [0x22, 0x5c] {
+        byte.0.load(function);
+        function.instruction(&Instruction::I32Const(escaped));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::BrIf(1));
+    }
+    target.access(function);
+    at.load(function);
+    byte.0.load(function);
+    schema.array_type::<ByteArray>().emit_set(function);
+    increment(start, function);
+    increment(at, function);
+    close_scan_advance(start, end, function);
+    byte.release(schema, function);
+    function.instruction(&Instruction::End);
+    start.load(function);
+}
+
+/// Leaves the first control byte, quote, or backslash in `source[start..end]`, or `end`.
+pub(crate) fn emit_json_parse_plain_run_latin1_kernel(
+    source: &GcLocal<ByteArray>,
+    start: I32Local,
+    end: I32Local,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    function.instruction(&Instruction::Block(BlockType::Empty));
+    start.load(function);
+    end.load(function);
+    function.instruction(&Instruction::I32GeU);
+    function.instruction(&Instruction::BrIf(0));
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(0));
+
+    let vector = function.reserve_typed_local(ValType::V128);
+    let stops = schema.reserve_i32_local(function);
+    function.instruction(&Instruction::Loop(BlockType::Empty));
+    emit_load_byte_x16(source, start, vector, schema, function);
+    function.instruction(&Instruction::LocalGet(vector));
+    function.instruction(&Instruction::V128Const(splat_u8(0x20)));
+    function.instruction(&Instruction::I8x16LtU);
+    for escaped in [b'"', b'\\'] {
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::V128Const(splat_u8(escaped)));
+        function.instruction(&Instruction::I8x16Eq);
+        function.instruction(&Instruction::V128Or);
+    }
+    function.instruction(&Instruction::I8x16Bitmask);
+    stops.store(function);
+    stops.load(function);
+    function.instruction(&Instruction::If(BlockType::Empty));
+    start.load(function);
+    stops.load(function);
+    function.instruction(&Instruction::I32Ctz);
+    function.instruction(&Instruction::I32Add);
+    function.instruction(&Instruction::Return);
+    function.instruction(&Instruction::End);
+    add_const(start, I8X16_LANES, function);
+    end.load(function);
+    start.load(function);
+    function.instruction(&Instruction::I32Sub);
+    function.instruction(&Instruction::I32Const(I8X16_LANES));
+    function.instruction(&Instruction::I32GeU);
+    function.instruction(&Instruction::BrIf(0));
+    function.instruction(&Instruction::End);
+    function.instruction(&Instruction::End);
+    schema.release_i32_local(stops, function);
+    function.release_typed_local(vector);
+
+    let byte = KernelUnit::reserve(schema, function);
+    open_scan(start, end, function);
+    schema
+        .array_type::<ByteArray>()
+        .read(source, start, schema, function)
+        .store(byte.0, function);
+    byte.0.load(function);
+    function.instruction(&Instruction::I32Const(0x20));
+    function.instruction(&Instruction::I32LtU);
+    function.instruction(&Instruction::BrIf(1));
+    for escaped in [0x22, 0x5c] {
+        byte.0.load(function);
+        function.instruction(&Instruction::I32Const(escaped));
+        function.instruction(&Instruction::I32Eq);
+        function.instruction(&Instruction::BrIf(1));
+    }
+    increment(start, function);
+    close_scan(start, end, function);
+    byte.release(schema, function);
 }
 
 /// The two kernels that write code units, as helper bodies. Their callers are
@@ -840,6 +1325,41 @@ impl StringConstruction {
         schema.release_i32_local(stopped, function);
     }
 
+    /// Copies `source[source_offset..source_offset+length]` into `self.units[at..]`
+    /// while every unit is plain for QuoteJSONString, returning the stopped source index.
+    pub(crate) fn copy_json_plain_run_range(
+        &self,
+        at: I32Local,
+        source: &GcLocal<CodeUnitArray>,
+        source_offset: I32Local,
+        length: I32Local,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> I32Local {
+        let end = schema.reserve_i32_local(function);
+        source_offset.load(function);
+        length.load(function);
+        function.instruction(&Instruction::I32Add);
+        end.store(function);
+        let stopped = schema.reserve_i32_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::JsonPlainRunArguments::new(
+                    source,
+                    source_offset,
+                    end,
+                    &self.units,
+                    at,
+                ),
+                base,
+                function,
+            )
+            .store(stopped, function);
+        schema.release_i32_local(end, function);
+        stopped
+    }
+
     /// Copies `source[0..length]` into `self.units[at..]` while every unit is
     /// plain for QuoteJSONString, returning the stopped source index.
     pub(crate) fn copy_json_plain_run(
@@ -853,29 +1373,54 @@ impl StringConstruction {
     ) -> I32Local {
         let start = schema.reserve_i32_local(function);
         start.set_constant(0, function);
+        let stopped =
+            self.copy_json_plain_run_range(at, source, start, length, base, schema, function);
+        schema.release_i32_local(start, function);
+        stopped
+    }
+}
+
+impl Latin1StringConstruction {
+    /// Copies `source[source_offset..source_offset+length]` into `self.bytes[at..]`
+    /// while every Latin-1 byte is plain for QuoteJSONString, returning the stopped source index.
+    pub(crate) fn copy_json_plain_run_range(
+        &self,
+        at: I32Local,
+        source: &GcLocal<ByteArray>,
+        source_offset: I32Local,
+        length: I32Local,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> I32Local {
+        let end = schema.reserve_i32_local(function);
+        source_offset.load(function);
+        length.load(function);
+        function.instruction(&Instruction::I32Add);
+        end.store(function);
         let stopped = schema.reserve_i32_local(function);
         schema
             .call_helper(
-                crate::runtime_helpers::JsonPlainRunArguments::new(
+                crate::runtime_helpers::JsonPlainRunLatin1Arguments::new(
                     source,
-                    start,
-                    length,
-                    &self.units,
+                    source_offset,
+                    end,
+                    &self.bytes,
                     at,
                 ),
                 base,
                 function,
             )
             .store(stopped, function);
-        schema.release_i32_local(start, function);
+        schema.release_i32_local(end, function);
         stopped
     }
 }
 
 impl StringAccumulatorCursor {
     /// Appends `source[start..end]` while QuoteJSONString copies each unit as
-    /// itself and advances `start` past the units appended. Room for one unit
-    /// a remaining source unit is already reserved.
+    /// itself and advances `start` past the units appended. Caller must have
+    /// already widened the cursor to UTF-16 and reserved room for `end - start`.
     pub(crate) fn append_json_plain_run(
         &self,
         source: &GcLocal<CodeUnitArray>,
@@ -885,6 +1430,12 @@ impl StringAccumulatorCursor {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        let target = schema.reserve_gc_local(function).initialize(
+            self.units()
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
         let stopped = schema.reserve_i32_local(function);
         schema
             .call_helper(
@@ -892,13 +1443,52 @@ impl StringAccumulatorCursor {
                     source,
                     start,
                     end,
-                    self.units(),
+                    &target,
                     self.length(),
                 ),
                 base,
                 function,
             )
             .store(stopped, function);
+        target.clear(function);
+        advance(self.length(), start, stopped, function);
+        schema.release_i32_local(stopped, function);
+    }
+
+    /// Appends `source[start..end]` while QuoteJSONString copies each Latin-1
+    /// byte as itself into the Latin-1 accumulator backing (16B SIMD) and
+    /// advances `start`. Caller must have proved Latin-1 mode (`bytes != null`)
+    /// and reserved room for `end - start`.
+    pub(crate) fn append_json_plain_run_latin1(
+        &self,
+        source: &GcLocal<ByteArray>,
+        start: I32Local,
+        end: I32Local,
+        base: crate::runtime_helpers::RuntimeHelperFunctionBase,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let target = schema.reserve_gc_local(function).initialize(
+            self.bytes()
+                .load(schema, function)
+                .require_non_null(function),
+            function,
+        );
+        let stopped = schema.reserve_i32_local(function);
+        schema
+            .call_helper(
+                crate::runtime_helpers::JsonPlainRunLatin1Arguments::new(
+                    source,
+                    start,
+                    end,
+                    &target,
+                    self.length(),
+                ),
+                base,
+                function,
+            )
+            .store(stopped, function);
+        target.clear(function);
         advance(self.length(), start, stopped, function);
         schema.release_i32_local(stopped, function);
     }

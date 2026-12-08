@@ -1,6 +1,6 @@
 use super::*;
 use crate::functions::ArgumentListConstruction;
-use crate::gc_types::{CodeUnitArray, Nullable, StringConstruction, StringValueSchema};
+use crate::gc_types::{CodeUnitArray, Nullable, StringConstruction};
 
 /// Only completed strings enter this list. User capture Gets and conversions
 /// happen once before append; final publication only copies their UTF-16 units.
@@ -73,7 +73,7 @@ fn copy_values_into(
     let string = s
         .reserve_gc_local(f)
         .initialize(value.cast_reference::<StringValue>(s, f), f);
-    copy_piece_into(s, construction, destination, &string, f);
+    copy_piece_into(b, construction, destination, &string, f);
     string.clear(f);
     index.load(f);
     f.instruction(&Instruction::I32Const(1));
@@ -91,19 +91,16 @@ fn copy_values_into(
 }
 
 fn copy_piece_into(
-    s: &RuntimeSchema,
+    b: &FunctionBuilder<'_>,
     construction: &StringConstruction,
     destination: I32Local,
     string: &GcLocal<StringValue>,
     f: &mut Function,
 ) {
-    let units = s.reserve_gc_local(f).initialize(
-        s.struct_type::<StringValue>()
-            .field(StringValueSchema::CODE_UNITS)
-            .read(string, s, f)
-            .reference(),
-        f,
-    );
+    let s = b.runtime_schema();
+    let units = s
+        .reserve_gc_local(f)
+        .initialize(b.emit_string_code_units(string, f), f);
     let length = s.reserve_i32_local(f);
     s.array_type::<CodeUnitArray>().length(&units, s, f);
     length.store(f);
@@ -234,7 +231,7 @@ impl ReplacementPieces {
             let string = s
                 .reserve_gc_local(f)
                 .initialize(slot.load(s, f).require_non_null(f), f);
-            copy_piece_into(s, &construction, destination, &string, f);
+            copy_piece_into(b, &construction, destination, &string, f);
             string.clear(f);
             b.pop_control(ControlFrameKind::If);
             f.instruction(&Instruction::End);

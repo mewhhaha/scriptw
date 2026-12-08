@@ -415,3 +415,54 @@ fn normalization_region_is_passive_and_active_fragments_preserve_exact_virtual_a
         }
     }
 }
+
+#[test]
+fn build_prefix_round_trip_preserves_latin1_and_utf16_spans() {
+    let selection = IntlDataSelection::new(IntlCompilationProfile::Minimal);
+    let functions = BTreeMap::new();
+    let original = CompilerOwnedPool::collect(
+        &functions,
+        &[StandardBuiltinId::StringPrototypeToLowerCase],
+        false,
+        &selection,
+    )
+    .unwrap();
+    let encoded = CompilerOwnedPool::encode_build_prefix(&original.0).unwrap();
+    let folding = original.0.regexp_case_folding_region().offsets();
+    let property = original.0.regexp_unicode_property_region().offsets();
+    let case = original.0.unicode_case_region().offsets();
+    let norm = original.0.normalization_image_region().offsets();
+    let year = original.0.temporal_east_asian_year_region().offsets();
+    let static_parts = [
+        &original.0.bytes[folding],
+        &original.0.bytes[property],
+        &original.0.bytes[case],
+        &original.0.bytes[norm],
+        &original.0.bytes[year.clone()],
+        &original.0.bytes[year.end..],
+    ];
+    let restored = CompilerOwnedPool::from_build_prefix(
+        &encoded,
+        &original.0.pooled_code_unit_bytes[..],
+        static_parts,
+        original.0.compiler_owned_boundary(),
+        &functions,
+        &selection,
+    )
+    .unwrap();
+    assert!(restored
+        .0
+        .pooled_code_units("undefined")
+        .unwrap()
+        .is_latin1());
+    assert!(!restored.0.pooled_code_units("ς").unwrap().is_latin1());
+    assert_eq!(
+        restored.0.pooled_utf16_for_test("undefined"),
+        original.0.pooled_utf16_for_test("undefined")
+    );
+    assert_eq!(restored.0.pooled_utf16_for_test("ς"), vec![0x03C2]);
+    assert_eq!(
+        restored.0.runtime_string_descriptors().unwrap(),
+        original.0.runtime_string_descriptors().unwrap()
+    );
+}

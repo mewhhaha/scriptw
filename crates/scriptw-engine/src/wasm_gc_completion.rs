@@ -130,7 +130,11 @@ pub(super) fn storage_matches(expected: GcHostStorage, actual: &StorageType) -> 
         ) => {
             reference.is_nullable() == nullable
                 && match (layout.array_element(), reference.heap_type()) {
-                    (Some(_), wasmtime::HeapType::ConcreteArray(_)) => true,
+                    (Some(element), wasmtime::HeapType::ConcreteArray(array)) => {
+                        layout.array_mutable()
+                            == Some(array.mutability() == wasmtime::Mutability::Var)
+                            && storage_matches(element, &array.element_type())
+                    }
                     (None, wasmtime::HeapType::ConcreteStruct(_)) => true,
                     _ => false,
                 }
@@ -176,26 +180,103 @@ fn array_field(
     Ok(array)
 }
 
+fn checked_string_slice(
+    offset: i32,
+    length: i32,
+    backing_len: u32,
+) -> Result<(u32, usize), EngineError> {
+    let start = u32::try_from(offset).map_err(|_| abi_error("negative String slice offset"))?;
+    let len = u32::try_from(length).map_err(|_| abi_error("negative String length"))?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| abi_error("String slice range overflows u32"))?;
+    if end > backing_len {
+        return Err(abi_error("String slice exceeds backing array length"));
+    }
+    let len = usize::try_from(len).map_err(abi_error)?;
+    Ok((start, len))
+}
+
 pub(super) fn string_units(
     store: &mut impl AsContextMut<Data = WasmHostState>,
     reference: Rooted<EqRef>,
 ) -> Result<Box<[u16]>, EngineError> {
-    let array = array_field(
-        store,
-        reference,
-        GcHostField::StringCodeUnits,
-        GcHostLayout::CodeUnits,
-    )?;
-    let length = array.len(&*store).map_err(abi_error)?;
-    let mut units = Vec::new();
-    units
-        .try_reserve_exact(length as usize)
-        .map_err(abi_error)?;
-    units.resize(length as usize, 0);
-    array
-        .copy_to_i16_slice(store, &mut units)
-        .map_err(abi_error)?;
-    Ok(units.into_boxed_slice())
+    let structure = reference
+        .as_struct(&*store)
+        .map_err(abi_error)?
+        .ok_or_else(|| abi_error("String value is not a GC struct"))?;
+    let ty = structure.ty(&*store).map_err(abi_error)?;
+    let latin1_bytes = GcHostField::Latin1StringBytes.definition();
+    let utf16_units = GcHostField::Utf16StringUnits.definition();
+    let is_latin1 = GcHostLayout::Latin1String.field_count() == Some(ty.fields().len() as u32)
+        && ty.field(latin1_bytes.index() as usize).is_some_and(|field| {
+            (field.mutability() == wasmtime::Mutability::Var) == latin1_bytes.mutable()
+                && storage_matches(latin1_bytes.storage(), field.element_type())
+        });
+    if is_latin1 {
+        let WasmtimeVal::I32(length) = field(store, reference, GcHostField::Latin1StringLength)?
+        else {
+            return Err(abi_error("Latin1String length is not I32"));
+        };
+        let WasmtimeVal::I32(offset) = field(store, reference, GcHostField::Latin1StringOffset)?
+        else {
+            return Err(abi_error("Latin1String offset is not I32"));
+        };
+        let array = array_field(
+            store,
+            reference,
+            GcHostField::Latin1StringBytes,
+            GcHostLayout::ByteArray,
+        )?;
+        let backing_len = array.len(&*store).map_err(abi_error)?;
+        let (start, len) = checked_string_slice(offset, length, backing_len)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(abi_error)?;
+        bytes.resize(len, 0);
+        array
+            .copy_i8_range_to_slice(store, start, &mut bytes)
+            .map_err(abi_error)?;
+        let mut units = Vec::new();
+        units.try_reserve_exact(len).map_err(abi_error)?;
+        units.extend(bytes.into_iter().map(u16::from));
+        return Ok(units.into_boxed_slice());
+    }
+    let is_utf16 = GcHostLayout::Utf16String.field_count() == Some(ty.fields().len() as u32)
+        && ty.field(utf16_units.index() as usize).is_some_and(|field| {
+            (field.mutability() == wasmtime::Mutability::Var) == utf16_units.mutable()
+                && storage_matches(utf16_units.storage(), field.element_type())
+        });
+    if is_utf16 {
+        let WasmtimeVal::I32(length) = field(store, reference, GcHostField::Utf16StringLength)?
+        else {
+            return Err(abi_error("Utf16String length is not I32"));
+        };
+        let WasmtimeVal::I32(offset) = field(store, reference, GcHostField::Utf16StringOffset)?
+        else {
+            return Err(abi_error("Utf16String offset is not I32"));
+        };
+        let array = array_field(
+            store,
+            reference,
+            GcHostField::Utf16StringUnits,
+            GcHostLayout::CodeUnits,
+        )?;
+        let backing_len = array.len(&*store).map_err(abi_error)?;
+        let (start, len) = checked_string_slice(offset, length, backing_len)?;
+        let mut units = Vec::new();
+        units.try_reserve_exact(len).map_err(abi_error)?;
+        let start = start as usize;
+        let end = start + len;
+        array
+            .with_i16_slice(store, |slice| {
+                units.extend_from_slice(&slice[start..end]);
+            })
+            .map_err(abi_error)?;
+        return Ok(units.into_boxed_slice());
+    }
+    Err(abi_error(
+        "String reference is neither Latin1String nor Utf16String",
+    ))
 }
 
 fn bigint_decimal(
@@ -384,9 +465,11 @@ mod tests {
         store
     }
 
-    fn string(
+    fn string_slice(
         store: &mut impl AsContextMut<Data = WasmHostState>,
         units: &[u16],
+        offset: i32,
+        length: i32,
         storage: StorageType,
     ) -> Rooted<EqRef> {
         let engine = store.as_context().engine().clone();
@@ -402,6 +485,8 @@ mod tests {
             &engine,
             [
                 FieldType::new(Mutability::Var, StorageType::ValType(ValType::I64)),
+                FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32)),
+                FieldType::new(Mutability::Var, StorageType::ValType(ValType::I32)),
                 FieldType::new(
                     Mutability::Const,
                     StorageType::ValType(ValType::Ref(RefType::new(
@@ -409,7 +494,7 @@ mod tests {
                         HeapType::ConcreteArray(array_ty),
                     ))),
                 ),
-                FieldType::new(Mutability::Var, StorageType::ValType(ValType::I32)),
+                FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32)),
             ],
         )
         .expect("native String schema shape");
@@ -419,12 +504,55 @@ mod tests {
             &pre,
             &[
                 WasmtimeVal::I64(0),
-                WasmtimeVal::from(array),
+                WasmtimeVal::I32(length),
                 WasmtimeVal::I32(-1),
+                WasmtimeVal::from(array),
+                WasmtimeVal::I32(offset),
             ],
         )
         .expect("native String record")
         .to_eqref()
+    }
+
+    fn string(
+        store: &mut impl AsContextMut<Data = WasmHostState>,
+        units: &[u16],
+        storage: StorageType,
+    ) -> Rooted<EqRef> {
+        string_slice(store, units, 0, i32::try_from(units.len()).unwrap(), storage)
+    }
+
+    #[test]
+    fn rooted_latin1_and_sliced_strings_preserve_exact_code_units_and_reject_oob_slices() {
+        let mut store = host_store();
+        let mut roots = wasmtime::RootScope::new(&mut store);
+        let latin1_backing = [0x00, 0x41, 0x7f, 0x80, 0xe9, 0xff];
+        let latin1_full = string(&mut roots, &latin1_backing, StorageType::I8);
+        let latin1_slice = string_slice(&mut roots, &latin1_backing, 2, 4, StorageType::I8);
+        let utf16_backing = [0x0061, 0xd800, 0x0062, 0xdfff, 0xffff];
+        let utf16_slice = string_slice(&mut roots, &utf16_backing, 1, 3, StorageType::I16);
+        roots
+            .as_context_mut()
+            .gc(None)
+            .expect("collect with live Latin1/UTF-16 String roots");
+        assert_eq!(
+            &*string_units(&mut roots, latin1_full).unwrap(),
+            &latin1_backing
+        );
+        assert_eq!(
+            &*string_units(&mut roots, latin1_slice).unwrap(),
+            &[0x7f, 0x80, 0xe9, 0xff]
+        );
+        assert_eq!(
+            &*string_units(&mut roots, utf16_slice).unwrap(),
+            &[0xd800, 0x0062, 0xdfff]
+        );
+        for (offset, length) in [(-1, 1), (0, -1), (4, 3), (i32::MAX, 1)] {
+            let bad_latin1 = string_slice(&mut roots, &latin1_backing, offset, length, StorageType::I8);
+            assert!(string_units(&mut roots, bad_latin1).is_err());
+            let bad_utf16 = string_slice(&mut roots, &utf16_backing, offset, length, StorageType::I16);
+            assert!(string_units(&mut roots, bad_utf16).is_err());
+        }
     }
 
     #[test]

@@ -2,8 +2,8 @@
 use super::*;
 use scriptw_aot_wasm::{GcHostField, GcHostLayout};
 use wasmtime::{
-    ArrayRef, ArrayRefPre, ArrayType, FieldType, HeapType, Mutability, RefType, StorageType,
-    StructRef, StructRefPre, StructType, ValType,
+    ArrayRef, ArrayRefPre, FieldType, HeapType, Mutability, RefType, StorageType, StructRef,
+    StructRefPre, StructType, ValType,
 };
 
 pub(super) fn store() -> WasmtimeStore<WasmHostState> {
@@ -38,23 +38,54 @@ pub(super) fn store() -> WasmtimeStore<WasmHostState> {
 fn reference(ty: StructType, nullable: bool) -> ValType {
     ValType::Ref(RefType::new(nullable, HeapType::ConcreteStruct(ty)))
 }
+fn string_types(engine: &WasmtimeEngine) -> (StructType, StructType) {
+    // Minimal Wasm GC module defining:
+    //   type 0: (array (mut i16)) -- CodeUnitArray
+    //   type 1: (sub (struct (mut i64) i32 (mut i32))) -- StringValue
+    //   type 2: (sub final 1 (struct (mut i64) i32 (mut i32) (ref 0) i32)) -- Utf16String
+    //   type 3: (func (param (ref 1)) (result (ref null 2)))
+    const TYPES: &[u8] = &[
+        4, 0x5e, 0x77, 0x01, 0x50, 0x00, 0x5f, 0x03, 0x7e, 0x01, 0x7f, 0x00, 0x7f, 0x01, 0x4f,
+        0x01, 0x01, 0x5f, 0x05, 0x7e, 0x01, 0x7f, 0x00, 0x7f, 0x01, 0x64, 0x00, 0x00, 0x7f, 0x00,
+        0x60, 0x01, 0x64, 0x01, 0x01, 0x63, 0x02,
+    ];
+    const IMPORT: &[u8] = &[1, 1, b'm', 1, b'f', 0x00, 3];
+    let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+    wasm.push(1);
+    wasm.push(TYPES.len() as u8);
+    wasm.extend_from_slice(TYPES);
+    wasm.push(2);
+    wasm.push(IMPORT.len() as u8);
+    wasm.extend_from_slice(IMPORT);
+    let module = WasmtimeModule::new(engine, &wasm).unwrap();
+    let import = module.imports().next().unwrap();
+    let WasmtimeExternType::Func(func) = import.ty() else {
+        panic!("string subtype probe import is a function");
+    };
+    let source_string = func
+        .params()
+        .next()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .heap_type()
+        .as_concrete_struct()
+        .unwrap()
+        .clone();
+    let utf16_string = func
+        .results()
+        .next()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .heap_type()
+        .as_concrete_struct()
+        .unwrap()
+        .clone();
+    (source_string, utf16_string)
+}
 pub(super) fn signature(engine: &WasmtimeEngine) -> NativeGlobalScriptSignature {
-    let units = ArrayType::new(engine, FieldType::new(Mutability::Var, StorageType::I16));
-    let string = StructType::new(
-        engine,
-        [
-            FieldType::new(Mutability::Var, StorageType::ValType(ValType::I64)),
-            FieldType::new(
-                Mutability::Const,
-                StorageType::ValType(ValType::Ref(RefType::new(
-                    false,
-                    HeapType::ConcreteArray(units),
-                ))),
-            ),
-            FieldType::new(Mutability::Var, StorageType::ValType(ValType::I32)),
-        ],
-    )
-    .unwrap();
+    let (source_string, utf16_string) = string_types(engine);
     let opaque = |layout: GcHostLayout| {
         StructType::new(
             engine,
@@ -69,7 +100,7 @@ pub(super) fn signature(engine: &WasmtimeEngine) -> NativeGlobalScriptSignature 
         engine,
         [
             ValType::I32,
-            reference(string.clone(), false),
+            reference(source_string, false),
             reference(realm, false),
             reference(program, false),
         ],
@@ -80,7 +111,7 @@ pub(super) fn signature(engine: &WasmtimeEngine) -> NativeGlobalScriptSignature 
             ValType::I32,
             ValType::I32,
             ValType::I32,
-            reference(string, true),
+            reference(utf16_string, true),
         ],
     ))
     .unwrap()
@@ -90,6 +121,7 @@ pub(super) fn string(
     signature: &NativeGlobalScriptSignature,
     units: &[u16],
 ) -> Rooted<StructRef> {
+    let length = i32::try_from(units.len()).unwrap();
     let values = units
         .iter()
         .map(|u| Val::I32(i32::from(*u)))
@@ -97,9 +129,11 @@ pub(super) fn string(
     let pre = ArrayRefPre::new(&mut *store, signature.units.clone());
     let units = ArrayRef::new_fixed(&mut *store, &pre, &values).unwrap();
     let mut fields = vec![Val::I32(0); signature.string.fields().len()];
-    fields[GcHostField::StringCodeUnits.definition().index() as usize] = Val::from(units);
-    fields[GcHostField::StringRawKeyHash.definition().index() as usize] = Val::I64(0);
-    fields[GcHostField::StringEntryHint.definition().index() as usize] = Val::I32(-1);
+    fields[GcHostField::Utf16StringRawKeyHash.definition().index() as usize] = Val::I64(0);
+    fields[GcHostField::Utf16StringLength.definition().index() as usize] = Val::I32(length);
+    fields[GcHostField::Utf16StringEntryHint.definition().index() as usize] = Val::I32(-1);
+    fields[GcHostField::Utf16StringUnits.definition().index() as usize] = Val::from(units);
+    fields[GcHostField::Utf16StringOffset.definition().index() as usize] = Val::I32(0);
     let pre = StructRefPre::new(&mut *store, signature.string.clone());
     StructRef::new(&mut *store, &pre, &fields).unwrap()
 }

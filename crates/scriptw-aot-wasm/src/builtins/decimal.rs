@@ -16,11 +16,7 @@ impl<'a> FunctionBuilder<'a> {
         let input_units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(&mut function)
             .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(&parameters.input, schema, &mut function)
-                    .reference(),
+                self.emit_string_code_units(&parameters.input, &mut function),
                 &mut function,
             );
         let input_len = self.runtime_schema().reserve_i64_local(&mut function);

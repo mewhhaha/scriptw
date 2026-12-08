@@ -127,7 +127,6 @@ impl FunctionBuilder<'_> {
     ) {
         let s = self.runtime_schema();
         let shape_keys = s.array_type::<CompactShapeKeys>();
-        let code_units = s.array_type::<CodeUnitArray>();
 
         found.set_constant(0, f);
         let keys = s.reserve_non_null_gc_local(f).initialize(
@@ -140,23 +139,16 @@ impl FunctionBuilder<'_> {
         shape_keys.length(&keys, s, f);
         count.store(f);
 
-        let name_units = s.reserve_non_null_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(name, s, f)
-                .reference(),
-            f,
-        );
         let name_len = s.reserve_i32_local(f);
-        code_units.length(&name_units, s, f);
+        self.emit_string_length_i32(name, f);
         name_len.store(f);
 
         let first_unit = s.reserve_i32_local(f);
         first_unit.set_constant(0, f);
         name_len.load(f);
         self.open_frame(ControlFrameKind::If, f);
-        code_units
-            .read(&name_units, GcIndex::Constant(0), s, f)
-            .store(first_unit, f);
+        self.emit_string_code_unit_at_i32(name, GcIndex::Constant(0), f);
+        first_unit.store(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
@@ -182,15 +174,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::RefEq);
         self.emit_branch_if_to_target(matched, f);
 
-        let cand_units = s.reserve_non_null_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&candidate, s, f)
-                .reference(),
-            f,
-        );
-        candidate.clear(f);
-
-        code_units.length(&cand_units, s, f);
+        self.emit_string_length_i32(&candidate, f);
         name_len.load(f);
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(mismatch, f);
@@ -200,7 +184,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(matched, f);
 
-        code_units.read(&cand_units, GcIndex::Constant(0), s, f);
+        self.emit_string_code_unit_at_i32(&candidate, GcIndex::Constant(0), f);
         first_unit.load(f);
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(mismatch, f);
@@ -212,8 +196,8 @@ impl FunctionBuilder<'_> {
 
         unit_index.set_constant(1, f);
         let cmp_loop = self.open_frame(ControlFrameKind::Loop, f);
-        code_units.read(&cand_units, unit_index, s, f);
-        code_units.read(&name_units, unit_index, s, f);
+        self.emit_string_code_unit_at_i32(&candidate, unit_index, f);
+        self.emit_string_code_unit_at_i32(name, unit_index, f);
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(mismatch, f);
         unit_index.load(f);
@@ -226,7 +210,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_if_to_target(cmp_loop, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
-        cand_units.clear(f);
+        candidate.clear(f);
         self.emit_branch_to_target(matched, f);
 
         self.pop_control(ControlFrameKind::Block);
@@ -248,7 +232,6 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(unit_index, f);
         s.release_i32_local(first_unit, f);
         s.release_i32_local(name_len, f);
-        name_units.clear(f);
         s.release_i32_local(count, f);
         keys.clear(f);
     }

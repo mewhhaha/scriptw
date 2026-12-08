@@ -44,6 +44,11 @@
 # the PROPERTIES load, InlineCompactDataStorage BrOnCast, and PACKED_TAGS
 # shift/mask, unpacking Smi/BoxedNumber via BrOnCastFail; total drops from
 # 147 to 124 operators (exit operator141 becomes operator118).
+# Layout 133 (Milestone 4): StringValue (type 152) is an open base with direct
+# LENGTH field (field 1) and sealed subtypes Latin1String (153) and Utf16String
+# (154), shifting later GC types up by two (162 -> 164, 322 -> 324). String
+# length reads test sealed Latin1String/Utf16String inline (no host is_subtype)
+# and load StringValue.LENGTH directly without ArrayLen; total stays 124 ops.
 I32Const { value: 8 }
 I32Const { value: 0 }
 I32Store8 { memarg: MemArg { align: 0, max_align: 0, offset: 0, memory: 0 } }
@@ -85,7 +90,7 @@ RefNull { hty: Concrete(Module(75)) }
 LocalSet local11
 RefNull { hty: Concrete(Module(82)) }
 LocalSet local12
-RefNull { hty: Concrete(Module(162)) }
+RefNull { hty: Concrete(Module(164)) }
 LocalSet local13
 RefNull { hty: Concrete(Module(102)) }
 LocalSet local14
@@ -128,13 +133,13 @@ LocalSet local1
 Br operator94
 End
 Drop
-Block { blockty: Type(Ref((ref (module 322)))) }
+Block { blockty: Type(Ref((ref (module 324)))) }
 LocalGet local16
-BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 322)) }
+BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 324)) }
 Drop
 Br operator118
 End
-StructGet { struct_type_index: 322, field_index: 0 }
+StructGet { struct_type_index: 324, field_index: 0 }
 F64ReinterpretI64
 LocalSet local1
 End
@@ -151,12 +156,12 @@ LocalSet local16
 End
 Block { blockty: Type(Ref((ref (module 152)))) }
 LocalGet local16
-BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 152)) }
+BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 153)) }
+BrOnCast { relative_depth: 0, from_ref_type: eqref, to_ref_type: (ref (module 154)) }
 Drop
 Br operator118
 End
 StructGet { struct_type_index: 152, field_index: 1 }
-ArrayLen
 F64ConvertI32U
 LocalSet local2
 I32Const { value: 1 }

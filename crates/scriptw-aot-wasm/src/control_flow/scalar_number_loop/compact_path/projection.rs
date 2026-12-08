@@ -269,23 +269,13 @@ impl RowProjection {
             function.instruction(&Instruction::I32Ne);
             builder.emit_branch_if_to_target(declined, function);
             if matches!(path, CompactReadPath::StringLength(_)) {
-                result.value().reference().load(function);
-                function.instruction(&Instruction::RefTestNonNull(
-                    s.reference_type::<StringValue>(crate::gc_types::GcNullability::NonNullable)
-                        .heap_type,
-                ));
-                function.instruction(&Instruction::I32Eqz);
-                builder.emit_branch_if_to_target(declined, function);
-                let text = s.reserve_gc_local(function).initialize(
-                    result.value().cast_reference::<StringValue>(s, function),
+                let text = result.value().reference().sealed_reference_or_branch::<StringValue>(
+                    s,
+                    builder.local_branch_label(declined),
                     function,
                 );
-                let length = s.reserve_i64_local(function);
-                builder.emit_native_gc_string_length(&text, length, function);
-                length.load(function);
-                function.instruction(&Instruction::F64ConvertI64U);
-                s.release_i64_local(length, function);
-                text.clear(function);
+                builder.emit_string_length_top_i32(text, function);
+                function.instruction(&Instruction::F64ConvertI32U);
             } else {
                 // Construction excludes ArrayNumber paths.
                 result.value().scalar().load(function);

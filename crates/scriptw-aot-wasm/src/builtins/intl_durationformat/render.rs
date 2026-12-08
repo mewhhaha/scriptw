@@ -105,18 +105,8 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let text = reader.read_utf8(schema, f);
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&text, schema, f)
-                .reference(),
-            f,
-        );
         let length = schema.reserve_i32_local(f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&text, f);
         length.store(f);
         length.load(f);
         f.instruction(&Instruction::I32Eqz);
@@ -149,7 +139,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         schema.release_i32_local(length, f);
-        units.clear(f);
         reader.read_u64(presence, schema, f);
         presence.load(f);
         f.instruction(&Instruction::I64Const(1));

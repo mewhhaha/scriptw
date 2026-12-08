@@ -23,6 +23,9 @@ fn actual_computed_property_sources_prevalidate_both_tables_before_numeric_loops
             let numbers=runtime.witness_type(GcSnapshotLayout::ArrayNumbers);
             let values=runtime.witness_type(GcSnapshotLayout::ArrayValues);
             let string=runtime.witness_type(GcSnapshotLayout::String);
+            let latin1_string=runtime.witness_type(GcSnapshotLayout::Latin1String);
+            let utf16_string=runtime.witness_type(GcSnapshotLayout::Utf16String);
+            let is_string_type=|ty: u32| ty==string || ty==latin1_string || ty==utf16_string;
             let (_,body)=program.named("js::run#");
             assert_eq!(body.iter().filter(|op|matches!(op,Operator::ArrayNew{array_type_index} if *array_type_index==numbers)).count(),1);
             let regions=loops(body);
@@ -36,12 +39,12 @@ fn actual_computed_property_sources_prevalidate_both_tables_before_numeric_loops
             assert_eq!(preflight.len(),1);
             assert_eq!(preflight[0].iter().filter(|op|matches!(op,Operator::ArrayGet{array_type_index} if *array_type_index==values)).count(),3,"one original row, one aligned current String key, and one out-of-line ArrayCompactDataStorage PackedValueTable fallback");
             assert!(preflight[0].iter().any(|op| match op {
-                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => *ty == string,
+                Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => is_string_type(*ty),
                 Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
                     !to_ref_type.is_nullable()
                         && matches!(
                             to_ref_type.heap_type(),
-                            HeapType::Concrete(index) if index.as_module_index() == Some(string)
+                            HeapType::Concrete(index) if index.as_module_index().is_some_and(is_string_type)
                         )
                 }
                 _ => false,

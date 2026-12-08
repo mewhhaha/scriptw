@@ -308,12 +308,7 @@ impl JoinedStringArrayLength {
         let not_string = builder.open_frame(ControlFrameKind::Block, function);
         let not_string_label = builder.local_branch_label(not_string);
         let text = slot.sealed_reference_or_branch::<StringValue>(s, not_string_label, function);
-        s.array_type::<CodeUnitArray>().length_top(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read_top(text, function)
-                .reference(),
-            function,
-        );
+        builder.emit_string_length_top_i32(text, function);
         function.instruction(&Instruction::I64ExtendI32U);
         total.load(function);
         function.instruction(&Instruction::I64Add);

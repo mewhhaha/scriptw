@@ -17,8 +17,8 @@ use super::*;
 use crate::emit::ControlTarget;
 use crate::functions::NonArrayRealmIntrinsicSlot;
 use crate::gc_types::{
-    CodeUnitArray, GcLayout, IntrinsicPropertyValueCache, JavaScriptObject, PropertyValue,
-    RealmRecord, StringValue, StringValueSchema,
+    GcIndex, GcLayout, IntrinsicPropertyValueCache, JavaScriptObject, PropertyValue, RealmRecord,
+    StringValue,
 };
 pub(super) use crate::profile::dump_slot::HolderReceiverKind;
 
@@ -244,29 +244,14 @@ impl FunctionBuilder<'_> {
         let string = schema
             .reserve_gc_local(f)
             .initialize(key.value().cast_reference::<StringValue>(schema, f), f);
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, f)
-                .reference(),
-            f,
-        );
-        string.clear(f);
         let first = schema.reserve_i32_local(f);
         first.set_constant(0, f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&string, f);
         f.instruction(&Instruction::If(BlockType::Empty));
-        let zero = schema.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, zero, schema, f)
-            .store(first, f);
-        schema.release_i32_local(zero, f);
+        self.emit_string_code_unit_at_i32(&string, GcIndex::Constant(0), f);
+        first.store(f);
         f.instruction(&Instruction::End);
-        units.clear(f);
+        string.clear(f);
         first.load(f);
         f.instruction(&Instruction::I32Const(i32::from(b'0')));
         f.instruction(&Instruction::I32Sub);

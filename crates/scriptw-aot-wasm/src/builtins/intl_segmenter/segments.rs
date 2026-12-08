@@ -145,18 +145,8 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&input, schema, f)
-                .reference(),
-            f,
-        );
         let length = schema.reserve_i32_local(f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&input, f);
         length.store(f);
         let table = schema.reserve_gc_local(f).initialize(
             schema
@@ -241,7 +231,6 @@ impl FunctionBuilder<'_> {
         schema.release_i32_local(count, f);
         table.clear(f);
         schema.release_i32_local(length, f);
-        units.clear(f);
         input.clear(f);
         schema.release_i64_local(bits, f);
         value.clear(f);

@@ -891,7 +891,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(10));
         f.instruction(&Instruction::I32LtU);
         self.open_frame(ControlFrameKind::If, f);
-        let construction = StringConstruction::from_code_unit(s, s.reserve_gc_local(f), unit, f);
+        let construction = Latin1StringConstruction::from_byte(s, s.reserve_gc_local(f), unit, f);
         text.replace(construction.publish(s, f).nullable(), f);
         f.instruction(&Instruction::Else);
         let tens = s.reserve_i32_local(f);
@@ -902,7 +902,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Add);
         tens.store(f);
         let construction =
-            StringConstruction::from_code_unit_pair(s, s.reserve_gc_local(f), tens, unit, f);
+            Latin1StringConstruction::from_byte_pair(s, s.reserve_gc_local(f), tens, unit, f);
         text.replace(construction.publish(s, f).nullable(), f);
         s.release_i32_local(tens, f);
         self.pop_control(ControlFrameKind::If);

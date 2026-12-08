@@ -51,6 +51,8 @@ macro_rules! host_layouts {
 }
 host_layouts! {
     struct String => StringValue, StringValueSchema;
+    struct Latin1String => Latin1String, Latin1StringSchema;
+    struct Utf16String => Utf16String, Utf16StringSchema;
     array CodeUnits => CodeUnitArray, CodeUnitArraySchema;
     struct BigInt => BigIntValue, BigIntValueSchema;
     array BigIntLimbs => BigIntLimbArray, BigIntLimbArraySchema;
@@ -92,9 +94,19 @@ pub enum GcHostStorage {
 /// Closed field names replace host string lookup and duplicated numeric indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GcHostField {
-    StringCodeUnits,
     StringRawKeyHash,
+    StringLength,
     StringEntryHint,
+    Latin1StringRawKeyHash,
+    Latin1StringLength,
+    Latin1StringEntryHint,
+    Latin1StringBytes,
+    Latin1StringOffset,
+    Utf16StringRawKeyHash,
+    Utf16StringLength,
+    Utf16StringEntryHint,
+    Utf16StringUnits,
+    Utf16StringOffset,
     BigIntNegative,
     BigIntLimbs,
     StoredTag,
@@ -177,14 +189,44 @@ impl GcHostField {
             Self::ContextInstanceElementsInitializer => {
                 const { field_definition(schema::FunctionContextSchema::INSTANCE_ELEMENTS_INITIALIZER) }
             }
-            Self::StringCodeUnits => {
-                const { field_definition(schema::StringValueSchema::CODE_UNITS) }
-            }
             Self::StringRawKeyHash => {
                 const { field_definition(schema::StringValueSchema::RAW_KEY_HASH) }
             }
+            Self::StringLength => {
+                const { field_definition(schema::StringValueSchema::LENGTH) }
+            }
             Self::StringEntryHint => {
                 const { field_definition(schema::StringValueSchema::ENTRY_HINT) }
+            }
+            Self::Latin1StringRawKeyHash => {
+                const { field_definition(schema::Latin1StringSchema::RAW_KEY_HASH) }
+            }
+            Self::Latin1StringLength => {
+                const { field_definition(schema::Latin1StringSchema::LENGTH) }
+            }
+            Self::Latin1StringEntryHint => {
+                const { field_definition(schema::Latin1StringSchema::ENTRY_HINT) }
+            }
+            Self::Latin1StringBytes => {
+                const { field_definition(schema::Latin1StringSchema::BYTES) }
+            }
+            Self::Latin1StringOffset => {
+                const { field_definition(schema::Latin1StringSchema::OFFSET) }
+            }
+            Self::Utf16StringRawKeyHash => {
+                const { field_definition(schema::Utf16StringSchema::RAW_KEY_HASH) }
+            }
+            Self::Utf16StringLength => {
+                const { field_definition(schema::Utf16StringSchema::LENGTH) }
+            }
+            Self::Utf16StringEntryHint => {
+                const { field_definition(schema::Utf16StringSchema::ENTRY_HINT) }
+            }
+            Self::Utf16StringUnits => {
+                const { field_definition(schema::Utf16StringSchema::UNITS) }
+            }
+            Self::Utf16StringOffset => {
+                const { field_definition(schema::Utf16StringSchema::OFFSET) }
             }
             Self::BigIntNegative => const { field_definition(schema::BigIntValueSchema::NEGATIVE) },
             Self::BigIntLimbs => const { field_definition(schema::BigIntValueSchema::LIMBS) },

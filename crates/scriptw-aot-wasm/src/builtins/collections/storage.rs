@@ -146,6 +146,81 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
     }
 
+    /// Leaves `1` iff `left` and `right` (already proved to have equal
+    /// `LENGTH == length`) contain identical UTF-16 code units. Uses inline
+    /// 16B-SIMD `emit_latin1_equal_kernel` when both strings are `Latin1String`,
+    /// avoiding any widening or helper call on the hot Latin-1 `Map` path.
+    fn emit_equal_length_strings_equal_i32(
+        &self,
+        left: &GcLocal<StringValue>,
+        right: &GcLocal<StringValue>,
+        length: I32Local,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        self.emit_string_is_latin1_i32(left, f);
+        self.emit_string_is_latin1_i32(right, f);
+        f.instruction(&Instruction::I32And);
+        f.likely(&Instruction::If(BlockType::Result(ValType::I32)));
+        {
+            let l = s
+                .reserve_gc_local(f)
+                .initialize(left.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let l_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            let l_off = s.reserve_i32_local(f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(l_off, f);
+            l.clear(f);
+            let r = s
+                .reserve_gc_local(f)
+                .initialize(right.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let r_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&r, s, f)
+                    .reference(),
+                f,
+            );
+            let r_off = s.reserve_i32_local(f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&r, s, f)
+                .store(r_off, f);
+            r.clear(f);
+            crate::gc_types::emit_latin1_equal_kernel(
+                &l_bytes, l_off, &r_bytes, r_off, length, s, f,
+            );
+            s.release_i32_local(r_off, f);
+            r_bytes.clear(f);
+            s.release_i32_local(l_off, f);
+            l_bytes.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            if let Some(base) = self.runtime_helper_base {
+                let fold = s.reserve_i32_local(f);
+                fold.set_constant(0, f);
+                let eq = s.reserve_i32_local(f);
+                s.call_helper(
+                    crate::runtime_helpers::StringEqualityArguments::new(left, right, fold),
+                    base,
+                    f,
+                )
+                .store(eq, f);
+                eq.load(f);
+                s.release_i32_local(eq, f);
+                s.release_i32_local(fold, f);
+            } else {
+                self.emit_string_payload_equality_i32(left, right, f);
+            }
+        }
+        f.instruction(&Instruction::End);
+    }
+
     /// Inserted strings and the lookup key have both passed key preparation. A
     /// raw-hash mismatch can therefore reject even a genuine zero hash.
     fn emit_map_key_matches(
@@ -177,32 +252,20 @@ impl FunctionBuilder<'_> {
         prepared.hash.load(f);
         f.instruction(&Instruction::I64Ne);
         f.branch_if_to_label(done);
-        let left_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&left, s, f)
-                .reference(),
-            f,
-        );
-        let right = needle.cast_reference::<StringValue>(s, f);
-        let right_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read_top(right, f)
-                .reference(),
-            f,
-        );
-        let units = s.array_type::<CodeUnitArray>();
+        let right = s
+            .reserve_gc_local(f)
+            .initialize(needle.cast_reference::<StringValue>(s, f), f);
         let length = s.reserve_i32_local(f);
-        units.length(&left_units, s, f);
+        self.emit_string_length_i32(&left, f);
         length.store(f);
         length.load(f);
-        units.length(&right_units, s, f);
+        self.emit_string_length_i32(&right, f);
         f.instruction(&Instruction::I32Ne);
         f.branch_if_to_label(done);
-        crate::gc_types::emit_code_unit_equal_kernel(&left_units, &right_units, length, s, f);
+        self.emit_equal_length_strings_equal_i32(&left, &right, length, f);
         found.store(f);
         s.release_i32_local(length, f);
-        right_units.clear(f);
-        left_units.clear(f);
+        right.clear(f);
         left.clear(f);
         f.instruction(&Instruction::End);
         f.instruction(&Instruction::Else);
@@ -315,15 +378,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Eqz);
         self.emit_branch_if_to_target(absent, f);
 
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(needle, s, f)
-                .reference(),
-            f,
-        );
         let length = s.reserve_i32_local(f);
-        let units = s.array_type::<CodeUnitArray>();
-        units.length(&needle_units, s, f);
+        self.emit_string_length_i32(needle, f);
         length.store(f);
         length.load(f);
         f.instruction(&Instruction::I32Const(16));
@@ -332,7 +388,7 @@ impl FunctionBuilder<'_> {
 
         self.emit_small_string_map_scan_entries(
             record,
-            &needle_units,
+            needle,
             length,
             history,
             done,
@@ -340,7 +396,6 @@ impl FunctionBuilder<'_> {
             f,
         );
         s.release_i32_local(length, f);
-        needle_units.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i64_local(history, f);
@@ -373,14 +428,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(1));
         f.instruction(&Instruction::I64LeU);
         self.open_frame(ControlFrameKind::If, f);
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(needle, s, f)
-                .reference(),
-            f,
-        );
         let length = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        self.emit_string_length_i32(needle, f);
         length.store(f);
         length.load(f);
         f.instruction(&Instruction::I32Const(16));
@@ -388,7 +437,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         self.emit_small_string_map_scan_entries(
             record,
-            &needle_units,
+            needle,
             length,
             history,
             done,
@@ -398,7 +447,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         s.release_i32_local(length, f);
-        needle_units.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         s.release_i64_local(history, f);
@@ -408,7 +456,7 @@ impl FunctionBuilder<'_> {
     fn emit_small_string_map_scan_entries(
         &mut self,
         record: &GcLocal<MapObject>,
-        needle_units: &GcLocal<CodeUnitArray>,
+        needle: &GcLocal<StringValue>,
         length: I32Local,
         history: I64Local,
         done: ControlTarget,
@@ -416,7 +464,6 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
-        let units = s.array_type::<CodeUnitArray>();
         let entries = s.reserve_gc_local(f).initialize(
             s.field(MapObjectSchema::ENTRIES)
                 .read(record, s, f)
@@ -438,23 +485,26 @@ impl FunctionBuilder<'_> {
         s.field(MapEntrySchema::KEY)
             .read(&entry, s, f)
             .store_eq(&key_eq, f);
-        let candidate =
-            key_eq.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(next), f);
-        let candidate_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read_top(candidate, f)
-                .reference(),
+        let candidate = s.reserve_gc_local(f).initialize(
+            key_eq.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(next), f),
             f,
         );
         key_eq.release(f);
-        units.length(&candidate_units, s, f);
+        let matched = self.open_frame(ControlFrameKind::Block, f);
+        let _ = candidate.load(s, f);
+        let _ = needle.load(s, f);
+        f.instruction(&Instruction::RefEq);
+        self.emit_branch_if_to_target(matched, f);
+        self.emit_string_length_i32(&candidate, f);
         length.load(f);
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(next, f);
-        crate::gc_types::emit_code_unit_equal_kernel(&candidate_units, needle_units, length, s, f);
+        self.emit_equal_length_strings_equal_i32(&candidate, needle, length, f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(next, f);
-        candidate_units.clear(f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        candidate.clear(f);
         on_hit(&entry, s, f);
         entry.clear(f);
         self.emit_branch_to_target(done, f);

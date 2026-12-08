@@ -8,6 +8,8 @@ pub(super) struct NativeDirectEvalSignature {
     pub(super) completion: Vec<ValType>,
     pub(super) program: StructType,
     pub(super) realm: StructType,
+    #[allow(dead_code)]
+    pub(super) source_string: StructType,
     pub(super) string: StructType,
     pub(super) units: ArrayType,
     pub(super) descriptor: ArrayType,
@@ -37,11 +39,22 @@ impl NativeDirectEvalSignature {
         for value in [this_ref, target_ref, value] {
             schema::eq_reference(value)?;
         }
-        let string = schema::structure(source, false, Layout::String)?;
-        schema::peer(&schema::structure(message, true, Layout::String)?, &string)?;
-        let units = schema::field_array(&string, Field::StringCodeUnits, false, Layout::CodeUnits)?;
-        schema::field(&string, Field::StringRawKeyHash)?;
-        schema::field(&string, Field::StringEntryHint)?;
+        let source_string = schema::structure(source, false, Layout::String)?;
+        schema::field(&source_string, Field::StringRawKeyHash)?;
+        schema::field(&source_string, Field::StringLength)?;
+        schema::field(&source_string, Field::StringEntryHint)?;
+        let string = schema::structure(message, true, Layout::Utf16String)?;
+        if !string.matches(&source_string) {
+            return Err(abi_error(
+                "syntax Utf16String is not a subtype of source StringValue",
+            ));
+        }
+        schema::field(&string, Field::Utf16StringRawKeyHash)?;
+        schema::field(&string, Field::Utf16StringLength)?;
+        schema::field(&string, Field::Utf16StringEntryHint)?;
+        let units =
+            schema::field_array(&string, Field::Utf16StringUnits, false, Layout::CodeUnits)?;
+        schema::field(&string, Field::Utf16StringOffset)?;
         let descriptor = schema::array(descriptor, false, Layout::ImmutableByteArray)?;
         let realm = schema::structure(realm, false, Layout::RealmRecord)?;
         let program = schema::structure(program, false, Layout::ProgramInstance)?;
@@ -155,6 +168,7 @@ impl NativeDirectEvalSignature {
             completion: results[..5].to_vec(),
             program,
             realm,
+            source_string,
             string,
             units,
             descriptor,

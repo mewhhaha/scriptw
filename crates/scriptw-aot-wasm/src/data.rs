@@ -177,17 +177,19 @@ impl PooledStringIndex {
 struct StringRef {
     // The R prefix is immutable. P collection finalizes its own slots before emission.
     index: PooledStringIndex,
-    // The compiler's exact UTF-16 span. A compact P may put these units in
-    // its private narrow image when every unit fits in one byte.
+    // The compiler's exact literal span: 1 byte/unit when `is_latin1`, or
+    // 2-byte aligned UTF-16LE otherwise.
     code_units: PooledCodeUnits,
 }
 
-/// A slice of the module-owned passive UTF-16 image. Only string
+/// A slice of the module-owned passive literal image (1 byte/unit when
+/// `is_latin1` is true, 2-byte aligned UTF-16LE otherwise). Only string
 /// interning creates these bounds; GC construction cannot accept raw offsets.
 #[derive(Debug)]
 pub(crate) struct PooledCodeUnits {
     byte_offset: u32,
     length: u32,
+    is_latin1: bool,
 }
 
 /// Exact raw module data in the compiler-owned static image. Only collection
@@ -212,9 +214,34 @@ impl PooledModuleBytes {
 impl PooledCodeUnits {
     pub(crate) const DATA_SEGMENT: PassiveDataSegment = PassiveDataSegment::PooledCodeUnits;
 
+    pub(crate) const fn is_latin1(&self) -> bool {
+        self.is_latin1
+    }
+
+    pub(crate) const fn length(&self) -> u32 {
+        self.length
+    }
+
     pub(crate) fn emit_bounds(&self, function: &mut Function) {
         function.instruction(&Instruction::I32Const(self.byte_offset as i32));
         function.instruction(&Instruction::I32Const(self.length as i32));
+    }
+
+    pub(super) const fn byte_len(&self) -> Option<u32> {
+        if self.is_latin1 {
+            Some(self.length)
+        } else {
+            self.length.checked_mul(2)
+        }
+    }
+
+    pub(super) fn tagged_offset(&self) -> u32 {
+        debug_assert!(self.byte_offset < LATIN1_LITERAL_OFFSET_FLAG);
+        if self.is_latin1 {
+            self.byte_offset | LATIN1_LITERAL_OFFSET_FLAG
+        } else {
+            self.byte_offset
+        }
     }
 }
 
@@ -475,10 +502,7 @@ impl PoolBoundary {
     ) -> Option<Self> {
         STATIC_DATA_OFFSET.checked_add(u32::try_from(static_bytes).ok()?)?;
         u32::try_from(code_unit_bytes).ok()?;
-        if code_unit_bytes % 2 != 0
-            || strings == 0
-            || u64::from(strings) > code_unit_bytes as u64 / 2 + 1
-        {
+        if strings == 0 || u64::from(strings) > code_unit_bytes as u64 + 1 {
             return None;
         }
         Some(Self {
@@ -530,7 +554,6 @@ pub(crate) struct StringPool {
     numeric_call_tables: crate::call_rows::NumericCallTables,
     global_var_declarations: BTreeMap<scriptw_ir::StaticScriptId, GlobalVarDeclarationTables>,
     pooled_code_unit_bytes: PoolBytes,
-    packed_program_literals: Option<program_string_descriptors::PackedProgramLiterals>,
     refs: PoolStringRefs,
     source_runtime_error_messages: BTreeMap<String, PooledStringIndex>,
     script_string_literals: BTreeSet<String>,
@@ -4646,22 +4669,39 @@ impl StringPool {
             self.recipe_only_literals.remove(&entry.index.ordinal());
             return;
         }
-        // Validate the resulting table length before mutating the UTF-16 image.
+        // Validate the resulting table length before mutating the literal image.
         let index = PooledStringIndex::for_insertion(self.refs.len());
         let units = Self::runtime_code_units_for_string(value);
+        let is_latin1 = units.iter().all(|&unit| unit <= 0xFF);
+        let segment_base = self.compiler_owned.code_unit_bytes;
+        if !is_latin1 && (self.pooled_code_unit_bytes.len() - segment_base) % 2 != 0 {
+            self.pooled_code_unit_bytes.extend_from_slice(&[0]);
+        }
+        let byte_offset = u32::try_from(self.pooled_code_unit_bytes.len())
+            .expect("pooled literal byte offset fits the Wasm data index domain");
+        assert!(
+            byte_offset < LATIN1_LITERAL_OFFSET_FLAG,
+            "pooled literal byte offset exceeds tagged 31-bit offset domain"
+        );
         let code_units = PooledCodeUnits {
-            byte_offset: u32::try_from(self.pooled_code_unit_bytes.len())
-                .expect("pooled UTF-16 byte offset fits the Wasm data index domain"),
-            length: u32::try_from(units.len()).expect("pooled UTF-16 length fits a GC array"),
+            byte_offset,
+            length: u32::try_from(units.len()).expect("pooled literal length fits a GC array"),
+            is_latin1,
         };
         code_units
-            .length
-            .checked_mul(2)
+            .byte_len()
             .and_then(|byte_length| code_units.byte_offset.checked_add(byte_length))
-            .expect("pooled UTF-16 slice fits the Wasm data segment byte domain");
-        for unit in units {
-            self.pooled_code_unit_bytes
-                .extend_from_slice(&unit.to_le_bytes());
+            .expect("pooled literal slice fits the Wasm data segment byte domain");
+        if is_latin1 {
+            for unit in units {
+                self.pooled_code_unit_bytes
+                    .extend_from_slice(&[unit as u8]);
+            }
+        } else {
+            for unit in units {
+                self.pooled_code_unit_bytes
+                    .extend_from_slice(&unit.to_le_bytes());
+            }
         }
         self.refs
             .insert(value.to_string(), StringRef { index, code_units });
@@ -5114,11 +5154,7 @@ impl StringPool {
     /// shared linear memory. Compact recipes use their P module's passive image.
     pub(crate) fn append_program_data(&self, section: &mut wasm_encoder::DataSection) {
         assert_eq!(section.len(), PooledCodeUnits::DATA_SEGMENT.index());
-        let literals = self.packed_program_literals.as_ref().map_or_else(
-            || self.program_utf16_bytes(),
-            |packed| packed.data.as_slice(),
-        );
-        section.passive(literals.iter().copied());
+        section.passive(self.program_utf16_bytes().iter().copied());
         section.passive(self.program_metadata_bytes().iter().copied());
         self.program_string_descriptor_image()
             .append_passive(section);
@@ -5139,7 +5175,7 @@ impl StringPool {
     }
 
     /// Pooled strings the program adds, with bounds into its own passive
-    /// UTF-16 segment.
+    /// literal segment.
     pub(crate) fn program_pooled_string_initializers(
         &self,
     ) -> impl Iterator<Item = (PooledStringIndex, PooledCodeUnits)> + '_ {
@@ -5154,6 +5190,7 @@ impl StringPool {
                         byte_offset: reference.code_units.byte_offset
                             - boundary.code_unit_bytes as u32,
                         length: reference.code_units.length,
+                        is_latin1: reference.code_units.is_latin1,
                     },
                 )
             })
@@ -5167,22 +5204,29 @@ impl StringPool {
     }
 
     pub(crate) fn pooled_code_units(&self, value: &str) -> Result<&PooledCodeUnits, EmitError> {
-        let units = &self
-            .refs
-            .get(value)
-            .ok_or_else(|| {
-                EmitError::unsupported(format!("string `{value}` was not collected in this module"))
-            })?
-            .code_units;
+        let entry = self.refs.get(value).ok_or_else(|| {
+            EmitError::unsupported(format!("string `{value}` was not collected in this module"))
+        })?;
+        let units = &entry.code_units;
+        let segment_offset = if entry.index.ordinal() < self.compiler_owned.strings {
+            units.byte_offset
+        } else {
+            u32::try_from(self.compiler_owned.code_unit_bytes)
+                .ok()
+                .and_then(|base| units.byte_offset.checked_sub(base))
+                .ok_or_else(|| {
+                    EmitError::unsupported("literal span precedes its program passive image")
+                })?
+        };
         let end = units
-            .length
-            .checked_mul(2)
+            .byte_len()
             .and_then(|bytes| units.byte_offset.checked_add(bytes));
-        if units.byte_offset % 2 != 0
+        if units.byte_offset >= LATIN1_LITERAL_OFFSET_FLAG
+            || (!units.is_latin1 && segment_offset % 2 != 0)
             || !end.is_some_and(|end| end as usize <= self.pooled_code_unit_bytes.len())
         {
             return Err(EmitError::unsupported(
-                "literal UTF-16 span exceeds its passive image",
+                "literal span exceeds its passive image",
             ));
         }
         Ok(units)
@@ -5221,24 +5265,34 @@ impl StringPool {
         scriptw_ir::decode_js_string_utf16(value)
     }
 
-    /// Validated semantic code units of a collected literal, in wire byte order.
-    pub(crate) fn pooled_utf16(&self, value: &str) -> Result<&[[u8; 2]], EmitError> {
+    /// Decodes a validated pooled span from its native Latin-1 or UTF-16LE bytes.
+    pub(super) fn decode_pooled_code_units(&self, units: &PooledCodeUnits) -> Vec<u16> {
+        let start = units.byte_offset as usize;
+        if units.is_latin1 {
+            self.pooled_code_unit_bytes[start..start + units.length as usize]
+                .iter()
+                .copied()
+                .map(u16::from)
+                .collect()
+        } else {
+            self.pooled_code_unit_bytes[start..start + units.length as usize * 2]
+                .chunks_exact(2)
+                .map(|word| u16::from_le_bytes([word[0], word[1]]))
+                .collect()
+        }
+    }
+
+    /// Validated semantic UTF-16 code units of a collected literal.
+    #[cfg(test)]
+    pub(crate) fn pooled_decoded_units(&self, value: &str) -> Result<Vec<u16>, EmitError> {
         let span = self.pooled_code_units(value)?;
-        let start = span.byte_offset as usize;
-        let bytes = &self.pooled_code_unit_bytes[start..start + span.length as usize * 2];
-        let (units, remainder) = bytes.as_chunks::<2>();
-        debug_assert!(remainder.is_empty());
-        Ok(units)
+        Ok(self.decode_pooled_code_units(span))
     }
 
     #[cfg(test)]
     pub(crate) fn pooled_utf16_for_test(&self, value: &str) -> Vec<u16> {
-        self.pooled_utf16(value)
+        self.pooled_decoded_units(value)
             .unwrap_or_else(|error| panic!("string `{value}` must exist in pool: {error:?}"))
-            .iter()
-            .copied()
-            .map(u16::from_le_bytes)
-            .collect()
     }
 
     pub(crate) const fn runtime_regexp_table(&self) -> Option<RuntimeRegExpProgramTable> {
@@ -5674,22 +5728,19 @@ mod pooled_string_index_tests {
         assert!(pool.pooled_string_index("absent").is_err());
         let mut initialized = BTreeMap::new();
         for (index, units) in pool.pooled_string_initializers() {
-            let start = units.byte_offset as usize;
-            let end = start + units.length as usize * 2;
-            let bytes = pool.pooled_code_unit_bytes[start..end].to_vec();
-            assert!(initialized.insert(index.ordinal(), bytes).is_none());
+            let decoded = pool.decode_pooled_code_units(units);
+            assert!(initialized
+                .insert(index.ordinal(), (units.is_latin1(), decoded))
+                .is_none());
         }
         assert_eq!(
             initialized.keys().copied().collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
-        for text in [literal, "!earlier", "zzlater"] {
+        for (text, expected_latin1) in [(literal, false), ("!earlier", true), ("zzlater", true)] {
             let index = pool.pooled_string_index(text).unwrap().ordinal();
-            let expected = StringPool::runtime_code_units_for_string(text)
-                .into_iter()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>();
-            assert_eq!(initialized[&index], expected);
+            let expected = StringPool::runtime_code_units_for_string(text);
+            assert_eq!(initialized[&index], (expected_latin1, expected));
         }
     }
 

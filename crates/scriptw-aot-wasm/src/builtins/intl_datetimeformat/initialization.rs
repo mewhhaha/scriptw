@@ -317,14 +317,9 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> GcStackReference<StringValue> {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(text, schema, f)
-                .reference(),
-            f,
-        );
+        let units = schema
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(text, f), f);
         let count = schema.reserve_i32_local(f);
         schema
             .array_type::<CodeUnitArray>()

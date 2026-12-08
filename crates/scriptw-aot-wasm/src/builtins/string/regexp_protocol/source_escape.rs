@@ -68,13 +68,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
-            .initialize(
-                schema
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(source, schema, function)
-                    .reference(),
-                function,
-            );
+            .initialize(self.emit_string_code_units(source, function), function);
         let cursor = SourceCursor {
             index: schema.reserve_i32_local(function),
             length: schema.reserve_i32_local(function),

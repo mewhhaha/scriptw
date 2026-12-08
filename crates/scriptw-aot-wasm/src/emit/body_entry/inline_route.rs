@@ -317,11 +317,18 @@ impl FunctionBuilder<'_> {
             | RuntimeHelperId::JsonStringifyDynamic2
             | RuntimeHelperId::AsciiNarrow
             | RuntimeHelperId::AsciiWiden
+            | RuntimeHelperId::Latin1Widen
+            | RuntimeHelperId::EnsureStringCodeUnits
+            | RuntimeHelperId::StringRawHash
             | RuntimeHelperId::CodeUnitEqual
+            | RuntimeHelperId::Latin1Equal
             | RuntimeHelperId::CodeUnitFind
+            | RuntimeHelperId::Latin1Find
             | RuntimeHelperId::StringSplitJoin
             | RuntimeHelperId::JsonPlainRun
+            | RuntimeHelperId::JsonPlainRunLatin1
             | RuntimeHelperId::JsonParsePlainRun
+            | RuntimeHelperId::JsonParsePlainRunLatin1
             | RuntimeHelperId::JsonParseEscapedString
             | RuntimeHelperId::PackedEqPack
             | RuntimeHelperId::PackedEqPackNumber

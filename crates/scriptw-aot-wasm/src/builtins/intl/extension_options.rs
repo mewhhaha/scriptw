@@ -94,14 +94,9 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> LocaleKeywordSpan {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(tag, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(tag, function), function);
         let length = schema.reserve_i32_local(function);
         let unicode_start = schema.reserve_i32_local(function);
         let unicode_end = schema.reserve_i32_local(function);
@@ -445,14 +440,9 @@ impl FunctionBuilder<'_> {
             }
             return self.emit_intl_locale_option_guard(option.error_message(), function);
         }
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(text, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(text, function), function);
         let length = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         let end = schema.reserve_i32_local(function);
@@ -608,20 +598,7 @@ impl FunctionBuilder<'_> {
             );
             self.emit_string_payload_equality_i32(&selected, &expected, function);
             let length = schema.reserve_i32_local(function);
-            let units = schema.reserve_gc_local(function).initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(&selected, schema, function)
-                    .reference(),
-                function,
-            );
-            schema
-                .array_type::<CodeUnitArray>()
-                .length(&units, schema, function);
-            length.store(function);
-            units.clear(function);
-            length.load(function);
+            self.emit_string_length_i32(&selected, function);
             function.instruction(&Instruction::I32Eqz);
             function.instruction(&Instruction::I32Or);
             length.store(function);

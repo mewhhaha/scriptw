@@ -100,6 +100,8 @@ impl EscapedReply {
         message: &[u16],
         signature: &NativeFunctionSignature,
     ) -> wasmtime::Result<Self> {
+        let length = i32::try_from(message.len())
+            .map_err(|_| abi_error("syntax message exceeds i32 length"))?;
         let mut values = Vec::new();
         values
             .try_reserve_exact(message.len())
@@ -108,21 +110,25 @@ impl EscapedReply {
         let units_pre = ArrayRefPre::new(&mut *store, signature.units.clone());
         let units = ArrayRef::new_fixed(&mut *store, &units_pre, &values)?;
         let initialized_fields = [
-            GcHostField::StringCodeUnits,
-            GcHostField::StringRawKeyHash,
-            GcHostField::StringEntryHint,
+            GcHostField::Utf16StringRawKeyHash,
+            GcHostField::Utf16StringLength,
+            GcHostField::Utf16StringEntryHint,
+            GcHostField::Utf16StringUnits,
+            GcHostField::Utf16StringOffset,
         ];
         let count = signature.string.fields().len();
-        if GcHostLayout::String.field_count() != Some(initialized_fields.len() as u32) {
+        if GcHostLayout::Utf16String.field_count() != Some(initialized_fields.len() as u32) {
             return Err(abi_error(
-                "host String constructor lacks a declared field initializer",
+                "host Utf16String constructor lacks a declared field initializer",
             ));
         }
         let mut fields = vec![Val::I32(0); count];
-        fields[GcHostField::StringCodeUnits.definition().index() as usize] = Val::from(units);
-        fields[GcHostField::StringRawKeyHash.definition().index() as usize] = Val::I64(0);
+        fields[GcHostField::Utf16StringRawKeyHash.definition().index() as usize] = Val::I64(0);
+        fields[GcHostField::Utf16StringLength.definition().index() as usize] = Val::I32(length);
         // No dictionary position is remembered for a fresh String.
-        fields[GcHostField::StringEntryHint.definition().index() as usize] = Val::I32(-1);
+        fields[GcHostField::Utf16StringEntryHint.definition().index() as usize] = Val::I32(-1);
+        fields[GcHostField::Utf16StringUnits.definition().index() as usize] = Val::from(units);
+        fields[GcHostField::Utf16StringOffset.definition().index() as usize] = Val::I32(0);
         let pre = StructRefPre::new(&mut *store, signature.string.clone());
         let string = StructRef::new(&mut *store, &pre, &fields)?;
         Ok(Self::Syntax(

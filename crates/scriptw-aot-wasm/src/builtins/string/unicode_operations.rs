@@ -221,13 +221,8 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> GcLocal<CodeUnitArray> {
         let s = self.runtime_schema();
-        s.reserve_gc_local(f).initialize(
-            s.struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        )
+        s.reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(input, f), f)
     }
     fn emit_unicode_unit(
         &self,
@@ -1343,6 +1338,150 @@ impl FunctionBuilder<'_> {
                 b.emit_branch_to_target(exit, f);
                 b.pop_control(ControlFrameKind::Block);
                 f.instruction(&Instruction::End);
+            }
+            if matches!(operation, StringCaseOperation::Upper) {
+                // Fast path for Latin1String inputs that are pure ASCII (< 0x80):
+                // uppercase 'a'..'z' directly in BYTES and publish a Latin1String
+                // without widening to UTF-16.
+                let fallback = b.open_frame(ControlFrameKind::Block, f);
+                let len32 = s.reserve_i32_local(f);
+                let offset = s.reserve_i32_local(f);
+                let idx = s.reserve_i32_local(f);
+                let src_idx = s.reserve_i32_local(f);
+                let unit = s.reserve_i32_local(f);
+                let first_lowercase = s.reserve_i32_local(f);
+                let latin1 = s.reserve_gc_local(f).initialize(
+                    input.sealed_subtype_or_branch::<crate::gc_types::Latin1String>(
+                        s,
+                        b.local_branch_label(fallback),
+                        f,
+                    ),
+                    f,
+                );
+                let bytes = s.reserve_gc_local(f).initialize(
+                    s.field(crate::gc_types::Latin1StringSchema::BYTES)
+                        .read(&latin1, s, f)
+                        .reference(),
+                    f,
+                );
+                s.field(crate::gc_types::Latin1StringSchema::OFFSET)
+                    .read(&latin1, s, f)
+                    .store(offset, f);
+                s.field(crate::gc_types::Latin1StringSchema::LENGTH)
+                    .read(&latin1, s, f)
+                    .store(len32, f);
+                latin1.clear(f);
+                let (lo, hi) = (i32::from(b'a'), i32::from(b'z'));
+                len32.load(f);
+                first_lowercase.store(f);
+                idx.set_constant(0, f);
+                let scanned = b.open_frame(ControlFrameKind::Block, f);
+                let scan = b.open_frame(ControlFrameKind::Loop, f);
+                idx.load(f);
+                len32.load(f);
+                f.instruction(&Instruction::I32GeU);
+                b.emit_branch_if_to_target(scanned, f);
+                offset.load(f);
+                idx.load(f);
+                f.instruction(&Instruction::I32Add);
+                src_idx.store(f);
+                s.array_type::<ByteArray>()
+                    .read(&bytes, src_idx, s, f)
+                    .store(unit, f);
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(0x80));
+                f.instruction(&Instruction::I32GeU);
+                b.emit_branch_if_to_target(fallback, f);
+                idx.load(f);
+                first_lowercase.load(f);
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(lo));
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::I32Const(hi - lo));
+                f.instruction(&Instruction::I32LeU);
+                first_lowercase.load(f);
+                len32.load(f);
+                f.instruction(&Instruction::I32Eq);
+                f.instruction(&Instruction::I32And);
+                f.instruction(&Instruction::Select);
+                first_lowercase.store(f);
+                idx.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                idx.store(f);
+                b.emit_branch_to_target(scan, f);
+                b.pop_control(ControlFrameKind::Loop);
+                f.instruction(&Instruction::End);
+                b.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                first_lowercase.load(f);
+                len32.load(f);
+                f.instruction(&Instruction::I32Eq);
+                b.open_frame(ControlFrameKind::If, f);
+                b.emit_native_string_normal_reference(input, output, f);
+                b.emit_branch_to_target(exit, f);
+                b.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                let construction = crate::gc_types::Latin1StringConstruction::allocate(
+                    s,
+                    s.reserve_gc_local(f),
+                    len32,
+                    f,
+                );
+                idx.set_constant(0, f);
+                construction.copy_bytes_range_from(idx, &bytes, offset, first_lowercase, s, f);
+                first_lowercase.load(f);
+                idx.store(f);
+                let written = b.open_frame(ControlFrameKind::Block, f);
+                let write = b.open_frame(ControlFrameKind::Loop, f);
+                idx.load(f);
+                len32.load(f);
+                f.instruction(&Instruction::I32GeU);
+                b.emit_branch_if_to_target(written, f);
+                offset.load(f);
+                idx.load(f);
+                f.instruction(&Instruction::I32Add);
+                src_idx.store(f);
+                s.array_type::<ByteArray>()
+                    .read(&bytes, src_idx, s, f)
+                    .store(unit, f);
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(lo));
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::I32Const(hi - lo));
+                f.instruction(&Instruction::I32LeU);
+                b.open_frame(ControlFrameKind::If, f);
+                unit.load(f);
+                f.instruction(&Instruction::I32Const(0x20));
+                f.instruction(&Instruction::I32Xor);
+                unit.store(f);
+                b.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                construction.write(idx, unit, s, f);
+                idx.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Add);
+                idx.store(f);
+                b.emit_branch_to_target(write, f);
+                b.pop_control(ControlFrameKind::Loop);
+                f.instruction(&Instruction::End);
+                b.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                let converted = s
+                    .reserve_gc_local(f)
+                    .initialize(construction.publish(s, f), f);
+                b.emit_native_string_normal_reference(&converted, output, f);
+                converted.clear(f);
+                b.emit_branch_to_target(exit, f);
+                b.pop_control(ControlFrameKind::Block);
+                f.instruction(&Instruction::End);
+                bytes.clear(f);
+                s.release_i32_local(first_lowercase, f);
+                s.release_i32_local(unit, f);
+                s.release_i32_local(src_idx, f);
+                s.release_i32_local(idx, f);
+                s.release_i32_local(offset, f);
+                s.release_i32_local(len32, f);
             }
             let locale = s.reserve_i64_local(f);
             f.instruction(&Instruction::I64Const(0));

@@ -104,7 +104,7 @@ fn native_direct_eval_import_and_factory_keep_distinct_exact_gc_operands() {
             I32,
             I32,
             I32,
-            Gc(GcLayout::StringValue, Nullable)
+            Gc(GcLayout::Utf16String, Nullable)
         ]
     );
     assert_eq!(

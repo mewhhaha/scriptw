@@ -65,6 +65,36 @@ impl RuntimeStringDescriptorRowLocals {
         slot: GcLocalSlot<CodeUnitArray>,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
+        let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+        self.byte_offset.load(function);
+        function.instruction(&Instruction::I32Const(0));
+        function.instruction(&Instruction::I32LtS);
+        function.likely(&Instruction::If(BlockType::Result(ValType::Ref(
+            string_ty,
+        ))));
+        self.byte_offset.load(function);
+        function.instruction(&Instruction::I32Const(
+            !crate::data::LATIN1_LITERAL_OFFSET_FLAG as i32,
+        ));
+        function.instruction(&Instruction::I32And);
+        self.length.load(function);
+        function.instruction(&Instruction::ArrayNewData {
+            array_type_index: schema.array_type::<ByteArray>().type_index().raw(),
+            array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
+        });
+        let bytes = schema
+            .reserve_gc_local::<ByteArray, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        let _ = schema.struct_type::<Latin1String>().publish_bytes(
+            GcOperand::i64_local(self.raw_hash),
+            GcOperand::i32_local(self.length),
+            GcOperand::i32(-1),
+            GcOperand::reference(&bytes, schema),
+            GcOperand::i32(0),
+            function,
+        );
+        bytes.clear(function);
+        function.instruction(&Instruction::Else);
         self.byte_offset.load(function);
         self.length.load(function);
         function.instruction(&Instruction::ArrayNewData {
@@ -72,15 +102,16 @@ impl RuntimeStringDescriptorRowLocals {
             array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
         });
         let units = slot.initialize(GcStackReference::new(), function);
-        let result = schema.struct_type::<StringValue>().construct(
-            (
-                GcOperand::reference(&units, schema),
-                GcOperand::i64_local(self.raw_hash),
-                GcOperand::i32(-1),
-            ),
+        let _ = schema.struct_type::<Utf16String>().publish_units(
+            GcOperand::i64_local(self.raw_hash),
+            GcOperand::i32_local(self.length),
+            GcOperand::i32(-1),
+            GcOperand::reference(&units, schema),
+            GcOperand::i32(0),
             function,
         );
         units.clear(function);
-        result
+        function.instruction(&Instruction::End);
+        GcStackReference::new()
     }
 }

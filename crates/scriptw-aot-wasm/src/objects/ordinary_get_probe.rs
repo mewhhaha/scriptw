@@ -569,24 +569,11 @@ impl FunctionBuilder<'_> {
         let name = schema
             .reserve_gc_local(f)
             .initialize(key.value().cast_reference::<StringValue>(schema, f), f);
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&name, schema, f)
-                .reference(),
-            f,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&name, f);
         self.open_frame(ControlFrameKind::If, f);
         let first = schema.reserve_i32_local(f);
-        let at = schema.reserve_i32_local(f);
-        at.set_constant(0, f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, at, schema, f)
-            .store(first, f);
+        self.emit_string_code_unit_at_i32(&name, GcIndex::Constant(0), f);
+        first.store(f);
         first.load(f);
         f.instruction(&Instruction::I32Const(i32::from(b'0')));
         f.instruction(&Instruction::I32Sub);
@@ -599,11 +586,9 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32And);
         }
         never.store(f);
-        schema.release_i32_local(at, f);
         schema.release_i32_local(first, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        units.clear(f);
         name.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

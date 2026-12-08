@@ -6,7 +6,7 @@ use crate::gc_types::{
     CompletionLocals, GcI32Constant, GcLocal, GcNullability, GcOperand, GcStackReference, I32Local,
     I64Local, OrdinaryObject, RealmRecord, RegExpStringIteratorObject,
     RegExpStringIteratorObjectSchema, StoredValue, StringConstruction, StringIteratorObject,
-    StringIteratorObjectSchema, StringValue, StringValueSchema, TypedArrayIteratorObject,
+    StringIteratorObjectSchema, StringValue, TypedArrayIteratorObject,
     TypedArrayIteratorObjectSchema, TypedArrayObject, ValueLocals,
 };
 use crate::objects::PropertyKeyLocals;
@@ -284,13 +284,9 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(input, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(input, function), function);
         let length = schema.reserve_i32_local(function);
         let offset = schema.reserve_i32_local(function);
         let unit = schema.reserve_i32_local(function);
@@ -404,13 +400,9 @@ impl FunctionBuilder<'_> {
                 .reference(),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&input, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(&input, function), function);
         schema
             .field(StringIteratorObjectSchema::NEXT_CODE_UNIT_INDEX)
             .read(&iterator, schema, function)
@@ -996,18 +988,8 @@ impl FunctionBuilder<'_> {
                 .cast_reference::<StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&match_string, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(&match_string, function);
         function.instruction(&Instruction::I32Eqz);
-        units.clear(function);
         match_string.clear(function);
         self.open_frame(ControlFrameKind::If, function);
         let key = self.emit_iterator_named_key("lastIndex", function)?;

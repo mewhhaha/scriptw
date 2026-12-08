@@ -819,19 +819,11 @@ impl FunctionBuilder<'_> {
         let output = s
             .reserve_gc_local::<StringValue, crate::gc_types::Nullable>(f)
             .initialize_null(s, f);
-        let mut prefix_units = Vec::with_capacity(prefixes.len());
         let mut prefix_lengths = Vec::with_capacity(prefixes.len());
         for &prefix in prefixes {
-            let units = s.reserve_gc_local(f).initialize(
-                s.field(StringValueSchema::CODE_UNITS)
-                    .read(prefix, s, f)
-                    .reference(),
-                f,
-            );
             let len = s.reserve_i32_local(f);
-            s.array_type::<CodeUnitArray>().length(&units, s, f);
+            self.emit_string_length_i32(prefix, f);
             len.store(f);
-            prefix_units.push(units);
             prefix_lengths.push(len);
         }
 
@@ -923,21 +915,10 @@ impl FunctionBuilder<'_> {
         total64.load(f);
         f.instruction(&Instruction::I32WrapI64);
         total.store(f);
-        let text =
-            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), total, f);
         let digit_start = match prefix_lengths.as_slice() {
-            [left_len] => {
-                cursor.set_constant(0, f);
-                text.copy_concatenated_units_from(cursor, &prefix_units[0], *left_len, s, f);
-                *left_len
-            }
+            [left_len] => *left_len,
             [first_len, second_len] => {
                 let prefix_len = s.reserve_i32_local(f);
-                cursor.set_constant(0, f);
-                text.copy_concatenated_units_from(cursor, &prefix_units[0], *first_len, s, f);
-                first_len.load(f);
-                cursor.store(f);
-                text.copy_concatenated_units_from(cursor, &prefix_units[1], *second_len, s, f);
                 // Safe in i32: total64 <= MAX_STRING_LENGTH < 2^28.
                 first_len.load(f);
                 second_len.load(f);
@@ -947,49 +928,106 @@ impl FunctionBuilder<'_> {
             }
             _ => unreachable!("checked above"),
         };
-        small.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32LtU);
-        self.open_frame(ControlFrameKind::If, f);
-        small.load(f);
-        f.instruction(&Instruction::I32Const(48));
-        f.instruction(&Instruction::I32Add);
-        unit.store(f);
-        text.write(digit_start, unit, s, f);
-        f.instruction(&Instruction::Else);
-        total.load(f);
-        cursor.store(f);
-        small.load(f);
-        rem.store(f);
-        let digit_loop = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Sub);
-        cursor.store(f);
-        rem.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32DivU);
-        quot.store(f);
-        rem.load(f);
-        quot.load(f);
-        f.instruction(&Instruction::I32Const(10));
-        f.instruction(&Instruction::I32Mul);
-        f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(48));
-        f.instruction(&Instruction::I32Add);
-        unit.store(f);
-        text.write(cursor, unit, s, f);
-        quot.load(f);
-        rem.store(f);
-        cursor.load(f);
-        digit_start.load(f);
-        f.instruction(&Instruction::I32Ne);
-        self.emit_branch_if_to_target(digit_loop, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        let emit_u32_suffix =
+            |f: &mut Function, write: &dyn Fn(I32Local, I32Local, &mut Function)| {
+                small.load(f);
+                f.instruction(&Instruction::I32Const(10));
+                f.instruction(&Instruction::I32LtU);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                small.load(f);
+                f.instruction(&Instruction::I32Const(48));
+                f.instruction(&Instruction::I32Add);
+                unit.store(f);
+                write(digit_start, unit, f);
+                f.instruction(&Instruction::Else);
+                total.load(f);
+                cursor.store(f);
+                small.load(f);
+                rem.store(f);
+                f.instruction(&Instruction::Loop(BlockType::Empty));
+                cursor.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                cursor.store(f);
+                rem.load(f);
+                f.instruction(&Instruction::I32Const(10));
+                f.instruction(&Instruction::I32DivU);
+                quot.store(f);
+                rem.load(f);
+                quot.load(f);
+                f.instruction(&Instruction::I32Const(10));
+                f.instruction(&Instruction::I32Mul);
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::I32Const(48));
+                f.instruction(&Instruction::I32Add);
+                unit.store(f);
+                write(cursor, unit, f);
+                quot.load(f);
+                rem.store(f);
+                cursor.load(f);
+                digit_start.load(f);
+                f.instruction(&Instruction::I32Ne);
+                f.instruction(&Instruction::BrIf(0));
+                f.instruction(&Instruction::End);
+                f.instruction(&Instruction::End);
+            };
+        match prefixes {
+            [left] => self.emit_string_is_latin1_i32(left, f),
+            [first, second] => {
+                self.emit_string_is_latin1_i32(first, f);
+                self.emit_string_is_latin1_i32(second, f);
+                f.instruction(&Instruction::I32And);
+            }
+            _ => unreachable!("checked above"),
+        }
+        f.likely(&Instruction::If(BlockType::Empty));
+        let src_offset = s.reserve_i32_local(f);
+        let text =
+            crate::gc_types::Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), total, f);
+        for (i, &prefix) in prefixes.iter().enumerate() {
+            if i == 0 {
+                cursor.set_constant(0, f);
+            } else {
+                prefix_lengths[0].load(f);
+                cursor.store(f);
+            }
+            let l = s.reserve_gc_local(f).initialize(
+                prefix
+                    .load(s, f)
+                    .cast_subtype::<crate::gc_types::Latin1String>(s, f),
+                f,
+            );
+            let bytes = s.reserve_gc_local(f).initialize(
+                s.field(crate::gc_types::Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(crate::gc_types::Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(src_offset, f);
+            l.clear(f);
+            text.copy_concatenated_bytes_from(cursor, &bytes, src_offset, prefix_lengths[i], s, f);
+            bytes.clear(f);
+        }
+        s.release_i32_local(src_offset, f);
+        emit_u32_suffix(f, &|idx, ch, f| text.write(idx, ch, s, f));
         output.replace(text.publish(s, f).nullable(), f);
+        f.instruction(&Instruction::Else);
+        let text =
+            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), total, f);
+        for (i, &prefix) in prefixes.iter().enumerate() {
+            if i == 0 {
+                cursor.set_constant(0, f);
+            } else {
+                prefix_lengths[0].load(f);
+                cursor.store(f);
+            }
+            text.copy_string_from(cursor, prefix, self.runtime_helper_base, s, f);
+        }
+        emit_u32_suffix(f, &|idx, ch, f| text.write(idx, ch, s, f));
+        output.replace(text.publish(s, f).nullable(), f);
+        f.instruction(&Instruction::End);
         if prefix_lengths.len() == 2 {
             s.release_i32_local(digit_start, f);
         }
@@ -1031,9 +1069,6 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         for len in prefix_lengths.into_iter().rev() {
             s.release_i32_local(len, f);
-        }
-        for units in prefix_units.into_iter().rev() {
-            units.clear(f);
         }
         let value = output.load(s, f);
         output.clear(f);

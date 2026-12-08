@@ -38,15 +38,28 @@ fn descriptor_rows_keep_only_program_local_slots_and_utf16_spans() {
             u32::from_le_bytes(row[start..start + 4].try_into().unwrap())
         };
         let ordinal = ordinal as u32;
-        let start = read(ProgramStringDescriptorWord::LiteralByteOffset) as usize;
-        let end = start + read(ProgramStringDescriptorWord::UnitLength) as usize * 2;
-        assert!(decoded.insert(ordinal, &program[start..end]).is_none());
+        let tagged_offset = read(ProgramStringDescriptorWord::LiteralByteOffset);
+        let is_latin1 = (tagged_offset & LATIN1_LITERAL_OFFSET_FLAG) != 0;
+        let start = (tagged_offset & !LATIN1_LITERAL_OFFSET_FLAG) as usize;
+        let length = read(ProgramStringDescriptorWord::UnitLength) as usize;
+        let units: Vec<u16> = if is_latin1 {
+            program[start..start + length]
+                .iter()
+                .copied()
+                .map(u16::from)
+                .collect()
+        } else {
+            assert_eq!(start % 2, 0);
+            program[start..start + length * 2]
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
+                .collect()
+        };
+        assert!(decoded.insert(ordinal, (is_latin1, units)).is_none());
     }
     for source in &sources {
-        let expected = StringPool::runtime_code_units_for_string(source)
-            .into_iter()
-            .flat_map(u16::to_le_bytes)
-            .collect::<Vec<_>>();
+        let expected = StringPool::runtime_code_units_for_string(source);
+        let expected_latin1 = expected.iter().all(|&unit| unit <= 0xFF);
         assert_eq!(
             decoded[&ProgramLiteralIndex::for_pool(
                 &pool,
@@ -54,7 +67,7 @@ fn descriptor_rows_keep_only_program_local_slots_and_utf16_spans() {
             )
             .unwrap()
             .ordinal()],
-            expected
+            (expected_latin1, expected)
         );
     }
     assert_eq!(
@@ -140,16 +153,16 @@ fn packed_spans_preserve_nested_latin1_text_and_wide_code_units() {
         (&enclosing[..], true),
         (&nested, true),
         (&wide, false),
-        ("ÿ", false),
+        ("ÿ", true),
     ];
     for (name, _) in names {
         pool.intern_string(name);
     }
+    let uncompacted_size = pool.program_utf16_bytes().len();
     pool.compact_program_utf16();
-    let original_size = pool.program_utf16_bytes().len();
     let pool = pool.with_packed_program_literals(true);
-    let packed = pool.packed_program_literals.as_ref().unwrap();
-    assert!(packed.data.len() < original_size);
+    let data = pool.program_utf16_bytes();
+    assert!(data.len() < uncompacted_size);
     let image = pool.program_string_descriptor_image();
     let read_row = |name| {
         let slot = ProgramLiteralIndex::for_pool(&pool, pool.pooled_string_index(name).unwrap())
@@ -166,20 +179,23 @@ fn packed_spans_preserve_nested_latin1_text_and_wide_code_units() {
         assert_eq!(tagged_offset & LATIN1_LITERAL_OFFSET_FLAG != 0, is_latin1);
         let offset = (tagged_offset & !LATIN1_LITERAL_OFFSET_FLAG) as usize;
         let actual: Vec<_> = if is_latin1 {
-            packed.data[offset..offset + length]
+            data[offset..offset + length]
                 .iter()
                 .copied()
                 .map(u16::from)
                 .collect()
         } else {
-            packed.data[offset..offset + length * 2]
+            assert_eq!(offset % 2, 0);
+            data[offset..offset + length * 2]
                 .chunks_exact(2)
                 .map(|unit| u16::from_le_bytes([unit[0], unit[1]]))
                 .collect()
         };
         assert_eq!(actual, StringPool::runtime_code_units_for_string(name));
     }
-    let (outer, outer_len) = read_row(&enclosing);
-    let (inner, inner_len) = read_row(&nested);
+    let (outer_tagged, outer_len) = read_row(&enclosing);
+    let (inner_tagged, inner_len) = read_row(&nested);
+    let outer = outer_tagged & !LATIN1_LITERAL_OFFSET_FLAG;
+    let inner = inner_tagged & !LATIN1_LITERAL_OFFSET_FLAG;
     assert!(outer < inner && inner + inner_len as u32 <= outer + outer_len as u32);
 }

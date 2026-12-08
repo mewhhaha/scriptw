@@ -11,8 +11,15 @@ pub(crate) enum JsonIntegerPass<W> {
     WriteChecked(W),
 }
 
+#[derive(Clone, Copy)]
+enum CompactJsonTarget<'a> {
+    Measure,
+    Latin1(&'a Latin1StringConstruction),
+    Utf16(&'a StringConstruction),
+}
+
 struct CompactJsonCursor<'a> {
-    text: Option<&'a StringConstruction>,
+    target: CompactJsonTarget<'a>,
     offset: I32Local,
 }
 
@@ -25,16 +32,26 @@ impl CompactJsonCursor<'_> {
     }
 
     fn literal(&self, literal: &[u8], s: &RuntimeSchema, f: &mut Function) {
-        if let Some(text) = self.text {
-            let unit = s.reserve_i32_local(f);
-            for &byte in literal {
-                unit.set_constant(i32::from(byte), f);
-                text.write(self.offset, unit, s, f);
-                self.advance(1, f);
+        match self.target {
+            CompactJsonTarget::Measure => self.advance(literal.len() as i32, f),
+            CompactJsonTarget::Latin1(text) => {
+                let unit = s.reserve_i32_local(f);
+                for &byte in literal {
+                    unit.set_constant(i32::from(byte), f);
+                    text.write(self.offset, unit, s, f);
+                    self.advance(1, f);
+                }
+                s.release_i32_local(unit, f);
             }
-            s.release_i32_local(unit, f);
-        } else {
-            self.advance(literal.len() as i32, f);
+            CompactJsonTarget::Utf16(text) => {
+                let unit = s.reserve_i32_local(f);
+                for &byte in literal {
+                    unit.set_constant(i32::from(byte), f);
+                    text.write(self.offset, unit, s, f);
+                    self.advance(1, f);
+                }
+                s.release_i32_local(unit, f);
+            }
         }
     }
 }
@@ -67,37 +84,133 @@ impl FunctionBuilder<'_> {
             finished,
             f,
         );
-        let mut construction = None;
-        for writing in [false, true] {
-            if writing {
-                construction = Some(StringConstruction::allocate(
-                    s,
-                    s.reserve_gc_local(f),
-                    offset,
-                    f,
-                ));
-                offset.set_constant(0, f);
-            } else {
-                prefix.load(f);
-                f.instruction(&Instruction::I32WrapI64);
-                offset.store(f);
-            }
+
+        // Pass 1 (Measure): compute exact length and whether keys + values are
+        // all Latin-1, with zero allocations.
+        let all_latin1 = s.reserve_i32_local(f);
+        super::key_cache::JsonKeyFragment::prefix_units(prefix, f);
+        offset.store(f);
+        super::key_cache::JsonKeyFragment::prefix_all_latin1(prefix, f);
+        all_latin1.store(f);
+        let measure_cursor = CompactJsonCursor {
+            target: CompactJsonTarget::Measure,
+            offset,
+        };
+        self.emit_json_compact_root_pass(
+            header,
+            array_values,
+            key_cache,
+            count,
+            &measure_cursor,
+            Some(all_latin1),
+            growable,
+            general,
+            f,
+        );
+
+        // Pass 2 (Write): emit directly into Latin1StringConstruction when all
+        // keys and string values are Latin-1, else StringConstruction.
+        all_latin1.load(f);
+        self.open_frame(ControlFrameKind::If, f);
+        {
+            let construction =
+                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), offset, f);
+            offset.set_constant(0, f);
             let cursor = CompactJsonCursor {
-                text: construction.as_ref(),
+                target: CompactJsonTarget::Latin1(&construction),
                 offset,
             };
-            if writing {
-                cursor.literal(b"{", s, f);
+            cursor.literal(b"{", s, f);
+            self.emit_json_compact_root_pass(
+                header,
+                array_values,
+                key_cache,
+                count,
+                &cursor,
+                None,
+                growable,
+                general,
+                f,
+            );
+            cursor.literal(b"}", s, f);
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(construction.publish(s, f), f);
+            result.set_reference(&text, s, f);
+            text.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), offset, f);
+            offset.set_constant(0, f);
+            let cursor = CompactJsonCursor {
+                target: CompactJsonTarget::Utf16(&construction),
+                offset,
+            };
+            cursor.literal(b"{", s, f);
+            self.emit_json_compact_root_pass(
+                header,
+                array_values,
+                key_cache,
+                count,
+                &cursor,
+                None,
+                growable,
+                general,
+                f,
+            );
+            cursor.literal(b"}", s, f);
+            let text = s
+                .reserve_gc_local(f)
+                .initialize(construction.publish(s, f), f);
+            result.set_reference(&text, s, f);
+            text.clear(f);
+        }
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        s.release_i32_local(all_latin1, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(offset, f);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_json_compact_root_pass(
+        &mut self,
+        header: &GcLocal<OrdinaryObject>,
+        array_values: &GcLocal<PackedValueTable, Nullable>,
+        key_cache: &GcLocal<CompactScalarArray>,
+        count: I32Local,
+        cursor: &CompactJsonCursor<'_>,
+        all_latin1: Option<I32Local>,
+        growable: ControlTarget,
+        general: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let index = s.reserve_i32_local(f);
+        index.set_constant(0, f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        index.load(f);
+        count.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        match cursor.target {
+            CompactJsonTarget::Measure => {}
+            CompactJsonTarget::Latin1(text) => {
+                index.load(f);
+                self.open_frame(ControlFrameKind::If, f);
+                cursor.literal(b",", s, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+                let fragment = super::key_cache::JsonKeyFragment::read(key_cache, index, s, f);
+                super::key_output::KeyOutput::ExactLatin1(text)
+                    .write(self, key_cache, &fragment, cursor.offset, f);
+                fragment.clear(s, f);
             }
-            let index = s.reserve_i32_local(f);
-            index.set_constant(0, f);
-            let done = self.open_frame(ControlFrameKind::Block, f);
-            let next = self.open_frame(ControlFrameKind::Loop, f);
-            index.load(f);
-            count.load(f);
-            f.instruction(&Instruction::I32GeU);
-            self.emit_branch_if_to_target(done, f);
-            if let Some(text) = cursor.text {
+            CompactJsonTarget::Utf16(text) => {
                 index.load(f);
                 self.open_frame(ControlFrameKind::If, f);
                 cursor.literal(b",", s, f);
@@ -105,168 +218,393 @@ impl FunctionBuilder<'_> {
                 f.instruction(&Instruction::End);
                 let fragment = super::key_cache::JsonKeyFragment::read(key_cache, index, s, f);
                 super::key_output::KeyOutput::Exact(text)
-                    .write(self, key_cache, &fragment, offset, f);
+                    .write(self, key_cache, &fragment, cursor.offset, f);
                 fragment.clear(s, f);
             }
-            let member = s.reserve_value_local(f);
-            self.emit_json_compact_value_at(header, array_values, index, &member, f);
-            let appended = self.open_frame(ControlFrameKind::Block, f);
-            self.emit_json_tag_test(&member, WasmRuntimeValueTag::String, f);
-            self.open_frame(ControlFrameKind::If, f);
-            let value = s
-                .reserve_gc_local(f)
-                .initialize(member.cast_reference::<StringValue>(s, f), f);
-            self.emit_json_exact_string(&cursor, &value, growable, f);
-            value.clear(f);
-            self.emit_branch_to_target(appended, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
+        }
+        let member = s.reserve_value_local(f);
+        self.emit_json_compact_value_at(header, array_values, index, &member, f);
+        let appended = self.open_frame(ControlFrameKind::Block, f);
+        self.emit_json_tag_test(&member, WasmRuntimeValueTag::String, f);
+        self.open_frame(ControlFrameKind::If, f);
+        let value = s
+            .reserve_gc_local(f)
+            .initialize(member.cast_reference::<StringValue>(s, f), f);
+        self.emit_json_exact_string(cursor, &value, all_latin1, growable, f);
+        value.clear(f);
+        self.emit_branch_to_target(appended, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
 
-            self.emit_json_tag_test(&member, WasmRuntimeValueTag::Number, f);
-            self.open_frame(ControlFrameKind::If, f);
-            let pass = match cursor.text {
-                Some(text) => JsonIntegerPass::WriteMeasured(|at, unit, f: &mut Function| {
-                    text.write(at, unit, s, f);
-                }),
-                None => JsonIntegerPass::Measure,
-            };
-            self.emit_json_integer_decimal(offset, &member, pass, growable, f);
-            self.emit_branch_to_target(appended, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-
-            self.emit_json_tag_test(&member, WasmRuntimeValueTag::Boolean, f);
-            self.open_frame(ControlFrameKind::If, f);
-            member.scalar().load(f);
-            f.instruction(&Instruction::I64Eqz);
-            self.open_frame(ControlFrameKind::If, f);
-            cursor.literal(b"false", s, f);
-            f.instruction(&Instruction::Else);
-            cursor.literal(b"true", s, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            self.emit_branch_to_target(appended, f);
-            self.pop_control(ControlFrameKind::If);
-            f.instruction(&Instruction::End);
-            // A nested container goes directly to the bounded tree writer.
-            // Omitted primitives and null still use the shallow growable writer.
-            for tag in [
-                WasmRuntimeValueTag::Undefined,
-                WasmRuntimeValueTag::Symbol,
-                WasmRuntimeValueTag::Null,
-            ] {
-                self.emit_json_tag_test(&member, tag, f);
-                self.emit_branch_if_to_target(growable, f);
+        self.emit_json_tag_test(&member, WasmRuntimeValueTag::Number, f);
+        self.open_frame(ControlFrameKind::If, f);
+        match cursor.target {
+            CompactJsonTarget::Measure => {
+                self.emit_json_integer_decimal(
+                    cursor.offset,
+                    &member,
+                    JsonIntegerPass::<fn(I32Local, I32Local, &mut Function)>::Measure,
+                    growable,
+                    f,
+                );
             }
-            self.emit_branch_to_target(general, f);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-            member.clear(f);
-            Self::emit_json_advance_member(index, f);
-            self.emit_branch_to_target(next, f);
-            self.pop_control(ControlFrameKind::Loop);
-            f.instruction(&Instruction::End);
-            self.pop_control(ControlFrameKind::Block);
-            f.instruction(&Instruction::End);
-            s.release_i32_local(index, f);
-            if writing {
-                cursor.literal(b"}", s, f);
+            CompactJsonTarget::Latin1(text) => {
+                self.emit_json_integer_decimal(
+                    cursor.offset,
+                    &member,
+                    JsonIntegerPass::WriteMeasured(|at, unit, f: &mut Function| {
+                        text.write(at, unit, s, f);
+                    }),
+                    growable,
+                    f,
+                );
+            }
+            CompactJsonTarget::Utf16(text) => {
+                self.emit_json_integer_decimal(
+                    cursor.offset,
+                    &member,
+                    JsonIntegerPass::WriteMeasured(|at, unit, f: &mut Function| {
+                        text.write(at, unit, s, f);
+                    }),
+                    growable,
+                    f,
+                );
             }
         }
-        let text = s.reserve_gc_local(f).initialize(
-            construction
-                .expect("writing pass owns exact output")
-                .publish(s, f),
-            f,
-        );
-        result.set_reference(&text, s, f);
-        text.clear(f);
-        self.pop_control(ControlFrameKind::Block);
+        self.emit_branch_to_target(appended, f);
+        self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i32_local(offset, f);
-    }
 
-    fn emit_json_exact_string(
-        &mut self,
-        cursor: &CompactJsonCursor<'_>,
-        value: &GcLocal<StringValue>,
-        growable: ControlTarget,
-        f: &mut Function,
-    ) {
-        let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(value, s, f)
-                .reference(),
-            f,
-        );
-        let length = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
-        length.store(f);
-        if let Some(text) = cursor.text {
-            self.emit_json_write_exact_string(cursor, text, &units, length, growable, f);
-        } else {
-            // Bound speculative allocations and keep the sum for six fields
-            // in the i32 domain. Long and escaped strings use the full quoter.
-            length.load(f);
-            f.instruction(&Instruction::I32Const(64));
-            f.instruction(&Instruction::I32GtU);
+        self.emit_json_tag_test(&member, WasmRuntimeValueTag::Boolean, f);
+        self.open_frame(ControlFrameKind::If, f);
+        member.scalar().load(f);
+        f.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        cursor.literal(b"false", s, f);
+        f.instruction(&Instruction::Else);
+        cursor.literal(b"true", s, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(appended, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        // A nested container goes directly to the bounded tree writer.
+        // Omitted primitives and null still use the shallow growable writer.
+        for tag in [
+            WasmRuntimeValueTag::Undefined,
+            WasmRuntimeValueTag::Symbol,
+            WasmRuntimeValueTag::Null,
+        ] {
+            self.emit_json_tag_test(&member, tag, f);
             self.emit_branch_if_to_target(growable, f);
-            cursor.offset.load(f);
-            length.load(f);
-            f.instruction(&Instruction::I32Add);
-            f.instruction(&Instruction::I32Const(2));
-            f.instruction(&Instruction::I32Add);
-            cursor.offset.store(f);
         }
-        s.release_i32_local(length, f);
-        units.clear(f);
-    }
-
-    fn emit_json_write_exact_string(
-        &mut self,
-        cursor: &CompactJsonCursor<'_>,
-        text: &StringConstruction,
-        units: &GcLocal<CodeUnitArray>,
-        length: I32Local,
-        growable: ControlTarget,
-        f: &mut Function,
-    ) {
-        let s = self.runtime_schema();
-        cursor.literal(b"\"", s, f);
-        let index = s.reserve_i32_local(f);
-        index.set_constant(0, f);
-        let unit = s.reserve_i32_local(f);
-        let done = self.open_frame(ControlFrameKind::Block, f);
-        let next = self.open_frame(ControlFrameKind::Loop, f);
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(done, f);
-        s.array_type::<CodeUnitArray>()
-            .read(units, index, s, f)
-            .store(unit, f);
-        // A lowercase letter or a BMP unit through U+D7FF cannot need escaping.
-        let clean = self.open_frame(ControlFrameKind::Block, f);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(0x5d));
-        f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(0xd800 - 0x5d));
-        f.instruction(&Instruction::I32LtU);
-        self.emit_branch_if_to_target(clean, f);
-        self.emit_json_quote_stop_latin1(unit, growable, f);
+        self.emit_branch_to_target(general, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        text.write(cursor.offset, unit, s, f);
-        cursor.advance(1, f);
+        member.clear(f);
         Self::emit_json_advance_member(index, f);
         self.emit_branch_to_target(next, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(unit, f);
         s.release_i32_local(index, f);
+    }
+
+    fn emit_json_exact_string(
+        &mut self,
+        cursor: &CompactJsonCursor<'_>,
+        value: &GcLocal<StringValue>,
+        all_latin1: Option<I32Local>,
+        growable: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let length = s.reserve_i32_local(f);
+        self.emit_string_length_i32(value, f);
+        length.store(f);
+        match cursor.target {
+            CompactJsonTarget::Measure => {
+                // Bound speculative allocations and keep the sum for six fields
+                // in the i32 domain. Long and escaped strings use the full quoter.
+                length.load(f);
+                f.instruction(&Instruction::I32Const(64));
+                f.instruction(&Instruction::I32GtU);
+                self.emit_branch_if_to_target(growable, f);
+                if let Some(flag) = all_latin1 {
+                    flag.load(f);
+                    self.emit_string_is_latin1_i32(value, f);
+                    f.instruction(&Instruction::I32And);
+                    flag.store(f);
+                }
+                cursor.offset.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32Add);
+                f.instruction(&Instruction::I32Const(2));
+                f.instruction(&Instruction::I32Add);
+                cursor.offset.store(f);
+            }
+            CompactJsonTarget::Latin1(text) => {
+                self.emit_json_write_exact_latin1_string(cursor, text, value, length, growable, f);
+            }
+            CompactJsonTarget::Utf16(text) => {
+                self.emit_json_write_exact_utf16_string(cursor, text, value, length, growable, f);
+            }
+        }
+        s.release_i32_local(length, f);
+    }
+
+    /// Writes a quoted `Latin1String` value directly into `Latin1StringConstruction`,
+    /// using 16B SIMD `JsonPlainRunLatin1` for spans >= 16 bytes and declining to
+    /// `growable` on any control byte, `"` or `\`.
+    fn emit_json_write_exact_latin1_string(
+        &mut self,
+        cursor: &CompactJsonCursor<'_>,
+        text: &Latin1StringConstruction,
+        value: &GcLocal<StringValue>,
+        length: I32Local,
+        growable: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        let l = s
+            .reserve_gc_local(f)
+            .initialize(value.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&l, s, f)
+                .reference(),
+            f,
+        );
+        let src_offset = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&l, s, f)
+            .store(src_offset, f);
+        l.clear(f);
+        cursor.literal(b"\"", s, f);
+
+        let copied = self.open_frame(ControlFrameKind::Block, f);
+        if let Some(base) = self.runtime_helper_base {
+            length.load(f);
+            f.instruction(&Instruction::I32Const(16));
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            let stopped = text.copy_json_plain_run_range(
+                cursor.offset,
+                &bytes,
+                src_offset,
+                length,
+                base,
+                s,
+                f,
+            );
+            stopped.load(f);
+            src_offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            f.instruction(&Instruction::I32Ne);
+            s.release_i32_local(stopped, f);
+            self.emit_branch_if_to_target(growable, f);
+            cursor.offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            cursor.offset.store(f);
+            self.emit_branch_to_target(copied, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+        }
+
+        let end = s.reserve_i32_local(f);
+        src_offset.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Add);
+        end.store(f);
+        let unit = s.reserve_i32_local(f);
+        let done = self.open_frame(ControlFrameKind::Block, f);
+        let next = self.open_frame(ControlFrameKind::Loop, f);
+        src_offset.load(f);
+        end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(done, f);
+        s.array_type::<ByteArray>()
+            .read(&bytes, src_offset, s, f)
+            .store(unit, f);
+        let clean = self.open_frame(ControlFrameKind::Block, f);
+        unit.load(f);
+        f.instruction(&Instruction::I32Const(0x5d));
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(clean, f);
+        self.emit_json_quote_stop_byte(unit, growable, f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        text.write(cursor.offset, unit, s, f);
+        cursor.advance(1, f);
+        Self::emit_json_advance_member(src_offset, f);
+        self.emit_branch_to_target(next, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(unit, f);
+        s.release_i32_local(end, f);
+
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        s.release_i32_local(src_offset, f);
+        bytes.clear(f);
+        cursor.literal(b"\"", s, f);
+    }
+
+    /// Writes any quoted `StringValue` (`Latin1String` or `Utf16String`) into
+    /// `StringConstruction` without allocating an intermediate `CodeUnitArray`,
+    /// declining to `growable` on any escaped unit or surrogate.
+    fn emit_json_write_exact_utf16_string(
+        &mut self,
+        cursor: &CompactJsonCursor<'_>,
+        text: &StringConstruction,
+        value: &GcLocal<StringValue>,
+        length: I32Local,
+        growable: ControlTarget,
+        f: &mut Function,
+    ) {
+        let s = self.runtime_schema();
+        cursor.literal(b"\"", s, f);
+        let src_offset = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+
+        self.emit_string_is_latin1_i32(value, f);
+        self.open_frame(ControlFrameKind::If, f);
+        {
+            let l = s
+                .reserve_gc_local(f)
+                .initialize(value.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(src_offset, f);
+            l.clear(f);
+            src_offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            end.store(f);
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            src_offset.load(f);
+            end.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            s.array_type::<ByteArray>()
+                .read(&bytes, src_offset, s, f)
+                .store(unit, f);
+            let clean = self.open_frame(ControlFrameKind::Block, f);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x5d));
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(clean, f);
+            self.emit_json_quote_stop_byte(unit, growable, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            text.write(cursor.offset, unit, s, f);
+            cursor.advance(1, f);
+            Self::emit_json_advance_member(src_offset, f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            bytes.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let u = s
+                .reserve_gc_local(f)
+                .initialize(value.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+            let units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS)
+                    .read(&u, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
+                .store(src_offset, f);
+            u.clear(f);
+            src_offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            end.store(f);
+            let copied = self.open_frame(ControlFrameKind::Block, f);
+            if let Some(base) = self.runtime_helper_base {
+                length.load(f);
+                f.instruction(&Instruction::I32Const(16));
+                f.instruction(&Instruction::I32GeU);
+                self.open_frame(ControlFrameKind::If, f);
+                let stopped = text.copy_json_plain_run_range(
+                    cursor.offset,
+                    &units,
+                    src_offset,
+                    length,
+                    base,
+                    s,
+                    f,
+                );
+                stopped.load(f);
+                end.load(f);
+                f.instruction(&Instruction::I32Ne);
+                s.release_i32_local(stopped, f);
+                self.emit_branch_if_to_target(growable, f);
+                cursor.offset.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32Add);
+                cursor.offset.store(f);
+                self.emit_branch_to_target(copied, f);
+                self.pop_control(ControlFrameKind::If);
+                f.instruction(&Instruction::End);
+            }
+            let done = self.open_frame(ControlFrameKind::Block, f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            src_offset.load(f);
+            end.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            s.array_type::<CodeUnitArray>()
+                .read(&units, src_offset, s, f)
+                .store(unit, f);
+            // A lowercase letter or a BMP unit through U+D7FF cannot need escaping.
+            let clean = self.open_frame(ControlFrameKind::Block, f);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0x5d));
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I32Const(0xd800 - 0x5d));
+            f.instruction(&Instruction::I32LtU);
+            self.emit_branch_if_to_target(clean, f);
+            self.emit_json_quote_stop_latin1(unit, growable, f);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            text.write(cursor.offset, unit, s, f);
+            cursor.advance(1, f);
+            Self::emit_json_advance_member(src_offset, f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            units.clear(f);
+        }
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        s.release_i32_local(unit, f);
+        s.release_i32_local(end, f);
+        s.release_i32_local(src_offset, f);
         cursor.literal(b"\"", s, f);
     }
 

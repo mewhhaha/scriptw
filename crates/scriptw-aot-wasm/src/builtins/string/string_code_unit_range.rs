@@ -41,11 +41,7 @@ impl FunctionBuilder<'_> {
         let length = s.reserve_i32_local(f);
         let from = s.reserve_i32_local(f);
         let to = s.reserve_i32_local(f);
-        let units = s
-            .field(StringValueSchema::CODE_UNITS)
-            .read(receiver, s, f)
-            .reference();
-        s.array_type::<CodeUnitArray>().length_top(units, f);
+        self.emit_string_length_i32(receiver, f);
         length.store(f);
         self.emit_numeric_slice_bound(start, length, from, miss, f);
         length.load(f);
@@ -131,62 +127,33 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        // These bounds already use the backing's index type. Copy a partial
-        // range directly without rechecking the full-span case or converting
-        // the indices to i64 and back in the general slicing emitter.
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(receiver, s, f)
-                .reference(),
-            f,
-        );
-        self.emit_code_units_slice_to_value(&units, from, to, output.value(), f)?;
-        units.clear(f);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        output.set_kind(CompletionKind::Normal, f);
-        Ok(())
-    }
-
-    /// Copies a bounded interval directly into an exact-size String.
-    /// An empty or reversed interval reuses the interned empty String.
-    pub(super) fn emit_code_units_slice_to_value(
-        &mut self,
-        units: &GcLocal<CodeUnitArray>,
-        start: I32Local,
-        end: I32Local,
-        destination: &ValueLocals,
-        f: &mut Function,
-    ) -> Result<(), EmitError> {
-        let s = self.runtime_schema();
-        start.load(f);
-        end.load(f);
+        from.load(f);
+        to.load(f);
         f.instruction(&Instruction::I32GeU);
         self.open_frame(ControlFrameKind::If, f);
         let empty = s
             .reserve_gc_local(f)
             .initialize(self.emit_interned_string_reference("", f)?, f);
-        destination.set_reference(&empty, s, f);
+        output.value().set_reference(&empty, s, f);
         empty.clear(f);
         f.instruction(&Instruction::Else);
         let span = s.reserve_i32_local(f);
-        end.load(f);
-        start.load(f);
+        to.load(f);
+        from.load(f);
         f.instruction(&Instruction::I32Sub);
         span.store(f);
-        let zero = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), span, f);
-        construction.copy_units_range_from(zero, units, start, span, s, f);
-        s.release_i32_local(zero, f);
-        let part = s
-            .reserve_gc_local(f)
-            .initialize(construction.publish(s, f), f);
-        destination.set_reference(&part, s, f);
+        let part = s.reserve_gc_local(f).initialize(
+            crate::gc_types::emit_non_empty_string_subslice(receiver, from, span, s, f),
+            f,
+        );
+        output.value().set_reference(&part, s, f);
         part.clear(f);
         s.release_i32_local(span, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        output.set_kind(CompletionKind::Normal, f);
         Ok(())
     }
 

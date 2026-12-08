@@ -662,7 +662,7 @@ macro_rules! gc_layout_registry {
             /// Open layouts are the declared sums. Their schemas have no
             /// allocating constructor, so every instance has a sealed layout.
             const fn is_final(self) -> bool {
-                !matches!(self, Self::ObjectPropertyStorage | Self::PropertyValue | Self::JavaScriptObject | Self::PendingJob)
+                !matches!(self, Self::ObjectPropertyStorage | Self::PropertyValue | Self::JavaScriptObject | Self::PendingJob | Self::StringValue)
             }
             const fn parent(self) -> Option<Self> {
                 match self { $(Self::$owner => gc_layout_registry!(@parent $($parent)?)),+ }
@@ -711,6 +711,8 @@ macro_rules! gc_layout_registry {
     };
     (@object_projection $kind:ident $owner:ident; $($fields:tt)*) => { None };
     (@value_tag struct StringValue; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::String) };
+    (@value_tag struct Latin1String; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::String) };
+    (@value_tag struct Utf16String; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::String) };
     (@value_tag struct BigIntValue; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::BigInt) };
     (@value_tag struct SymbolValue; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::Symbol) };
     (@value_tag struct OrdinaryObject; $($fields:tt)+) => { Some(crate::WasmRuntimeValueTag::Object) };
@@ -721,6 +723,8 @@ macro_rules! gc_layout_registry {
     (@value_tag struct $owner:ident; OBJECT:$value:ty,$mutable:ident,$null:ty; $($rest:tt)*) => { Some(crate::WasmRuntimeValueTag::Object) };
     (@value_tag $kind:ident $owner:ident; $($fields:tt)*) => { None };
     (@javascript_reference struct StringValue; $($fields:tt)+) => { impl JavaScriptReference for StringValue { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::String; } };
+    (@javascript_reference struct Latin1String; $($fields:tt)+) => { impl JavaScriptReference for Latin1String { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::String; } };
+    (@javascript_reference struct Utf16String; $($fields:tt)+) => { impl JavaScriptReference for Utf16String { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::String; } };
     (@javascript_reference struct BigIntValue; $($fields:tt)+) => { impl JavaScriptReference for BigIntValue { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::BigInt; } };
     (@javascript_reference struct SymbolValue; $($fields:tt)+) => { impl JavaScriptReference for SymbolValue { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::Symbol; } };
     (@javascript_reference struct OrdinaryObject; $($fields:tt)+) => { impl JavaScriptReference for OrdinaryObject { const TAG: crate::WasmRuntimeValueTag = crate::WasmRuntimeValueTag::Object; } };
@@ -757,6 +761,18 @@ macro_rules! gc_layout_registry {
         pub(crate) type PendingJobSchema = GcStructType<PendingJob>;
         impl GcStructType<PendingJob> {
             gc_layout_registry!(@fields PendingJob 0; $($fields)+);
+        }
+    };
+    (@schema struct StringValue StringValueSchema; $($fields:tt)+) => {
+        impl sealed::Struct for StringValue {}
+        impl GcStructHeapType for StringValue {
+            #[cfg(test)]
+            const FIELD_COUNT: u32 = gc_layout_registry!(@field_count $($fields)+);
+        }
+        // Non-final string sum: only sealed Latin1String and Utf16String construct.
+        pub(crate) type StringValueSchema = GcStructType<StringValue>;
+        impl GcStructType<StringValue> {
+            gc_layout_registry!(@fields StringValue 0; $($fields)+);
         }
     };
     (@schema struct $owner:ident $schema:ident; $($fields:tt)+) => {
@@ -843,9 +859,16 @@ macro_rules! gc_layout_registry {
             $($field.emit(function);)+ self.emit_new(function); self.construction_result()
         }
     };
-    (@construct StringValue; $($field:ident: $value:ty, $mutability:ident, $nullability:ty;)+) => {
+    (@construct Latin1String; $($field:ident: $value:ty, $mutability:ident, $nullability:ty;)+) => {
         #[allow(non_snake_case)]
-        pub(super) fn construct_hash_first(self, fields: ($(GcOperand<'_, $value, $nullability>,)+), function: &mut Function) -> GcStackReference<StringValue> {
+        pub(super) fn construct_raw(self, fields: ($(GcOperand<'_, $value, $nullability>,)+), function: &mut Function) -> GcStackReference<Latin1String> {
+            let ($($field,)+) = fields;
+            $($field.emit(function);)+ self.emit_new(function); self.construction_result()
+        }
+    };
+    (@construct Utf16String; $($field:ident: $value:ty, $mutability:ident, $nullability:ty;)+) => {
+        #[allow(non_snake_case)]
+        pub(super) fn construct_raw(self, fields: ($(GcOperand<'_, $value, $nullability>,)+), function: &mut Function) -> GcStackReference<Utf16String> {
             let ($($field,)+) = fields;
             $($field.emit(function);)+ self.emit_new(function); self.construction_result()
         }

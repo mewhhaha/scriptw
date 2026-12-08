@@ -29,7 +29,7 @@ fn wasm_backend_standalone_passive_literals_remain_fresh_across_main_calls() {
         let WasmtimeVal::AnyRef(Some(first_backing)) = wasm_gc_completion::field(
             &mut roots,
             first,
-            scriptw_aot_wasm::GcHostField::StringCodeUnits,
+            scriptw_aot_wasm::GcHostField::Utf16StringUnits,
         )
         .unwrap() else {
             panic!("String owns code units");
@@ -49,7 +49,7 @@ fn wasm_backend_standalone_passive_literals_remain_fresh_across_main_calls() {
         let WasmtimeVal::AnyRef(Some(second_backing)) = wasm_gc_completion::field(
             &mut roots,
             second,
-            scriptw_aot_wasm::GcHostField::StringCodeUnits,
+            scriptw_aot_wasm::GcHostField::Utf16StringUnits,
         )
         .unwrap() else {
             panic!("second String owns code units");

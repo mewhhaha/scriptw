@@ -554,11 +554,7 @@ impl FunctionBuilder<'_> {
                 ty: wasm_encoder::AbstractHeapType::I31,
             }));
             self.emit_branch_if_to_target(ok, f);
-            slot_eq.load(f);
-            f.instruction(&Instruction::RefTestNonNull(
-                s.reference_type::<StringValue>(GcNullability::NonNullable)
-                    .heap_type,
-            ));
+            slot_eq.test_reference::<StringValue>(s, f);
             self.emit_branch_if_to_target(ok, f);
             slot_eq.load(f);
             f.instruction(&Instruction::RefTestNonNull(

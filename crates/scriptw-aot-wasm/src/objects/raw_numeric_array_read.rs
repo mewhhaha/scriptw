@@ -4,8 +4,7 @@
 //! The same key inside a primitive String reads its one code unit directly.
 use super::*;
 use crate::gc_types::{
-    ArrayObject, ArrayObjectSchema, CodeUnitArray, GcNullability, StringConstruction, StringValue,
-    StringValueSchema,
+    ArrayObject, ArrayObjectSchema, GcNullability, StringConstruction, StringValue,
 };
 
 impl FunctionBuilder<'_> {
@@ -307,21 +306,13 @@ impl FunctionBuilder<'_> {
         let string = s
             .reserve_gc_local(f)
             .initialize(lookup.cast_reference::<StringValue>(s, f), f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&string, s, f)
-                .reference(),
-            f,
-        );
-        string.clear(f);
         index.load(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(&string, f);
         f.instruction(&Instruction::I32LtU);
         self.open_frame(ControlFrameKind::If, f);
         let unit = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, index, s, f)
-            .store(unit, f);
+        self.emit_string_code_unit_at_i32(&string, index, f);
+        unit.store(f);
         let construction = StringConstruction::from_code_unit(s, s.reserve_gc_local(f), unit, f);
         let character = s
             .reserve_gc_local(f)
@@ -335,7 +326,7 @@ impl FunctionBuilder<'_> {
         s.release_i32_local(unit, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        units.clear(f);
+        string.clear(f);
         s.release_i32_local(index, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);

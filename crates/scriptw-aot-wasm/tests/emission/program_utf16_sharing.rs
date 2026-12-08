@@ -42,22 +42,32 @@ export const unicode = "\u0100\u0001\u0000\u{{1F600}}\uD800";
     let utf16 = &data[0];
     // One row per literal slot, in slot order: the row index is the slot.
     assert_eq!(data[2].len() % 8, 0);
+    const LATIN1_FLAG: u32 = 1 << 31;
     let mut values = BTreeSet::new();
     let mut slots = BTreeSet::new();
     let mut logical_bytes = 0;
     for (slot, row) in data[2].chunks_exact(8).enumerate() {
-        let start = u32::from_le_bytes(row[0..4].try_into().unwrap()) as usize;
-        let length = u32::from_le_bytes(row[4..8].try_into().unwrap()) as usize * 2;
+        let tagged = u32::from_le_bytes(row[0..4].try_into().unwrap());
+        let is_latin1 = tagged & LATIN1_FLAG != 0;
+        let start = (tagged & !LATIN1_FLAG) as usize;
+        let unit_len = u32::from_le_bytes(row[4..8].try_into().unwrap()) as usize;
         assert!(slots.insert(slot as u32));
-        assert_eq!(start % 2, 0);
-        let bytes = &utf16[start..start + length];
-        values.insert(
-            bytes
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes(unit.try_into().unwrap()))
-                .collect::<Vec<_>>(),
-        );
-        logical_bytes += length;
+        if is_latin1 {
+            let bytes = &utf16[start..start + unit_len];
+            values.insert(bytes.iter().copied().map(u16::from).collect::<Vec<_>>());
+            logical_bytes += unit_len;
+        } else {
+            let byte_len = unit_len * 2;
+            assert_eq!(start % 2, 0);
+            let bytes = &utf16[start..start + byte_len];
+            values.insert(
+                bytes
+                    .chunks_exact(2)
+                    .map(|unit| u16::from_le_bytes(unit.try_into().unwrap()))
+                    .collect::<Vec<_>>(),
+            );
+            logical_bytes += byte_len;
+        }
     }
     assert_eq!(
         slots.iter().copied().collect::<Vec<_>>(),
@@ -68,5 +78,5 @@ export const unicode = "\u0100\u0001\u0000\u{{1F600}}\uD800";
     assert!(values.contains(&vec![0x0100, 0x0200, 0x0300]));
     assert!(values.contains(&vec![0x0001, 0x0002]));
     assert!(values.contains(&vec![0x0100, 1, 0, 0xD83D, 0xDE00, 0xD800]));
-    assert!(logical_bytes >= utf16.len() + OUTER.len() * 2);
+    assert!(logical_bytes >= utf16.len() + INNER.len());
 }

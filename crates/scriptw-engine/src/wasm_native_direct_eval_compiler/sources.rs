@@ -35,7 +35,7 @@ impl ConvertedRequest {
                 roots.push(reference.to_owned_rooted(&mut *store)?);
             }
         }
-        let source = required_structure(store, source, &signature.string)?;
+        let source = required_subtype_structure(store, source, &signature.source_string)?;
         required_structure(store, realm, &signature.realm)?;
         required_structure(store, program, &signature.program)?;
         nullable_structure(store, lexical, &signature.environment)?;
@@ -81,6 +81,22 @@ impl ConvertedRequest {
     }
 }
 
+fn required_subtype_structure(
+    store: &mut impl AsContextMut<Data = WasmHostState>,
+    value: &Val,
+    ty: &StructType,
+) -> wasmtime::Result<Rooted<StructRef>> {
+    let Val::AnyRef(Some(reference)) = value else {
+        return Err(abi_error("required caller record is null"));
+    };
+    let value = reference
+        .as_struct(&*store)?
+        .ok_or_else(|| abi_error("caller record is not a core struct"))?;
+    if !value.matches_ty(&*store, ty)? {
+        return Err(abi_error("core reference is not a subtype of its declared type"));
+    }
+    Ok(value)
+}
 fn required_structure(
     store: &mut impl AsContextMut<Data = WasmHostState>,
     value: &Val,

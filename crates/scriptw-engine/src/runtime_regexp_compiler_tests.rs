@@ -98,6 +98,7 @@ impl RuntimeCompiler {
         let bytes = runtime.0.bytes();
         let compiler_export = runtime_export(bytes, "helper::regexp_compiler");
         let allocator_export = runtime_export(bytes, "helper::transient_byte_alloc");
+        let string_helper_export = runtime_export(bytes, "helper::embedding_string");
         let wasm_engine = shared_wasm_engine().unwrap();
         let module = WasmtimeModule::new(&wasm_engine, bytes).unwrap();
         let mut store = WasmtimeStore::new(
@@ -146,7 +147,7 @@ impl RuntimeCompiler {
         assert_eq!(signature.params().len(), 2, "two non-null GC Strings");
         assert_eq!(signature.results().len(), 4, "program plus typed status");
         let parameter = signature.params().next().unwrap();
-        let string_type = parameter
+        let base_string_type = parameter
             .as_ref()
             .unwrap()
             .heap_type()
@@ -154,10 +155,10 @@ impl RuntimeCompiler {
             .unwrap()
             .clone();
         assert_eq!(
-            Some(string_type.fields().len() as u32),
+            Some(base_string_type.fields().len() as u32),
             GcHostLayout::String.field_count()
         );
-        let cached_hash = string_type
+        let cached_hash = base_string_type
             .field(GcHostField::StringRawKeyHash.definition().index() as usize)
             .unwrap();
         assert_eq!(cached_hash.mutability(), wasmtime::Mutability::Var);
@@ -165,12 +166,21 @@ impl RuntimeCompiler {
             cached_hash.element_type(),
             wasmtime::StorageType::ValType(wasmtime::ValType::I64)
         ));
-        let field = string_type
-            .field(GcHostField::StringCodeUnits.definition().index() as usize)
+        let length_field = base_string_type
+            .field(GcHostField::StringLength.definition().index() as usize)
             .unwrap();
-        let units_type = field
-            .element_type()
-            .as_val_type()
+        assert_eq!(length_field.mutability(), wasmtime::Mutability::Const);
+        assert!(matches!(
+            length_field.element_type(),
+            wasmtime::StorageType::ValType(wasmtime::ValType::I32)
+        ));
+        let embedding_string = instance
+            .get_func(&mut store, &string_helper_export)
+            .unwrap();
+        let units_type = embedding_string
+            .ty(&store)
+            .params()
+            .next()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -182,8 +192,50 @@ impl RuntimeCompiler {
             units_type.element_type(),
             wasmtime::StorageType::I16
         ));
-        let string_allocator = StructRefPre::new(&mut store, string_type);
         let units_allocator = ArrayRefPre::new(&mut store, units_type);
+        let empty_units = ArrayRef::new_fixed(&mut store, &units_allocator, &[]).unwrap();
+        let mut probe = [
+            WasmtimeVal::I32(0),
+            WasmtimeVal::I64(0),
+            WasmtimeVal::AnyRef(None),
+            WasmtimeVal::I32(0),
+            WasmtimeVal::I32(0),
+        ];
+        embedding_string
+            .call(&mut store, &[WasmtimeVal::from(empty_units)], &mut probe)
+            .expect("embedding_string constructs an actual Utf16String");
+        let WasmtimeVal::AnyRef(Some(probe_string)) = probe[2] else {
+            panic!("embedding_string returned a non-null String reference");
+        };
+        let string_type = probe_string
+            .as_struct(&store)
+            .unwrap()
+            .unwrap()
+            .ty(&store)
+            .unwrap();
+        assert!(string_type.matches(&base_string_type));
+        assert_eq!(
+            Some(string_type.fields().len() as u32),
+            GcHostLayout::Utf16String.field_count()
+        );
+        let field = string_type
+            .field(GcHostField::Utf16StringUnits.definition().index() as usize)
+            .unwrap();
+        let field_units_type = field
+            .element_type()
+            .as_val_type()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .heap_type()
+            .as_concrete_array()
+            .unwrap()
+            .clone();
+        assert!(matches!(
+            field_units_type.element_type(),
+            wasmtime::StorageType::I16
+        ));
+        let string_allocator = StructRefPre::new(&mut store, string_type);
         Self {
             store,
             memory,
@@ -199,19 +251,27 @@ impl RuntimeCompiler {
             .encode_utf16()
             .map(|unit| WasmtimeVal::I32(i32::from(unit)))
             .collect();
+        let length = i32::try_from(values.len()).expect("test string fits in i32");
         let units = ArrayRef::new_fixed(&mut self.store, &self.units_allocator, &values)
             .expect("actual compiler CodeUnitArray");
         let mut fields = [
             WasmtimeVal::I32(0),
             WasmtimeVal::I32(0),
             WasmtimeVal::I32(0),
+            WasmtimeVal::I32(0),
+            WasmtimeVal::I32(0),
         ];
-        fields[GcHostField::StringRawKeyHash.definition().index() as usize] = WasmtimeVal::I64(0);
-        fields[GcHostField::StringCodeUnits.definition().index() as usize] =
+        fields[GcHostField::Utf16StringRawKeyHash.definition().index() as usize] =
+            WasmtimeVal::I64(0);
+        fields[GcHostField::Utf16StringLength.definition().index() as usize] =
+            WasmtimeVal::I32(length);
+        fields[GcHostField::Utf16StringEntryHint.definition().index() as usize] =
+            WasmtimeVal::I32(-1);
+        fields[GcHostField::Utf16StringUnits.definition().index() as usize] =
             WasmtimeVal::from(units);
-        fields[GcHostField::StringEntryHint.definition().index() as usize] = WasmtimeVal::I32(-1);
+        fields[GcHostField::Utf16StringOffset.definition().index() as usize] = WasmtimeVal::I32(0);
         StructRef::new(&mut self.store, &self.string_allocator, &fields)
-            .expect("actual compiler StringValue")
+            .expect("actual compiler Utf16String")
     }
 
     fn heap_pointer(&mut self) -> i64 {

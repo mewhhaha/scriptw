@@ -239,7 +239,13 @@ pub const RUNTIME_IMPORT_NAMESPACE: &str = "scriptw_runtime";
 // EqRef/I32 throwing ABIs, converts 12 hot operator/coercion helpers to throwing Value ABI,
 // packs LegacyActivationFrame (160B -> 80B) and BoundFunction.THIS_VALUE to EqRef, and adopts
 // dual-representation packed EqRef / unboxed numeric LocalBindingLocals.
-pub(crate) const LAYOUT_VERSION: u32 = 132;
+// ABI 133 replaces flat UTF-16 StringValue with non-final StringValue (RAW_KEY_HASH, LENGTH,
+// ENTRY_HINT) and sealed 32B subtypes Latin1String (BYTES: ByteArray, OFFSET) and Utf16String
+// (UNITS: CodeUnitArray, OFFSET), adds native 1-byte Latin-1 literal pools in R/P, zero-copy
+// retention-safe string slicing, dual-width Latin-1-first StringAccumulator, SIMD Latin-1 leaf
+// kernels (EnsureStringCodeUnits, Latin1Widen, Latin1Equal, Latin1Find, StringRawHash,
+// JsonPlainRunLatin1, JsonParsePlainRunLatin1), and offset-aware CodeUnitEqual.
+pub(crate) const LAYOUT_VERSION: u32 = 133;
 
 /// Required Wasm proposal features for R and P parsing and validation.
 pub(crate) fn required_wasm_features() -> wasmparser::WasmFeatures {

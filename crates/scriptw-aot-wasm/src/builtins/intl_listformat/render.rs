@@ -115,23 +115,12 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         let literal = reader.read_utf16(schema, f);
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&literal, schema, f)
-                .reference(),
-            f,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&literal, f);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
         f.instruction(&Instruction::Unreachable);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        units.clear(f);
         text.replace(literal.load(schema, f), f);
         literal.clear(f);
         part_type.replace(

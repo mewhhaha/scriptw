@@ -2749,13 +2749,7 @@ impl<'a> FunctionBuilder<'a> {
             // Single-stage fusion shares the helper with literal replaceAll,
             // whose no-match branch returns the receiver unchanged. `join`
             // still enforces MAX_STRING_LENGTH even on a singleton array.
-            let present_units = schema
-                .field(crate::gc_types::StringValueSchema::CODE_UNITS)
-                .read(&present, schema, function)
-                .reference();
-            schema
-                .array_type::<crate::gc_types::CodeUnitArray>()
-                .length_top(present_units, function);
+            self.emit_string_length_i32(&present, function);
             function.instruction(&Instruction::I64ExtendI32U);
             function.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
             function.instruction(&Instruction::I64GtU);
@@ -2928,12 +2922,9 @@ impl<'a> FunctionBuilder<'a> {
     ) -> Result<(), EmitError> {
         use crate::gc_types::{CodeUnitArray, StringConstruction};
         let s = self.runtime_schema();
-        let units = s.reserve_non_null_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        );
+        let units = s
+            .reserve_non_null_gc_local(f)
+            .initialize(self.emit_string_code_units(input, f), f);
         let length = s.reserve_i32_local(f);
         let end = s.reserve_i32_local(f);
         end.set_constant(0, f);
@@ -3060,8 +3051,7 @@ impl<'a> FunctionBuilder<'a> {
             return Ok(false);
         };
         use crate::gc_types::{
-            CodeUnitArray, GcIndex, IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache,
-            StoredValue,
+            GcIndex, IntrinsicPropertyStorageSchema, IntrinsicPropertyValueCache, StoredValue,
         };
         let schema = self.runtime_schema();
         let receiver = schema.reserve_value_local(function);
@@ -3140,26 +3130,14 @@ impl<'a> FunctionBuilder<'a> {
             sep_val.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let sep_units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&sep_str, schema, function)
-                .reference(),
-            function,
-        );
-        sep_str.clear(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&sep_units, schema, function);
+        self.emit_string_length_i32(&sep_str, function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(fallback_after_sep, function);
         let unit = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&sep_units, GcIndex::Constant(0), schema, function)
-            .store(unit, function);
-        sep_units.clear(function);
+        self.emit_string_code_unit_at_i32(&sep_str, GcIndex::Constant(0), function);
+        unit.store(function);
+        sep_str.clear(function);
         let input = schema.reserve_non_null_gc_local(function).initialize(
             receiver.cast_reference::<StringValue>(schema, function),
             function,

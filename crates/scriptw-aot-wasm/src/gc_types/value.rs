@@ -8,6 +8,7 @@ mod binding_cell;
 mod code_unit_kernels;
 mod compact_array_recipes;
 mod instance_elements;
+mod latin1_construction;
 mod native_direct_eval_compiler;
 mod native_function_compiler;
 mod native_global_script_compiler;
@@ -21,7 +22,15 @@ mod string_accumulator;
 mod tag_set;
 pub(crate) use code_unit_kernels::{
     emit_ascii_narrow_kernel, emit_ascii_widen_helper_body, emit_code_unit_equal_kernel,
-    emit_code_unit_find_kernel, emit_json_parse_plain_run_kernel, emit_json_plain_run_helper_body,
+    emit_code_unit_find_kernel, emit_json_parse_plain_run_kernel,
+    emit_json_parse_plain_run_latin1_kernel, emit_json_plain_run_helper_body,
+    emit_json_plain_run_latin1_helper_body, emit_latin1_equal_kernel, emit_latin1_find_kernel,
+    emit_latin1_widen_helper_body,
+};
+pub(crate) use latin1_construction::{
+    emit_byte_array_new, emit_byte_copy, emit_code_unit_copy_unpublished,
+    emit_code_unit_write_unpublished, emit_latin1_widen_range, emit_non_empty_string_subslice,
+    emit_single_code_unit_string, Latin1StringConstruction,
 };
 pub(crate) use packed_eq_value::{
     emit_pack_number_bits_to_stack, emit_packed_eq_is_nullish, emit_packed_eq_truthy_i32,
@@ -323,11 +332,30 @@ impl EqRefLocal {
         function.instruction(&Instruction::I32Or);
     }
     /// Pushes `1` if this packed `eqref` holds a non-null `T` reference.
+    /// For an open layout covered by sealed descendants (e.g. `StringValue` ->
+    /// `Latin1String | Utf16String`), tests the sealed descendants inline so
+    /// Wasmtime never invokes the host `gc_is_subtype` libcall.
     pub(crate) fn test_reference<T: GcHeapType>(
         &self,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) {
+        if let Some(alternatives) = schema.sealed_test_alternatives::<T>() {
+            let mut iter = alternatives.into_iter();
+            if let Some(first) = iter.next() {
+                self.load(function);
+                function.instruction(&Instruction::RefTestNonNull(first.heap_type));
+                for alternative in iter {
+                    function.likely(&Instruction::If(BlockType::Result(ValType::I32)));
+                    function.instruction(&Instruction::I32Const(1));
+                    function.instruction(&Instruction::Else);
+                    self.load(function);
+                    function.instruction(&Instruction::RefTestNonNull(alternative.heap_type));
+                    function.instruction(&Instruction::End);
+                }
+                return;
+            }
+        }
         self.load(function);
         function.instruction(&Instruction::RefTestNonNull(
             schema
@@ -336,17 +364,40 @@ impl EqRefLocal {
         ));
     }
     /// Casts this packed `eqref` to a non-null `T` reference.
+    /// For an open layout covered by sealed descendants (e.g. `StringValue` ->
+    /// `Latin1String | Utf16String`), tests leading sealed subtypes via
+    /// `br_on_cast` and falls back to `ref.cast` on the final sealed subtype so
+    /// Wasmtime answers every cast with inline header comparisons instead of
+    /// calling the host `gc_is_subtype` libcall.
     pub(crate) fn cast_reference<T: JavaScriptReference>(
         &self,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<T> {
+        let target = schema.reference_type::<T>(GcNullability::NonNullable);
+        if let Some(alternatives) = schema.sealed_test_alternatives::<T>() {
+            if let Some((last, leading)) = alternatives.split_last() {
+                function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(target))));
+                self.load(function);
+                for (position, &alternative) in leading.iter().enumerate() {
+                    let branch = Instruction::BrOnCast {
+                        relative_depth: 0,
+                        from_ref_type: RefType::EQREF,
+                        to_ref_type: alternative,
+                    };
+                    if position == 0 {
+                        function.likely(&branch);
+                    } else {
+                        function.instruction(&branch);
+                    }
+                }
+                function.instruction(&Instruction::RefCastNonNull(last.heap_type));
+                function.instruction(&Instruction::End);
+                return GcStackReference::new();
+            }
+        }
         self.load(function);
-        function.instruction(&Instruction::RefCastNonNull(
-            schema
-                .reference_type::<T>(GcNullability::NonNullable)
-                .heap_type,
-        ));
+        function.instruction(&Instruction::RefCastNonNull(target.heap_type));
         GcStackReference::new()
     }
     /// Runs `then` with the proved sealed `T` reference when this packed `eqref`
@@ -358,8 +409,8 @@ impl EqRefLocal {
         then: impl FnOnce(GcStackReference<T>, &mut Function),
     ) {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         match try_if_cast::<T, core::convert::Infallible>(
             Instruction::LocalGet(self.index),
@@ -386,8 +437,8 @@ impl EqRefLocal {
         otherwise: impl FnOnce(&mut C, &mut Function),
     ) {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         match try_if_cast_else::<T, C, core::convert::Infallible>(
             Instruction::LocalGet(self.index),
@@ -657,6 +708,21 @@ impl<T: GcHeapType, N: GcFieldNullability> GcLocal<T, N> {
         }
     }
 
+    /// Unconditionally casts this local to a proven non-null subtype `Sub`.
+    pub(crate) fn cast_subtype<Sub: GcSubtype<T>>(
+        &self,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) -> GcStackReference<Sub> {
+        function.instruction(&Instruction::LocalGet(self.index));
+        function.instruction(&Instruction::RefCastNonNull(
+            schema
+                .reference_type::<Sub>(GcNullability::NonNullable)
+                .heap_type,
+        ));
+        GcStackReference::new()
+    }
+
     /// The reference as the sealed layout `Sub`, after branching to `other`
     /// for null and for every other layout: one inline header test, where a
     /// test followed by a cast would compare the header twice.
@@ -757,8 +823,8 @@ fn sealed_cast_or_branch<T: GcHeapType>(
     function: &mut Function,
 ) -> GcStackReference<T> {
     assert!(
-        T::LAYOUT.sealed_descendants().is_empty(),
-        "one inline test identifies only a sealed layout"
+        T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+        "one inline test identifies only a sealed layout or single-tag StringValue sum"
     );
     cast_or_branch::<T>(load, from, schema, other, function)
 }
@@ -2280,13 +2346,7 @@ impl ValueLocals {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<T> {
-        self.reference.load(function);
-        function.instruction(&Instruction::RefCastNonNull(
-            schema
-                .reference_type::<T>(GcNullability::NonNullable)
-                .heap_type,
-        ));
-        GcStackReference::new()
+        self.reference.cast_reference::<T>(schema, function)
     }
     /// Runs `then` with the proved sealed `T` reference when this value holds
     /// one. Reads the reference itself, never the value tag.
@@ -2297,8 +2357,8 @@ impl ValueLocals {
         then: impl FnOnce(GcStackReference<T>, &mut Function),
     ) {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         match try_if_cast::<T, core::convert::Infallible>(
             Instruction::LocalGet(self.reference.index),
@@ -2324,8 +2384,8 @@ impl ValueLocals {
         then: impl FnOnce(GcStackReference<T>, &mut Function) -> Result<(), crate::EmitError>,
     ) -> Result<(), crate::EmitError> {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         try_if_cast::<T, crate::EmitError>(
             Instruction::LocalGet(self.reference.index),
@@ -2347,8 +2407,8 @@ impl ValueLocals {
         otherwise: impl FnOnce(&mut C, &mut Function),
     ) {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         match try_if_cast_else::<T, C, core::convert::Infallible>(
             Instruction::LocalGet(self.reference.index),
@@ -2381,8 +2441,8 @@ impl ValueLocals {
         otherwise: impl FnOnce(&mut C, &mut Function) -> Result<(), crate::EmitError>,
     ) -> Result<(), crate::EmitError> {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
         try_if_cast_else::<T, C, crate::EmitError>(
             Instruction::LocalGet(self.reference.index),
@@ -2440,15 +2500,27 @@ impl ValueLocals {
         function: &mut Function,
     ) -> GcStackReference<T> {
         assert!(
-            T::LAYOUT.sealed_descendants().is_empty(),
-            "one inline test identifies only a sealed layout"
+            T::LAYOUT.sealed_descendants().is_empty() || T::LAYOUT == GcLayout::StringValue,
+            "one inline test identifies only a sealed layout or single-tag StringValue sum"
         );
-        function.instruction(&Instruction::LocalGet(self.reference.index));
-        function.branch_on_cast_fail_to_label(
-            other,
-            RefType::EQREF,
-            schema.reference_type::<T>(GcNullability::NonNullable),
-        );
+        if let Some(alternatives) = schema.sealed_test_alternatives::<T>() {
+            let target = schema.reference_type::<T>(GcNullability::NonNullable);
+            function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(target))));
+            let matched = function.label_depth();
+            function.instruction(&Instruction::LocalGet(self.reference.index));
+            for to_ref_type in alternatives {
+                function.branch_on_cast_to_label(matched, RefType::EQREF, to_ref_type);
+            }
+            function.branch_to_label(other);
+            function.instruction(&Instruction::End);
+        } else {
+            function.instruction(&Instruction::LocalGet(self.reference.index));
+            function.branch_on_cast_fail_to_label(
+                other,
+                RefType::EQREF,
+                schema.reference_type::<T>(GcNullability::NonNullable),
+            );
+        }
         GcStackReference::new()
     }
     pub(crate) fn set_reference<T: JavaScriptReference>(
@@ -3113,15 +3185,6 @@ impl RuntimeSchema {
         let _ = strings.read(table, slot, self, function);
         function.instruction(&Instruction::BrOnNonNull(0));
 
-        let units = self.reserve_gc_local(function).initialize(
-            self.array_type::<CodeUnitArray>().fixed(
-                units
-                    .into_iter()
-                    .map(|unit| GcOperand::i32(i32::from(unit))),
-                function,
-            ),
-            function,
-        );
         let raw_hash = self.reserve_i64_local(function);
         function.instruction(&Instruction::I32Const(descriptors.address() as i32));
         function.instruction(&Instruction::I64Load(wasm_encoder::MemArg {
@@ -3131,20 +3194,53 @@ impl RuntimeSchema {
             memory_index: 0,
         }));
         raw_hash.store(function);
-        let name = self.reserve_gc_local(function).initialize(
-            self.struct_type::<StringValue>().construct(
-                (
-                    GcOperand::reference(&units, self),
-                    GcOperand::i64_local(raw_hash),
-                    // Lookup checks this hint against the live entry and key.
-                    GcOperand::i32(position as i32),
+        let unit_len = units.len() as i32;
+        let name = if units.iter().all(|&u| u <= 0xFF) {
+            let bytes = self.reserve_gc_local(function).initialize(
+                self.array_type::<ByteArray>().fixed(
+                    units.into_iter().map(|unit| GcOperand::i32(i32::from(unit))),
+                    function,
                 ),
                 function,
-            ),
-            function,
-        );
+            );
+            let constructed = self.reserve_gc_local(function).initialize(
+                self.struct_type::<Latin1String>().publish_bytes(
+                    GcOperand::i64_local(raw_hash),
+                    GcOperand::i32(unit_len),
+                    // Lookup checks this hint against the live entry and key.
+                    GcOperand::i32(position as i32),
+                    GcOperand::reference(&bytes, self),
+                    GcOperand::i32(0),
+                    function,
+                ),
+                function,
+            );
+            bytes.clear(function);
+            constructed
+        } else {
+            let code_units = self.reserve_gc_local(function).initialize(
+                self.array_type::<CodeUnitArray>().fixed(
+                    units.into_iter().map(|unit| GcOperand::i32(i32::from(unit))),
+                    function,
+                ),
+                function,
+            );
+            let constructed = self.reserve_gc_local(function).initialize(
+                self.struct_type::<Utf16String>().publish_units(
+                    GcOperand::i64_local(raw_hash),
+                    GcOperand::i32(unit_len),
+                    // Lookup checks this hint against the live entry and key.
+                    GcOperand::i32(position as i32),
+                    GcOperand::reference(&code_units, self),
+                    GcOperand::i32(0),
+                    function,
+                ),
+                function,
+            );
+            code_units.clear(function);
+            constructed
+        };
         self.release_i64_local(raw_hash, function);
-        units.clear(function);
         strings.write(
             table,
             slot,
@@ -4639,6 +4735,13 @@ impl<N: GcFieldNullability> GcFieldRead<AnyGcRef, N> {
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<T> {
+        if schema.sealed_test_alternatives::<T>().is_some() {
+            let temp = schema.reserve_eqref_local(function);
+            temp.store(function);
+            let result = temp.cast_reference::<T>(schema, function);
+            temp.release(function);
+            return result;
+        }
         function.instruction(&Instruction::RefCastNonNull(
             schema
                 .reference_type::<T>(GcNullability::NonNullable)
@@ -4993,39 +5096,53 @@ fn emit_code_unit_copy(
     function.instruction(&Instruction::End);
 }
 
-impl GcStructType<StringValue> {
-    /// Centralize physical field order for both fresh and prehashed strings.
-    fn construct(
-        self,
-        (code_units, raw_hash, entry_hint): (
-            GcOperand<'_, GcRef<CodeUnitArray>, NonNullable>,
-            GcOperand<'_, I64Value, NonNullable>,
-            GcOperand<'_, I32Value, NonNullable>,
-        ),
-        function: &mut Function,
-    ) -> GcStackReference<StringValue> {
-        self.construct_hash_first((raw_hash, code_units, entry_hint), function)
-    }
-}
-
 pub(crate) struct StringConstruction {
     units: GcLocal<CodeUnitArray>,
 }
 impl StringConstruction {
-    /// Copy the pool's checked literal span into a fresh private GC backing.
-    pub(crate) fn from_pooled_code_units(
+    /// Publish a checked literal span directly as `Latin1String` or `Utf16String`.
+    pub(crate) fn publish_pooled_literal(
         schema: &RuntimeSchema,
-        slot: GcLocalSlot<CodeUnitArray>,
         units: &crate::data::PooledCodeUnits,
         function: &mut Function,
-    ) -> Self {
+    ) -> GcStackReference<StringValue> {
         units.emit_bounds(function);
-        function.instruction(&Instruction::ArrayNewData {
-            array_type_index: schema.array_type::<CodeUnitArray>().type_index().raw(),
-            array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
-        });
-        Self {
-            units: slot.initialize(GcStackReference::new(), function),
+        if units.is_latin1() {
+            function.instruction(&Instruction::ArrayNewData {
+                array_type_index: schema.array_type::<ByteArray>().type_index().raw(),
+                array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
+            });
+            let bytes = schema
+                .reserve_gc_local::<ByteArray, NonNullable>(function)
+                .initialize(GcStackReference::new(), function);
+            let result = schema.struct_type::<Latin1String>().publish_bytes(
+                GcOperand::i64(0),
+                GcOperand::i32(units.length() as i32),
+                GcOperand::i32(-1),
+                GcOperand::reference(&bytes, schema),
+                GcOperand::i32(0),
+                function,
+            );
+            bytes.clear(function);
+            result
+        } else {
+            function.instruction(&Instruction::ArrayNewData {
+                array_type_index: schema.array_type::<CodeUnitArray>().type_index().raw(),
+                array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
+            });
+            let code_units = schema
+                .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
+                .initialize(GcStackReference::new(), function);
+            let result = schema.struct_type::<Utf16String>().publish_units(
+                GcOperand::i64(0),
+                GcOperand::i32(units.length() as i32),
+                GcOperand::i32(-1),
+                GcOperand::reference(&code_units, schema),
+                GcOperand::i32(0),
+                function,
+            );
+            code_units.clear(function);
+            result
         }
     }
 
@@ -5359,21 +5476,110 @@ impl StringConstruction {
         result
     }
 
+    /// Access the unpublished backing array (for direct widening copies).
+    pub(crate) fn units_local(&self) -> &GcLocal<CodeUnitArray> {
+        &self.units
+    }
+
+    /// Copies any published `StringValue` (`Latin1String` or `Utf16String`, sliced or flat)
+    /// into `self.units[destination_index..]` without allocating an intermediate `CodeUnitArray`.
+    pub(crate) fn copy_string_from(
+        &self,
+        destination_index: I32Local,
+        source: &GcLocal<StringValue>,
+        base: Option<crate::runtime_helpers::RuntimeHelperFunctionBase>,
+        schema: &RuntimeSchema,
+        function: &mut Function,
+    ) {
+        let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+        let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
+        let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
+        let src_offset = schema.reserve_i32_local(function);
+        let src_len = schema.reserve_i32_local(function);
+        schema
+            .field(StringValueSchema::LENGTH)
+            .read(source, schema, function)
+            .store(src_len, function);
+
+        function.instruction(&Instruction::Block(BlockType::Empty));
+        function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(latin1_ty))));
+        let _ = source.load(schema, function);
+        function.likely(&Instruction::BrOnCast {
+            relative_depth: 0,
+            from_ref_type: string_ty,
+            to_ref_type: latin1_ty,
+        });
+        // UTF-16 arm
+        function.instruction(&Instruction::RefCastNonNull(utf16_ty.heap_type));
+        let u = schema
+            .reserve_gc_local::<Utf16String, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        let units = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(Utf16StringSchema::UNITS)
+                .read(&u, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(Utf16StringSchema::OFFSET)
+            .read(&u, schema, function)
+            .store(src_offset, function);
+        u.clear(function);
+        self.copy_units_range_from(destination_index, &units, src_offset, src_len, schema, function);
+        units.clear(function);
+        function.instruction(&Instruction::Br(1));
+        function.instruction(&Instruction::End);
+        // Latin-1 arm
+        let l = schema
+            .reserve_gc_local::<Latin1String, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        let bytes = schema.reserve_gc_local(function).initialize(
+            schema
+                .field(Latin1StringSchema::BYTES)
+                .read(&l, schema, function)
+                .reference(),
+            function,
+        );
+        schema
+            .field(Latin1StringSchema::OFFSET)
+            .read(&l, schema, function)
+            .store(src_offset, function);
+        l.clear(function);
+        emit_latin1_widen_range(
+            &self.units,
+            destination_index,
+            &bytes,
+            src_offset,
+            src_len,
+            base,
+            schema,
+            function,
+        );
+        bytes.clear(function);
+        function.instruction(&Instruction::End);
+
+        schema.release_i32_local(src_len, function);
+        schema.release_i32_local(src_offset, function);
+    }
+
     pub(crate) fn publish(
         self,
         schema: &RuntimeSchema,
         function: &mut Function,
     ) -> GcStackReference<StringValue> {
-        let result = schema.struct_type::<StringValue>().construct(
-            (
-                GcOperand::reference(&self.units, schema),
-                GcOperand::i64(0),
-                GcOperand::i32(-1),
-            ),
-            function,
-        );
+        function.instruction(&Instruction::I64Const(0));
+        schema
+            .array_type::<CodeUnitArray>()
+            .length(&self.units, schema, function);
+        function.instruction(&Instruction::I32Const(-1));
+        let _ = self.units.load(schema, function);
+        function.instruction(&Instruction::I32Const(0));
+        function.instruction(&Instruction::StructNew(
+            schema.struct_type::<Utf16String>().type_index().raw(),
+        ));
         self.units.clear(function);
-        result
+        GcStackReference::new()
     }
 }
 

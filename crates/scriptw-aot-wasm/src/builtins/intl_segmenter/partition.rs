@@ -18,20 +18,9 @@ impl FunctionBuilder<'_> {
         let value = schema.reserve_value_local(f);
         self.emit_builtin_arg_to_value(0, &value, f);
         let string = self.emit_intl_number_to_string(&value, f)?;
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, f)
-                .reference(),
-            f,
-        );
         let unit_count = schema.reserve_i32_local(f);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&string, f);
         unit_count.store(f);
-        units.clear(f);
         let input = CompletedSegmentInputLocals { string, unit_count };
         let partition = self.emit_segment_native_partition(&record, &input, f)?;
         let header = self.emit_segment_intrinsic_header(SegmentIntrinsic::SegmentsPrototype, f)?;

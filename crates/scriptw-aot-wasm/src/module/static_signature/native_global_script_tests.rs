@@ -16,7 +16,7 @@ fn native_global_script_compiler_has_a_distinct_exact_gc_request_and_status_doma
     assert_eq!(&host.result_types()[..5], &COMPLETION_TYPES);
     assert!(matches!(
         &host.result_types()[5..],
-        [I32, Gc(GcLayout::StringValue, Nullable)]
+        [I32, Gc(GcLayout::Utf16String, Nullable)]
     ));
     assert_ne!(
         host.type_index(),

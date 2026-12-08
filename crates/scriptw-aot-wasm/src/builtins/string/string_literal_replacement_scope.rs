@@ -99,106 +99,212 @@ impl FunctionBuilder<'_> {
         needle_length.load(f);
         f.instruction(&Instruction::I64Sub);
         bound.store(f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        );
         let at = s.reserve_i32_local(f);
         let first = s.reserve_i32_local(f);
+        let last = s.reserve_i32_local(f);
+        let offset = s.reserve_i32_local(f);
         first.set_constant(0, f);
         needle_length.load(f);
         f.instruction(&Instruction::I64Eqz);
         f.instruction(&Instruction::I32Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(needle, s, f)
-                .reference(),
-            f,
-        );
-        at.set_constant(0, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&needle_units, at, s, f)
-            .store(first, f);
-        needle_units.clear(f);
+        self.emit_string_code_unit_at_i32(needle, crate::gc_types::GcIndex::Constant(0), f);
+        first.store(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let last = s.reserve_i32_local(f);
-        bound.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Add);
-        f.instruction(&Instruction::I32WrapI64);
-        last.store(f);
-        let next = self.open_frame(ControlFrameKind::Loop, f);
-        cursor.load(f);
-        bound.load(f);
-        f.instruction(&Instruction::I64GtU);
-        self.emit_branch_if_to_target(done, f);
-        // A position whose first unit differs cannot match a nonempty needle:
-        // the leaf kernel skips to the next position holding that unit, or
-        // to one past the last position that leaves room for the needle.
-        // Its first unit equal, a one-unit needle matches without a compare.
-        needle_length.load(f);
-        f.instruction(&Instruction::I64Eqz);
-        f.instruction(&Instruction::I32Eqz);
+        let helper_base = self
+            .runtime_helper_base()
+            .expect("native string search requires its registered find helper");
+        self.emit_string_is_latin1_i32(input, f);
         self.open_frame(ControlFrameKind::If, f);
-        cursor.load(f);
-        f.instruction(&Instruction::I32WrapI64);
-        at.store(f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(&units, at, last, first),
-            self.runtime_helper_base()
-                .expect("native string search requires its registered find helper"),
-            f,
-        )
-        .store(at, f);
-        at.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        cursor.store(f);
-        at.load(f);
-        last.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(done, f);
-        needle_length.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        cursor.load(f);
-        found.store(f);
-        self.emit_branch_to_target(done, f);
+        {
+            // Non-Latin-1 first code unit can never match inside a Latin1String.
+            needle_length.load(f);
+            f.instruction(&Instruction::I64Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            first.load(f);
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32GtU);
+            f.instruction(&Instruction::I32And);
+            self.emit_branch_if_to_target(done, f);
+            let l = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(offset, f);
+            l.clear(f);
+            offset.load(f);
+            bound.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Add);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            last.store(f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            cursor.load(f);
+            bound.load(f);
+            f.instruction(&Instruction::I64GtU);
+            self.emit_branch_if_to_target(done, f);
+            needle_length.load(f);
+            f.instruction(&Instruction::I64Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            offset.load(f);
+            cursor.load(f);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            at.store(f);
+            s.call_helper(
+                crate::runtime_helpers::Latin1FindArguments::new(&bytes, at, last, first),
+                helper_base,
+                f,
+            )
+            .store(at, f);
+            at.load(f);
+            last.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            at.load(f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I64ExtendI32U);
+            cursor.store(f);
+            needle_length.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Eq);
+            self.open_frame(ControlFrameKind::If, f);
+            cursor.load(f);
+            found.store(f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            self.emit_native_string_equal_at(
+                input,
+                needle,
+                input_length,
+                needle_length,
+                cursor,
+                equal,
+                f,
+            );
+            equal.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            cursor.load(f);
+            found.store(f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            cursor.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Add);
+            cursor.store(f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            bytes.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let u = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+            let units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS)
+                    .read(&u, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
+                .store(offset, f);
+            u.clear(f);
+            offset.load(f);
+            bound.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Add);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            last.store(f);
+            let next = self.open_frame(ControlFrameKind::Loop, f);
+            cursor.load(f);
+            bound.load(f);
+            f.instruction(&Instruction::I64GtU);
+            self.emit_branch_if_to_target(done, f);
+            needle_length.load(f);
+            f.instruction(&Instruction::I64Eqz);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            offset.load(f);
+            cursor.load(f);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            at.store(f);
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(&units, at, last, first),
+                helper_base,
+                f,
+            )
+            .store(at, f);
+            at.load(f);
+            last.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(done, f);
+            at.load(f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Sub);
+            f.instruction(&Instruction::I64ExtendI32U);
+            cursor.store(f);
+            needle_length.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Eq);
+            self.open_frame(ControlFrameKind::If, f);
+            cursor.load(f);
+            found.store(f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            self.emit_native_string_equal_at(
+                input,
+                needle,
+                input_length,
+                needle_length,
+                cursor,
+                equal,
+                f,
+            );
+            equal.load(f);
+            self.open_frame(ControlFrameKind::If, f);
+            cursor.load(f);
+            found.store(f);
+            self.emit_branch_to_target(done, f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            cursor.load(f);
+            f.instruction(&Instruction::I64Const(1));
+            f.instruction(&Instruction::I64Add);
+            cursor.store(f);
+            self.emit_branch_to_target(next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            units.clear(f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        self.emit_native_string_equal_at(
-            input,
-            needle,
-            input_length,
-            needle_length,
-            cursor,
-            equal,
-            f,
-        );
-        equal.load(f);
-        self.open_frame(ControlFrameKind::If, f);
-        cursor.load(f);
-        found.store(f);
-        self.emit_branch_to_target(done, f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        cursor.load(f);
-        f.instruction(&Instruction::I64Const(1));
-        f.instruction(&Instruction::I64Add);
-        cursor.store(f);
-        self.emit_branch_to_target(next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
+        s.release_i32_local(offset, f);
         s.release_i32_local(last, f);
         s.release_i32_local(first, f);
         s.release_i32_local(at, f);
-        units.clear(f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i32_local(equal, f);
@@ -230,33 +336,91 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, f);
-        let rep_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(replacement_string, s, f)
-                .reference(),
-            f,
-        );
         let rep_len32 = s.reserve_i32_local(f);
-        let zero32 = s.reserve_i32_local(f);
         let dollar = s.reserve_i32_local(f);
         let dollar_pos = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&rep_units, s, f);
+        let rep_off = s.reserve_i32_local(f);
+        let rep_end = s.reserve_i32_local(f);
+        let no_dollar = s.reserve_i32_local(f);
+        self.emit_string_length_i32(replacement_string, f);
         rep_len32.store(f);
-        zero32.set_constant(0, f);
         dollar.set_constant(i32::from(b'$'), f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
-                &rep_units, zero32, rep_len32, dollar,
-            ),
-            self.runtime_helper_base()?,
-            f,
-        )
-        .store(dollar_pos, f);
-        s.release_i32_local(dollar, f);
-        s.release_i32_local(zero32, f);
+        let helper_base = self.runtime_helper_base()?;
+        self.emit_string_is_latin1_i32(replacement_string, f);
+        f.likely(&Instruction::If(BlockType::Empty));
+        {
+            let l = s.reserve_gc_local(f).initialize(
+                replacement_string
+                    .load(s, f)
+                    .cast_subtype::<Latin1String>(s, f),
+                f,
+            );
+            let rep_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(rep_off, f);
+            l.clear(f);
+            rep_off.load(f);
+            rep_len32.load(f);
+            f.instruction(&Instruction::I32Add);
+            rep_end.store(f);
+            s.call_helper(
+                crate::runtime_helpers::Latin1FindArguments::new(
+                    &rep_bytes, rep_off, rep_end, dollar,
+                ),
+                helper_base,
+                f,
+            )
+            .store(dollar_pos, f);
+            rep_bytes.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let u = s.reserve_gc_local(f).initialize(
+                replacement_string
+                    .load(s, f)
+                    .cast_subtype::<Utf16String>(s, f),
+                f,
+            );
+            let rep_units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS)
+                    .read(&u, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
+                .store(rep_off, f);
+            u.clear(f);
+            rep_off.load(f);
+            rep_len32.load(f);
+            f.instruction(&Instruction::I32Add);
+            rep_end.store(f);
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(
+                    &rep_units, rep_off, rep_end, dollar,
+                ),
+                helper_base,
+                f,
+            )
+            .store(dollar_pos, f);
+            rep_units.clear(f);
+        }
+        f.instruction(&Instruction::End);
         dollar_pos.load(f);
-        rep_len32.load(f);
+        rep_end.load(f);
         f.instruction(&Instruction::I32GeU);
+        no_dollar.store(f);
+        s.release_i32_local(rep_end, f);
+        s.release_i32_local(rep_off, f);
+        s.release_i32_local(dollar_pos, f);
+        s.release_i32_local(dollar, f);
+        no_dollar.load(f);
         self.open_frame(ControlFrameKind::If, f);
         match scope {
             StringLiteralReplacementScope::AllOccurrences => {
@@ -269,7 +433,7 @@ impl FunctionBuilder<'_> {
                             replacement_string,
                             &chain,
                         ),
-                        self.runtime_helper_base()?,
+                        helper_base,
                         f,
                     )
                     .bind(s, s.reserve_gc_local(f), f);
@@ -348,18 +512,6 @@ impl FunctionBuilder<'_> {
                 self.emit_branch_to_target(exit, f);
                 self.pop_control(ControlFrameKind::If);
                 f.instruction(&Instruction::End);
-                let input_units = s.reserve_gc_local(f).initialize(
-                    s.field(StringValueSchema::CODE_UNITS)
-                        .read(input, s, f)
-                        .reference(),
-                    f,
-                );
-                let construction = crate::gc_types::StringConstruction::allocate(
-                    s,
-                    s.reserve_gc_local(f),
-                    total_len32,
-                    f,
-                );
                 let dest = s.reserve_i32_local(f);
                 let pos32 = s.reserve_i32_local(f);
                 let tail_start32 = s.reserve_i32_local(f);
@@ -368,22 +520,6 @@ impl FunctionBuilder<'_> {
                 position.load(f);
                 f.instruction(&Instruction::I32WrapI64);
                 pos32.store(f);
-                pos32.load(f);
-                self.open_frame(ControlFrameKind::If, f);
-                construction.copy_units_from(dest, &input_units, pos32, s, f);
-                pos32.load(f);
-                dest.store(f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
-                rep_len32.load(f);
-                self.open_frame(ControlFrameKind::If, f);
-                construction.copy_units_from(dest, &rep_units, rep_len32, s, f);
-                dest.load(f);
-                rep_len32.load(f);
-                f.instruction(&Instruction::I32Add);
-                dest.store(f);
-                self.pop_control(ControlFrameKind::If);
-                f.instruction(&Instruction::End);
                 position.load(f);
                 needle_length.load(f);
                 f.instruction(&Instruction::I64Add);
@@ -394,28 +530,143 @@ impl FunctionBuilder<'_> {
                 tail_start32.load(f);
                 f.instruction(&Instruction::I32Sub);
                 tail_len32.store(f);
-                tail_len32.load(f);
-                self.open_frame(ControlFrameKind::If, f);
-                construction.copy_units_range_from(
-                    dest,
-                    &input_units,
-                    tail_start32,
-                    tail_len32,
-                    s,
-                    f,
-                );
-                self.pop_control(ControlFrameKind::If);
+                self.emit_string_is_latin1_i32(input, f);
+                self.emit_string_is_latin1_i32(replacement_string, f);
+                f.instruction(&Instruction::I32And);
+                f.likely(&Instruction::If(BlockType::Empty));
+                {
+                    let in_l = s
+                        .reserve_gc_local(f)
+                        .initialize(input.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+                    let input_bytes = s.reserve_gc_local(f).initialize(
+                        s.field(Latin1StringSchema::BYTES)
+                            .read(&in_l, s, f)
+                            .reference(),
+                        f,
+                    );
+                    let in_off = s.reserve_i32_local(f);
+                    s.field(Latin1StringSchema::OFFSET)
+                        .read(&in_l, s, f)
+                        .store(in_off, f);
+                    in_l.clear(f);
+
+                    let rep_l = s.reserve_gc_local(f).initialize(
+                        replacement_string
+                            .load(s, f)
+                            .cast_subtype::<Latin1String>(s, f),
+                        f,
+                    );
+                    let rep_bytes = s.reserve_gc_local(f).initialize(
+                        s.field(Latin1StringSchema::BYTES)
+                            .read(&rep_l, s, f)
+                            .reference(),
+                        f,
+                    );
+                    let rep_o = s.reserve_i32_local(f);
+                    s.field(Latin1StringSchema::OFFSET)
+                        .read(&rep_l, s, f)
+                        .store(rep_o, f);
+                    rep_l.clear(f);
+
+                    let construction = Latin1StringConstruction::allocate(
+                        s,
+                        s.reserve_gc_local(f),
+                        total_len32,
+                        f,
+                    );
+                    pos32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    construction.copy_bytes_range_from(dest, &input_bytes, in_off, pos32, s, f);
+                    pos32.load(f);
+                    dest.store(f);
+                    f.instruction(&Instruction::End);
+                    rep_len32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    construction.copy_bytes_range_from(dest, &rep_bytes, rep_o, rep_len32, s, f);
+                    dest.load(f);
+                    rep_len32.load(f);
+                    f.instruction(&Instruction::I32Add);
+                    dest.store(f);
+                    f.instruction(&Instruction::End);
+                    tail_len32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    let tail_src = s.reserve_i32_local(f);
+                    in_off.load(f);
+                    tail_start32.load(f);
+                    f.instruction(&Instruction::I32Add);
+                    tail_src.store(f);
+                    construction.copy_bytes_range_from(
+                        dest,
+                        &input_bytes,
+                        tail_src,
+                        tail_len32,
+                        s,
+                        f,
+                    );
+                    s.release_i32_local(tail_src, f);
+                    f.instruction(&Instruction::End);
+                    s.release_i32_local(rep_o, f);
+                    rep_bytes.clear(f);
+                    s.release_i32_local(in_off, f);
+                    input_bytes.clear(f);
+                    let built = s
+                        .reserve_gc_local(f)
+                        .initialize(construction.publish(s, f), f);
+                    self.emit_native_string_normal_reference(&built, output, f);
+                    built.clear(f);
+                }
+                f.instruction(&Instruction::Else);
+                {
+                    let input_units = s
+                        .reserve_gc_local(f)
+                        .initialize(self.emit_string_code_units(input, f), f);
+                    let rep_units = s
+                        .reserve_gc_local(f)
+                        .initialize(self.emit_string_code_units(replacement_string, f), f);
+                    let construction = crate::gc_types::StringConstruction::allocate(
+                        s,
+                        s.reserve_gc_local(f),
+                        total_len32,
+                        f,
+                    );
+                    pos32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    construction.copy_units_from(dest, &input_units, pos32, s, f);
+                    pos32.load(f);
+                    dest.store(f);
+                    f.instruction(&Instruction::End);
+                    rep_len32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    construction.copy_units_from(dest, &rep_units, rep_len32, s, f);
+                    dest.load(f);
+                    rep_len32.load(f);
+                    f.instruction(&Instruction::I32Add);
+                    dest.store(f);
+                    f.instruction(&Instruction::End);
+                    tail_len32.load(f);
+                    f.instruction(&Instruction::If(BlockType::Empty));
+                    construction.copy_units_range_from(
+                        dest,
+                        &input_units,
+                        tail_start32,
+                        tail_len32,
+                        s,
+                        f,
+                    );
+                    f.instruction(&Instruction::End);
+                    rep_units.clear(f);
+                    input_units.clear(f);
+                    let built = s
+                        .reserve_gc_local(f)
+                        .initialize(construction.publish(s, f), f);
+                    self.emit_native_string_normal_reference(&built, output, f);
+                    built.clear(f);
+                }
                 f.instruction(&Instruction::End);
-                let built = s
-                    .reserve_gc_local(f)
-                    .initialize(construction.publish(s, f), f);
-                self.emit_native_string_normal_reference(&built, output, f);
-                built.clear(f);
                 s.release_i32_local(tail_len32, f);
                 s.release_i32_local(tail_start32, f);
                 s.release_i32_local(pos32, f);
                 s.release_i32_local(dest, f);
-                input_units.clear(f);
                 s.release_i32_local(total_len32, f);
                 self.emit_branch_to_target(exit, f);
                 f.instruction(&Instruction::Else);
@@ -433,9 +684,8 @@ impl FunctionBuilder<'_> {
         }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        s.release_i32_local(dollar_pos, f);
+        s.release_i32_local(no_dollar, f);
         s.release_i32_local(rep_len32, f);
-        rep_units.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         Ok(())
@@ -792,41 +1042,27 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(split_done, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let input_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        );
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&needle, s, f)
-                .reference(),
-            f,
-        );
         let input_len32 = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&input_units, s, f);
+        self.emit_string_length_i32(input, f);
         input_len32.store(f);
-        // Scan one-unit separators within split so short segments do not
-        // need separate calls to CodeUnitFind. A miss can reuse the input.
+        // Scan one-unit separators directly in BYTES (Latin-1) or UNITS (UTF-16)
+        // with zero-copy slicing. A miss reuses the immutable input String.
         let needle_len32 = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        self.emit_string_length_i32(&needle, f);
         needle_len32.store(f);
         needle_len32.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
         let sep_unit = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>()
-            .read(&needle_units, crate::gc_types::GcIndex::Constant(0), s, f)
-            .store(sep_unit, f);
+        self.emit_string_code_unit_at_i32(&needle, crate::gc_types::GcIndex::Constant(0), f);
+        sep_unit.store(f);
         let realm = s
             .reserve_gc_local(f)
             .initialize(self.emit_current_function_realm(f), f);
         self.emit_single_unit_string_split(
             &realm,
             input,
-            &input_units,
             input_len32,
             sep_unit,
             Some(max),
@@ -846,8 +1082,6 @@ impl FunctionBuilder<'_> {
         needle_length.store(f);
         s.release_i32_local(needle_len32, f);
         s.release_i32_local(input_len32, f);
-        needle_units.clear(f);
-        input_units.clear(f);
         // 4. General path: empty separator (needle_length == 0) or multi-unit separator.
         // The result List is private until CreateArrayFromList returns it,
         // so each piece is appended once into the Array's own packed backing.
@@ -991,15 +1225,7 @@ impl FunctionBuilder<'_> {
         let needle = s
             .reserve_gc_local(f)
             .initialize(separator.cast_reference::<StringValue>(s, f), f);
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&needle, s, f)
-                .reference(),
-            f,
-        );
-        needle.clear(f);
-        let units = s.array_type::<CodeUnitArray>();
-        units.length(&needle_units, s, f);
+        self.emit_string_length_i32(&needle, f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
@@ -1014,18 +1240,11 @@ impl FunctionBuilder<'_> {
             f,
         );
         let sep_unit = s.reserve_i32_local(f);
-        units
-            .read(&needle_units, crate::gc_types::GcIndex::Constant(0), s, f)
-            .store(sep_unit, f);
-        needle_units.clear(f);
-        let input_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        );
+        self.emit_string_code_unit_at_i32(&needle, crate::gc_types::GcIndex::Constant(0), f);
+        sep_unit.store(f);
+        needle.clear(f);
         let input_len32 = s.reserve_i32_local(f);
-        units.length(&input_units, s, f);
+        self.emit_string_length_i32(input, f);
         input_len32.store(f);
         // The caller guard already proved callee's defining Realm equals the
         // current execution Realm, so its %Array.prototype% is callee's.
@@ -1033,7 +1252,6 @@ impl FunctionBuilder<'_> {
         self.emit_single_unit_string_split(
             &realm,
             input,
-            &input_units,
             input_len32,
             sep_unit,
             None,
@@ -1042,7 +1260,6 @@ impl FunctionBuilder<'_> {
         )?;
         realm.clear(f);
         s.release_i32_local(input_len32, f);
-        input_units.clear(f);
         s.release_i32_local(sep_unit, f);
         Ok(())
     }
@@ -1052,7 +1269,6 @@ impl FunctionBuilder<'_> {
         &mut self,
         realm: &GcLocal<RealmRecord>,
         input: &GcLocal<StringValue>,
-        input_units: &GcLocal<CodeUnitArray>,
         input_len32: I32Local,
         sep_unit: I32Local,
         max: Option<I64Local>,
@@ -1062,79 +1278,259 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let last_end32 = s.reserve_i32_local(f);
         let pos32 = s.reserve_i32_local(f);
-        last_end32.set_constant(0, f);
-        let find_separator = |f: &mut Function| {
-            last_end32.load(f);
-            pos32.store(f);
-            crate::gc_types::emit_code_unit_find_kernel(
-                input_units,
-                pos32,
-                input_len32,
-                sep_unit,
-                s,
+        let input_off = s.reserve_i32_local(f);
+        let input_end = s.reserve_i32_local(f);
+        let rel_start = s.reserve_i32_local(f);
+        let span = s.reserve_i32_local(f);
+
+        self.emit_string_is_latin1_i32(input, f);
+        self.open_frame(ControlFrameKind::If, f);
+        {
+            // Latin-1 fast path: non-Latin-1 separator can never match.
+            sep_unit.load(f);
+            f.instruction(&Instruction::I32Const(0xFF));
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_singleton_string_array_with_realm_to_output(realm, input, output, f)?;
+            f.instruction(&Instruction::Else);
+            let l = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let input_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
                 f,
             );
-            pos32.store(f);
-        };
-        find_separator(f);
-        pos32.load(f);
-        input_len32.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.open_frame(ControlFrameKind::If, f);
-        // Zero matches (including "".split(",")): exact 1-element Array reusing immutable input.
-        self.emit_singleton_string_array_with_realm_to_output(realm, input, output, f)?;
-        f.instruction(&Instruction::Else);
-        let value = s.reserve_value_local(f);
-        let fast_list = crate::gc_types::PackedValueListConstruction::allocate(s, f);
-        let remaining = max.map(|max| {
-            let remaining = s.reserve_i32_local(f);
-            max.load(f);
-            f.instruction(&Instruction::I32WrapI64);
-            remaining.store(f);
-            remaining
-        });
-        let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
-        let fast_next = self.open_frame(ControlFrameKind::Loop, f);
-        // A miss leaves input_len32 in pos32, so the final slice
-        // uses the same append as every match (including a trailing empty).
-        self.emit_code_units_slice_to_value(input_units, last_end32, pos32, &value, f)?;
-        fast_list.append(&value, s, f);
-        pos32.load(f);
-        input_len32.load(f);
-        f.instruction(&Instruction::I32Eq);
-        self.emit_branch_if_to_target(fast_list_done, f);
-        if let Some(remaining) = remaining {
-            remaining.load(f);
-            f.instruction(&Instruction::I32Const(1));
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(input_off, f);
+            l.clear(f);
+            input_off.load(f);
+            input_len32.load(f);
+            f.instruction(&Instruction::I32Add);
+            input_end.store(f);
+            input_off.load(f);
+            last_end32.store(f);
+            let find_separator = |f: &mut Function| {
+                last_end32.load(f);
+                pos32.store(f);
+                crate::gc_types::emit_latin1_find_kernel(
+                    &input_bytes,
+                    pos32,
+                    input_end,
+                    sep_unit,
+                    s,
+                    f,
+                );
+                pos32.store(f);
+            };
+            find_separator(f);
+            pos32.load(f);
+            input_end.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_singleton_string_array_with_realm_to_output(realm, input, output, f)?;
+            f.instruction(&Instruction::Else);
+            let value = s.reserve_value_local(f);
+            let fast_list = crate::gc_types::PackedValueListConstruction::allocate(s, f);
+            let remaining = max.map(|max| {
+                let remaining = s.reserve_i32_local(f);
+                max.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                remaining.store(f);
+                remaining
+            });
+            let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
+            let fast_next = self.open_frame(ControlFrameKind::Loop, f);
+            pos32.load(f);
+            last_end32.load(f);
             f.instruction(&Instruction::I32Sub);
-            remaining.store(f);
-            remaining.load(f);
+            span.store(f);
+            span.load(f);
             f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            let empty = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_interned_string_reference("", f)?, f);
+            value.set_reference(&empty, s, f);
+            empty.clear(f);
+            f.instruction(&Instruction::Else);
+            last_end32.load(f);
+            input_off.load(f);
+            f.instruction(&Instruction::I32Sub);
+            rel_start.store(f);
+            let part = s.reserve_gc_local(f).initialize(
+                crate::gc_types::emit_non_empty_string_subslice(input, rel_start, span, s, f),
+                f,
+            );
+            value.set_reference(&part, s, f);
+            part.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            fast_list.append(&value, s, f);
+            pos32.load(f);
+            input_end.load(f);
+            f.instruction(&Instruction::I32Eq);
             self.emit_branch_if_to_target(fast_list_done, f);
+            if let Some(remaining) = remaining {
+                remaining.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                remaining.store(f);
+                remaining.load(f);
+                f.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(fast_list_done, f);
+            }
+            pos32.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            last_end32.store(f);
+            find_separator(f);
+            self.emit_branch_to_target(fast_next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            if let Some(remaining) = remaining {
+                s.release_i32_local(remaining, f);
+            }
+            let array = s.reserve_gc_local(f).initialize(
+                self.emit_publish_packed_value_list_with_realm(realm, fast_list, f)?,
+                f,
+            );
+            value.set_reference(&array, s, f);
+            output.set_normal(&value, f);
+            array.clear(f);
+            value.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            input_bytes.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
         }
-        pos32.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        last_end32.store(f);
-        find_separator(f);
-        self.emit_branch_to_target(fast_next, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        if let Some(remaining) = remaining {
-            s.release_i32_local(remaining, f);
+        f.instruction(&Instruction::Else);
+        {
+            let u = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+            let input_units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS)
+                    .read(&u, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
+                .store(input_off, f);
+            u.clear(f);
+            input_off.load(f);
+            input_len32.load(f);
+            f.instruction(&Instruction::I32Add);
+            input_end.store(f);
+            input_off.load(f);
+            last_end32.store(f);
+            let find_separator = |f: &mut Function| {
+                last_end32.load(f);
+                pos32.store(f);
+                crate::gc_types::emit_code_unit_find_kernel(
+                    &input_units,
+                    pos32,
+                    input_end,
+                    sep_unit,
+                    s,
+                    f,
+                );
+                pos32.store(f);
+            };
+            find_separator(f);
+            pos32.load(f);
+            input_end.load(f);
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, f);
+            self.emit_singleton_string_array_with_realm_to_output(realm, input, output, f)?;
+            f.instruction(&Instruction::Else);
+            let value = s.reserve_value_local(f);
+            let fast_list = crate::gc_types::PackedValueListConstruction::allocate(s, f);
+            let remaining = max.map(|max| {
+                let remaining = s.reserve_i32_local(f);
+                max.load(f);
+                f.instruction(&Instruction::I32WrapI64);
+                remaining.store(f);
+                remaining
+            });
+            let fast_list_done = self.open_frame(ControlFrameKind::Block, f);
+            let fast_next = self.open_frame(ControlFrameKind::Loop, f);
+            pos32.load(f);
+            last_end32.load(f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(f);
+            span.load(f);
+            f.instruction(&Instruction::I32Eqz);
+            self.open_frame(ControlFrameKind::If, f);
+            let empty = s
+                .reserve_gc_local(f)
+                .initialize(self.emit_interned_string_reference("", f)?, f);
+            value.set_reference(&empty, s, f);
+            empty.clear(f);
+            f.instruction(&Instruction::Else);
+            last_end32.load(f);
+            input_off.load(f);
+            f.instruction(&Instruction::I32Sub);
+            rel_start.store(f);
+            let part = s.reserve_gc_local(f).initialize(
+                crate::gc_types::emit_non_empty_string_subslice(input, rel_start, span, s, f),
+                f,
+            );
+            value.set_reference(&part, s, f);
+            part.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            fast_list.append(&value, s, f);
+            pos32.load(f);
+            input_end.load(f);
+            f.instruction(&Instruction::I32Eq);
+            self.emit_branch_if_to_target(fast_list_done, f);
+            if let Some(remaining) = remaining {
+                remaining.load(f);
+                f.instruction(&Instruction::I32Const(1));
+                f.instruction(&Instruction::I32Sub);
+                remaining.store(f);
+                remaining.load(f);
+                f.instruction(&Instruction::I32Eqz);
+                self.emit_branch_if_to_target(fast_list_done, f);
+            }
+            pos32.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            last_end32.store(f);
+            find_separator(f);
+            self.emit_branch_to_target(fast_next, f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            if let Some(remaining) = remaining {
+                s.release_i32_local(remaining, f);
+            }
+            let array = s.reserve_gc_local(f).initialize(
+                self.emit_publish_packed_value_list_with_realm(realm, fast_list, f)?,
+                f,
+            );
+            value.set_reference(&array, s, f);
+            output.set_normal(&value, f);
+            array.clear(f);
+            value.clear(f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            input_units.clear(f);
         }
-        let array = s.reserve_gc_local(f).initialize(
-            self.emit_publish_packed_value_list_with_realm(realm, fast_list, f)?,
-            f,
-        );
-        value.set_reference(&array, s, f);
-        output.set_normal(&value, f);
-        array.clear(f);
-        value.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
+        s.release_i32_local(span, f);
+        s.release_i32_local(rel_start, f);
+        s.release_i32_local(input_end, f);
+        s.release_i32_local(input_off, f);
         s.release_i32_local(pos32, f);
         s.release_i32_local(last_end32, f);
         Ok(())
@@ -1227,21 +1623,76 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(input, s, f)
-                .reference(),
-            f,
-        );
         let length = s.reserve_i32_local(f);
+        let offset = s.reserve_i32_local(f);
+        let limit = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
         let end = s.reserve_i32_local(f);
-        end.set_constant(0, f);
-        unit.set_constant(i32::from(separator), f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(input, f);
         length.store(f);
-        crate::gc_types::emit_code_unit_find_kernel(&units, end, length, unit, s, f);
-        end.store(f);
+        unit.set_constant(i32::from(separator), f);
+
+        self.emit_string_is_latin1_i32(input, f);
+        self.open_frame(ControlFrameKind::If, f);
+        if separator > 0xFF {
+            length.load(f);
+            end.store(f);
+        } else {
+            let l = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+            let bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&l, s, f)
+                .store(offset, f);
+            l.clear(f);
+            offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            limit.store(f);
+            offset.load(f);
+            end.store(f);
+            crate::gc_types::emit_latin1_find_kernel(&bytes, end, limit, unit, s, f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Sub);
+            end.store(f);
+            bytes.clear(f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let u = s
+                .reserve_gc_local(f)
+                .initialize(input.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+            let units = s.reserve_gc_local(f).initialize(
+                s.field(Utf16StringSchema::UNITS)
+                    .read(&u, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Utf16StringSchema::OFFSET)
+                .read(&u, s, f)
+                .store(offset, f);
+            u.clear(f);
+            offset.load(f);
+            length.load(f);
+            f.instruction(&Instruction::I32Add);
+            limit.store(f);
+            offset.load(f);
+            end.store(f);
+            crate::gc_types::emit_code_unit_find_kernel(&units, end, limit, unit, s, f);
+            offset.load(f);
+            f.instruction(&Instruction::I32Sub);
+            end.store(f);
+            units.clear(f);
+        }
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
         end.load(f);
         length.load(f);
         f.instruction(&Instruction::I32Eq);
@@ -1259,31 +1710,301 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::Else);
         let zero = s.reserve_i32_local(f);
         zero.set_constant(0, f);
-        let prefix = StringConstruction::allocate(s, s.reserve_gc_local(f), end, f);
-        self.emit_split_copy_units(&prefix, &units, end, zero, f);
+        let prefix = s.reserve_gc_local(f).initialize(
+            crate::gc_types::emit_non_empty_string_subslice(input, zero, end, s, f),
+            f,
+        );
         s.release_i32_local(zero, f);
-        let prefix = s.reserve_gc_local(f).initialize(prefix.publish(s, f), f);
         output.set_reference(&prefix, s, f);
         prefix.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        for local in [end, unit, length] {
+        for local in [end, unit, limit, offset, length] {
             s.release_i32_local(local, f);
         }
-        units.clear(f);
         Ok(())
     }
 
-    /// The compiler supplies 2–6 pairs, each with a distinct one-unit
-    /// separator. A replacement never contains a later pair's separator.
-    /// Counts of the original units therefore suffice to check the length
-    /// at every intermediate stage, including a stage followed by deletion.
-    fn emit_split_join_chain(
+    /// Native Latin-1 multi-stage split/join chain when `input` and every entry
+    /// in `chain` are `Latin1String` (e.g. `escapeHtml`). Scans `BYTES` directly
+    /// and publishes a `Latin1String` with zero UTF-16 widening.
+    fn emit_split_join_chain_latin1(
         &mut self,
         input: &GcLocal<StringValue>,
-        units: &GcLocal<CodeUnitArray>,
+        chain: &GcLocal<PooledStringTable>,
+        result: &GcLocal<StringValue, Nullable>,
+        done: crate::emit::ControlTarget,
+        fallback_utf16: crate::emit::ControlTarget,
+        f: &mut Function,
+    ) {
+        use crate::runtime_helpers::SPLIT_JOIN_CHAIN_LIMIT;
+        const { assert!(SPLIT_JOIN_CHAIN_LIMIT <= 8) };
+        let s = self.runtime_schema();
+        let plan = s.array_type::<PooledStringTable>();
+        let byte_array = s.array_type::<ByteArray>();
+        let latin1_ty = s.reference_type::<Latin1String>(GcNullability::NonNullable);
+        let in_l = s.reserve_gc_local(f).initialize(
+            input.sealed_subtype_or_branch::<Latin1String>(
+                s,
+                self.local_branch_label(fallback_utf16),
+                f,
+            ),
+            f,
+        );
+        let input_bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&in_l, s, f)
+                .reference(),
+            f,
+        );
+        let input_off = s.reserve_i32_local(f);
+        let length = s.reserve_i32_local(f);
+        let input_end = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&in_l, s, f)
+            .store(input_off, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&in_l, s, f)
+            .store(length, f);
+        in_l.clear(f);
+        input_off.load(f);
+        length.load(f);
+        f.instruction(&Instruction::I32Add);
+        input_end.store(f);
+        let plan_length = s.reserve_i32_local(f);
+        let pos = s.reserve_i32_local(f);
+        let unit = s.reserve_i32_local(f);
+        let arm = s.reserve_i32_local(f);
+        let field = s.reserve_i32_local(f);
+        let count = s.reserve_i32_local(f);
+        let rep_off = s.reserve_i32_local(f);
+        let delta = s.reserve_i64_local(f);
+        let matched = s.reserve_i32_local(f);
+        let separators = f.reserve_typed_local(wasm_encoder::ValType::V128);
+        let increment = |local: I32Local, f: &mut Function| {
+            local.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            local.store(f);
+        };
+        let emit_separator = |b: &Self, field, f: &mut Function| {
+            let sep_str = s.reserve_gc_local(f).initialize(
+                plan.read(chain, crate::gc_types::GcIndex::Constant(field), s, f)
+                    .reference()
+                    .require_non_null(f),
+                f,
+            );
+            let sep_l = s.reserve_gc_local(f).initialize(
+                sep_str.sealed_subtype_or_branch::<Latin1String>(
+                    s,
+                    b.local_branch_label(fallback_utf16),
+                    f,
+                ),
+                f,
+            );
+            sep_str.clear(f);
+            let sep_bytes = s.reserve_gc_local(f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&sep_l, s, f)
+                    .reference(),
+                f,
+            );
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&sep_l, s, f)
+                .store(rep_off, f);
+            sep_l.clear(f);
+            let _ = byte_array.read(&sep_bytes, rep_off, s, f);
+            sep_bytes.clear(f);
+        };
+        plan.length(chain, s, f);
+        plan_length.store(f);
+        emit_separator(self, 0, f);
+        f.instruction(&Instruction::I16x8Splat);
+        f.instruction(&Instruction::LocalSet(separators));
+        let packed = self.open_frame(ControlFrameKind::Block, f);
+        for index in 1..SPLIT_JOIN_CHAIN_LIMIT {
+            let field = 2 * index as u32;
+            plan_length.load(f);
+            f.instruction(&Instruction::I32Const(field as i32));
+            f.instruction(&Instruction::I32LeU);
+            self.emit_branch_if_to_target(packed, f);
+            f.instruction(&Instruction::LocalGet(separators));
+            emit_separator(self, field, f);
+            f.instruction(&Instruction::I16x8ReplaceLane(index as u8));
+            f.instruction(&Instruction::LocalSet(separators));
+        }
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        let emit_match = |f: &mut Function| {
+            f.instruction(&Instruction::LocalGet(separators));
+            unit.load(f);
+            f.instruction(&Instruction::I16x8Splat);
+            f.instruction(&Instruction::I16x8Eq);
+            f.instruction(&Instruction::I16x8Bitmask);
+            f.instruction(&Instruction::I32Ctz);
+            arm.store(f);
+        };
+        let select_replacement = |f: &mut Function| {
+            arm.load(f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Shl);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            field.store(f);
+        };
+        let emit_output_length = |f: &mut Function| {
+            length.load(f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            delta.load(f);
+            f.instruction(&Instruction::I64Add);
+        };
+        let check_length = |builder: &Self, f: &mut Function| {
+            emit_output_length(f);
+            f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+            f.instruction(&Instruction::I64GtU);
+            builder.emit_branch_if_to_target(done, f);
+        };
+
+        delta.set_constant(0, f);
+        matched.set_constant(0, f);
+        check_length(self, f);
+        input_off.load(f);
+        pos.store(f);
+        let counted = self.open_frame(ControlFrameKind::Block, f);
+        let scan = self.open_frame(ControlFrameKind::Loop, f);
+        pos.load(f);
+        input_end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(counted, f);
+        byte_array.read(&input_bytes, pos, s, f).store(unit, f);
+        emit_match(f);
+        arm.load(f);
+        f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
+        f.instruction(&Instruction::I32LtU);
+        self.open_frame(ControlFrameKind::If, f);
+        select_replacement(f);
+        let rep = s.reserve_gc_local(f).initialize(
+            plan.read(chain, field, s, f)
+                .reference()
+                .require_non_null(f),
+            f,
+        );
+        // Verify matched replacement is Latin1String; non-Latin-1 replacements
+        // fall back cleanly to the general UTF-16 chain path.
+        let _ = rep.load(s, f);
+        f.instruction(&Instruction::RefTestNonNull(latin1_ty.heap_type));
+        f.instruction(&Instruction::I32Eqz);
+        self.emit_branch_if_to_target(fallback_utf16, f);
+        delta.load(f);
+        self.emit_string_length_i32(&rep, f);
+        rep.clear(f);
+        f.instruction(&Instruction::I64ExtendI32U);
+        f.instruction(&Instruction::I64Const(1));
+        f.instruction(&Instruction::I64Sub);
+        f.instruction(&Instruction::I64Add);
+        delta.store(f);
+        check_length(self, f);
+        matched.set_constant(1, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        increment(pos, f);
+        self.emit_branch_to_target(scan, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        matched.load(f);
+        f.instruction(&Instruction::I32Eqz);
+        self.open_frame(ControlFrameKind::If, f);
+        result.replace(input.load(s, f).nullable(), f);
+        self.emit_branch_to_target(done, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+
+        emit_output_length(f);
+        f.instruction(&Instruction::I32WrapI64);
+        count.store(f);
+        let construction =
+            Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
+        let dest = s.reserve_i32_local(f);
+        input_off.load(f);
+        pos.store(f);
+        dest.set_constant(0, f);
+        let written = self.open_frame(ControlFrameKind::Block, f);
+        let write = self.open_frame(ControlFrameKind::Loop, f);
+        pos.load(f);
+        input_end.load(f);
+        f.instruction(&Instruction::I32GeU);
+        self.emit_branch_if_to_target(written, f);
+        byte_array.read(&input_bytes, pos, s, f).store(unit, f);
+        emit_match(f);
+        arm.load(f);
+        f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
+        f.instruction(&Instruction::I32GeU);
+        self.open_frame(ControlFrameKind::If, f);
+        construction.write(dest, unit, s, f);
+        increment(dest, f);
+        f.instruction(&Instruction::Else);
+        select_replacement(f);
+        let rep_l = s.reserve_gc_local(f).initialize(
+            plan.read(chain, field, s, f)
+                .reference()
+                .require_non_null(f)
+                .cast_subtype::<Latin1String>(s, f),
+            f,
+        );
+        let rep_bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&rep_l, s, f)
+                .reference(),
+            f,
+        );
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&rep_l, s, f)
+            .store(rep_off, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&rep_l, s, f)
+            .store(count, f);
+        rep_l.clear(f);
+        self.emit_split_copy_bytes(&construction, &rep_bytes, rep_off, count, dest, f);
+        rep_bytes.clear(f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
+        increment(pos, f);
+        self.emit_branch_to_target(write, f);
+        self.pop_control(ControlFrameKind::Loop);
+        f.instruction(&Instruction::End);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        result.replace(construction.publish(s, f).nullable(), f);
+        f.release_typed_local(separators);
+        s.release_i64_local(delta, f);
+        for local in [
+            dest,
+            rep_off,
+            count,
+            field,
+            arm,
+            unit,
+            pos,
+            plan_length,
+            input_end,
+            length,
+            input_off,
+            matched,
+        ] {
+            s.release_i32_local(local, f);
+        }
+        input_bytes.clear(f);
+    }
+
+    /// General UTF-16 multi-stage split/join chain when `input` or any chain
+    /// entry is a `Utf16String`.
+    fn emit_split_join_chain_utf16(
+        &mut self,
+        input: &GcLocal<StringValue>,
         chain: &GcLocal<PooledStringTable>,
         result: &GcLocal<StringValue, Nullable>,
         done: crate::emit::ControlTarget,
@@ -1294,6 +2015,9 @@ impl FunctionBuilder<'_> {
         let s = self.runtime_schema();
         let plan = s.array_type::<PooledStringTable>();
         let code_units = s.array_type::<CodeUnitArray>();
+        let units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(input, f), f);
         let length = s.reserve_i32_local(f);
         let plan_length = s.reserve_i32_local(f);
         let pos = s.reserve_i32_local(f);
@@ -1311,17 +2035,21 @@ impl FunctionBuilder<'_> {
             local.store(f);
         };
         let emit_separator = |field, f: &mut Function| {
-            let text = plan
-                .read(chain, crate::gc_types::GcIndex::Constant(field), s, f)
-                .reference()
-                .require_non_null(f);
-            let data = s
-                .field(StringValueSchema::CODE_UNITS)
-                .read_top(text, f)
-                .reference();
-            let _ = code_units.read_top(data, crate::gc_types::GcIndex::Constant(0), f);
+            let text = s.reserve_gc_local(f).initialize(
+                plan.read(chain, crate::gc_types::GcIndex::Constant(field), s, f)
+                    .reference()
+                    .require_non_null(f),
+                f,
+            );
+            crate::gc_types::emit_string_code_unit_at_i32(
+                &text,
+                crate::gc_types::GcIndex::Constant(0),
+                s,
+                f,
+            );
+            text.clear(f);
         };
-        code_units.length(units, s, f);
+        code_units.length(&units, s, f);
         length.store(f);
         plan.length(chain, s, f);
         plan_length.store(f);
@@ -1353,15 +2081,6 @@ impl FunctionBuilder<'_> {
             // ctz(0) is 32, past the last stage.
             f.instruction(&Instruction::I32Ctz);
             arm.store(f);
-        };
-        let replacement_units = |field: I32Local, f: &mut Function| {
-            let text = plan
-                .read(chain, field, s, f)
-                .reference()
-                .require_non_null(f);
-            s.field(StringValueSchema::CODE_UNITS)
-                .read_top(text, f)
-                .reference()
         };
         let select_replacement = |f: &mut Function| {
             arm.load(f);
@@ -1396,7 +2115,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(counted, f);
-        code_units.read(units, pos, s, f).store(unit, f);
+        code_units.read(&units, pos, s, f).store(unit, f);
         emit_match(f);
         arm.load(f);
         f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
@@ -1404,7 +2123,11 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, f);
         select_replacement(f);
         delta.load(f);
-        code_units.length_top(replacement_units(field, f), f);
+        let text = plan
+            .read(chain, field, s, f)
+            .reference()
+            .require_non_null(f);
+        self.emit_string_length_top_i32(text, f);
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::I64Const(1));
         f.instruction(&Instruction::I64Sub);
@@ -1441,7 +2164,7 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(written, f);
-        code_units.read(units, pos, s, f).store(unit, f);
+        code_units.read(&units, pos, s, f).store(unit, f);
         emit_match(f);
         arm.load(f);
         f.instruction(&Instruction::I32Const(SPLIT_JOIN_CHAIN_LIMIT as i32));
@@ -1451,12 +2174,19 @@ impl FunctionBuilder<'_> {
         increment(dest, f);
         f.instruction(&Instruction::Else);
         select_replacement(f);
-        let replacement = s
-            .reserve_gc_local(f)
-            .initialize(replacement_units(field, f), f);
-        code_units.length(&replacement, s, f);
+        let replacement = s.reserve_gc_local(f).initialize(
+            plan.read(chain, field, s, f)
+                .reference()
+                .require_non_null(f),
+            f,
+        );
+        self.emit_string_length_i32(&replacement, f);
         count.store(f);
-        self.emit_split_copy_units(&construction, &replacement, count, dest, f);
+        construction.copy_string_from(dest, &replacement, self.runtime_helper_base, s, f);
+        dest.load(f);
+        count.load(f);
+        f.instruction(&Instruction::I32Add);
+        dest.store(f);
         replacement.clear(f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -1482,30 +2212,34 @@ impl FunctionBuilder<'_> {
         ] {
             s.release_i32_local(local, f);
         }
+        units.clear(f);
     }
 
-    /// Append a source prefix, keeping small copies in Wasm.
-    fn emit_split_copy_units(
+    /// Append a Latin-1 slice, keeping small copies inline in Wasm.
+    fn emit_split_copy_bytes(
         &mut self,
-        construction: &StringConstruction,
-        units: &GcLocal<CodeUnitArray>,
+        construction: &Latin1StringConstruction,
+        bytes: &GcLocal<ByteArray>,
+        src_offset: I32Local,
         count: I32Local,
         dest: I32Local,
         f: &mut Function,
     ) {
         let s = self.runtime_schema();
+        let byte_array = s.array_type::<ByteArray>();
         count.load(f);
         f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::I32GeU);
         self.open_frame(ControlFrameKind::If, f);
-        construction.copy_units_from(dest, units, count, s, f);
+        construction.copy_bytes_range_from(dest, bytes, src_offset, count, s, f);
         dest.load(f);
         count.load(f);
         f.instruction(&Instruction::I32Add);
         dest.store(f);
         f.instruction(&Instruction::Else);
         let offset = s.reserve_i32_local(f);
-        let unit = s.reserve_i32_local(f);
+        let read_idx = s.reserve_i32_local(f);
+        let byte = s.reserve_i32_local(f);
         offset.set_constant(0, f);
         let replaced = self.open_frame(ControlFrameKind::Block, f);
         let replace = self.open_frame(ControlFrameKind::Loop, f);
@@ -1513,10 +2247,12 @@ impl FunctionBuilder<'_> {
         count.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(replaced, f);
-        s.array_type::<CodeUnitArray>()
-            .read(units, offset, s, f)
-            .store(unit, f);
-        construction.write(dest, unit, s, f);
+        src_offset.load(f);
+        offset.load(f);
+        f.instruction(&Instruction::I32Add);
+        read_idx.store(f);
+        byte_array.read(bytes, read_idx, s, f).store(byte, f);
+        construction.write(dest, byte, s, f);
         for local in [offset, dest] {
             local.load(f);
             f.instruction(&Instruction::I32Const(1));
@@ -1528,7 +2264,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        s.release_i32_local(unit, f);
+        s.release_i32_local(byte, f);
+        s.release_i32_local(read_idx, f);
         s.release_i32_local(offset, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
@@ -1545,12 +2282,6 @@ impl FunctionBuilder<'_> {
         let result = s
             .reserve_gc_local::<StringValue, Nullable>(&mut f)
             .initialize_null(s, &mut f);
-        let input_units = s.reserve_gc_local(&mut f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&p.input, s, &mut f)
-                .reference(),
-            &mut f,
-        );
         let whole = self.open_frame(ControlFrameKind::Block, &mut f);
         p.chain.load(s, &mut f).is_null(&mut f);
         f.instruction(&Instruction::I32Eqz);
@@ -1558,23 +2289,20 @@ impl FunctionBuilder<'_> {
         let chain = s
             .reserve_gc_local(&mut f)
             .initialize(p.chain.load(s, &mut f).require_non_null(&mut f), &mut f);
-        self.emit_split_join_chain(&p.input, &input_units, &chain, &result, whole, &mut f);
+        // Fast Latin-1 chain path: validates input, separators (during v128
+        // pack), and only actually-matched replacements inline, branching to
+        // `fallback_utf16` if any of them is a `Utf16String`.
+        let fallback_utf16 = self.open_frame(ControlFrameKind::Block, &mut f);
+        self.emit_split_join_chain_latin1(&p.input, &chain, &result, whole, fallback_utf16, &mut f);
+        self.emit_branch_to_target(whole, &mut f);
+        self.pop_control(ControlFrameKind::Block);
+        f.instruction(&Instruction::End);
+        self.emit_split_join_chain_utf16(&p.input, &chain, &result, whole, &mut f);
         chain.clear(&mut f);
         self.emit_branch_to_target(whole, &mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        let sep_units = s.reserve_gc_local(&mut f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&p.separator, s, &mut f)
-                .reference(),
-            &mut f,
-        );
-        let rep_units = s.reserve_gc_local(&mut f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&p.replacement, s, &mut f)
-                .reference(),
-            &mut f,
-        );
+
         let input_len = s.reserve_i64_local(&mut f);
         let sep_len = s.reserve_i64_local(&mut f);
         let rep_len = s.reserve_i64_local(&mut f);
@@ -1588,18 +2316,15 @@ impl FunctionBuilder<'_> {
         let span = s.reserve_i32_local(&mut f);
         let rep_len32 = s.reserve_i32_local(&mut f);
         let input_len32 = s.reserve_i32_local(&mut f);
-        s.array_type::<CodeUnitArray>()
-            .length(&input_units, s, &mut f);
+        self.emit_string_length_i32(&p.input, &mut f);
         input_len32.store(&mut f);
         input_len32.load(&mut f);
         f.instruction(&Instruction::I64ExtendI32U);
         input_len.store(&mut f);
-        s.array_type::<CodeUnitArray>()
-            .length(&sep_units, s, &mut f);
+        self.emit_string_length_i32(&p.separator, &mut f);
         f.instruction(&Instruction::I64ExtendI32U);
         sep_len.store(&mut f);
-        s.array_type::<CodeUnitArray>()
-            .length(&rep_units, s, &mut f);
+        self.emit_string_length_i32(&p.replacement, &mut f);
         rep_len32.store(&mut f);
         rep_len32.load(&mut f);
         f.instruction(&Instruction::I64ExtendI32U);
@@ -1610,7 +2335,7 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Eqz);
         self.emit_branch_if_to_target(done, &mut f);
         // Fast path for 1-unit separators: hoist sep_unit once and scan in i32
-        // directly with CodeUnitFind across both counting and copy passes.
+        // directly with Latin1Find (native Latin-1) or CodeUnitFind (UTF-16).
         sep_len.load(&mut f);
         f.instruction(&Instruction::I64Const(1));
         f.instruction(&Instruction::I64Eq);
@@ -1621,167 +2346,392 @@ impl FunctionBuilder<'_> {
         let first_pos32 = s.reserve_i32_local(&mut f);
         let pos32 = s.reserve_i32_local(&mut f);
         let matches32 = s.reserve_i32_local(&mut f);
-        at32.set_constant(0, &mut f);
-        s.array_type::<CodeUnitArray>()
-            .read(&sep_units, at32, s, &mut f)
-            .store(sep_unit, &mut f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
-                &input_units,
-                at32,
-                input_len32,
-                sep_unit,
-            ),
-            helper_base,
+        self.emit_string_code_unit_at_i32(
+            &p.separator,
+            crate::gc_types::GcIndex::Constant(0),
             &mut f,
-        )
-        .store(first_pos32, &mut f);
-        first_pos32.load(&mut f);
-        input_len32.load(&mut f);
-        f.instruction(&Instruction::I32GeU);
+        );
+        sep_unit.store(&mut f);
+        // If input is Latin1String and sep_unit > 0xFF, zero matches immediately.
+        self.emit_string_is_latin1_i32(&p.input, &mut f);
+        sep_unit.load(&mut f);
+        f.instruction(&Instruction::I32Const(0xFF));
+        f.instruction(&Instruction::I32GtU);
+        f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, &mut f);
         result.replace(p.input.load(s, &mut f).nullable(), &mut f);
         self.emit_branch_to_target(done, &mut f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        // A one-unit replacement leaves the extent unchanged.
-        input_len.load(&mut f);
-        total.store(&mut f);
-        rep_len32.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Ne);
+
+        self.emit_string_is_latin1_i32(&p.input, &mut f);
+        self.emit_string_is_latin1_i32(&p.replacement, &mut f);
+        f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, &mut f);
-        // Pass 1: count all matches in i32.
-        matches32.set_constant(1, &mut f);
-        first_pos32.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        at32.store(&mut f);
-        let counted1 = self.open_frame(ControlFrameKind::Block, &mut f);
-        let count_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
-                &input_units,
-                at32,
-                input_len32,
-                sep_unit,
-            ),
-            helper_base,
-            &mut f,
-        )
-        .store(pos32, &mut f);
-        pos32.load(&mut f);
-        input_len32.load(&mut f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(counted1, &mut f);
-        matches32.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        matches32.store(&mut f);
-        pos32.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        at32.store(&mut f);
-        self.emit_branch_to_target(count_loop1, &mut f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        matches32.load(&mut f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        matches.store(&mut f);
-        // With m <= n, n - m + m * r is at most n * max(1, r).
-        // Both n and r fit in u32, so the length fits in u64.
-        input_len.load(&mut f);
-        matches.load(&mut f);
-        f.instruction(&Instruction::I64Sub);
-        matches.load(&mut f);
-        rep_len.load(&mut f);
-        f.instruction(&Instruction::I64Mul);
-        f.instruction(&Instruction::I64Add);
-        total.store(&mut f);
+        {
+            // Native Latin-1 1-unit split/join using 16B SIMD Latin1Find + Latin1StringConstruction.
+            let in_l = s.reserve_gc_local(&mut f).initialize(
+                p.input
+                    .load(s, &mut f)
+                    .cast_subtype::<Latin1String>(s, &mut f),
+                &mut f,
+            );
+            let input_bytes = s.reserve_gc_local(&mut f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&in_l, s, &mut f)
+                    .reference(),
+                &mut f,
+            );
+            let input_off = s.reserve_i32_local(&mut f);
+            let input_end = s.reserve_i32_local(&mut f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&in_l, s, &mut f)
+                .store(input_off, &mut f);
+            in_l.clear(&mut f);
+            input_off.load(&mut f);
+            input_len32.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            input_end.store(&mut f);
+
+            let rep_l = s.reserve_gc_local(&mut f).initialize(
+                p.replacement
+                    .load(s, &mut f)
+                    .cast_subtype::<Latin1String>(s, &mut f),
+                &mut f,
+            );
+            let rep_bytes = s.reserve_gc_local(&mut f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&rep_l, s, &mut f)
+                    .reference(),
+                &mut f,
+            );
+            let rep_off = s.reserve_i32_local(&mut f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&rep_l, s, &mut f)
+                .store(rep_off, &mut f);
+            rep_l.clear(&mut f);
+
+            s.call_helper(
+                crate::runtime_helpers::Latin1FindArguments::new(
+                    &input_bytes,
+                    input_off,
+                    input_end,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(first_pos32, &mut f);
+            first_pos32.load(&mut f);
+            input_end.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            result.replace(p.input.load(s, &mut f).nullable(), &mut f);
+            self.emit_branch_to_target(done, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            input_len.load(&mut f);
+            total.store(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            matches32.set_constant(1, &mut f);
+            first_pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            at32.store(&mut f);
+            let counted1 = self.open_frame(ControlFrameKind::Block, &mut f);
+            let count_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
+            s.call_helper(
+                crate::runtime_helpers::Latin1FindArguments::new(
+                    &input_bytes,
+                    at32,
+                    input_end,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(pos32, &mut f);
+            pos32.load(&mut f);
+            input_end.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(counted1, &mut f);
+            matches32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            matches32.store(&mut f);
+            pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            at32.store(&mut f);
+            self.emit_branch_to_target(count_loop1, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            matches32.load(&mut f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            matches.store(&mut f);
+            input_len.load(&mut f);
+            matches.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            matches.load(&mut f);
+            rep_len.load(&mut f);
+            f.instruction(&Instruction::I64Mul);
+            f.instruction(&Instruction::I64Add);
+            total.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            total.load(&mut f);
+            f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+            f.instruction(&Instruction::I64GtU);
+            self.emit_branch_if_to_target(done, &mut f);
+            total.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            let construction1 =
+                Latin1StringConstruction::allocate(s, s.reserve_gc_local(&mut f), span, &mut f);
+            dest.set_constant(0, &mut f);
+            input_off.load(&mut f);
+            src_start.store(&mut f);
+            first_pos32.load(&mut f);
+            pos32.store(&mut f);
+            let copied1 = self.open_frame(ControlFrameKind::Block, &mut f);
+            let copy_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
+            pos32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            pos32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(&mut f);
+            construction1.copy_bytes_range_from(dest, &input_bytes, src_start, span, s, &mut f);
+            dest.load(&mut f);
+            span.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            rep_len32.load(&mut f);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            construction1.copy_bytes_range_from(dest, &rep_bytes, rep_off, rep_len32, s, &mut f);
+            dest.load(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            src_start.store(&mut f);
+            s.call_helper(
+                crate::runtime_helpers::Latin1FindArguments::new(
+                    &input_bytes,
+                    src_start,
+                    input_end,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(pos32, &mut f);
+            pos32.load(&mut f);
+            input_end.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(copied1, &mut f);
+            self.emit_branch_to_target(copy_loop1, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            input_end.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            input_end.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(&mut f);
+            construction1.copy_bytes_range_from(dest, &input_bytes, src_start, span, s, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.replace(construction1.publish(s, &mut f).nullable(), &mut f);
+            s.release_i32_local(rep_off, &mut f);
+            rep_bytes.clear(&mut f);
+            s.release_i32_local(input_end, &mut f);
+            s.release_i32_local(input_off, &mut f);
+            input_bytes.clear(&mut f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let input_units = s
+                .reserve_gc_local(&mut f)
+                .initialize(self.emit_string_code_units(&p.input, &mut f), &mut f);
+            let rep_units = s
+                .reserve_gc_local(&mut f)
+                .initialize(self.emit_string_code_units(&p.replacement, &mut f), &mut f);
+            at32.set_constant(0, &mut f);
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(
+                    &input_units,
+                    at32,
+                    input_len32,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(first_pos32, &mut f);
+            first_pos32.load(&mut f);
+            input_len32.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            result.replace(p.input.load(s, &mut f).nullable(), &mut f);
+            self.emit_branch_to_target(done, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            input_len.load(&mut f);
+            total.store(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            matches32.set_constant(1, &mut f);
+            first_pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            at32.store(&mut f);
+            let counted1 = self.open_frame(ControlFrameKind::Block, &mut f);
+            let count_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(
+                    &input_units,
+                    at32,
+                    input_len32,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(pos32, &mut f);
+            pos32.load(&mut f);
+            input_len32.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(counted1, &mut f);
+            matches32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            matches32.store(&mut f);
+            pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            at32.store(&mut f);
+            self.emit_branch_to_target(count_loop1, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            matches32.load(&mut f);
+            f.instruction(&Instruction::I64ExtendI32U);
+            matches.store(&mut f);
+            input_len.load(&mut f);
+            matches.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            matches.load(&mut f);
+            rep_len.load(&mut f);
+            f.instruction(&Instruction::I64Mul);
+            f.instruction(&Instruction::I64Add);
+            total.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            total.load(&mut f);
+            f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
+            f.instruction(&Instruction::I64GtU);
+            self.emit_branch_if_to_target(done, &mut f);
+            total.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            let construction1 = crate::gc_types::StringConstruction::allocate(
+                s,
+                s.reserve_gc_local(&mut f),
+                span,
+                &mut f,
+            );
+            dest.set_constant(0, &mut f);
+            src_start.set_constant(0, &mut f);
+            first_pos32.load(&mut f);
+            pos32.store(&mut f);
+            let copied1 = self.open_frame(ControlFrameKind::Block, &mut f);
+            let copy_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
+            pos32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            pos32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(&mut f);
+            construction1.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
+            dest.load(&mut f);
+            span.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            rep_len32.load(&mut f);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            construction1.copy_units_from(dest, &rep_units, rep_len32, s, &mut f);
+            dest.load(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            pos32.load(&mut f);
+            f.instruction(&Instruction::I32Const(1));
+            f.instruction(&Instruction::I32Add);
+            src_start.store(&mut f);
+            s.call_helper(
+                crate::runtime_helpers::CodeUnitFindArguments::new(
+                    &input_units,
+                    src_start,
+                    input_len32,
+                    sep_unit,
+                ),
+                helper_base,
+                &mut f,
+            )
+            .store(pos32, &mut f);
+            pos32.load(&mut f);
+            input_len32.load(&mut f);
+            f.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(copied1, &mut f);
+            self.emit_branch_to_target(copy_loop1, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            input_len32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            input_len32.load(&mut f);
+            src_start.load(&mut f);
+            f.instruction(&Instruction::I32Sub);
+            span.store(&mut f);
+            construction1.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.replace(construction1.publish(s, &mut f).nullable(), &mut f);
+            rep_units.clear(&mut f);
+            input_units.clear(&mut f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        total.load(&mut f);
-        f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
-        f.instruction(&Instruction::I64GtU);
-        self.emit_branch_if_to_target(done, &mut f);
-        // Pass 2: allocate one exact-size StringConstruction and copy spans + replacements.
-        total.load(&mut f);
-        f.instruction(&Instruction::I32WrapI64);
-        span.store(&mut f);
-        let construction1 = crate::gc_types::StringConstruction::allocate(
-            s,
-            s.reserve_gc_local(&mut f),
-            span,
-            &mut f,
-        );
-        dest.set_constant(0, &mut f);
-        src_start.set_constant(0, &mut f);
-        first_pos32.load(&mut f);
-        pos32.store(&mut f);
-        let copied1 = self.open_frame(ControlFrameKind::Block, &mut f);
-        let copy_loop1 = self.open_frame(ControlFrameKind::Loop, &mut f);
-        pos32.load(&mut f);
-        src_start.load(&mut f);
-        f.instruction(&Instruction::I32GtU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        pos32.load(&mut f);
-        src_start.load(&mut f);
-        f.instruction(&Instruction::I32Sub);
-        span.store(&mut f);
-        construction1.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
-        dest.load(&mut f);
-        span.load(&mut f);
-        f.instruction(&Instruction::I32Add);
-        dest.store(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        rep_len32.load(&mut f);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        construction1.copy_units_from(dest, &rep_units, rep_len32, s, &mut f);
-        dest.load(&mut f);
-        rep_len32.load(&mut f);
-        f.instruction(&Instruction::I32Add);
-        dest.store(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        pos32.load(&mut f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        src_start.store(&mut f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(
-                &input_units,
-                src_start,
-                input_len32,
-                sep_unit,
-            ),
-            helper_base,
-            &mut f,
-        )
-        .store(pos32, &mut f);
-        pos32.load(&mut f);
-        input_len32.load(&mut f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(copied1, &mut f);
-        self.emit_branch_to_target(copy_loop1, &mut f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        input_len32.load(&mut f);
-        src_start.load(&mut f);
-        f.instruction(&Instruction::I32GtU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        input_len32.load(&mut f);
-        src_start.load(&mut f);
-        f.instruction(&Instruction::I32Sub);
-        span.store(&mut f);
-        construction1.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        result.replace(construction1.publish(s, &mut f).nullable(), &mut f);
         s.release_i32_local(matches32, &mut f);
         s.release_i32_local(pos32, &mut f);
         s.release_i32_local(first_pos32, &mut f);
@@ -1865,90 +2815,229 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(crate::gc_types::MAX_STRING_LENGTH));
         f.instruction(&Instruction::I64GtU);
         self.emit_branch_if_to_target(done, &mut f);
-        // Pass 2: allocate one exact-size StringConstruction and copy spans + replacements.
+        // Pass 2: allocate one exact-size Latin1String or Utf16String and copy spans + replacements.
         total.load(&mut f);
         f.instruction(&Instruction::I32WrapI64);
         span.store(&mut f);
-        let construction = crate::gc_types::StringConstruction::allocate(
-            s,
-            s.reserve_gc_local(&mut f),
-            span,
-            &mut f,
-        );
-        dest.set_constant(0, &mut f);
-        cursor.set_constant(0, &mut f);
-        first_pos.load(&mut f);
-        pos.store(&mut f);
-        let copied = self.open_frame(ControlFrameKind::Block, &mut f);
-        let copy_loop = self.open_frame(ControlFrameKind::Loop, &mut f);
-        pos.load(&mut f);
-        f.instruction(&Instruction::I64Const(-1));
-        f.instruction(&Instruction::I64Eq);
-        self.emit_branch_if_to_target(copied, &mut f);
-        pos.load(&mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I64GtU);
+        self.emit_string_is_latin1_i32(&p.input, &mut f);
+        self.emit_string_is_latin1_i32(&p.replacement, &mut f);
+        f.instruction(&Instruction::I32And);
         self.open_frame(ControlFrameKind::If, &mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I32WrapI64);
-        src_start.store(&mut f);
-        pos.load(&mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I64Sub);
-        f.instruction(&Instruction::I32WrapI64);
-        span.store(&mut f);
-        construction.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
-        dest.load(&mut f);
-        span.load(&mut f);
-        f.instruction(&Instruction::I32Add);
-        dest.store(&mut f);
+        {
+            let in_l = s.reserve_gc_local(&mut f).initialize(
+                p.input
+                    .load(s, &mut f)
+                    .cast_subtype::<Latin1String>(s, &mut f),
+                &mut f,
+            );
+            let input_bytes = s.reserve_gc_local(&mut f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&in_l, s, &mut f)
+                    .reference(),
+                &mut f,
+            );
+            let input_off = s.reserve_i32_local(&mut f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&in_l, s, &mut f)
+                .store(input_off, &mut f);
+            in_l.clear(&mut f);
+
+            let rep_l = s.reserve_gc_local(&mut f).initialize(
+                p.replacement
+                    .load(s, &mut f)
+                    .cast_subtype::<Latin1String>(s, &mut f),
+                &mut f,
+            );
+            let rep_bytes = s.reserve_gc_local(&mut f).initialize(
+                s.field(Latin1StringSchema::BYTES)
+                    .read(&rep_l, s, &mut f)
+                    .reference(),
+                &mut f,
+            );
+            let rep_off = s.reserve_i32_local(&mut f);
+            s.field(Latin1StringSchema::OFFSET)
+                .read(&rep_l, s, &mut f)
+                .store(rep_off, &mut f);
+            rep_l.clear(&mut f);
+
+            let construction =
+                Latin1StringConstruction::allocate(s, s.reserve_gc_local(&mut f), span, &mut f);
+            dest.set_constant(0, &mut f);
+            cursor.set_constant(0, &mut f);
+            first_pos.load(&mut f);
+            pos.store(&mut f);
+            let copied = self.open_frame(ControlFrameKind::Block, &mut f);
+            let copy_loop = self.open_frame(ControlFrameKind::Loop, &mut f);
+            pos.load(&mut f);
+            f.instruction(&Instruction::I64Const(-1));
+            f.instruction(&Instruction::I64Eq);
+            self.emit_branch_if_to_target(copied, &mut f);
+            pos.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            input_off.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            src_start.store(&mut f);
+            pos.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            construction.copy_bytes_range_from(dest, &input_bytes, src_start, span, s, &mut f);
+            dest.load(&mut f);
+            span.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            construction.copy_bytes_range_from(dest, &rep_bytes, rep_off, rep_len32, s, &mut f);
+            dest.load(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            pos.load(&mut f);
+            sep_len.load(&mut f);
+            f.instruction(&Instruction::I64Add);
+            cursor.store(&mut f);
+            self.emit_native_string_index_of(
+                &p.input,
+                &p.separator,
+                input_len,
+                sep_len,
+                cursor,
+                pos,
+                &mut f,
+            );
+            self.emit_branch_to_target(copy_loop, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            input_len.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            input_off.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            f.instruction(&Instruction::I32Add);
+            src_start.store(&mut f);
+            input_len.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            construction.copy_bytes_range_from(dest, &input_bytes, src_start, span, s, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.replace(construction.publish(s, &mut f).nullable(), &mut f);
+            s.release_i32_local(rep_off, &mut f);
+            rep_bytes.clear(&mut f);
+            s.release_i32_local(input_off, &mut f);
+            input_bytes.clear(&mut f);
+        }
+        f.instruction(&Instruction::Else);
+        {
+            let input_units = s
+                .reserve_gc_local(&mut f)
+                .initialize(self.emit_string_code_units(&p.input, &mut f), &mut f);
+            let rep_units = s
+                .reserve_gc_local(&mut f)
+                .initialize(self.emit_string_code_units(&p.replacement, &mut f), &mut f);
+            let construction = crate::gc_types::StringConstruction::allocate(
+                s,
+                s.reserve_gc_local(&mut f),
+                span,
+                &mut f,
+            );
+            dest.set_constant(0, &mut f);
+            cursor.set_constant(0, &mut f);
+            first_pos.load(&mut f);
+            pos.store(&mut f);
+            let copied = self.open_frame(ControlFrameKind::Block, &mut f);
+            let copy_loop = self.open_frame(ControlFrameKind::Loop, &mut f);
+            pos.load(&mut f);
+            f.instruction(&Instruction::I64Const(-1));
+            f.instruction(&Instruction::I64Eq);
+            self.emit_branch_if_to_target(copied, &mut f);
+            pos.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            src_start.store(&mut f);
+            pos.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            construction.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
+            dest.load(&mut f);
+            span.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Const(0));
+            f.instruction(&Instruction::I32Ne);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            construction.copy_units_from(dest, &rep_units, rep_len32, s, &mut f);
+            dest.load(&mut f);
+            rep_len32.load(&mut f);
+            f.instruction(&Instruction::I32Add);
+            dest.store(&mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            pos.load(&mut f);
+            sep_len.load(&mut f);
+            f.instruction(&Instruction::I64Add);
+            cursor.store(&mut f);
+            self.emit_native_string_index_of(
+                &p.input,
+                &p.separator,
+                input_len,
+                sep_len,
+                cursor,
+                pos,
+                &mut f,
+            );
+            self.emit_branch_to_target(copy_loop, &mut f);
+            self.pop_control(ControlFrameKind::Loop);
+            f.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            f.instruction(&Instruction::End);
+            input_len.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64GtU);
+            self.open_frame(ControlFrameKind::If, &mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I32WrapI64);
+            src_start.store(&mut f);
+            input_len.load(&mut f);
+            cursor.load(&mut f);
+            f.instruction(&Instruction::I64Sub);
+            f.instruction(&Instruction::I32WrapI64);
+            span.store(&mut f);
+            construction.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
+            self.pop_control(ControlFrameKind::If);
+            f.instruction(&Instruction::End);
+            result.replace(construction.publish(s, &mut f).nullable(), &mut f);
+            rep_units.clear(&mut f);
+            input_units.clear(&mut f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        rep_len32.load(&mut f);
-        f.instruction(&Instruction::I32Const(0));
-        f.instruction(&Instruction::I32Ne);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        construction.copy_units_from(dest, &rep_units, rep_len32, s, &mut f);
-        dest.load(&mut f);
-        rep_len32.load(&mut f);
-        f.instruction(&Instruction::I32Add);
-        dest.store(&mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        pos.load(&mut f);
-        sep_len.load(&mut f);
-        f.instruction(&Instruction::I64Add);
-        cursor.store(&mut f);
-        self.emit_native_string_index_of(
-            &p.input,
-            &p.separator,
-            input_len,
-            sep_len,
-            cursor,
-            pos,
-            &mut f,
-        );
-        self.emit_branch_to_target(copy_loop, &mut f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        input_len.load(&mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I64GtU);
-        self.open_frame(ControlFrameKind::If, &mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I32WrapI64);
-        src_start.store(&mut f);
-        input_len.load(&mut f);
-        cursor.load(&mut f);
-        f.instruction(&Instruction::I64Sub);
-        f.instruction(&Instruction::I32WrapI64);
-        span.store(&mut f);
-        construction.copy_units_range_from(dest, &input_units, src_start, span, s, &mut f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
-        result.replace(construction.publish(s, &mut f).nullable(), &mut f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         s.release_i32_local(input_len32, &mut f);
@@ -1961,11 +3050,8 @@ impl FunctionBuilder<'_> {
         ] {
             s.release_i64_local(local, &mut f);
         }
-        rep_units.clear(&mut f);
-        sep_units.clear(&mut f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        input_units.clear(&mut f);
         result.load(s, &mut f);
         result.clear(&mut f);
         p.release(&mut f);

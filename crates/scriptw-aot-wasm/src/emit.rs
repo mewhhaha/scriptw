@@ -1971,13 +1971,13 @@ impl<'a> FunctionBuilder<'a> {
             return self.emit_pooled_string_reference(ordinal, function);
         }
         // Runtime-free scripts do not initialize the module's pooled table.
-        // Each executed literal owns a fresh GC copy of its passive UTF-16.
-        let schema = self.schema;
+        // Each executed literal owns a fresh GC copy of its passive span.
         let units = self.strings.pooled_code_units(value)?;
-        let units_slot = schema.reserve_gc_local::<CodeUnitArray, NonNullable>(function);
-        let construction =
-            StringConstruction::from_pooled_code_units(schema, units_slot, units, function);
-        Ok(construction.publish(schema, function))
+        Ok(StringConstruction::publish_pooled_literal(
+            self.schema,
+            units,
+            function,
+        ))
     }
     pub(crate) fn emit_runtime_error_message_reference(
         &self,

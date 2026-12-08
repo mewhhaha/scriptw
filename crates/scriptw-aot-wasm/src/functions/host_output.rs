@@ -1,7 +1,7 @@
 //! GC strings cross the print boundary only as transient UTF-8 bytes.
 
 use super::*;
-use crate::gc_types::{CodeUnitArray, GcLocal, I32Local, I64Local, StringValue, StringValueSchema};
+use crate::gc_types::{CodeUnitArray, GcLocal, I32Local, I64Local, StringValue};
 
 impl FunctionBuilder<'_> {
     pub(crate) fn emit_host_print_string(
@@ -10,14 +10,9 @@ impl FunctionBuilder<'_> {
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(self.emit_string_code_units(string, function), function);
         let length = schema.reserve_i32_local(function);
         schema
             .array_type::<CodeUnitArray>()

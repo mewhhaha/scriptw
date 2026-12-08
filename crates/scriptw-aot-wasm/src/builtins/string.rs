@@ -87,58 +87,118 @@ impl FunctionBuilder<'_> {
         let needle = s
             .reserve_gc_local(f)
             .initialize(search.cast_reference::<StringValue>(s, f), f);
-        let needle_units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&needle, s, f)
-                .reference(),
-            f,
-        );
         let needle_length = s.reserve_i32_local(f);
         let found = s.reserve_i64_local(f);
         found.set_constant(0, f);
-        s.array_type::<CodeUnitArray>().length(&needle_units, s, f);
+        self.emit_string_length_i32(&needle, f);
         needle_length.store(f);
         let done = self.open_frame(ControlFrameKind::Block, f);
         needle_length.load(f);
         f.instruction(&Instruction::I32Eqz);
         self.emit_branch_if_to_target(done, f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(receiver, s, f)
-                .reference(),
-            f,
-        );
         let length = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(receiver, f);
         length.store(f);
         needle_length.load(f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, f);
-        let zero = s.reserve_i32_local(f);
         let first = s.reserve_i32_local(f);
+        let offset = s.reserve_i32_local(f);
+        let end = s.reserve_i32_local(f);
         let index = s.reserve_i32_local(f);
-        zero.set_constant(0, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&needle_units, zero, s, f)
-            .store(first, f);
-        s.call_helper(
-            crate::runtime_helpers::CodeUnitFindArguments::new(&units, zero, length, first),
-            self.runtime_helper_base()?,
+        self.emit_string_code_unit_at_i32(&needle, GcIndex::Constant(0), f);
+        first.store(f);
+        let helper_base = self.runtime_helper_base()?;
+        receiver.if_subtype_else::<Latin1String, _>(
+            s,
+            &mut (),
             f,
-        )
-        .store(index, f);
-        index.load(f);
-        f.instruction(&Instruction::I32Const(-1));
-        index.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32LtU);
-        f.instruction(&Instruction::Select);
-        f.instruction(&Instruction::I64ExtendI32S);
-        found.store(f);
+            |l_ref, _, f| {
+                // Latin-1 receiver: non-Latin-1 needle cannot match; otherwise 16B SIMD Latin1Find.
+                let l = s.reserve_gc_local(f).initialize(l_ref, f);
+                first.load(f);
+                f.instruction(&Instruction::I32Const(0xFF));
+                f.instruction(&Instruction::I32GtU);
+                f.instruction(&Instruction::If(BlockType::Empty));
+                f.instruction(&Instruction::I64Const(-1));
+                found.store(f);
+                f.instruction(&Instruction::Else);
+                let bytes = s.reserve_gc_local(f).initialize(
+                    s.field(Latin1StringSchema::BYTES)
+                        .read(&l, s, f)
+                        .reference(),
+                    f,
+                );
+                s.field(Latin1StringSchema::OFFSET)
+                    .read(&l, s, f)
+                    .store(offset, f);
+                offset.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32Add);
+                end.store(f);
+                s.call_helper(
+                    crate::runtime_helpers::Latin1FindArguments::new(&bytes, offset, end, first),
+                    helper_base,
+                    f,
+                )
+                .store(index, f);
+                bytes.clear(f);
+                index.load(f);
+                offset.load(f);
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::I32Const(-1));
+                index.load(f);
+                end.load(f);
+                f.instruction(&Instruction::I32LtU);
+                f.instruction(&Instruction::Select);
+                f.instruction(&Instruction::I64ExtendI32S);
+                found.store(f);
+                f.instruction(&Instruction::End);
+                l.clear(f);
+            },
+            |_, f| {
+                // UTF-16 receiver: search UNITS[OFFSET..OFFSET+LENGTH] directly with CodeUnitFind.
+                let u = s
+                    .reserve_gc_local(f)
+                    .initialize(receiver.load(s, f).cast_subtype::<Utf16String>(s, f), f);
+                let units = s.reserve_gc_local(f).initialize(
+                    s.field(Utf16StringSchema::UNITS)
+                        .read(&u, s, f)
+                        .reference(),
+                    f,
+                );
+                s.field(Utf16StringSchema::OFFSET)
+                    .read(&u, s, f)
+                    .store(offset, f);
+                u.clear(f);
+                offset.load(f);
+                length.load(f);
+                f.instruction(&Instruction::I32Add);
+                end.store(f);
+                s.call_helper(
+                    crate::runtime_helpers::CodeUnitFindArguments::new(&units, offset, end, first),
+                    helper_base,
+                    f,
+                )
+                .store(index, f);
+                units.clear(f);
+                index.load(f);
+                offset.load(f);
+                f.instruction(&Instruction::I32Sub);
+                f.instruction(&Instruction::I32Const(-1));
+                index.load(f);
+                end.load(f);
+                f.instruction(&Instruction::I32LtU);
+                f.instruction(&Instruction::Select);
+                f.instruction(&Instruction::I64ExtendI32S);
+                found.store(f);
+            },
+        );
         s.release_i32_local(index, f);
+        s.release_i32_local(end, f);
+        s.release_i32_local(offset, f);
         s.release_i32_local(first, f);
-        s.release_i32_local(zero, f);
         f.instruction(&Instruction::Else);
         let start = s.reserve_i64_local(f);
         start.set_constant(0, f);
@@ -164,7 +224,6 @@ impl FunctionBuilder<'_> {
         s.release_i64_local(start, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
-        units.clear(f);
         s.release_i32_local(length, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
@@ -176,7 +235,6 @@ impl FunctionBuilder<'_> {
         output.set_kind(CompletionKind::Normal, f);
         s.release_i64_local(found, f);
         s.release_i32_local(needle_length, f);
-        needle_units.clear(f);
         needle.clear(f);
         Ok(())
     }
@@ -189,19 +247,31 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(receiver, s, f)
+        let latin1 = s.reserve_gc_local(f).initialize(
+            receiver.sealed_subtype_or_branch::<Latin1String>(s, self.local_branch_label(miss), f),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&latin1, s, f)
                 .reference(),
             f,
         );
+        let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&latin1, s, f)
+            .store(offset, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&latin1, s, f)
+            .store(length, f);
+        latin1.clear(f);
         let start = s.reserve_i32_local(f);
         let end = s.reserve_i32_local(f);
         let cursor = s.reserve_i32_local(f);
+        let read_idx = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
-        length.store(f);
+        let byte_array = s.array_type::<ByteArray>();
         length.load(f);
         end.store(f);
         start.set_constant(0, f);
@@ -214,7 +284,11 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Sub);
         cursor.store(f);
         for index in [start, cursor] {
-            s.array_type::<CodeUnitArray>().read(&units, index, s, f);
+            offset.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I32Add);
+            read_idx.store(f);
+            let _ = byte_array.read(&bytes, read_idx, s, f);
             f.instruction(&Instruction::I32Const(0x21));
             f.instruction(&Instruction::I32Sub);
             f.instruction(&Instruction::I32Const(0x7E - 0x21));
@@ -244,11 +318,12 @@ impl FunctionBuilder<'_> {
                 cursor.store(f);
                 cursor
             };
-            s.array_type::<CodeUnitArray>()
-                .read(&units, index, s, f)
-                .store(unit, f);
-            self.emit_require_ascii_unit(unit, miss, f);
-            // ECMAScript's ASCII whitespace is space or one of U+0009–U+000D.
+            offset.load(f);
+            index.load(f);
+            f.instruction(&Instruction::I32Add);
+            read_idx.store(f);
+            byte_array.read(&bytes, read_idx, s, f).store(unit, f);
+            // ECMAScript whitespace in Latin-1: 0x09..=0x0D, 0x20, 0xA0 (NBSP).
             unit.load(f);
             f.instruction(&Instruction::I32Const(0x20));
             f.instruction(&Instruction::I32Eq);
@@ -257,6 +332,10 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32Sub);
             f.instruction(&Instruction::I32Const(4));
             f.instruction(&Instruction::I32LeU);
+            f.instruction(&Instruction::I32Or);
+            unit.load(f);
+            f.instruction(&Instruction::I32Const(0xA0));
+            f.instruction(&Instruction::I32Eq);
             f.instruction(&Instruction::I32Or);
             f.instruction(&Instruction::I32Eqz);
             self.emit_branch_if_to_target(done, f);
@@ -278,8 +357,8 @@ impl FunctionBuilder<'_> {
         self.emit_primitive_string_range(receiver, start, end, length, output, f)?;
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        units.clear(f);
-        for local in [unit, cursor, end, start, length] {
+        bytes.clear(f);
+        for local in [unit, read_idx, cursor, end, start, length, offset] {
             s.release_i32_local(local, f);
         }
         Ok(())
@@ -293,25 +372,42 @@ impl FunctionBuilder<'_> {
         f: &mut Function,
     ) -> Result<(), EmitError> {
         let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(receiver, s, f)
+        let latin1 = s.reserve_gc_local(f).initialize(
+            receiver.sealed_subtype_or_branch::<Latin1String>(
+                s,
+                self.local_branch_label(fallback),
+                f,
+            ),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(Latin1StringSchema::BYTES)
+                .read(&latin1, s, f)
                 .reference(),
             f,
         );
+        let offset = s.reserve_i32_local(f);
         let length = s.reserve_i32_local(f);
+        s.field(Latin1StringSchema::OFFSET)
+            .read(&latin1, s, f)
+            .store(offset, f);
+        s.field(Latin1StringSchema::LENGTH)
+            .read(&latin1, s, f)
+            .store(length, f);
+        latin1.clear(f);
         let index = s.reserve_i32_local(f);
+        let src_index = s.reserve_i32_local(f);
         let unit = s.reserve_i32_local(f);
         let first_uppercase = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
-        length.store(f);
+        let byte_array = s.array_type::<ByteArray>();
         length.load(f);
         first_uppercase.store(f);
         index.set_constant(0, f);
         let done = self.open_frame(ControlFrameKind::Block, f);
+        let found_upper = self.open_frame(ControlFrameKind::Block, f);
         let simd_scan_done = self.open_frame(ControlFrameKind::Block, f);
         length.load(f);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_THRESHOLD));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_THRESHOLD));
         f.instruction(&Instruction::I32LtU);
         self.emit_branch_if_to_target(simd_scan_done, f);
         let vector = f.reserve_typed_local(ValType::V128);
@@ -320,21 +416,16 @@ impl FunctionBuilder<'_> {
         length.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_LANES));
         f.instruction(&Instruction::I32LtU);
         self.emit_branch_if_to_target(simd_scan_done, f);
-        emit_load_code_unit_x8(&units, index, lane_index, vector, s, f);
-        f.instruction(&Instruction::LocalGet(vector));
-        f.instruction(&Instruction::V128Const(splat_u16(0xFF00)));
-        f.instruction(&Instruction::V128And);
-        f.instruction(&Instruction::V128AnyTrue);
-        self.emit_branch_if_to_target(fallback, f);
-        first_uppercase.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32Eq);
-        self.open_frame(ControlFrameKind::If, f);
-        emit_latin1_uppercase_mask_v128(vector, f);
-        f.instruction(&Instruction::I16x8Bitmask);
+        offset.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Add);
+        src_index.store(f);
+        emit_load_byte_x16(&bytes, src_index, lane_index, vector, s, f);
+        emit_latin1_uppercase_mask_i8x16(vector, f);
+        f.instruction(&Instruction::I8x16Bitmask);
         unit.store(f);
         unit.load(f);
         self.open_frame(ControlFrameKind::If, f);
@@ -343,12 +434,11 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Ctz);
         f.instruction(&Instruction::I32Add);
         first_uppercase.store(f);
-        self.pop_control(ControlFrameKind::If);
-        f.instruction(&Instruction::End);
+        self.emit_branch_to_target(found_upper, f);
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
         index.load(f);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_LANES));
         f.instruction(&Instruction::I32Add);
         index.store(f);
         self.emit_branch_to_target(simd_scan, f);
@@ -358,34 +448,30 @@ impl FunctionBuilder<'_> {
         f.release_typed_local(vector);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        let scanned = self.open_frame(ControlFrameKind::Block, f);
         let scan = self.open_frame(ControlFrameKind::Loop, f);
         index.load(f);
         length.load(f);
         f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(scanned, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, index, s, f)
-            .store(unit, f);
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(0x100));
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(fallback, f);
+        self.emit_branch_if_to_target(found_upper, f);
+        offset.load(f);
         index.load(f);
-        first_uppercase.load(f);
+        f.instruction(&Instruction::I32Add);
+        src_index.store(f);
+        byte_array.read(&bytes, src_index, s, f).store(unit, f);
         emit_latin1_uppercase_test(unit, f);
-        first_uppercase.load(f);
-        length.load(f);
-        f.instruction(&Instruction::I32Eq);
-        f.instruction(&Instruction::I32And);
-        f.instruction(&Instruction::Select);
+        self.open_frame(ControlFrameKind::If, f);
+        index.load(f);
         first_uppercase.store(f);
+        self.emit_branch_to_target(found_upper, f);
+        self.pop_control(ControlFrameKind::If);
+        f.instruction(&Instruction::End);
         emit_string_index_increment(index, f);
         self.emit_branch_to_target(scan, f);
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
+
         first_uppercase.load(f);
         length.load(f);
         f.instruction(&Instruction::I32Eq);
@@ -395,17 +481,18 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
 
-        // Copy the unchanged prefix once, then lowercase the remaining units.
-        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+        // Copy the unchanged prefix once, then lowercase remaining bytes into Latin1String.
+        let construction =
+            Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
         index.set_constant(0, f);
-        construction.copy_units_from(index, &units, first_uppercase, s, f);
+        construction.copy_bytes_range_from(index, &bytes, offset, first_uppercase, s, f);
         first_uppercase.load(f);
         index.store(f);
         let simd_fill_done = self.open_frame(ControlFrameKind::Block, f);
         length.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_THRESHOLD));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_THRESHOLD));
         f.instruction(&Instruction::I32LtU);
         self.emit_branch_if_to_target(simd_fill_done, f);
         let vector = f.reserve_typed_local(ValType::V128);
@@ -414,19 +501,23 @@ impl FunctionBuilder<'_> {
         length.load(f);
         index.load(f);
         f.instruction(&Instruction::I32Sub);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_LANES));
         f.instruction(&Instruction::I32LtU);
         self.emit_branch_if_to_target(simd_fill_done, f);
-        emit_load_code_unit_x8(&units, index, lane_index, vector, s, f);
-        emit_latin1_uppercase_mask_v128(vector, f);
-        f.instruction(&Instruction::V128Const(splat_u16(0x0020)));
+        offset.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Add);
+        src_index.store(f);
+        emit_load_byte_x16(&bytes, src_index, lane_index, vector, s, f);
+        emit_latin1_uppercase_mask_i8x16(vector, f);
+        f.instruction(&Instruction::V128Const(splat_u8(0x20)));
         f.instruction(&Instruction::V128And);
         f.instruction(&Instruction::LocalGet(vector));
         f.instruction(&Instruction::V128Or);
         f.instruction(&Instruction::LocalSet(vector));
-        emit_store_code_unit_x8(&construction, index, lane_index, unit, vector, s, f);
+        emit_store_byte_x16(&construction, index, lane_index, unit, vector, s, f);
         index.load(f);
-        f.instruction(&Instruction::I32Const(SIMD_CODE_UNIT_LANES));
+        f.instruction(&Instruction::I32Const(SIMD_BYTE_LANES));
         f.instruction(&Instruction::I32Add);
         index.store(f);
         self.emit_branch_to_target(simd_fill, f);
@@ -442,9 +533,11 @@ impl FunctionBuilder<'_> {
         length.load(f);
         f.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(complete, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, index, s, f)
-            .store(unit, f);
+        offset.load(f);
+        index.load(f);
+        f.instruction(&Instruction::I32Add);
+        src_index.store(f);
+        byte_array.read(&bytes, src_index, s, f).store(unit, f);
         unit.load(f);
         emit_latin1_uppercase_test(unit, f);
         f.instruction(&Instruction::I32Const(5));
@@ -466,18 +559,11 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
         output.set_kind(CompletionKind::Normal, f);
-        for local in [first_uppercase, unit, index, length] {
+        for local in [first_uppercase, unit, src_index, index, length, offset] {
             s.release_i32_local(local, f);
         }
-        units.clear(f);
+        bytes.clear(f);
         Ok(())
-    }
-
-    fn emit_require_ascii_unit(&self, unit: I32Local, miss: ControlTarget, f: &mut Function) {
-        unit.load(f);
-        f.instruction(&Instruction::I32Const(0x80));
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(miss, f);
     }
 
     fn emit_native_string_abrupt_exit(
@@ -571,18 +657,9 @@ impl FunctionBuilder<'_> {
         length: I64Local,
         f: &mut Function,
     ) {
-        let s = self.runtime_schema();
-        let units = s.reserve_gc_local(f).initialize(
-            s.struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, s, f)
-                .reference(),
-            f,
-        );
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
+        self.emit_string_length_i32(string, f);
         f.instruction(&Instruction::I64ExtendI32U);
         length.store(f);
-        units.clear(f);
     }
 
     fn emit_native_string_static(
@@ -599,17 +676,32 @@ impl FunctionBuilder<'_> {
             i32::try_from(units.len()).expect("literal fits GC String"),
         ));
         length.store(f);
-        let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
-        for (ordinal, code) in units.into_iter().enumerate() {
-            f.instruction(&Instruction::I32Const(
-                i32::try_from(ordinal).expect("literal unit fits GC String"),
-            ));
-            index.store(f);
-            f.instruction(&Instruction::I32Const(i32::from(code)));
-            unit.store(f);
-            construction.write(index, unit, s, f);
-        }
-        let result = construction.publish(s, f);
+        let result = if units.iter().all(|&u| u <= 0xFF) {
+            let construction =
+                Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+            for (ordinal, code) in units.into_iter().enumerate() {
+                f.instruction(&Instruction::I32Const(
+                    i32::try_from(ordinal).expect("literal unit fits GC String"),
+                ));
+                index.store(f);
+                f.instruction(&Instruction::I32Const(i32::from(code)));
+                unit.store(f);
+                construction.write(index, unit, s, f);
+            }
+            construction.publish(s, f)
+        } else {
+            let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), length, f);
+            for (ordinal, code) in units.into_iter().enumerate() {
+                f.instruction(&Instruction::I32Const(
+                    i32::try_from(ordinal).expect("literal unit fits GC String"),
+                ));
+                index.store(f);
+                f.instruction(&Instruction::I32Const(i32::from(code)));
+                unit.store(f);
+                construction.write(index, unit, s, f);
+            }
+            construction.publish(s, f)
+        };
         s.release_i32_local(unit, f);
         s.release_i32_local(index, f);
         s.release_i32_local(length, f);
@@ -786,9 +878,7 @@ impl FunctionBuilder<'_> {
                     f.instruction(&Instruction::I64Const(1));
                     f.instruction(&Instruction::I64Ne);
                     b.open_frame(ControlFrameKind::If, f);
-                    let construction =
-                        StringConstruction::from_code_unit(s, s.reserve_gc_local(f), code, f);
-                    one.replace(construction.publish(s, f), f);
+                    one.replace(emit_single_code_unit_string(code, s, f), f);
                     b.pop_control(ControlFrameKind::If);
                     f.instruction(&Instruction::End);
                     result.set_reference(&one, s, f);
@@ -1041,6 +1131,12 @@ impl FunctionBuilder<'_> {
 
 const SIMD_CODE_UNIT_LANES: i32 = 8;
 const SIMD_CODE_UNIT_THRESHOLD: i32 = 2 * SIMD_CODE_UNIT_LANES;
+const SIMD_BYTE_LANES: i32 = 16;
+const SIMD_BYTE_THRESHOLD: i32 = 2 * SIMD_BYTE_LANES;
+
+const fn splat_u8(byte: u8) -> i128 {
+    u128::from_ne_bytes([byte; 16]) as i128
+}
 
 const fn splat_u16(unit: u16) -> i128 {
     let lane = unit as u128;
@@ -1052,6 +1148,78 @@ const fn splat_u16(unit: u16) -> i128 {
         | (lane << 80)
         | (lane << 96)
         | (lane << 112)) as i128
+}
+
+fn emit_load_byte_x16(
+    bytes: &GcLocal<ByteArray>,
+    base: I32Local,
+    lane_index: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    let byte_array = schema.array_type::<ByteArray>();
+    function.instruction(&Instruction::V128Const(0));
+    for lane in 0..SIMD_BYTE_LANES as u8 {
+        let index = if lane == 0 {
+            base
+        } else {
+            base.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+            lane_index.store(function);
+            lane_index
+        };
+        let _ = byte_array.read(bytes, index, schema, function);
+        function.instruction(&Instruction::I8x16ReplaceLane(lane));
+    }
+    function.instruction(&Instruction::LocalSet(vector));
+}
+
+fn emit_store_byte_x16(
+    construction: &Latin1StringConstruction,
+    base: I32Local,
+    lane_index: I32Local,
+    byte: I32Local,
+    vector: u32,
+    schema: &RuntimeSchema,
+    function: &mut Function,
+) {
+    for lane in 0..SIMD_BYTE_LANES as u8 {
+        let write_index = if lane == 0 {
+            base
+        } else {
+            base.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(lane)));
+            function.instruction(&Instruction::I32Add);
+            lane_index.store(function);
+            lane_index
+        };
+        function.instruction(&Instruction::LocalGet(vector));
+        function.instruction(&Instruction::I8x16ExtractLaneU(lane));
+        byte.store(function);
+        construction.write(write_index, byte, schema, function);
+    }
+}
+
+/// Pushes an `i8x16` mask with `0xFF` in each Latin-1 uppercase lane
+/// (`'A'..='Z'`, `0xC0..=0xD6`, `0xD8..=0xDE`) and `0x00` elsewhere.
+fn emit_latin1_uppercase_mask_i8x16(vector: u32, f: &mut Function) {
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u8(0x41)));
+    f.instruction(&Instruction::I8x16Sub);
+    f.instruction(&Instruction::V128Const(splat_u8(26)));
+    f.instruction(&Instruction::I8x16LtU);
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u8(0xC0)));
+    f.instruction(&Instruction::I8x16Sub);
+    f.instruction(&Instruction::V128Const(splat_u8(31)));
+    f.instruction(&Instruction::I8x16LtU);
+    f.instruction(&Instruction::LocalGet(vector));
+    f.instruction(&Instruction::V128Const(splat_u8(0xD7)));
+    f.instruction(&Instruction::I8x16Ne);
+    f.instruction(&Instruction::V128And);
+    f.instruction(&Instruction::V128Or);
 }
 
 fn emit_load_code_unit_x8(
@@ -1104,26 +1272,6 @@ fn emit_store_code_unit_x8(
         unit.store(function);
         construction.write(write_index, unit, schema, function);
     }
-}
-
-/// Pushes an `i16x8` mask with `0xFFFF` in each Latin-1 uppercase lane
-/// (`'A'..='Z'`, `U+00C0..=U+00D6`, `U+00D8..=U+00DE`) and `0x0000` elsewhere.
-fn emit_latin1_uppercase_mask_v128(vector: u32, f: &mut Function) {
-    f.instruction(&Instruction::LocalGet(vector));
-    f.instruction(&Instruction::V128Const(splat_u16(0x0041)));
-    f.instruction(&Instruction::I16x8Sub);
-    f.instruction(&Instruction::V128Const(splat_u16(26)));
-    f.instruction(&Instruction::I16x8LtU);
-    f.instruction(&Instruction::LocalGet(vector));
-    f.instruction(&Instruction::V128Const(splat_u16(0x00C0)));
-    f.instruction(&Instruction::I16x8Sub);
-    f.instruction(&Instruction::V128Const(splat_u16(31)));
-    f.instruction(&Instruction::I16x8LtU);
-    f.instruction(&Instruction::LocalGet(vector));
-    f.instruction(&Instruction::V128Const(splat_u16(0x00D7)));
-    f.instruction(&Instruction::I16x8Ne);
-    f.instruction(&Instruction::V128And);
-    f.instruction(&Instruction::V128Or);
 }
 
 fn emit_latin1_uppercase_test(unit: I32Local, f: &mut Function) {
@@ -1243,62 +1391,127 @@ impl FunctionBuilder<'_> {
                 }
                 StringSearchOperation::IndexOf|StringSearchOperation::StartsWith|StringSearchOperation::Includes=>{}
             }
-            let string_units=s.reserve_gc_local(f).initialize(s.field(StringValueSchema::CODE_UNITS).read(string,s,f).reference(),f);
-            let needle_units=s.reserve_gc_local(f).initialize(s.field(StringValueSchema::CODE_UNITS).read(&needle,s,f).reference(),f);
             let at=s.reserve_i32_local(f);
-            let next=b.open_frame(ControlFrameKind::Loop,f);
-            cursor.load(f); length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64GtU); b.emit_branch_if_to_target(searched,f);
-            if matches!(&operation,StringSearchOperation::IndexOf|StringSearchOperation::Includes) {
-                // A forward search first finds the next position that holds the
-                // needle's first unit, in a leaf kernel, and compares the
-                // whole needle only there. Every position it passes over
-                // differs from the needle in that unit, and positions past
-                // the last one that leaves room for the needle hold no match.
-                needle_length.load(f); f.instruction(&Instruction::I64Eqz); f.instruction(&Instruction::I32Eqz);
-                b.open_frame(ControlFrameKind::If,f);
-                let first=s.reserve_i32_local(f); let last=s.reserve_i32_local(f);
-                f.instruction(&Instruction::I32Const(0)); at.store(f);
-                s.array_type::<CodeUnitArray>().read(&needle_units,at,s,f).store(first,f);
-                length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); f.instruction(&Instruction::I32WrapI64); last.store(f);
-                cursor.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
-                s.call_helper(crate::runtime_helpers::CodeUnitFindArguments::new(&string_units,at,last,first),b.runtime_helper_base()?,f).store(at,f);
-                at.load(f); f.instruction(&Instruction::I64ExtendI32U); cursor.store(f);
-                at.load(f); last.load(f); f.instruction(&Instruction::I32GeU); b.emit_branch_if_to_target(searched,f);
-                needle_length.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Eq);
+            b.emit_string_is_latin1_i32(string,f);
+            b.emit_string_is_latin1_i32(&needle,f);
+            f.instruction(&Instruction::I32And);
+            b.open_frame(ControlFrameKind::If,f);
+            {
+                let byte_array=s.array_type::<ByteArray>();
+                let s_l1=s.reserve_gc_local(f).initialize(string.load(s,f).cast_subtype::<Latin1String>(s,f),f);
+                let string_bytes=s.reserve_gc_local(f).initialize(s.field(Latin1StringSchema::BYTES).read(&s_l1,s,f).reference(),f);
+                let string_offset=s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET).read(&s_l1,s,f).store(string_offset,f);
+                s_l1.clear(f);
+                let n_l1=s.reserve_gc_local(f).initialize(needle.load(s,f).cast_subtype::<Latin1String>(s,f),f);
+                let needle_bytes=s.reserve_gc_local(f).initialize(s.field(Latin1StringSchema::BYTES).read(&n_l1,s,f).reference(),f);
+                let needle_offset=s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET).read(&n_l1,s,f).store(needle_offset,f);
+                n_l1.clear(f);
+                let next=b.open_frame(ControlFrameKind::Loop,f);
+                cursor.load(f); length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64GtU); b.emit_branch_if_to_target(searched,f);
+                if matches!(&operation,StringSearchOperation::IndexOf|StringSearchOperation::Includes) {
+                    needle_length.load(f); f.instruction(&Instruction::I64Eqz); f.instruction(&Instruction::I32Eqz);
+                    b.open_frame(ControlFrameKind::If,f);
+                    let first=s.reserve_i32_local(f); let last=s.reserve_i32_local(f);
+                    byte_array.read(&needle_bytes,needle_offset,s,f).store(first,f);
+                    string_offset.load(f); length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); f.instruction(&Instruction::I32WrapI64); f.instruction(&Instruction::I32Add); last.store(f);
+                    string_offset.load(f); cursor.load(f); f.instruction(&Instruction::I32WrapI64); f.instruction(&Instruction::I32Add); at.store(f);
+                    s.call_helper(crate::runtime_helpers::Latin1FindArguments::new(&string_bytes,at,last,first),b.runtime_helper_base()?,f).store(at,f);
+                    at.load(f); last.load(f); f.instruction(&Instruction::I32GeU); b.emit_branch_if_to_target(searched,f);
+                    at.load(f); string_offset.load(f); f.instruction(&Instruction::I32Sub); f.instruction(&Instruction::I64ExtendI32U); cursor.store(f);
+                    needle_length.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Eq);
+                    b.open_frame(ControlFrameKind::If,f);
+                    f.instruction(&Instruction::I32Const(1)); found.store(f); cursor.load(f); found_index.store(f); b.emit_branch_to_target(searched,f);
+                    b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                    s.release_i32_local(last,f); s.release_i32_local(first,f);
+                    b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                }
+                f.instruction(&Instruction::I32Const(1)); equal.store(f);
+                f.instruction(&Instruction::I64Const(0)); offset.store(f);
+                let compared=b.open_frame(ControlFrameKind::Block,f); let compare=b.open_frame(ControlFrameKind::Loop,f);
+                offset.load(f); needle_length.load(f); f.instruction(&Instruction::I64GeU); b.emit_branch_if_to_target(compared,f);
+                cursor.load(f); offset.load(f); f.instruction(&Instruction::I64Add); source_index.store(f);
+                string_offset.load(f); source_index.load(f); f.instruction(&Instruction::I32WrapI64); f.instruction(&Instruction::I32Add); at.store(f);
+                byte_array.read(&string_bytes,at,s,f).store(unit,f);
+                needle_offset.load(f); offset.load(f); f.instruction(&Instruction::I32WrapI64); f.instruction(&Instruction::I32Add); at.store(f);
+                byte_array.read(&needle_bytes,at,s,f); unit.load(f); f.instruction(&Instruction::I32Ne);
+                b.open_frame(ControlFrameKind::If,f); f.instruction(&Instruction::I32Const(0)); equal.store(f); b.emit_branch_to_target(compared,f); b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                offset.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); offset.store(f); b.emit_branch_to_target(compare,f);
+                b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End); b.pop_control(ControlFrameKind::Block); f.instruction(&Instruction::End);
+                equal.load(f);
                 b.open_frame(ControlFrameKind::If,f);
                 f.instruction(&Instruction::I32Const(1)); found.store(f); cursor.load(f); found_index.store(f); b.emit_branch_to_target(searched,f);
                 b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
-                s.release_i32_local(last,f); s.release_i32_local(first,f);
+                match &operation {
+                    StringSearchOperation::StartsWith|StringSearchOperation::EndsWith=>b.emit_branch_to_target(searched,f),
+                    StringSearchOperation::LastIndexOf=>{
+                        cursor.load(f); f.instruction(&Instruction::I64Eqz); b.emit_branch_if_to_target(searched,f);
+                        cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Sub); cursor.store(f); b.emit_branch_to_target(next,f);
+                    }
+                    StringSearchOperation::IndexOf|StringSearchOperation::Includes=>{
+                        cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); cursor.store(f); b.emit_branch_to_target(next,f);
+                    }
+                }
+                b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End);
+                s.release_i32_local(needle_offset,f); needle_bytes.clear(f);
+                s.release_i32_local(string_offset,f); string_bytes.clear(f);
+            }
+            f.instruction(&Instruction::Else);
+            {
+                let string_units=s.reserve_gc_local(f).initialize(b.emit_string_code_units(string,f),f);
+                let needle_units=s.reserve_gc_local(f).initialize(b.emit_string_code_units(&needle,f),f);
+                let next=b.open_frame(ControlFrameKind::Loop,f);
+                cursor.load(f); length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64GtU); b.emit_branch_if_to_target(searched,f);
+                if matches!(&operation,StringSearchOperation::IndexOf|StringSearchOperation::Includes) {
+                    needle_length.load(f); f.instruction(&Instruction::I64Eqz); f.instruction(&Instruction::I32Eqz);
+                    b.open_frame(ControlFrameKind::If,f);
+                    let first=s.reserve_i32_local(f); let last=s.reserve_i32_local(f);
+                    f.instruction(&Instruction::I32Const(0)); at.store(f);
+                    s.array_type::<CodeUnitArray>().read(&needle_units,at,s,f).store(first,f);
+                    length.load(f); needle_length.load(f); f.instruction(&Instruction::I64Sub); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); f.instruction(&Instruction::I32WrapI64); last.store(f);
+                    cursor.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
+                    s.call_helper(crate::runtime_helpers::CodeUnitFindArguments::new(&string_units,at,last,first),b.runtime_helper_base()?,f).store(at,f);
+                    at.load(f); f.instruction(&Instruction::I64ExtendI32U); cursor.store(f);
+                    at.load(f); last.load(f); f.instruction(&Instruction::I32GeU); b.emit_branch_if_to_target(searched,f);
+                    needle_length.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Eq);
+                    b.open_frame(ControlFrameKind::If,f);
+                    f.instruction(&Instruction::I32Const(1)); found.store(f); cursor.load(f); found_index.store(f); b.emit_branch_to_target(searched,f);
+                    b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                    s.release_i32_local(last,f); s.release_i32_local(first,f);
+                    b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                }
+                f.instruction(&Instruction::I32Const(1)); equal.store(f);
+                f.instruction(&Instruction::I64Const(0)); offset.store(f);
+                let compared=b.open_frame(ControlFrameKind::Block,f); let compare=b.open_frame(ControlFrameKind::Loop,f);
+                offset.load(f); needle_length.load(f); f.instruction(&Instruction::I64GeU); b.emit_branch_if_to_target(compared,f);
+                cursor.load(f); offset.load(f); f.instruction(&Instruction::I64Add); source_index.store(f);
+                source_index.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
+                s.array_type::<CodeUnitArray>().read(&string_units,at,s,f).store(unit,f);
+                offset.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
+                s.array_type::<CodeUnitArray>().read(&needle_units,at,s,f); unit.load(f); f.instruction(&Instruction::I32Ne);
+                b.open_frame(ControlFrameKind::If,f); f.instruction(&Instruction::I32Const(0)); equal.store(f); b.emit_branch_to_target(compared,f); b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                offset.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); offset.store(f); b.emit_branch_to_target(compare,f);
+                b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End); b.pop_control(ControlFrameKind::Block); f.instruction(&Instruction::End);
+                equal.load(f);
+                b.open_frame(ControlFrameKind::If,f);
+                f.instruction(&Instruction::I32Const(1)); found.store(f); cursor.load(f); found_index.store(f); b.emit_branch_to_target(searched,f);
                 b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
+                match &operation {
+                    StringSearchOperation::StartsWith|StringSearchOperation::EndsWith=>b.emit_branch_to_target(searched,f),
+                    StringSearchOperation::LastIndexOf=>{
+                        cursor.load(f); f.instruction(&Instruction::I64Eqz); b.emit_branch_if_to_target(searched,f);
+                        cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Sub); cursor.store(f); b.emit_branch_to_target(next,f);
+                    }
+                    StringSearchOperation::IndexOf|StringSearchOperation::Includes=>{
+                        cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); cursor.store(f); b.emit_branch_to_target(next,f);
+                    }
+                }
+                b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End);
+                needle_units.clear(f); string_units.clear(f);
             }
-            f.instruction(&Instruction::I32Const(1)); equal.store(f);
-            f.instruction(&Instruction::I64Const(0)); offset.store(f);
-            let compared=b.open_frame(ControlFrameKind::Block,f); let compare=b.open_frame(ControlFrameKind::Loop,f);
-            offset.load(f); needle_length.load(f); f.instruction(&Instruction::I64GeU); b.emit_branch_if_to_target(compared,f);
-            cursor.load(f); offset.load(f); f.instruction(&Instruction::I64Add); source_index.store(f);
-            source_index.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
-            s.array_type::<CodeUnitArray>().read(&string_units,at,s,f).store(unit,f);
-            offset.load(f); f.instruction(&Instruction::I32WrapI64); at.store(f);
-            s.array_type::<CodeUnitArray>().read(&needle_units,at,s,f); unit.load(f); f.instruction(&Instruction::I32Ne);
-            b.open_frame(ControlFrameKind::If,f); f.instruction(&Instruction::I32Const(0)); equal.store(f); b.emit_branch_to_target(compared,f); b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
-            offset.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); offset.store(f); b.emit_branch_to_target(compare,f);
-            b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End); b.pop_control(ControlFrameKind::Block); f.instruction(&Instruction::End);
-            equal.load(f);
-            b.open_frame(ControlFrameKind::If,f);
-            f.instruction(&Instruction::I32Const(1)); found.store(f); cursor.load(f); found_index.store(f); b.emit_branch_to_target(searched,f);
             b.pop_control(ControlFrameKind::If); f.instruction(&Instruction::End);
-            match &operation {
-                StringSearchOperation::StartsWith|StringSearchOperation::EndsWith=>b.emit_branch_to_target(searched,f),
-                StringSearchOperation::LastIndexOf=>{
-                    cursor.load(f); f.instruction(&Instruction::I64Eqz); b.emit_branch_if_to_target(searched,f);
-                    cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Sub); cursor.store(f); b.emit_branch_to_target(next,f);
-                }
-                StringSearchOperation::IndexOf|StringSearchOperation::Includes=>{
-                    cursor.load(f); f.instruction(&Instruction::I64Const(1)); f.instruction(&Instruction::I64Add); cursor.store(f); b.emit_branch_to_target(next,f);
-                }
-            }
-            b.pop_control(ControlFrameKind::Loop); f.instruction(&Instruction::End);
-            s.release_i32_local(at,f); needle_units.clear(f); string_units.clear(f);
+            s.release_i32_local(at,f);
             b.pop_control(ControlFrameKind::Block); f.instruction(&Instruction::End);
             match operation {
                 StringSearchOperation::IndexOf|StringSearchOperation::LastIndexOf=>{
@@ -1381,24 +1594,66 @@ impl FunctionBuilder<'_> {
             target.load(f);
             f.instruction(&Instruction::I32WrapI64);
             allocated.store(f);
-            let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
-            let source_units = s.reserve_gc_local(f).initialize(
-                s.struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(string, s, f)
-                    .reference(),
-                f,
-            );
             let zero = s.reserve_i32_local(f);
             zero.set_constant(0, f);
-            construction.copy_repeated_units_from(zero, &source_units, allocated, s, f);
+            b.emit_string_is_latin1_i32(string, f);
+            f.likely(&Instruction::If(BlockType::Empty));
+            {
+                let l = s
+                    .reserve_gc_local(f)
+                    .initialize(string.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+                let source_bytes = s.reserve_gc_local(f).initialize(
+                    s.field(Latin1StringSchema::BYTES)
+                        .read(&l, s, f)
+                        .reference(),
+                    f,
+                );
+                let source_offset = s.reserve_i32_local(f);
+                let pattern_length = s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET)
+                    .read(&l, s, f)
+                    .store(source_offset, f);
+                s.field(Latin1StringSchema::LENGTH)
+                    .read(&l, s, f)
+                    .store(pattern_length, f);
+                l.clear(f);
+                let construction =
+                    Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
+                construction.copy_repeated_bytes_from(
+                    zero,
+                    &source_bytes,
+                    source_offset,
+                    pattern_length,
+                    allocated,
+                    s,
+                    f,
+                );
+                s.release_i32_local(pattern_length, f);
+                s.release_i32_local(source_offset, f);
+                source_bytes.clear(f);
+                let repeated = s
+                    .reserve_gc_local(f)
+                    .initialize(construction.publish(s, f), f);
+                b.emit_native_string_normal_reference(&repeated, output, f);
+                repeated.clear(f);
+            }
+            f.instruction(&Instruction::Else);
+            {
+                let construction =
+                    StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
+                let source_units = s
+                    .reserve_gc_local(f)
+                    .initialize(b.emit_string_code_units(string, f), f);
+                construction.copy_repeated_units_from(zero, &source_units, allocated, s, f);
+                source_units.clear(f);
+                let repeated = s
+                    .reserve_gc_local(f)
+                    .initialize(construction.publish(s, f), f);
+                b.emit_native_string_normal_reference(&repeated, output, f);
+                repeated.clear(f);
+            }
+            f.instruction(&Instruction::End);
             s.release_i32_local(zero, f);
-            source_units.clear(f);
-            let repeated = s
-                .reserve_gc_local(f)
-                .initialize(construction.publish(s, f), f);
-            b.emit_native_string_normal_reference(&repeated, output, f);
-            repeated.clear(f);
             s.release_i32_local(allocated, f);
             s.release_i64_local(target, f);
             s.release_i64_local(length, f);
@@ -1494,21 +1749,6 @@ impl FunctionBuilder<'_> {
             target.load(f);
             f.instruction(&Instruction::I32WrapI64);
             allocated.store(f);
-            let construction = StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
-            let source_units = s.reserve_gc_local(f).initialize(
-                s.struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(string, s, f)
-                    .reference(),
-                f,
-            );
-            let fill_units = s.reserve_gc_local(f).initialize(
-                s.struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(&filler, s, f)
-                    .reference(),
-                f,
-            );
             let source_count = s.reserve_i32_local(f);
             let fill_extent = s.reserve_i32_local(f);
             let zero = s.reserve_i32_local(f);
@@ -1519,32 +1759,142 @@ impl FunctionBuilder<'_> {
             f.instruction(&Instruction::I32WrapI64);
             fill_extent.store(f);
             zero.set_constant(0, f);
-            match &operation {
-                StringPadOperation::Start => {
-                    construction.copy_repeated_units_from(zero, &fill_units, fill_extent, s, f);
-                    construction.copy_units_from(fill_extent, &source_units, source_count, s, f);
+            b.emit_string_is_latin1_i32(string, f);
+            b.emit_string_is_latin1_i32(&filler, f);
+            f.instruction(&Instruction::I32And);
+            f.likely(&Instruction::If(BlockType::Empty));
+            {
+                let s_l1 = s
+                    .reserve_gc_local(f)
+                    .initialize(string.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+                let source_bytes = s.reserve_gc_local(f).initialize(
+                    s.field(Latin1StringSchema::BYTES)
+                        .read(&s_l1, s, f)
+                        .reference(),
+                    f,
+                );
+                let source_offset = s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET)
+                    .read(&s_l1, s, f)
+                    .store(source_offset, f);
+                s_l1.clear(f);
+
+                let f_l1 = s
+                    .reserve_gc_local(f)
+                    .initialize(filler.load(s, f).cast_subtype::<Latin1String>(s, f), f);
+                let fill_bytes = s.reserve_gc_local(f).initialize(
+                    s.field(Latin1StringSchema::BYTES)
+                        .read(&f_l1, s, f)
+                        .reference(),
+                    f,
+                );
+                let fill_offset = s.reserve_i32_local(f);
+                let fill_pat_len = s.reserve_i32_local(f);
+                s.field(Latin1StringSchema::OFFSET)
+                    .read(&f_l1, s, f)
+                    .store(fill_offset, f);
+                s.field(Latin1StringSchema::LENGTH)
+                    .read(&f_l1, s, f)
+                    .store(fill_pat_len, f);
+                f_l1.clear(f);
+
+                let construction =
+                    Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
+                match &operation {
+                    StringPadOperation::Start => {
+                        construction.copy_repeated_bytes_from(
+                            zero,
+                            &fill_bytes,
+                            fill_offset,
+                            fill_pat_len,
+                            fill_extent,
+                            s,
+                            f,
+                        );
+                        construction.copy_bytes_range_from(
+                            fill_extent,
+                            &source_bytes,
+                            source_offset,
+                            source_count,
+                            s,
+                            f,
+                        );
+                    }
+                    StringPadOperation::End => {
+                        construction.copy_bytes_range_from(
+                            zero,
+                            &source_bytes,
+                            source_offset,
+                            source_count,
+                            s,
+                            f,
+                        );
+                        construction.copy_repeated_bytes_from(
+                            source_count,
+                            &fill_bytes,
+                            fill_offset,
+                            fill_pat_len,
+                            fill_extent,
+                            s,
+                            f,
+                        );
+                    }
                 }
-                StringPadOperation::End => {
-                    construction.copy_units_from(zero, &source_units, source_count, s, f);
-                    construction.copy_repeated_units_from(
-                        source_count,
-                        &fill_units,
-                        fill_extent,
-                        s,
-                        f,
-                    );
-                }
+                s.release_i32_local(fill_pat_len, f);
+                s.release_i32_local(fill_offset, f);
+                fill_bytes.clear(f);
+                s.release_i32_local(source_offset, f);
+                source_bytes.clear(f);
+                let padded = s
+                    .reserve_gc_local(f)
+                    .initialize(construction.publish(s, f), f);
+                b.emit_native_string_normal_reference(&padded, output, f);
+                padded.clear(f);
             }
+            f.instruction(&Instruction::Else);
+            {
+                let construction =
+                    StringConstruction::allocate(s, s.reserve_gc_local(f), allocated, f);
+                let source_units = s
+                    .reserve_gc_local(f)
+                    .initialize(b.emit_string_code_units(string, f), f);
+                let fill_units = s
+                    .reserve_gc_local(f)
+                    .initialize(b.emit_string_code_units(&filler, f), f);
+                match &operation {
+                    StringPadOperation::Start => {
+                        construction.copy_repeated_units_from(zero, &fill_units, fill_extent, s, f);
+                        construction.copy_units_from(
+                            fill_extent,
+                            &source_units,
+                            source_count,
+                            s,
+                            f,
+                        );
+                    }
+                    StringPadOperation::End => {
+                        construction.copy_units_from(zero, &source_units, source_count, s, f);
+                        construction.copy_repeated_units_from(
+                            source_count,
+                            &fill_units,
+                            fill_extent,
+                            s,
+                            f,
+                        );
+                    }
+                }
+                fill_units.clear(f);
+                source_units.clear(f);
+                let padded = s
+                    .reserve_gc_local(f)
+                    .initialize(construction.publish(s, f), f);
+                b.emit_native_string_normal_reference(&padded, output, f);
+                padded.clear(f);
+            }
+            f.instruction(&Instruction::End);
             s.release_i32_local(zero, f);
             s.release_i32_local(fill_extent, f);
             s.release_i32_local(source_count, f);
-            fill_units.clear(f);
-            source_units.clear(f);
-            let padded = s
-                .reserve_gc_local(f)
-                .initialize(construction.publish(s, f), f);
-            b.emit_native_string_normal_reference(&padded, output, f);
-            padded.clear(f);
             filler.clear(f);
             s.release_i32_local(allocated, f);
             s.release_i64_local(fill_count, f);

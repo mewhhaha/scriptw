@@ -3228,8 +3228,8 @@ fn string_script_emits_memory_and_data() {
     }));
     let units = data_segment_at(&artifact.bytes, 0);
     assert!(
-        units.windows(4).any(|units| units == b"h\0i\0"),
-        "literal UTF-16 remains in P"
+        units.windows(2).any(|units| units == b"hi"),
+        "Latin-1 literal bytes remain in P"
     );
     let segments = (|mut p: wasmparser::Parser| {
         p.set_features(crate::runtime_identity::required_wasm_features());
@@ -3331,12 +3331,12 @@ fn preseeded_wire_data_stays_in_private_memory() {
     let mut expected_prefix = vec![b' '; 11];
     expected_prefix.extend_from_slice(b"\n: ,undefinednulltruefalse");
 
-    // Runtime-free Strings copy a literal-only passive UTF-16 image into GC.
+    // Runtime-free Strings copy a literal-only passive image into GC (1-byte Latin-1 for ASCII).
     let standalone = emit_script("\",\";").expect("emit should work");
     expect_valid_module(&standalone, 0);
     assert!(standalone.runtime().is_none());
     assert_eq!(wire_data_segment_counts(&standalone.bytes), (1, 0));
-    assert_eq!(data_segment_at(&standalone.bytes, 0), [b',', 0]);
+    assert_eq!(data_segment_at(&standalone.bytes, 0), [b',']);
     assert!(memory_initial_pages(&standalone.bytes).is_empty());
 
     // A heap program's preseed skips all five passive cold-table images,
@@ -3344,14 +3344,9 @@ fn preseeded_wire_data_stays_in_private_memory() {
     let artifact = emit_script("({ value: \",\" });").expect("emit should work");
     expect_valid_module(&artifact, 0);
     let runtime = artifact.runtime().expect("heap program links R");
-    // The preseeded Strings are R's leading passive UTF-16 units; its active
+    // The preseeded Latin-1 Strings are R's leading passive bytes; its active
     // static image holds no second encoding of them.
-    let expected_units = String::from_utf8(expected_prefix.clone())
-        .unwrap()
-        .encode_utf16()
-        .flat_map(u16::to_le_bytes)
-        .collect::<Vec<_>>();
-    assert!(data_segment_at(runtime.bytes(), 0).starts_with(&expected_units));
+    assert!(data_segment_at(runtime.bytes(), 0).starts_with(&expected_prefix));
     let runtime_static = runtime_virtual_static_image(runtime.bytes());
     assert!(!runtime_static
         .windows(expected_prefix.len())
@@ -3485,22 +3480,36 @@ fn pooled_strings_are_encoded_only_as_utf16_in_both_modules() {
             .windows(needle.len())
             .any(|window| window == needle)
     };
-    let program_utf16 = data_segment_at(&artifact.bytes, 0);
+    let program_strings = data_segment_at(&artifact.bytes, 0);
     let program_metadata = data_segment_at(&artifact.bytes, 1);
     for text in [LITERAL, function.as_str()] {
-        assert!(contains(&program_utf16, &utf16(text)), "P pools `{text}`");
+        assert!(
+            contains(&program_strings, text.as_bytes()),
+            "P pools Latin-1 `{text}` natively"
+        );
+        assert!(
+            !contains(&program_strings, &utf16(text)),
+            "P must not widen Latin-1 `{text}` to UTF-16"
+        );
         assert!(
             !contains(&program_metadata, text.as_bytes()),
             "P metadata must not duplicate `{text}`"
         );
     }
-    let runtime_utf16 = data_segment_at(runtime.bytes(), 0);
+    let runtime_strings = data_segment_at(runtime.bytes(), 0);
     let runtime_static = runtime_virtual_static_image(runtime.bytes());
     for text in [
         "yield* iterator result must be object",
         "yield* return method must be callable",
     ] {
-        assert!(contains(&runtime_utf16, &utf16(text)), "R pools `{text}`");
+        assert!(
+            contains(&runtime_strings, text.as_bytes()),
+            "R pools Latin-1 `{text}` natively"
+        );
+        assert!(
+            !contains(&runtime_strings, &utf16(text)),
+            "R must not widen Latin-1 `{text}` to UTF-16"
+        );
         assert!(
             !contains(&runtime_static, text.as_bytes()),
             "R static data must not duplicate `{text}`"
@@ -3652,7 +3661,7 @@ fn large_standalone_string_uses_only_passive_utf16_without_linear_memory() {
     assert!(artifact.runtime().is_none());
     assert!(memory_initial_pages(&artifact.bytes).is_empty());
     assert_eq!(wire_data_segment_counts(&artifact.bytes), (1, 0));
-    let expected = [b'x', 0].repeat(WASM_PAGE_SIZE as usize);
+    let expected = vec![b'x'; WASM_PAGE_SIZE as usize];
     assert_eq!(data_segment_at(&artifact.bytes, 0), expected);
 }
 

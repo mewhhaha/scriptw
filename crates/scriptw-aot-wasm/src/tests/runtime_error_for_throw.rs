@@ -357,21 +357,33 @@ fn runtime_names(bytes: &[u8], ordinals: &[u32]) -> Vec<String> {
                 })
                 .expect("selected descriptor row is physically present in R");
             let raw_hash = u64::from_le_bytes(row[..8].try_into().unwrap());
-            let start = u32::from_le_bytes(row[8..12].try_into().unwrap()) as usize;
+            let encoded_start = u32::from_le_bytes(row[8..12].try_into().unwrap());
+            let is_latin1 = (encoded_start & crate::data::LATIN1_LITERAL_OFFSET_FLAG) != 0;
+            let start = (encoded_start & !crate::data::LATIN1_LITERAL_OFFSET_FLAG) as usize;
             let length = u32::from_le_bytes(row[12..16].try_into().unwrap()) as usize;
-            let end = start.checked_add(length * 2).unwrap();
-            let units = utf16
-                .get(start..end)
-                .unwrap()
-                .chunks_exact(2)
-                .map(|unit| u16::from_le_bytes(unit.try_into().unwrap()))
-                .collect::<Vec<_>>();
+            let units: Vec<u16> = if is_latin1 {
+                let end = start.checked_add(length).unwrap();
+                utf16
+                    .get(start..end)
+                    .unwrap()
+                    .iter()
+                    .map(|&byte| u16::from(byte))
+                    .collect()
+            } else {
+                let end = start.checked_add(length * 2).unwrap();
+                utf16
+                    .get(start..end)
+                    .unwrap()
+                    .chunks_exact(2)
+                    .map(|unit| u16::from_le_bytes(unit.try_into().unwrap()))
+                    .collect()
+            };
             assert_eq!(
                 raw_hash,
                 units.iter().fold(14695981039346656037u64, |hash, unit| {
                     (hash ^ u64::from(*unit)).wrapping_mul(1099511628211)
                 }),
-                "the actual R descriptor hashes its exact passive UTF16 span"
+                "the actual R descriptor hashes its exact passive string span"
             );
             String::from_utf16(&units).unwrap()
         })
@@ -397,6 +409,22 @@ fn runtime_string_resolver_publishes_the_sealed_raw_hash_with_its_rooted_utf16_s
     else {
         panic!("the actual String has a concrete registered type");
     };
+    let wasm_encoder::HeapType::Concrete(latin1_type) = registered
+        .globals()
+        .schema()
+        .reference_type::<crate::gc_types::Latin1String>(GcNullability::NonNullable)
+        .heap_type
+    else {
+        panic!("Latin1String has a concrete registered type");
+    };
+    let wasm_encoder::HeapType::Concrete(utf16_type) = registered
+        .globals()
+        .schema()
+        .reference_type::<crate::gc_types::Utf16String>(GcNullability::NonNullable)
+        .heap_type
+    else {
+        panic!("Utf16String has a concrete registered type");
+    };
     let ops = body(bytes, named(bytes, "helper::pooled_string_resolve"));
     let hash = ops
         .windows(2)
@@ -409,27 +437,31 @@ fn runtime_string_resolver_publishes_the_sealed_raw_hash_with_its_rooted_utf16_s
             _ => None,
         })
         .expect("resolver loads the exact sealed 64-bit raw hash");
-    // The String is born with its raw hash first (32 B layout), its rooted
-    // UTF-16 backing second, and no dictionary position hint.
-    assert!(
-        ops.windows(7).any(|window| matches!(window,
-            [Operator::ArrayNewData { .. }, Operator::LocalSet { local_index: saved },
-             Operator::LocalGet { local_index: raw_hash }, Operator::LocalGet { local_index: loaded },
-             Operator::RefAsNonNull, Operator::I32Const { value: -1 },
-             Operator::StructNew { struct_type_index }]
-                if saved == loaded && *raw_hash == hash && *struct_type_index == string_type
-        )),
-        "the exact UTF16 backing is rooted until the same row's hash publishes with it"
-    );
+    // Each String subtype is born with its raw hash, length, entry_hint (-1),
+    // rooted backing array, and zero offset.
+    for (label, subtype) in [("Latin1String", latin1_type), ("Utf16String", utf16_type)] {
+        assert!(
+            ops.windows(9).any(|window| matches!(window,
+                [Operator::ArrayNewData { .. }, Operator::LocalSet { local_index: saved },
+                 Operator::LocalGet { local_index: raw_hash }, Operator::LocalGet { .. },
+                 Operator::I32Const { value: -1 }, Operator::LocalGet { local_index: loaded },
+                 Operator::RefAsNonNull, Operator::I32Const { value: 0 },
+                 Operator::StructNew { struct_type_index }]
+                    if saved == loaded && *raw_hash == hash && *struct_type_index == subtype
+            )),
+            "the exact {label} backing is rooted until the same row's hash publishes with it"
+        );
+    }
     assert!(
         ops.iter().all(|op| !matches!(
             op,
             Operator::Loop { .. } | Operator::I64Xor | Operator::I64Mul
         )),
-        "pooled-string materialization does not run the UTF16 hash loop"
+        "pooled-string materialization does not run the hash loop"
     );
 
     let read = body(bytes, named(bytes, "helper::ordinary_property_append"));
+    let raw_hash_helper = named(bytes, "helper::string_raw_hash");
     assert!(read.windows(5).any(|window| matches!(window,
         [Operator::StructGet { struct_type_index, .. }, Operator::LocalSet { local_index: saved },
          Operator::LocalGet { local_index: loaded }, Operator::I64Eqz, Operator::If { .. }]
@@ -437,6 +469,14 @@ fn runtime_string_resolver_publishes_the_sealed_raw_hash_with_its_rooted_utf16_s
     )), "unprepared dynamic Strings retain their zero-sentinel hash fallback");
     assert!(
         read.iter().any(|op| matches!(
+            op,
+            Operator::Call { function_index } if *function_index == raw_hash_helper
+        )),
+        "ordinary_property_append delegates zero-sentinel raw hash misses to helper::string_raw_hash"
+    );
+    let raw_hash_body = body(bytes, raw_hash_helper);
+    assert!(
+        raw_hash_body.iter().any(|op| matches!(
             op,
             Operator::I64Const {
                 value: -3750763034362895579

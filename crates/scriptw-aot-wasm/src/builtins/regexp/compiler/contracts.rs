@@ -696,13 +696,6 @@ impl FunctionBuilder<'_> {
         let fold_table = self.runtime_schema().reserve_i64_local(function);
         let fold_count = self.runtime_schema().reserve_i64_local(function);
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(flags, schema, function)
-                .reference(),
-            function,
-        );
         let unit_index = schema.reserve_i32_local(function);
         let unit = schema.reserve_i32_local(function);
         let length = self.runtime_schema().reserve_i64_local(function);
@@ -710,9 +703,7 @@ impl FunctionBuilder<'_> {
         let byte = self.runtime_schema().reserve_i64_local(function);
         let bit = self.runtime_schema().reserve_i64_local(function);
         let seen = self.runtime_schema().reserve_i64_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(flags, function);
         function.instruction(&Instruction::I64ExtendI32U);
         length.store(function);
         for local in [index, seen, compiler.flags] {
@@ -728,10 +719,8 @@ impl FunctionBuilder<'_> {
         index.load(function);
         function.instruction(&Instruction::I32WrapI64);
         unit_index.store(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, unit_index, schema, function)
-            .store(unit, function);
+        self.emit_string_code_unit_at_i32(flags, unit_index, function);
+        unit.store(function);
         unit.load(function);
         function.instruction(&Instruction::I64ExtendI32U);
         byte.store(function);
@@ -840,7 +829,6 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
         schema.release_i32_local(unit, function);
         schema.release_i32_local(unit_index, function);
-        units.clear(function);
         for local in [seen, bit, byte, index, length] {
             self.runtime_schema().release_i64_local(local, function);
         }

@@ -87,26 +87,18 @@ impl FunctionBuilder<'_> {
             receiver.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
-        string.clear(function);
-        let index = schema.reserve_i32_local(function);
-        index.set_constant(plan.index, function);
-        index.load(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        function.instruction(&Instruction::I32Const(plan.index));
+        self.emit_string_length_i32(&string, function);
         function.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(general, function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, index, schema, function)
-            .store(result, function);
+        self.emit_string_code_unit_at_i32(
+            &string,
+            crate::gc_types::GcIndex::Constant(
+                u32::try_from(plan.index).expect("nonnegative string unit index"),
+            ),
+            function,
+        );
+        result.store(function);
         result.load(function);
         function.instruction(&Instruction::I32Const(i32::from(plan.unit)));
         function.instruction(&Instruction::I32Eq);
@@ -114,8 +106,7 @@ impl FunctionBuilder<'_> {
         self.emit_branch_to_target(done, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        schema.release_i32_local(index, function);
-        units.clear(function);
+        string.clear(function);
         let value = schema.reserve_value_local(function);
         let literal = schema.reserve_value_local(function);
         self.compile_property_read_from_locals(plan.target, plan.key, &receiver, &value, function)?;

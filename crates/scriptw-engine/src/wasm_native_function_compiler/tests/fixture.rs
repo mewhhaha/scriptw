@@ -48,8 +48,10 @@ pub(super) fn signature(engine: &WasmtimeEngine) -> NativeFunctionSignature {
         engine,
         [
             FieldType::new(Mutability::Var, StorageType::ValType(ValType::I64)),
-            FieldType::new(Mutability::Const, StorageType::ValType(units_reference)),
+            FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32)),
             FieldType::new(Mutability::Var, StorageType::ValType(ValType::I32)),
+            FieldType::new(Mutability::Const, StorageType::ValType(units_reference)),
+            FieldType::new(Mutability::Const, StorageType::ValType(ValType::I32)),
         ],
     )
     .unwrap();
@@ -151,6 +153,7 @@ pub(super) fn string(
     signature: &NativeFunctionSignature,
     units: &[u16],
 ) -> wasmtime::Rooted<StructRef> {
+    let length = i32::try_from(units.len()).unwrap();
     let pre = ArrayRefPre::new(&mut *store, signature.units.clone());
     let values = units
         .iter()
@@ -158,9 +161,11 @@ pub(super) fn string(
         .collect::<Vec<_>>();
     let units = ArrayRef::new_fixed(&mut *store, &pre, &values).unwrap();
     let mut fields = vec![Val::I32(0); signature.string.fields().len()];
-    fields[GcHostField::StringCodeUnits.definition().index() as usize] = Val::from(units);
-    fields[GcHostField::StringRawKeyHash.definition().index() as usize] = Val::I64(0);
-    fields[GcHostField::StringEntryHint.definition().index() as usize] = Val::I32(-1);
+    fields[GcHostField::Utf16StringRawKeyHash.definition().index() as usize] = Val::I64(0);
+    fields[GcHostField::Utf16StringLength.definition().index() as usize] = Val::I32(length);
+    fields[GcHostField::Utf16StringEntryHint.definition().index() as usize] = Val::I32(-1);
+    fields[GcHostField::Utf16StringUnits.definition().index() as usize] = Val::from(units);
+    fields[GcHostField::Utf16StringOffset.definition().index() as usize] = Val::I32(0);
     let pre = StructRefPre::new(&mut *store, signature.string.clone());
     StructRef::new(&mut *store, &pre, &fields).unwrap()
 }

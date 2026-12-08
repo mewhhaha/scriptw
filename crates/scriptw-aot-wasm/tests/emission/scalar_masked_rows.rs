@@ -165,18 +165,23 @@ export function dynamicTrip(array, seed, limit) {
                 let region=closed[0];
                 assert!(region.windows(2).any(|ops| matches!(ops,[Operator::I32Const{value},Operator::I32And] if *value==mask)),"masked physical row slot");
                 assert!(region.iter().any(|op| match op {
-                    Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => *ty == string,
+                    Operator::RefTestNonNull { hty: HeapType::Concrete(UnpackedIndex::Module(ty)) } => {
+                        *ty == string || *ty == string + 1 || *ty == string + 2
+                    }
                     Operator::BrOnCast { to_ref_type, .. } | Operator::BrOnCastFail { to_ref_type, .. } => {
                         !to_ref_type.is_nullable()
                             && matches!(
                                 to_ref_type.heap_type(),
-                                HeapType::Concrete(index) if index.as_module_index() == Some(string)
+                                HeapType::Concrete(index) if matches!(
+                                    index.as_module_index(),
+                                    Some(ty) if ty == string || ty == string + 1 || ty == string + 2
+                                )
                             )
                     }
                     _ => false,
                 }),"own primitive String is guarded");
-                assert!(region.iter().any(|op| matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==string && *field_index==GcSnapshotField::StringUnits.index())),"String length uses its immutable UTF-16 payload");
-                assert_eq!(region.windows(2).filter(|ops| matches!(ops,[Operator::ArrayLen,Operator::F64ConvertI32U])).count(),1,"one String length Number conversion");
+                assert!(region.iter().any(|op| matches!(op,Operator::StructGet{struct_type_index,field_index} if *struct_type_index==string && *field_index==GcSnapshotField::StringLength.index())),"String length uses its immutable base LENGTH field");
+                assert_eq!(region.windows(2).filter(|ops| matches!(ops,[Operator::StructGet{struct_type_index,field_index},Operator::F64ConvertI32U] if *struct_type_index==string && *field_index==GcSnapshotField::StringLength.index())).count(),1,"one String length Number conversion");
                 assert!(regions.iter().any(|region| region.iter().any(|op| matches!(op,Operator::Call{..}|Operator::CallRef{..}))),"the complete original loop remains for every guard miss");
             }
         }

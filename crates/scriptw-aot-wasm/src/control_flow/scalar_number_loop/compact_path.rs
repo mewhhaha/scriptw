@@ -994,11 +994,7 @@ impl RowScratch {
             .value
             .reference()
             .sealed_reference_or_branch::<StringValue>(s, miss, function);
-        let units = s
-            .field(StringValueSchema::CODE_UNITS)
-            .read_top(string, function)
-            .reference();
-        s.array_type::<CodeUnitArray>().length_top(units, function);
+        builder.emit_string_length_top_i32(string, function);
         function.instruction(&Instruction::F64ConvertI32U);
         number.store(function);
     }
@@ -1036,28 +1032,7 @@ impl RowScratch {
         function.instruction(&Instruction::I32Ne);
         builder.emit_branch_if_to_target(declined, function);
         if matches!(path, CompactReadPath::StringLength(_)) {
-            self.value.reference().load(function);
-            function.instruction(&Instruction::RefTestNonNull(
-                s.reference_type::<StringValue>(crate::gc_types::GcNullability::NonNullable)
-                    .heap_type,
-            ));
-            function.instruction(&Instruction::I32Eqz);
-            builder.emit_branch_if_to_target(declined, function);
-            let string = s.reserve_gc_local(function).initialize(
-                self.value.cast_reference::<StringValue>(s, function),
-                function,
-            );
-            let units = s.reserve_gc_local(function).initialize(
-                s.field(StringValueSchema::CODE_UNITS)
-                    .read(&string, s, function)
-                    .reference(),
-                function,
-            );
-            s.array_type::<CodeUnitArray>().length(&units, s, function);
-            function.instruction(&Instruction::F64ConvertI32U);
-            units.clear(function);
-            string.clear(function);
-            number.store(function);
+            self.read_value_ref_string_length(number, builder, declined, function);
         } else if let Some(column) = column {
             self.value.reference().load(function);
             function.instruction(&Instruction::RefTestNonNull(

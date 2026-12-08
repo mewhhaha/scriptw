@@ -54,10 +54,12 @@ impl NativeFunctionSignature {
             _ => return Err(abi_error("constructor context has no typed program owner")),
         };
         struct_reference(environment, true, GcHostLayout::Environment)?;
-        let string = struct_reference(message, true, GcHostLayout::String)?;
-        checked_field(&string, GcHostField::StringRawKeyHash)?;
-        checked_field(&string, GcHostField::StringEntryHint)?;
-        let field = checked_field(&string, GcHostField::StringCodeUnits)?;
+        let string = struct_reference(message, true, GcHostLayout::Utf16String)?;
+        checked_field(&string, GcHostField::Utf16StringRawKeyHash)?;
+        checked_field(&string, GcHostField::Utf16StringLength)?;
+        checked_field(&string, GcHostField::Utf16StringEntryHint)?;
+        checked_field(&string, GcHostField::Utf16StringOffset)?;
+        let field = checked_field(&string, GcHostField::Utf16StringUnits)?;
         let _units = match field.element_type() {
             StorageType::ValType(value) => array_reference(value, false, GcHostLayout::CodeUnits)?,
             _ => return Err(abi_error("syntax message lacks canonical code units")),

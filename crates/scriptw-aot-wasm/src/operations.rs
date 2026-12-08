@@ -1239,21 +1239,9 @@ impl<'a> FunctionBuilder<'a> {
             value.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let units_slot = schema.reserve_gc_local(function);
-        let units = units_slot.initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(&string, function);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::I32Eqz);
-        units.clear(function);
         string.clear(function);
         function.instruction(&Instruction::Else);
         value.tag().load(function);
@@ -3364,22 +3352,12 @@ impl<'a> FunctionBuilder<'a> {
         let radix_scale_local = schema.reserve_i64_local(function);
         let discarded_nonzero_local = schema.reserve_i64_local(function);
         let read_index = schema.reserve_i64_local(function);
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
         let length = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(string, function);
         length.store(function);
         let converted = self.open_frame(ControlFrameKind::Block, function);
         self.emit_short_decimal_integer_or_fall_through(
-            &units,
+            string,
             length,
             significand_local,
             output_local,
@@ -3827,7 +3805,6 @@ impl<'a> FunctionBuilder<'a> {
 
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
-        units.clear(function);
         schema.release_i64_local(read_index, function);
         schema.release_i64_local(discarded_nonzero_local, function);
         schema.release_i64_local(radix_scale_local, function);
@@ -3850,7 +3827,7 @@ impl<'a> FunctionBuilder<'a> {
 
     fn emit_short_decimal_integer_or_fall_through(
         &mut self,
-        units: &GcLocal<CodeUnitArray>,
+        string: &GcLocal<StringValue>,
         length: I32Local,
         magnitude: I64Local,
         output: I64Local,
@@ -3871,11 +3848,31 @@ impl<'a> FunctionBuilder<'a> {
         f.instruction(&Instruction::I32Const(16));
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(full_parser, f);
+        let latin1 = s.reserve_gc_local(f).initialize(
+            string.sealed_subtype_or_branch::<crate::gc_types::Latin1String>(
+                s,
+                self.local_branch_label(full_parser),
+                f,
+            ),
+            f,
+        );
+        let bytes = s.reserve_gc_local(f).initialize(
+            s.field(crate::gc_types::Latin1StringSchema::BYTES)
+                .read(&latin1, s, f)
+                .reference(),
+            f,
+        );
+        let offset = s.reserve_i32_local(f);
+        s.field(crate::gc_types::Latin1StringSchema::OFFSET)
+            .read(&latin1, s, f)
+            .store(offset, f);
+        latin1.clear(f);
         let cursor = s.reserve_i32_local(f);
         let negative = s.reserve_i32_local(f);
         let digit = s.reserve_i32_local(f);
-        cursor.set_constant(0, f);
-        s.array_type::<CodeUnitArray>().read(units, cursor, s, f);
+        let read_idx = s.reserve_i32_local(f);
+        let byte_array = s.array_type::<crate::gc_types::ByteArray>();
+        let _ = byte_array.read(&bytes, offset, s, f);
         f.instruction(&Instruction::I32Const(b'-' as i32));
         f.instruction(&Instruction::I32Eq);
         negative.store(f);
@@ -3893,7 +3890,11 @@ impl<'a> FunctionBuilder<'a> {
         magnitude.set_constant(0, f);
         f.instruction(&Instruction::Loop(BlockType::Empty));
         let next = f.label_depth();
-        s.array_type::<CodeUnitArray>().read(units, cursor, s, f);
+        offset.load(f);
+        cursor.load(f);
+        f.instruction(&Instruction::I32Add);
+        read_idx.store(f);
+        let _ = byte_array.read(&bytes, read_idx, s, f);
         f.instruction(&Instruction::I32Const(b'0' as i32));
         f.instruction(&Instruction::I32Sub);
         digit.store(f);
@@ -3931,9 +3932,10 @@ impl<'a> FunctionBuilder<'a> {
         self.emit_branch_to_target(converted, f);
         self.pop_control(ControlFrameKind::Block);
         f.instruction(&Instruction::End);
-        for local in [digit, negative, cursor] {
+        for local in [read_idx, digit, negative, cursor, offset] {
             s.release_i32_local(local, f);
         }
+        bytes.clear(f);
     }
 
     pub(crate) fn emit_gc_string_code_unit_i32(
@@ -3943,27 +3945,12 @@ impl<'a> FunctionBuilder<'a> {
         function: &mut Function,
     ) {
         let schema = self.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
         let ordinal = schema.reserve_i32_local(function);
         index.load(function);
         function.instruction(&Instruction::I32WrapI64);
         ordinal.store(function);
-        let unit = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, ordinal, schema, function)
-            .store(unit, function);
-        unit.load(function);
-        schema.release_i32_local(unit, function);
+        self.emit_string_code_unit_at_i32(string, ordinal, function);
         schema.release_i32_local(ordinal, function);
-        units.clear(function);
     }
 
     pub(crate) fn emit_ecmascript_whitespace_i32(
@@ -4013,8 +4000,9 @@ impl<'a> FunctionBuilder<'a> {
         }
     }
 
-    /// Select an already-validated UTF-16 interval. A full-span result can
-    /// reuse the immutable value; partial results own exact-size backing.
+    /// Select an already-validated UTF-16 interval. A full-span result reuses
+    /// the immutable value; non-empty strict subranges use zero-copy slicing
+    /// when retention-safe and copy into exact-size backing otherwise.
     pub(crate) fn emit_gc_string_slice(
         &self,
         string: &GcLocal<StringValue>,
@@ -4026,56 +4014,50 @@ impl<'a> FunctionBuilder<'a> {
         let result = schema
             .reserve_gc_local(function)
             .initialize(string.load(schema, function), function);
-        let source = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
         start.load(function);
         function.instruction(&Instruction::I64Eqz);
         end.load(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&source, schema, function);
+        self.emit_string_length_i32(string, function);
         function.instruction(&Instruction::I64ExtendI32U);
         function.instruction(&Instruction::I64Eq);
         function.instruction(&Instruction::I32And);
         function.instruction(&Instruction::I32Eqz);
         function.instruction(&Instruction::If(BlockType::Empty));
-        let length = schema.reserve_i32_local(function);
+        let span = schema.reserve_i32_local(function);
+        // Empty or reversed intervals produce an empty Latin1String without
+        // touching the source backing.
+        start.load(function);
+        end.load(function);
+        function.instruction(&Instruction::I64GeU);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        span.set_constant(0, function);
+        let empty = crate::gc_types::Latin1StringConstruction::allocate(
+            schema,
+            schema.reserve_gc_local(function),
+            span,
+            function,
+        );
+        result.replace(empty.publish(schema, function), function);
+        function.instruction(&Instruction::Else);
+        let start32 = schema.reserve_i32_local(function);
+        start.load(function);
+        function.instruction(&Instruction::I32WrapI64);
+        start32.store(function);
         end.load(function);
         start.load(function);
         function.instruction(&Instruction::I64Sub);
         function.instruction(&Instruction::I32WrapI64);
-        length.store(function);
-        let construction = crate::gc_types::StringConstruction::allocate(
-            schema,
-            schema.reserve_gc_local(function),
-            length,
+        span.store(function);
+        result.replace(
+            crate::gc_types::emit_non_empty_string_subslice(
+                string, start32, span, schema, function,
+            ),
             function,
         );
-        // Empty intervals previously skipped every source access. Keep that
-        // behavior even if an internal caller supplies an out-of-range empty
-        // interval; array.copy validates its source index even for zero bytes.
-        length.load(function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        let zero = schema.reserve_i32_local(function);
-        let source_index = schema.reserve_i32_local(function);
-        zero.set_constant(0, function);
-        start.load(function);
-        function.instruction(&Instruction::I32WrapI64);
-        source_index.store(function);
-        construction.copy_units_range_from(zero, &source, source_index, length, schema, function);
-        schema.release_i32_local(source_index, function);
-        schema.release_i32_local(zero, function);
+        schema.release_i32_local(start32, function);
         function.instruction(&Instruction::End);
-        result.replace(construction.publish(schema, function), function);
-        schema.release_i32_local(length, function);
+        schema.release_i32_local(span, function);
         function.instruction(&Instruction::End);
-        source.clear(function);
         let selected = result.load(schema, function);
         result.clear(function);
         selected
@@ -4549,77 +4531,165 @@ impl<'a> FunctionBuilder<'a> {
         let lhs = schema.reserve_i32_local(function);
         let rhs = schema.reserve_i32_local(function);
         let result = schema.reserve_i32_local(function);
-        let l = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(left, schema, function)
-                .reference(),
-            function,
-        );
-        let r = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(right, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&l, schema, function);
+        self.emit_string_length_i32(left, function);
         left_len.store(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&r, schema, function);
+        self.emit_string_length_i32(right, function);
         right_len.store(function);
         function.instruction(&Instruction::I32Const(0));
         index.store(function);
         function.instruction(&Instruction::I32Const(0));
         result.store(function);
-        self.open_frame(ControlFrameKind::Block, function);
-        self.open_frame(ControlFrameKind::Loop, function);
-        index.load(function);
-        left_len.load(function);
-        function.instruction(&Instruction::I32GeU);
-        index.load(function);
-        right_len.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::I32Or);
-        function.instruction(&Instruction::BrIf(1));
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&l, index, schema, function)
-            .store(lhs, function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .read(&r, index, schema, function)
-            .store(rhs, function);
-        lhs.load(function);
-        rhs.load(function);
-        function.instruction(&Instruction::I32Ne);
-        self.open_frame(ControlFrameKind::If, function);
-        lhs.load(function);
-        rhs.load(function);
-        function.instruction(&Instruction::I32LtU);
-        function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-        function.instruction(&Instruction::I32Const(-1));
+
+        // Hot path: both operands are Latin1String -> compare BYTES directly.
+        self.emit_string_is_latin1_i32(left, function);
+        self.emit_string_is_latin1_i32(right, function);
+        function.instruction(&Instruction::I32And);
+        function.likely(&Instruction::If(BlockType::Empty));
+        {
+            let l_off = schema.reserve_i32_local(function);
+            let r_off = schema.reserve_i32_local(function);
+            let l_str = schema.reserve_gc_local(function).initialize(
+                left.load(schema, function)
+                    .cast_subtype::<crate::gc_types::Latin1String>(schema, function),
+                function,
+            );
+            let l_bytes = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(crate::gc_types::Latin1StringSchema::BYTES)
+                    .read(&l_str, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(crate::gc_types::Latin1StringSchema::OFFSET)
+                .read(&l_str, schema, function)
+                .store(l_off, function);
+            l_str.clear(function);
+
+            let r_str = schema.reserve_gc_local(function).initialize(
+                right
+                    .load(schema, function)
+                    .cast_subtype::<crate::gc_types::Latin1String>(schema, function),
+                function,
+            );
+            let r_bytes = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(crate::gc_types::Latin1StringSchema::BYTES)
+                    .read(&r_str, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(crate::gc_types::Latin1StringSchema::OFFSET)
+                .read(&r_str, schema, function)
+                .store(r_off, function);
+            r_str.clear(function);
+
+            let byte_array = schema.array_type::<crate::gc_types::ByteArray>();
+            let read_idx = schema.reserve_i32_local(function);
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            function.instruction(&Instruction::Loop(BlockType::Empty));
+            index.load(function);
+            left_len.load(function);
+            function.instruction(&Instruction::I32GeU);
+            index.load(function);
+            right_len.load(function);
+            function.instruction(&Instruction::I32GeU);
+            function.instruction(&Instruction::I32Or);
+            function.instruction(&Instruction::BrIf(1));
+            l_off.load(function);
+            index.load(function);
+            function.instruction(&Instruction::I32Add);
+            read_idx.store(function);
+            byte_array
+                .read(&l_bytes, read_idx, schema, function)
+                .store(lhs, function);
+            r_off.load(function);
+            index.load(function);
+            function.instruction(&Instruction::I32Add);
+            read_idx.store(function);
+            byte_array
+                .read(&r_bytes, read_idx, schema, function)
+                .store(rhs, function);
+            lhs.load(function);
+            rhs.load(function);
+            function.instruction(&Instruction::I32Ne);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            lhs.load(function);
+            rhs.load(function);
+            function.instruction(&Instruction::I32LtU);
+            function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            function.instruction(&Instruction::I32Const(-1));
+            function.instruction(&Instruction::Else);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::End);
+            result.store(function);
+            function.instruction(&Instruction::Br(2));
+            function.instruction(&Instruction::End);
+            index.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            index.store(function);
+            function.instruction(&Instruction::Br(0));
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(read_idx, function);
+            r_bytes.clear(function);
+            l_bytes.clear(function);
+            schema.release_i32_local(r_off, function);
+            schema.release_i32_local(l_off, function);
+        }
         function.instruction(&Instruction::Else);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::End);
-        result.store(function);
-        self.pop_control(ControlFrameKind::If);
-        function.instruction(&Instruction::End);
-        result.load(function);
-        function.instruction(&Instruction::BrIf(1));
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        function.instruction(&Instruction::Br(0));
-        self.pop_control(ControlFrameKind::Loop);
-        function.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
+        {
+            let l = schema
+                .reserve_gc_local(function)
+                .initialize(self.emit_string_code_units(left, function), function);
+            let r = schema
+                .reserve_gc_local(function)
+                .initialize(self.emit_string_code_units(right, function), function);
+            function.instruction(&Instruction::Block(BlockType::Empty));
+            function.instruction(&Instruction::Loop(BlockType::Empty));
+            index.load(function);
+            left_len.load(function);
+            function.instruction(&Instruction::I32GeU);
+            index.load(function);
+            right_len.load(function);
+            function.instruction(&Instruction::I32GeU);
+            function.instruction(&Instruction::I32Or);
+            function.instruction(&Instruction::BrIf(1));
+            schema
+                .array_type::<CodeUnitArray>()
+                .read(&l, index, schema, function)
+                .store(lhs, function);
+            schema
+                .array_type::<CodeUnitArray>()
+                .read(&r, index, schema, function)
+                .store(rhs, function);
+            lhs.load(function);
+            rhs.load(function);
+            function.instruction(&Instruction::I32Ne);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            lhs.load(function);
+            rhs.load(function);
+            function.instruction(&Instruction::I32LtU);
+            function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+            function.instruction(&Instruction::I32Const(-1));
+            function.instruction(&Instruction::Else);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::End);
+            result.store(function);
+            function.instruction(&Instruction::Br(2));
+            function.instruction(&Instruction::End);
+            index.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            index.store(function);
+            function.instruction(&Instruction::Br(0));
+            function.instruction(&Instruction::End);
+            function.instruction(&Instruction::End);
+            r.clear(function);
+            l.clear(function);
+        }
         function.instruction(&Instruction::End);
         result.load(function);
         function.instruction(&Instruction::I32Eqz);
@@ -4643,8 +4713,6 @@ impl<'a> FunctionBuilder<'a> {
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         result.load(function);
-        r.clear(function);
-        l.clear(function);
         for local in [result, rhs, lhs, right_len, left_len, index] {
             schema.release_i32_local(local, function);
         }
@@ -5553,7 +5621,7 @@ impl<'a> FunctionBuilder<'a> {
         digits.load(function);
         function.instruction(&Instruction::I32WrapI64);
         length.store(function);
-        let string = crate::gc_types::StringConstruction::allocate(
+        let string = crate::gc_types::Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
             length,
@@ -7083,14 +7151,7 @@ impl<'a> FunctionBuilder<'a> {
                 function.instruction(&Instruction::If(BlockType::Empty));
                 if self.compares_string_lengths_inline {
                     for string in [left, right] {
-                        let units = schema
-                            .struct_type::<StringValue>()
-                            .field(StringValueSchema::CODE_UNITS)
-                            .read(string, schema, function)
-                            .reference();
-                        schema
-                            .array_type::<CodeUnitArray>()
-                            .length_top(units, function);
+                        self.emit_string_length_i32(string, function);
                     }
                     function.instruction(&Instruction::I32Eq);
                     function.instruction(&Instruction::If(BlockType::Empty));
@@ -7127,52 +7188,68 @@ impl<'a> FunctionBuilder<'a> {
         result: I32Local,
         function: &mut Function,
     ) {
+        use crate::gc_types::{
+            ByteArray, Latin1String, Latin1StringSchema, Utf16String, Utf16StringSchema,
+        };
         let schema = self.runtime_schema();
-        let left_units_slot = schema.reserve_gc_local(function);
-        let left_units = left_units_slot.initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(left, schema, function)
-                .reference(),
-            function,
-        );
-        let right_units_slot = schema.reserve_gc_local(function);
-        let right_units = right_units_slot.initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(right, schema, function)
-                .reference(),
-            function,
-        );
+        let byte_array = schema.array_type::<ByteArray>();
+        let unit_array = schema.array_type::<CodeUnitArray>();
+
         let left_length = schema.reserve_i32_local(function);
         let right_length = schema.reserve_i32_local(function);
+        let left_offset = schema.reserve_i32_local(function);
+        let right_offset = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
+        let read_idx = schema.reserve_i32_local(function);
         let left_unit = schema.reserve_i32_local(function);
         let right_unit = schema.reserve_i32_local(function);
-        let units = schema.array_type::<CodeUnitArray>();
-        units.length(&left_units, schema, function);
-        left_length.store(function);
-        units.length(&right_units, schema, function);
-        right_length.store(function);
-
         let left_hash = schema.reserve_i64_local(function);
         let right_hash = schema.reserve_i64_local(function);
+
+        let emit_ascii_fold_unit = |unit: I32Local, function: &mut Function| {
+            unit.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(b'A')));
+            function.instruction(&Instruction::I32Sub);
+            function.instruction(&Instruction::I32Const(25));
+            function.instruction(&Instruction::I32LeU);
+            function.instruction(&Instruction::If(BlockType::Empty));
+            unit.load(function);
+            function.instruction(&Instruction::I32Const(i32::from(b'a' - b'A')));
+            function.instruction(&Instruction::I32Add);
+            unit.store(function);
+            function.instruction(&Instruction::End);
+        };
+
         function.instruction(&Instruction::I32Const(1));
         result.store(function);
         function.instruction(&Instruction::Block(BlockType::Empty));
-        // One shared backing is one content.
-        left_units.load(schema, function);
-        right_units.load(schema, function);
+        let done = function.label_depth();
+
+        // Identical String references always have identical contents.
+        let _ = left.load(schema, function);
+        let _ = right.load(schema, function);
         function.instruction(&Instruction::RefEq);
-        function.instruction(&Instruction::BrIf(0));
+        function.branch_if_to_label(done);
+
         function.instruction(&Instruction::I32Const(0));
         result.store(function);
+        self.emit_string_length_i32(left, function);
+        left_length.store(function);
+        self.emit_string_length_i32(right, function);
+        right_length.store(function);
         left_length.load(function);
         right_length.load(function);
         function.instruction(&Instruction::I32Ne);
-        function.instruction(&Instruction::BrIf(0));
+        function.branch_if_to_label(done);
+
+        left_length.load(function);
+        function.instruction(&Instruction::I32Eqz);
+        function.instruction(&Instruction::If(BlockType::Empty));
+        function.instruction(&Instruction::I32Const(1));
+        result.store(function);
+        function.branch_to_label(done);
+        function.instruction(&Instruction::End);
+
         // Prepared raw key hashes are a pure function of the code units, so
         // two different prepared hashes prove different exact contents.
         schema
@@ -7197,110 +7274,353 @@ impl<'a> FunctionBuilder<'a> {
         right_hash.load(function);
         function.instruction(&Instruction::I64Ne);
         function.instruction(&Instruction::I32And);
-        function.instruction(&Instruction::BrIf(0));
-        function.instruction(&Instruction::I32Const(1));
-        result.store(function);
-        function.instruction(&Instruction::I32Const(0));
-        index.store(function);
-        ascii_case_folding.load(function);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        left_length.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::BrIf(2));
-        units
-            .read(&left_units, index, schema, function)
-            .store(left_unit, function);
-        units
-            .read(&right_units, index, schema, function)
-            .store(right_unit, function);
-        for unit in [left_unit, right_unit] {
-            unit.load(function);
-            function.instruction(&Instruction::I32Const(i32::from(b'A')));
-            function.instruction(&Instruction::I32GeU);
-            unit.load(function);
-            function.instruction(&Instruction::I32Const(i32::from(b'Z')));
-            function.instruction(&Instruction::I32LeU);
-            function.instruction(&Instruction::I32And);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            unit.load(function);
-            function.instruction(&Instruction::I32Const(i32::from(b'a' - b'A')));
-            function.instruction(&Instruction::I32Add);
-            unit.store(function);
-            function.instruction(&Instruction::End);
-        }
-        left_unit.load(function);
-        right_unit.load(function);
-        function.instruction(&Instruction::I32Ne);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::I32Const(0));
-        result.store(function);
-        function.instruction(&Instruction::Br(3));
-        function.instruction(&Instruction::End);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        function.instruction(&Instruction::Br(0));
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::Else);
-        if let Some(base) = self.runtime_helper_base {
-            left_length.load(function);
-            function.instruction(&Instruction::I32Const(8));
-            function.instruction(&Instruction::I32GeU);
-            function.instruction(&Instruction::If(BlockType::Empty));
-            schema
-                .call_helper(
-                    crate::runtime_helpers::CodeUnitEqualArguments::new(
-                        &left_units,
-                        &right_units,
-                        left_length,
-                    ),
-                    base,
+        function.branch_if_to_label(done);
+
+        let emit_scalar_eq_loop =
+            |emit_read_pair: &dyn Fn(I32Local, I32Local, I32Local, &mut Function),
+             function: &mut Function| {
+                function.instruction(&Instruction::I32Const(1));
+                result.store(function);
+                function.instruction(&Instruction::I32Const(0));
+                index.store(function);
+                ascii_case_folding.load(function);
+                function.instruction(&Instruction::If(BlockType::Empty));
+                function.instruction(&Instruction::Loop(BlockType::Empty));
+                let loop_label = function.label_depth();
+                index.load(function);
+                left_length.load(function);
+                function.instruction(&Instruction::I32GeU);
+                function.branch_if_to_label(done);
+                emit_read_pair(index, left_unit, right_unit, function);
+                emit_ascii_fold_unit(left_unit, function);
+                emit_ascii_fold_unit(right_unit, function);
+                left_unit.load(function);
+                right_unit.load(function);
+                function.instruction(&Instruction::I32Ne);
+                function.instruction(&Instruction::If(BlockType::Empty));
+                function.instruction(&Instruction::I32Const(0));
+                result.store(function);
+                function.branch_to_label(done);
+                function.instruction(&Instruction::End);
+                index.load(function);
+                function.instruction(&Instruction::I32Const(1));
+                function.instruction(&Instruction::I32Add);
+                index.store(function);
+                function.branch_to_label(loop_label);
+                function.instruction(&Instruction::End);
+                function.instruction(&Instruction::Else);
+                function.instruction(&Instruction::Loop(BlockType::Empty));
+                let loop_label = function.label_depth();
+                index.load(function);
+                left_length.load(function);
+                function.instruction(&Instruction::I32GeU);
+                function.branch_if_to_label(done);
+                emit_read_pair(index, left_unit, right_unit, function);
+                left_unit.load(function);
+                right_unit.load(function);
+                function.instruction(&Instruction::I32Ne);
+                function.instruction(&Instruction::If(BlockType::Empty));
+                function.instruction(&Instruction::I32Const(0));
+                result.store(function);
+                function.branch_to_label(done);
+                function.instruction(&Instruction::End);
+                index.load(function);
+                function.instruction(&Instruction::I32Const(1));
+                function.instruction(&Instruction::I32Add);
+                index.store(function);
+                function.branch_to_label(loop_label);
+                function.instruction(&Instruction::End);
+                function.instruction(&Instruction::End);
+            };
+
+        let helper_base = self.runtime_helper_base;
+        left.if_subtype_else::<Latin1String, _>(
+            schema,
+            &mut (),
+            function,
+            |l_l1_ref, _, function| {
+                // === left is Latin1String ===
+                let l_l1 = schema
+                    .reserve_gc_local(function)
+                    .initialize(l_l1_ref, function);
+                let l_bytes = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(Latin1StringSchema::BYTES)
+                        .read(&l_l1, schema, function)
+                        .reference(),
                     function,
-                )
-                .store(result, function);
-            function.instruction(&Instruction::Br(2));
-            function.instruction(&Instruction::End);
-        }
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        left_length.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::BrIf(2));
-        units
-            .read(&left_units, index, schema, function)
-            .store(left_unit, function);
-        units
-            .read(&right_units, index, schema, function)
-            .store(right_unit, function);
-        left_unit.load(function);
-        right_unit.load(function);
-        function.instruction(&Instruction::I32Ne);
-        function.instruction(&Instruction::If(BlockType::Empty));
-        function.instruction(&Instruction::I32Const(0));
-        result.store(function);
-        function.instruction(&Instruction::Br(3));
-        function.instruction(&Instruction::End);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        function.instruction(&Instruction::Br(0));
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+                );
+                schema
+                    .field(Latin1StringSchema::OFFSET)
+                    .read(&l_l1, schema, function)
+                    .store(left_offset, function);
+                l_l1.clear(function);
+
+                right.if_subtype_else::<Latin1String, _>(
+                    schema,
+                    &mut (),
+                    function,
+                    |r_l1_ref, _, function| {
+                        // --- (Latin1String, Latin1String) hot path ---
+                        let r_l1 = schema
+                            .reserve_gc_local(function)
+                            .initialize(r_l1_ref, function);
+                        let r_bytes = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(Latin1StringSchema::BYTES)
+                                .read(&r_l1, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        schema
+                            .field(Latin1StringSchema::OFFSET)
+                            .read(&r_l1, schema, function)
+                            .store(right_offset, function);
+                        r_l1.clear(function);
+
+                        let _ = l_bytes.load(schema, function);
+                        let _ = r_bytes.load(schema, function);
+                        function.instruction(&Instruction::RefEq);
+                        left_offset.load(function);
+                        right_offset.load(function);
+                        function.instruction(&Instruction::I32Eq);
+                        function.instruction(&Instruction::I32And);
+                        function.instruction(&Instruction::If(BlockType::Empty));
+                        function.instruction(&Instruction::I32Const(1));
+                        result.store(function);
+                        function.branch_to_label(done);
+                        function.instruction(&Instruction::End);
+
+                        if let Some(base) = helper_base {
+                            ascii_case_folding.load(function);
+                            function.instruction(&Instruction::I32Eqz);
+                            left_length.load(function);
+                            function.instruction(&Instruction::I32Const(16));
+                            function.instruction(&Instruction::I32GeU);
+                            function.instruction(&Instruction::I32And);
+                            function.instruction(&Instruction::If(BlockType::Empty));
+                            schema
+                                .call_helper(
+                                    crate::runtime_helpers::Latin1EqualArguments::new(
+                                        &l_bytes,
+                                        left_offset,
+                                        &r_bytes,
+                                        right_offset,
+                                        left_length,
+                                    ),
+                                    base,
+                                    function,
+                                )
+                                .store(result, function);
+                            function.branch_to_label(done);
+                            function.instruction(&Instruction::End);
+                        }
+                        emit_scalar_eq_loop(
+                            &|idx, lu, ru, f| {
+                                left_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                byte_array.read(&l_bytes, read_idx, schema, f).store(lu, f);
+                                right_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                byte_array.read(&r_bytes, read_idx, schema, f).store(ru, f);
+                            },
+                            function,
+                        );
+                        r_bytes.clear(function);
+                    },
+                    |_, function| {
+                        // --- (Latin1String, Utf16String) ---
+                        let r_u16 = schema.reserve_gc_local(function).initialize(
+                            right
+                                .load(schema, function)
+                                .cast_subtype::<Utf16String>(schema, function),
+                            function,
+                        );
+                        let r_units = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(Utf16StringSchema::UNITS)
+                                .read(&r_u16, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        schema
+                            .field(Utf16StringSchema::OFFSET)
+                            .read(&r_u16, schema, function)
+                            .store(right_offset, function);
+                        r_u16.clear(function);
+                        emit_scalar_eq_loop(
+                            &|idx, lu, ru, f| {
+                                left_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                byte_array.read(&l_bytes, read_idx, schema, f).store(lu, f);
+                                right_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                unit_array.read(&r_units, read_idx, schema, f).store(ru, f);
+                            },
+                            function,
+                        );
+                        r_units.clear(function);
+                    },
+                );
+                l_bytes.clear(function);
+            },
+            |_, function| {
+                // === left is Utf16String ===
+                let l_u16 = schema.reserve_gc_local(function).initialize(
+                    left.load(schema, function)
+                        .cast_subtype::<Utf16String>(schema, function),
+                    function,
+                );
+                let l_units = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(Utf16StringSchema::UNITS)
+                        .read(&l_u16, schema, function)
+                        .reference(),
+                    function,
+                );
+                schema
+                    .field(Utf16StringSchema::OFFSET)
+                    .read(&l_u16, schema, function)
+                    .store(left_offset, function);
+                l_u16.clear(function);
+
+                right.if_subtype_else::<Latin1String, _>(
+                    schema,
+                    &mut (),
+                    function,
+                    |r_l1_ref, _, function| {
+                        // --- (Utf16String, Latin1String) ---
+                        let r_l1 = schema
+                            .reserve_gc_local(function)
+                            .initialize(r_l1_ref, function);
+                        let r_bytes = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(Latin1StringSchema::BYTES)
+                                .read(&r_l1, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        schema
+                            .field(Latin1StringSchema::OFFSET)
+                            .read(&r_l1, schema, function)
+                            .store(right_offset, function);
+                        r_l1.clear(function);
+                        emit_scalar_eq_loop(
+                            &|idx, lu, ru, f| {
+                                left_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                unit_array.read(&l_units, read_idx, schema, f).store(lu, f);
+                                right_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                byte_array.read(&r_bytes, read_idx, schema, f).store(ru, f);
+                            },
+                            function,
+                        );
+                        r_bytes.clear(function);
+                    },
+                    |_, function| {
+                        // --- (Utf16String, Utf16String) ---
+                        let r_u16 = schema.reserve_gc_local(function).initialize(
+                            right
+                                .load(schema, function)
+                                .cast_subtype::<Utf16String>(schema, function),
+                            function,
+                        );
+                        let r_units = schema.reserve_gc_local(function).initialize(
+                            schema
+                                .field(Utf16StringSchema::UNITS)
+                                .read(&r_u16, schema, function)
+                                .reference(),
+                            function,
+                        );
+                        schema
+                            .field(Utf16StringSchema::OFFSET)
+                            .read(&r_u16, schema, function)
+                            .store(right_offset, function);
+                        r_u16.clear(function);
+
+                        let _ = l_units.load(schema, function);
+                        let _ = r_units.load(schema, function);
+                        function.instruction(&Instruction::RefEq);
+                        left_offset.load(function);
+                        right_offset.load(function);
+                        function.instruction(&Instruction::I32Eq);
+                        function.instruction(&Instruction::I32And);
+                        function.instruction(&Instruction::If(BlockType::Empty));
+                        function.instruction(&Instruction::I32Const(1));
+                        result.store(function);
+                        function.branch_to_label(done);
+                        function.instruction(&Instruction::End);
+
+                        if let Some(base) = helper_base {
+                            ascii_case_folding.load(function);
+                            function.instruction(&Instruction::I32Eqz);
+                            left_length.load(function);
+                            function.instruction(&Instruction::I32Const(8));
+                            function.instruction(&Instruction::I32GeU);
+                            function.instruction(&Instruction::I32And);
+                            function.instruction(&Instruction::If(BlockType::Empty));
+                            schema
+                                .call_helper(
+                                    crate::runtime_helpers::CodeUnitEqualArguments::new(
+                                        &l_units,
+                                        left_offset,
+                                        &r_units,
+                                        right_offset,
+                                        left_length,
+                                    ),
+                                    base,
+                                    function,
+                                )
+                                .store(result, function);
+                            function.branch_to_label(done);
+                            function.instruction(&Instruction::End);
+                        }
+                        emit_scalar_eq_loop(
+                            &|idx, lu, ru, f| {
+                                left_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                unit_array.read(&l_units, read_idx, schema, f).store(lu, f);
+                                right_offset.load(f);
+                                idx.load(f);
+                                f.instruction(&Instruction::I32Add);
+                                read_idx.store(f);
+                                unit_array.read(&r_units, read_idx, schema, f).store(ru, f);
+                            },
+                            function,
+                        );
+                        r_units.clear(function);
+                    },
+                );
+                l_units.clear(function);
+            },
+        );
         function.instruction(&Instruction::End);
 
         schema.release_i64_local(right_hash, function);
         schema.release_i64_local(left_hash, function);
         schema.release_i32_local(right_unit, function);
         schema.release_i32_local(left_unit, function);
+        schema.release_i32_local(read_idx, function);
         schema.release_i32_local(index, function);
+        schema.release_i32_local(right_offset, function);
+        schema.release_i32_local(left_offset, function);
         schema.release_i32_local(right_length, function);
         schema.release_i32_local(left_length, function);
-        right_units.clear(function);
-        left_units.clear(function);
     }
 
     fn try_compile_string_literal_equality_i32(
@@ -7357,29 +7677,19 @@ impl<'a> FunctionBuilder<'a> {
         base: crate::runtime_helpers::RuntimeHelperFunctionBase,
         function: &mut Function,
     ) -> Result<(), EmitError> {
-        let schema = self.runtime_schema();
-        let expected = self.strings.pooled_utf16(text)?;
-        let units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(string, schema, function)
-                .reference(),
-            function,
-        );
-        let array = schema.array_type::<CodeUnitArray>();
-        array.length(&units, schema, function);
+        let expected = scriptw_ir::decode_js_string_utf16(text);
+        self.emit_string_length_i32(string, function);
         function.instruction(&Instruction::I32Const(expected.len() as i32));
         function.instruction(&Instruction::I32Eq);
         if !expected.is_empty() {
             function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
-            if let [unit] = expected {
-                array.read(
-                    &units,
+            if let [unit] = expected.as_slice() {
+                self.emit_string_code_unit_at_i32(
+                    string,
                     crate::gc_types::GcIndex::Constant(0),
-                    schema,
                     function,
                 );
-                function.instruction(&Instruction::I32Const(i32::from(u16::from_le_bytes(*unit))));
+                function.instruction(&Instruction::I32Const(i32::from(*unit)));
                 function.instruction(&Instruction::I32Eq);
             } else {
                 self.emit_equal_length_pooled_string_equality_i32(string, text, base, function)?;
@@ -7388,7 +7698,6 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I32Const(0));
             function.instruction(&Instruction::End);
         }
-        units.clear(function);
         Ok(())
     }
 

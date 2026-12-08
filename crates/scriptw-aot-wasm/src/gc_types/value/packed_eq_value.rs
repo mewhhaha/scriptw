@@ -195,6 +195,8 @@ pub(crate) fn unpack_eqref_into_value(
 ) {
     let from = RefType::EQREF;
     let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+    let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
+    let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
     let boxed_num_ty = schema.reference_type::<BoxedNumber>(GcNullability::NonNullable);
     let ordinary_ty = schema.reference_type::<OrdinaryObject>(GcNullability::NonNullable);
     let prim_ty = schema.reference_type::<PackedPrimitive>(GcNullability::NonNullable);
@@ -210,6 +212,9 @@ pub(crate) fn unpack_eqref_into_value(
 
     // Open target blocks outermost-to-innermost; close innermost-to-outermost.
     // Ordered hottest-first for JS edge/micro workloads.
+    // Sealed Latin1String tests first and Utf16String tests after hot non-strings,
+    // both targeting the StringValue arm without triggering Wasmtime's open-type
+    // host subtype query.
     let targets = [
         string_ty,
         I31_NON_NULL,
@@ -231,9 +236,12 @@ pub(crate) fn unpack_eqref_into_value(
     labels.reverse();
 
     source.load(function);
-    for &(ty, label) in &labels {
+    let string_label = labels[0].1;
+    function.branch_on_cast_to_label(string_label, from, latin1_ty);
+    for &(ty, label) in &labels[1..] {
         function.branch_on_cast_to_label(label, from, ty);
     }
+    function.branch_on_cast_to_label(string_label, from, utf16_ty);
 
     // Fallback: any other JavaScriptObject subtype (Map, Set, Proxy, Date, etc.).
     destination.reference().store(function);
@@ -385,10 +393,13 @@ pub(crate) fn unpack_eqref_expected_or_branch(
     match expected {
         ExpectedEqKind::String => {
             let ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+            let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
+            let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
             function.instruction(&Instruction::Block(BlockType::Result(ValType::Ref(ty))));
             let matched = function.label_depth();
             source.load(function);
-            function.branch_on_cast_to_label(matched, from, ty);
+            function.branch_on_cast_to_label(matched, from, latin1_ty);
+            function.branch_on_cast_to_label(matched, from, utf16_ty);
             function.instruction(&Instruction::Drop);
             function.branch_to_label(slow);
             function.instruction(&Instruction::End);
@@ -483,6 +494,8 @@ pub(crate) fn unpack_eqref_inline_fast_or_branch(
 ) {
     let from = RefType::EQREF;
     let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+    let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
+    let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
     let boxed_num_ty = schema.reference_type::<BoxedNumber>(GcNullability::NonNullable);
     let ordinary_ty = schema.reference_type::<OrdinaryObject>(GcNullability::NonNullable);
     let array_ty = schema.reference_type::<ArrayObject>(GcNullability::NonNullable);
@@ -509,9 +522,12 @@ pub(crate) fn unpack_eqref_inline_fast_or_branch(
     labels.reverse();
 
     source.load(function);
-    for &(ty, label) in &labels {
+    let string_label = labels[0].1;
+    function.branch_on_cast_to_label(string_label, from, latin1_ty);
+    for &(ty, label) in &labels[1..] {
         function.branch_on_cast_to_label(label, from, ty);
     }
+    function.branch_on_cast_to_label(string_label, from, utf16_ty);
     function.instruction(&Instruction::Drop);
     function.branch_to_label(slow);
 
@@ -642,6 +658,8 @@ pub(crate) fn emit_packed_eq_truthy_i32(
     let from = RefType::EQREF;
     let prim_ty = schema.reference_type::<PackedPrimitive>(GcNullability::NonNullable);
     let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+    let latin1_ty = schema.reference_type::<Latin1String>(GcNullability::NonNullable);
+    let utf16_ty = schema.reference_type::<Utf16String>(GcNullability::NonNullable);
     let boxed_num_ty = schema.reference_type::<BoxedNumber>(GcNullability::NonNullable);
     let func_ty = schema.reference_type::<FunctionObject>(GcNullability::NonNullable);
 
@@ -666,9 +684,15 @@ pub(crate) fn emit_packed_eq_truthy_i32(
     labels.reverse();
 
     source.load(function);
+    let string_label = labels[2].1;
     for &(ty, label) in &labels {
-        function.branch_on_cast_to_label(label, from, ty);
+        if ty == string_ty {
+            function.branch_on_cast_to_label(label, from, latin1_ty);
+        } else {
+            function.branch_on_cast_to_label(label, from, ty);
+        }
     }
+    function.branch_on_cast_to_label(string_label, from, utf16_ty);
     // Every other JS reference (OrdinaryObject, ArrayObject, BoundFunction,
     // ArgumentsObject, SymbolValue, Map, Set, Proxy, etc.) is truthy.
     function.instruction(&Instruction::Drop);
@@ -692,11 +716,11 @@ pub(crate) fn emit_packed_eq_truthy_i32(
 
     // 2: StringValue (length != 0)
     function.instruction(&Instruction::End);
-    let _ = schema
-        .field(StringValueSchema::CODE_UNITS)
-        .read_top(GcStackReference::<StringValue>::new(), function)
-        .reference();
-    function.instruction(&Instruction::ArrayLen);
+    crate::gc_types::emit_string_length_top_i32(
+        GcStackReference::<StringValue>::new(),
+        schema,
+        function,
+    );
     function.instruction(&Instruction::I32Eqz);
     function.instruction(&Instruction::I32Eqz);
     function.branch_to_label(done);

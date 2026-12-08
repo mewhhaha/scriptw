@@ -55,7 +55,7 @@ impl FunctionBuilder<'_> {
         }
         count.store(f);
         let text =
-            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
+            crate::gc_types::Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
         count.load(f);
         cursor.store(f);
         let next32 = self.open_frame(ControlFrameKind::Loop, f);
@@ -118,7 +118,7 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Loop);
         f.instruction(&Instruction::End);
         let text =
-            crate::gc_types::StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
+            crate::gc_types::Latin1StringConstruction::allocate(s, s.reserve_gc_local(f), count, f);
         p.magnitude.load(f);
         remaining.store(f);
         count.load(f);

@@ -26,7 +26,9 @@ macro_rules! snapshot_layouts {
         }
     };
 }
-snapshot_layouts!(PropertyValue => PropertyValue, Stored => StoredValue, String => StringValue, CodeUnits => CodeUnitArray,
+snapshot_layouts!(PropertyValue => PropertyValue, Stored => StoredValue, String => StringValue,
+    Latin1String => Latin1String, Utf16String => Utf16String,
+    ByteArray => ByteArray, CodeUnits => CodeUnitArray,
     BigInt => BigIntValue, Limbs => BigIntLimbArray, Symbol => SymbolValue,
     Object => OrdinaryObject, PropertyStorage => OrdinaryPropertyStorage,
     IntrinsicStorage => IntrinsicPropertyStorage,
@@ -81,7 +83,14 @@ macro_rules! snapshot_fields {
 }
 snapshot_fields!(StoredTag => Stored, StoredValueSchema::TAG,
     StoredScalar => Stored, StoredValueSchema::SCALAR, StoredRef => Stored, StoredValueSchema::REFERENCE,
-    StringUnits => String, StringValueSchema::CODE_UNITS, BigIntSign => BigInt, BigIntValueSchema::NEGATIVE,
+    StringLength => String, StringValueSchema::LENGTH,
+    Latin1StringLength => Latin1String, Latin1StringSchema::LENGTH,
+    Latin1StringBytes => Latin1String, Latin1StringSchema::BYTES,
+    Latin1StringOffset => Latin1String, Latin1StringSchema::OFFSET,
+    Utf16StringLength => Utf16String, Utf16StringSchema::LENGTH,
+    Utf16StringUnits => Utf16String, Utf16StringSchema::UNITS,
+    Utf16StringOffset => Utf16String, Utf16StringSchema::OFFSET,
+    BigIntSign => BigInt, BigIntValueSchema::NEGATIVE,
     BigIntLimbs => BigInt, BigIntValueSchema::LIMBS,
     SymbolDescription => Symbol, SymbolValueSchema::DESCRIPTION, SymbolRegistry => Symbol, SymbolValueSchema::REGISTRY_KEY,
     ObjectPrototype => Object, OrdinaryObjectSchema::PROTOTYPE, ObjectProperties => Object, OrdinaryObjectSchema::PROPERTIES,

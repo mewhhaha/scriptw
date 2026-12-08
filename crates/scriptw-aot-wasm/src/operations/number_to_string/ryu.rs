@@ -1178,7 +1178,7 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I32Const(48));
             function.instruction(&Instruction::I32Add);
             unit.store(function);
-            let _ = crate::gc_types::StringConstruction::from_code_unit(
+            let _ = crate::gc_types::Latin1StringConstruction::from_byte(
                 schema,
                 schema.reserve_gc_local(function),
                 unit,
@@ -1304,7 +1304,7 @@ impl<'a> FunctionBuilder<'a> {
             function.instruction(&Instruction::I32Add);
         }
         count.store(function);
-        let text = crate::gc_types::StringConstruction::allocate(
+        let text = crate::gc_types::Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
             count,
@@ -1531,7 +1531,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I64Add);
         function.instruction(&Instruction::I32WrapI64);
         length.store(function);
-        let construction = crate::gc_types::StringConstruction::allocate(
+        let construction = crate::gc_types::Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
             length,

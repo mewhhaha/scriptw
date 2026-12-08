@@ -1,8 +1,7 @@
 //! Property and collection keys share content and identity hashing.
 use super::*;
 use crate::gc_types::{
-    CodeUnitArray, GcLocal, GcOperand, I64Local, StringValue, StringValueSchema, SymbolValue,
-    SymbolValueSchema,
+    GcLocal, GcOperand, I64Local, StringValue, StringValueSchema, SymbolValue, SymbolValueSchema,
 };
 
 const FNV1A_OFFSET_BASIS: i64 = -3750763034362895579;
@@ -69,52 +68,17 @@ impl FunctionBuilder<'_> {
         hash.load(f);
         f.instruction(&Instruction::I64Eqz);
         self.open_frame(ControlFrameKind::If, f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(text, s, f)
-                .reference(),
-            f,
-        );
-        let index = s.reserve_i32_local(f);
-        let count = s.reserve_i32_local(f);
-        let unit = s.reserve_i32_local(f);
-        s.array_type::<CodeUnitArray>().length(&units, s, f);
-        count.store(f);
-        f.instruction(&Instruction::I32Const(0));
-        index.store(f);
-        f.instruction(&Instruction::I64Const(FNV1A_OFFSET_BASIS));
-        hash.store(f);
-        let exit = self.open_frame(ControlFrameKind::Block, f);
-        let repeat = self.open_frame(ControlFrameKind::Loop, f);
-        index.load(f);
-        count.load(f);
-        f.instruction(&Instruction::I32GeU);
-        self.emit_branch_if_to_target(exit, f);
-        s.array_type::<CodeUnitArray>()
-            .read(&units, index, s, f)
-            .store(unit, f);
-        hash.load(f);
-        unit.load(f);
-        f.instruction(&Instruction::I64ExtendI32U);
-        f.instruction(&Instruction::I64Xor);
-        f.instruction(&Instruction::I64Const(FNV1A_PRIME));
-        f.instruction(&Instruction::I64Mul);
-        hash.store(f);
-        index.load(f);
-        f.instruction(&Instruction::I32Const(1));
-        f.instruction(&Instruction::I32Add);
-        index.store(f);
-        self.emit_branch_to_target(repeat, f);
-        self.pop_control(ControlFrameKind::Loop);
-        f.instruction(&Instruction::End);
-        self.pop_control(ControlFrameKind::Block);
-        f.instruction(&Instruction::End);
-        s.field(StringValueSchema::RAW_KEY_HASH)
-            .write(text, GcOperand::i64_local(hash), s, f);
-        s.release_i32_local(unit, f);
-        s.release_i32_local(count, f);
-        s.release_i32_local(index, f);
-        units.clear(f);
+        if let Some(base) = self.runtime_helper_base {
+            s.call_helper(
+                crate::runtime_helpers::StringRawHashArguments::new(text),
+                base,
+                f,
+            )
+            .store(hash, f);
+        } else {
+            crate::gc_types::emit_string_raw_hash_body(text, s, f);
+            hash.store(f);
+        }
         self.pop_control(ControlFrameKind::If);
         f.instruction(&Instruction::End);
     }

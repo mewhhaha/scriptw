@@ -34,7 +34,7 @@ impl ConvertedRequest {
         let program = program
             .as_struct(&*store)?
             .ok_or_else(|| abi_error("calling P is not a core struct"))?;
-        if !StructType::eq(&source.ty(&*store)?, &signature.string)
+        if !source.matches_ty(&*store, &signature.source_string)?
             || !StructType::eq(&realm.ty(&*store)?, &signature.realm)
             || !StructType::eq(&program.ty(&*store)?, &signature.program)
         {

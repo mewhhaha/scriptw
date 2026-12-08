@@ -9,14 +9,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
-            .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(input, schema, function)
-                    .reference(),
-                function,
-            );
+            .initialize(self.emit_string_code_units(input, function), function);
         let length = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         let unit = schema.reserve_i32_local(function);
@@ -106,14 +99,7 @@ impl FunctionBuilder<'_> {
         self.open_frame(ControlFrameKind::If, function);
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
-            .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(text, schema, function)
-                    .reference(),
-                function,
-            );
+            .initialize(self.emit_string_code_units(text, function), function);
         let length = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         let position = schema.reserve_i32_local(function);

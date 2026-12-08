@@ -157,7 +157,7 @@ impl<'a> FunctionBuilder<'a> {
         function.instruction(&Instruction::I32Const(48));
         function.instruction(&Instruction::I32Add);
         tens.store(function);
-        let result = crate::gc_types::StringConstruction::from_code_unit_pair(
+        let result = crate::gc_types::Latin1StringConstruction::from_byte_pair(
             schema,
             schema.reserve_gc_local(function),
             tens,
@@ -327,41 +327,21 @@ impl FormattingBuffer {
         function: &mut Function,
     ) -> crate::gc_types::GcStackReference<StringValue> {
         let length = schema.reserve_i32_local(function);
-        let index = schema.reserve_i32_local(function);
-        let unit = schema.reserve_i32_local(function);
+        let zero = schema.reserve_i32_local(function);
         schema
             .array_type::<crate::gc_types::ByteArray>()
             .length(&self.bytes, schema, function);
         length.store(function);
-        let construction = crate::gc_types::StringConstruction::allocate(
+        let construction = crate::gc_types::Latin1StringConstruction::allocate(
             schema,
             schema.reserve_gc_local(function),
             length,
             function,
         );
-        function.instruction(&Instruction::I32Const(0));
-        index.store(function);
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        length.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::BrIf(1));
-        schema
-            .array_type::<crate::gc_types::ByteArray>()
-            .read(&self.bytes, index, schema, function)
-            .store(unit, function);
-        construction.write(index, unit, schema, function);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        function.instruction(&Instruction::Br(0));
-        function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
+        zero.set_constant(0, function);
+        construction.copy_bytes_from(zero, &self.bytes, length, schema, function);
         let output = construction.publish(schema, function);
-        schema.release_i32_local(unit, function);
-        schema.release_i32_local(index, function);
+        schema.release_i32_local(zero, function);
         schema.release_i32_local(length, function);
         output
     }

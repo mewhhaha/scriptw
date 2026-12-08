@@ -53,12 +53,28 @@ impl JsonKeyFragment {
         let start = s.reserve_i32_local(f);
         start.set_constant(2, f);
         let length = s.reserve_i32_local(f);
-        prefix.load(f);
-        f.instruction(&Instruction::I32WrapI64);
+        Self::prefix_units(prefix, f);
         f.instruction(&Instruction::I32Const(2));
         f.instruction(&Instruction::I32Sub);
         length.store(f);
         Self { start, length }
+    }
+
+    /// Pushes the exact cached prefix unit count (low 31 bits of word 0).
+    pub(in crate::builtins::json) fn prefix_units(prefix: I64Local, f: &mut Function) {
+        prefix.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Const(0x7FFF_FFFF));
+        f.instruction(&Instruction::I32And);
+    }
+
+    /// Pushes `1` if every cached key fragment in this shape is pure Latin-1
+    /// (`<= 0xFF`), `0` otherwise (bit 31 of word 0).
+    pub(in crate::builtins::json) fn prefix_all_latin1(prefix: I64Local, f: &mut Function) {
+        prefix.load(f);
+        f.instruction(&Instruction::I32WrapI64);
+        f.instruction(&Instruction::I32Const(31));
+        f.instruction(&Instruction::I32ShrU);
     }
 
     pub(in crate::builtins::json) fn start(&self) -> I32Local {
@@ -187,11 +203,7 @@ impl FunctionBuilder<'_> {
                 .reference(),
             f,
         );
-        let source = s
-            .field(StringValueSchema::CODE_UNITS)
-            .read(&key, s, f)
-            .reference();
-        s.array_type::<CodeUnitArray>().length_top(source, f);
+        self.emit_string_length_i32(&key, f);
         f.instruction(&Instruction::I32Const(MAX_KEY_UNITS));
         f.instruction(&Instruction::I32GtU);
         self.emit_branch_if_to_target(reject, f);
@@ -229,13 +241,19 @@ impl FunctionBuilder<'_> {
         let offsets = s
             .reserve_gc_local(f)
             .initialize(header.publish_units(s, f), f);
+        let all_latin1 = s.reserve_i32_local(f);
+        cursor.is_latin1_i32(s, f);
+        all_latin1.store(f);
+        cursor.close(&accumulator, s, f);
         let body = s.reserve_gc_local(f).initialize(
-            s.field(StringAccumulatorSchema::UNITS)
-                .read(&accumulator, s, f)
-                .reference(),
+            StringAccumulatorCursor::publish_code_units(
+                &accumulator,
+                self.runtime_helper_base,
+                s,
+                f,
+            ),
             f,
         );
-        cursor.close(&accumulator, s, f);
         accumulator.clear(f);
         keys.clear(f);
         // For n > 0, braces and commas occupy exactly n+1 units. For an
@@ -245,7 +263,16 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Eqz);
         f.instruction(&Instruction::I32Add);
         end.store(f);
-        let words = self.emit_json_pack_key_words(&body, &offsets, count, words_needed, end, f);
+        let words = self.emit_json_pack_key_words(
+            &body,
+            &offsets,
+            count,
+            words_needed,
+            end,
+            all_latin1,
+            f,
+        );
+        s.release_i32_local(all_latin1, f);
         body.clear(f);
         offsets.clear(f);
         for local in [end, before, words_needed, i, zero, header_length, count] {
@@ -257,6 +284,8 @@ impl FunctionBuilder<'_> {
     /// Each descriptor packs the starting word index in the high 32 bits and
     /// the exact UTF-16 length in the low 32 bits. The final word of each
     /// fragment is zero-padded. All positions are bounded by MAX_CACHE_UNITS.
+    /// Word 0 packs `(count << 32) | (all_latin1 << 31) | prefix_units`.
+    #[allow(clippy::too_many_arguments)]
     fn emit_json_pack_key_words(
         &mut self,
         units: &GcLocal<CodeUnitArray>,
@@ -264,6 +293,7 @@ impl FunctionBuilder<'_> {
         count: I32Local,
         word_count: I32Local,
         prefix_units: I32Local,
+        all_latin1: I32Local,
         f: &mut Function,
     ) -> GcLocal<CompactScalarArray> {
         let s = self.runtime_schema();
@@ -283,6 +313,10 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I64Const(32));
         f.instruction(&Instruction::I64Shl);
         prefix_units.load(f);
+        all_latin1.load(f);
+        f.instruction(&Instruction::I32Const(31));
+        f.instruction(&Instruction::I32Shl);
+        f.instruction(&Instruction::I32Or);
         f.instruction(&Instruction::I64ExtendI32U);
         f.instruction(&Instruction::I64Or);
         word.store(f);

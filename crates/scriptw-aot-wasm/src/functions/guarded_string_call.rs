@@ -1,10 +1,7 @@
 //! Fixed-arity primitive String calls keep their guards and saved-operand
 //! dispatch in R. P only saves the evaluated operands and consumes the result.
 use super::*;
-use crate::gc_types::{
-    CodeUnitArray, EqRefLocal, GcIndex, ProgramInstanceLocals, StringValue, StringValueSchema,
-    ValueLocals,
-};
+use crate::gc_types::{EqRefLocal, GcIndex, ProgramInstanceLocals, StringValue, ValueLocals};
 use crate::runtime_helpers::{
     HelperParameters, LocalCall0Arguments, LocalCall1Arguments, LocalCall2Arguments,
     StringGuardedEndsWith1Arguments, StringGuardedEndsWith1Parameters,
@@ -412,26 +409,12 @@ impl FunctionBuilder<'_> {
             search.sealed_reference_or_branch::<StringValue>(s, self.local_branch_label(miss), f),
             f,
         );
-        let needle_units = s.reserve_non_null_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&needle, s, f)
-                .reference(),
-            f,
-        );
-        needle.clear(f);
-        let units = s.array_type::<CodeUnitArray>();
-        units.length(&needle_units, s, f);
+        self.emit_string_length_i32(&needle, f);
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Ne);
         self.emit_branch_if_to_target(miss, f);
-        let text = s.reserve_non_null_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(string, s, f)
-                .reference(),
-            f,
-        );
         let end = s.reserve_i32_local(f);
-        units.length(&text, s, f);
+        self.emit_string_length_i32(string, f);
         end.store(f);
         end.load(f);
         f.instruction(&Instruction::If(BlockType::Result(
@@ -441,8 +424,8 @@ impl FunctionBuilder<'_> {
         f.instruction(&Instruction::I32Const(1));
         f.instruction(&Instruction::I32Sub);
         end.store(f);
-        units.read(&text, end, s, f);
-        units.read(&needle_units, GcIndex::Constant(0), s, f);
+        self.emit_string_code_unit_at_i32(string, end, f);
+        self.emit_string_code_unit_at_i32(&needle, GcIndex::Constant(0), f);
         f.instruction(&Instruction::I32Eq);
         f.instruction(&Instruction::Else);
         f.instruction(&Instruction::I32Const(0));
@@ -453,8 +436,7 @@ impl FunctionBuilder<'_> {
         result.set_normal(result.value(), f);
         s.release_i32_local(found, f);
         s.release_i32_local(end, f);
-        text.clear(f);
-        needle_units.clear(f);
+        needle.clear(f);
         Ok(())
     }
 }

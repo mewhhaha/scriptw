@@ -221,11 +221,7 @@ impl IntlByteArrayBuilder {
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
             .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(text, schema, function)
-                    .reference(),
+                crate::gc_types::emit_ensure_string_code_units(text, None, schema, function),
                 function,
             );
         let count = schema.reserve_i32_local(function);
@@ -317,11 +313,7 @@ impl IntlByteArrayBuilder {
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
             .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(text, schema, function)
-                    .reference(),
+                crate::gc_types::emit_ensure_string_code_units(text, None, schema, function),
                 function,
             );
         let count = schema.reserve_i32_local(function);

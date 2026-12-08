@@ -1628,7 +1628,8 @@ macro_rules! runtime_helper_domain {
                     | Self::ArrayAccumulationStepValue
                     | Self::ForOfIteratorStep => Self::ArrayIteratorStepValue,
                     Self::DecimalToBinary64
-                    | Self::DateParseString => Self::StringToNumber,
+                    | Self::DateParseString
+                    | Self::StringRawHash => Self::StringToNumber,
                     Self::DateLocalString => Self::IntegerDecimalString,
                     Self::DateLocalOffset => Self::TemporalUmmAlQuraEpoch,
                     Self::ObjectDefineProperties => Self::TemporalZonedDateTimeConvert,
@@ -2101,12 +2102,19 @@ runtime_helper_domain! {
     NativeConstructorHeaderAllocate / NativeConstructorHeaderAllocateArguments / NativeConstructorHeaderAllocateParameters / "native_constructor_header_allocate" { prototype:Value,name:(Ref StringValue NonNullable),length_bits:I64,configurable:I32 } => (Ref OrdinaryObject NonNullable);
     AsciiNarrow / AsciiNarrowArguments / AsciiNarrowParameters / "ascii_narrow" { units:(Ref CodeUnitArray NonNullable),start:I32,end:I32,bytes:(Ref ByteArray NonNullable),at:I32 } => I32;
     AsciiWiden / AsciiWidenArguments / AsciiWidenParameters / "ascii_widen" { bytes:(Ref ByteArray NonNullable),start:I32,end:I32,units:(Ref CodeUnitArray NonNullable),at:I32 } => I32;
+    Latin1Widen / Latin1WidenArguments / Latin1WidenParameters / "latin1_widen" { bytes:(Ref ByteArray NonNullable),start:I32,end:I32,units:(Ref CodeUnitArray NonNullable),at:I32 } => Void;
+    EnsureStringCodeUnits / EnsureStringCodeUnitsArguments / EnsureStringCodeUnitsParameters / "ensure_string_code_units" { string:(Ref StringValue NonNullable) } => (Ref CodeUnitArray NonNullable);
+    StringRawHash / StringRawHashArguments / StringRawHashParameters / "string_raw_hash" { string:(Ref StringValue NonNullable) } => I64;
     CodeUnitFind / CodeUnitFindArguments / CodeUnitFindParameters / "code_unit_find" { units:(Ref CodeUnitArray NonNullable),start:I32,end:I32,unit:I32 } => I32;
+    Latin1Find / Latin1FindArguments / Latin1FindParameters / "latin1_find" { bytes:(Ref ByteArray NonNullable),start:I32,end:I32,byte:I32 } => I32;
     StringSplitJoin / StringSplitJoinArguments / StringSplitJoinParameters / "string_split_join" { input:(Ref StringValue NonNullable),separator:(Ref StringValue NonNullable),replacement:(Ref StringValue NonNullable),chain:(Ref PooledStringTable Nullable) } => (Ref StringValue Nullable);
     JsonPlainRun / JsonPlainRunArguments / JsonPlainRunParameters / "json_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32,target:(Ref CodeUnitArray NonNullable),at:I32 } => I32;
+    JsonPlainRunLatin1 / JsonPlainRunLatin1Arguments / JsonPlainRunLatin1Parameters / "json_plain_run_latin1" { source:(Ref ByteArray NonNullable),start:I32,end:I32,target:(Ref ByteArray NonNullable),at:I32 } => I32;
     JsonParsePlainRun / JsonParsePlainRunArguments / JsonParsePlainRunParameters / "json_parse_plain_run" { source:(Ref CodeUnitArray NonNullable),start:I32,end:I32 } => I32;
+    JsonParsePlainRunLatin1 / JsonParsePlainRunLatin1Arguments / JsonParsePlainRunLatin1Parameters / "json_parse_plain_run_latin1" { source:(Ref ByteArray NonNullable),start:I32,end:I32 } => I32;
     JsonParseEscapedString / JsonParseEscapedStringArguments / JsonParseEscapedStringParameters / "json_parse_escaped_string" { source:(Ref CodeUnitArray NonNullable),start:I32,first_backslash:I32,end:I32 } => Value;
-    CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),right:(Ref CodeUnitArray NonNullable),length:I32 } => I32;
+    CodeUnitEqual / CodeUnitEqualArguments / CodeUnitEqualParameters / "code_unit_equal" { left:(Ref CodeUnitArray NonNullable),left_start:I32,right:(Ref CodeUnitArray NonNullable),right_start:I32,length:I32 } => I32;
+    Latin1Equal / Latin1EqualArguments / Latin1EqualParameters / "latin1_equal" { left:(Ref ByteArray NonNullable),left_start:I32,right:(Ref ByteArray NonNullable),right_start:I32,length:I32 } => I32;
     PackedEqPack / PackedEqPackArguments / PackedEqPackParameters / "packed_eq_pack" { value:Value } => EqRef;
     PackedEqPackNumber / PackedEqPackNumberArguments / PackedEqPackNumberParameters / "packed_eq_pack_number" { bits:I64 } => EqRef;
     PackedEqUnpack / PackedEqUnpackArguments / PackedEqUnpackParameters / "packed_eq_unpack" { packed:EqRef } => Value;
@@ -2488,11 +2496,18 @@ impl RuntimeHelperId {
             Self::GlobalVarDeclarationInstall => HelperOwner::Runtime,
             Self::AsciiNarrow
             | Self::AsciiWiden
+            | Self::Latin1Widen
+            | Self::EnsureStringCodeUnits
+            | Self::StringRawHash
             | Self::CodeUnitEqual
+            | Self::Latin1Equal
             | Self::CodeUnitFind
+            | Self::Latin1Find
             | Self::StringSplitJoin
             | Self::JsonPlainRun
+            | Self::JsonPlainRunLatin1
             | Self::JsonParsePlainRun
+            | Self::JsonParsePlainRunLatin1
             | Self::JsonParseEscapedString
             | Self::PackedEqPack
             | Self::PackedEqPackNumber
@@ -2824,11 +2839,18 @@ impl RuntimeHelperId {
             Self::GlobalVarDeclarationInstall => true,
             Self::AsciiNarrow
             | Self::AsciiWiden
+            | Self::Latin1Widen
+            | Self::EnsureStringCodeUnits
+            | Self::StringRawHash
             | Self::CodeUnitEqual
+            | Self::Latin1Equal
             | Self::CodeUnitFind
+            | Self::Latin1Find
             | Self::StringSplitJoin
             | Self::JsonPlainRun
+            | Self::JsonPlainRunLatin1
             | Self::JsonParsePlainRun
+            | Self::JsonParsePlainRunLatin1
             | Self::JsonParseEscapedString
             | Self::PackedEqPack
             | Self::PackedEqPackNumber

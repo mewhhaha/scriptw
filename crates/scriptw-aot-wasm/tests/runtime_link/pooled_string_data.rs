@@ -168,8 +168,8 @@ fn literal_length_grows_passive_data_without_expanding_bootstrap_code() {
                 }
                 assert!(!ops.iter().any(|op|matches!(op,Operator::DataDrop{data_index:2})),"independent late property lookups retain the passive catalog");
                 let resolver = named_function_body(runtime.bytes(), "helper::pooled_string_resolve");
-                assert_eq!(array_data_initializers(&resolver), [1, 0, 0, 0],
-                    "only a cache miss constructs canonical UTF16 storage");
+                assert_eq!(array_data_initializers(&resolver), [2, 0, 0, 0],
+                    "only a cache miss constructs canonical Latin-1 or UTF-16 storage");
                 let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&resolver, 0));
                 let operators = body.get_operators_reader().unwrap().into_iter()
                     .map(Result::unwrap).collect::<Vec<_>>();
@@ -189,8 +189,8 @@ fn literal_length_grows_passive_data_without_expanding_bootstrap_code() {
                 assert_eq!(array_data_initializers(&initializer), [0, 1, 1, 0],
                     "P bootstrap copies metadata and descriptors before calling the shared eager initializer");
                 let resolver = named_function_body(&artifact.bytes, "helper::program_literal_resolve");
-                assert_eq!(array_data_initializers(&resolver), [1, 0, 0, 0],
-                    "the P resolver constructs UTF-16 storage from the program segment");
+                assert_eq!(array_data_initializers(&resolver), [2, 0, 0, 0],
+                    "the P resolver constructs Latin-1 or UTF-16 storage from the program segment");
                 let body = wasmparser::FunctionBody::new(wasmparser::BinaryReader::new(&resolver, 0));
                 let operators = body.get_operators_reader().unwrap().into_iter()
                     .map(Result::unwrap).collect::<Vec<_>>();
@@ -230,16 +230,24 @@ fn speed_literal_reads_follow_their_descriptor_slots() {
     let artifact = scriptw_aot_wasm::emit(&lower(&parsed)).unwrap();
     let images = passive_program_images(&artifact.bytes);
     let ordinal = |text: &str| {
-        let expected = text
+        const LATIN1_FLAG: u32 = 1u32 << 31;
+        let utf16_expected = text
             .encode_utf16()
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
         images[2]
             .chunks_exact(8)
             .position(|row| {
-                let at = u32::from_le_bytes(row[..4].try_into().unwrap()) as usize;
+                let encoded = u32::from_le_bytes(row[..4].try_into().unwrap());
+                let is_latin1 = (encoded & LATIN1_FLAG) != 0;
+                let at = (encoded & !LATIN1_FLAG) as usize;
                 let len = u32::from_le_bytes(row[4..].try_into().unwrap()) as usize;
-                images[0][at..at + 2 * len] == expected
+                if is_latin1 {
+                    text.is_ascii()
+                        && images[0].get(at..at + len) == Some(text.as_bytes())
+                } else {
+                    images[0].get(at..at + 2 * len) == Some(utf16_expected.as_slice())
+                }
             })
             .expect("fixture literal has an exact P descriptor") as i32
     };

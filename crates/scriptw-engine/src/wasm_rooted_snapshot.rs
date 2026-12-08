@@ -311,7 +311,7 @@ impl<'a, S: AsContextMut<Data = WasmHostState>> NativeSnapshot<'a, S> {
                 scalar,
                 reference: None,
             })
-        } else if self.has_layout(reference, L::String)? {
+        } else if self.matches_layout(reference, L::String)? {
             Ok(NativeValue {
                 tag: WasmRuntimeValueTag::String as i32,
                 scalar: 0,
@@ -399,18 +399,41 @@ impl<'a, S: AsContextMut<Data = WasmHostState>> NativeSnapshot<'a, S> {
         reference: Rooted<EqRef>,
         budget: &mut SnapshotBudget,
     ) -> Result<SnapshotString, SnapshotRejection> {
-        let units = self.required_reference(reference, F::StringUnits)?;
-        let array = self.array(units, L::CodeUnits)?;
-        let length = array.len(&*self.store).map_err(invariant)? as usize;
-        budget.read_utf16(length, |index| {
-            let WasmtimeVal::I32(unit) = array
-                .get(&mut *self.store, index as u32)
-                .map_err(invariant)?
-            else {
-                return Err(invariant("code unit is not I32"));
-            };
-            u16::try_from(unit).map_err(invariant)
-        })
+        if self.has_layout(reference, L::Latin1String)? {
+            let length = self.integer(reference, F::Latin1StringLength)?;
+            let offset = self.integer(reference, F::Latin1StringOffset)?;
+            let bytes = self.required_reference(reference, F::Latin1StringBytes)?;
+            let array = self.array(bytes, L::ByteArray)?;
+            let backing_len = array.len(&*self.store).map_err(invariant)?;
+            let (start, length) = checked_string_slice(offset, length, backing_len)?;
+            return budget.read_utf16(length, |index| {
+                let WasmtimeVal::I32(byte) = array
+                    .get(&mut *self.store, start + index as u32)
+                    .map_err(invariant)?
+                else {
+                    return Err(invariant("Latin-1 code unit is not I32"));
+                };
+                u8::try_from(byte).map(u16::from).map_err(invariant)
+            });
+        }
+        if self.has_layout(reference, L::Utf16String)? {
+            let length = self.integer(reference, F::Utf16StringLength)?;
+            let offset = self.integer(reference, F::Utf16StringOffset)?;
+            let units = self.required_reference(reference, F::Utf16StringUnits)?;
+            let array = self.array(units, L::CodeUnits)?;
+            let backing_len = array.len(&*self.store).map_err(invariant)?;
+            let (start, length) = checked_string_slice(offset, length, backing_len)?;
+            return budget.read_utf16(length, |index| {
+                let WasmtimeVal::I32(unit) = array
+                    .get(&mut *self.store, start + index as u32)
+                    .map_err(invariant)?
+                else {
+                    return Err(invariant("code unit is not I32"));
+                };
+                u16::try_from(unit).map_err(invariant)
+            });
+        }
+        Err(invariant("expected Latin1String or Utf16String"))
     }
     fn bigint(
         &mut self,
@@ -1146,7 +1169,9 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
                 let raw = keys.get(&mut *self.store, ordinal).map_err(invariant)?;
                 let key =
                     eq_reference(self.store, raw)?.ok_or_else(|| invariant("null compact key"))?;
-                self.require(key, L::String)?;
+                if !self.matches_layout(key, L::String)? {
+                    return Err(invariant("canonical String type mismatch"));
+                }
                 let key = self.string(key, budget)?;
                 let index = array_index(key.units());
                 let packed = match &payloads {
@@ -1252,6 +1277,23 @@ impl<S: AsContextMut<Data = WasmHostState>> SnapshotBackend for NativeSnapshot<'
             properties,
         })
     }
+}
+
+fn checked_string_slice(
+    offset: i64,
+    length: i64,
+    backing_len: u32,
+) -> Result<(u32, usize), SnapshotRejection> {
+    let start = u32::try_from(offset).map_err(|_| invariant("invalid String slice offset"))?;
+    let len = u32::try_from(length).map_err(|_| invariant("invalid String length"))?;
+    let end = start
+        .checked_add(len)
+        .ok_or_else(|| invariant("String slice range overflows u32"))?;
+    if end > backing_len {
+        return Err(invariant("String slice exceeds backing array length"));
+    }
+    let len = usize::try_from(len).map_err(invariant)?;
+    Ok((start, len))
 }
 
 fn array_index(units: &[u16]) -> Option<u32> {

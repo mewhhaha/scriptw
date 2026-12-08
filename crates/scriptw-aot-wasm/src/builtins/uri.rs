@@ -521,12 +521,12 @@ impl FunctionBuilder<'_> {
         let input = s
             .reserve_gc_local::<StringValue, NonNullable>(f)
             .initialize(pending.value().cast_reference::<StringValue>(s, f), f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&input, s, f)
-                .reference(),
-            f,
-        );
+        if matches!(builtin, UriBuiltin::Decode(UriCodecKind::Component)) {
+            self.emit_uri_decode_component_fast_latin1(&input, &output, exit, f)?;
+        }
+        let units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(&input, f), f);
         let length = s.reserve_i64_local(f);
         s.array_type::<CodeUnitArray>().length(&units, s, f);
         f.instruction(&Instruction::I64ExtendI32U);

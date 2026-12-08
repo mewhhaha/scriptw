@@ -11,9 +11,9 @@ use super::builtin_entry_guard::{IntrinsicMethodReadTarget, IntrinsicMethodRecei
 use super::*;
 use crate::builtins::JsonIntegerPass;
 use crate::gc_types::{
-    CodeUnitArray, FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcIndex, GcLocal,
-    GcNullability, I32Local, Nullable, ScalarValue, StringConstruction, StringValue,
-    StringValueSchema, ValueLocals,
+    ByteArray, CodeUnitArray, FunctionContextSchema, FunctionObject, FunctionObjectSchema, GcLocal,
+    GcNullability, I32Local, Latin1String, Latin1StringConstruction, Latin1StringSchema, Nullable,
+    ScalarValue, StringConstruction, StringValue, Utf16String, Utf16StringSchema, ValueLocals,
 };
 use crate::objects::{PropertyKeyLocals, ProtectedPrototypeRows};
 use crate::runtime_helpers::{
@@ -950,81 +950,169 @@ impl FunctionBuilder<'_> {
             .reserve_gc_local::<StringValue, Nullable>(function)
             .initialize_null(schema, function);
 
-        let mut prefix_slices: Vec<(GcLocal<CodeUnitArray>, I32Local)> =
-            Vec::with_capacity(pairs.len());
+        let mut prefix_lens: Vec<I32Local> = Vec::with_capacity(pairs.len());
         let offset = schema.reserve_i32_local(function);
+        let all_latin1 = schema.reserve_i32_local(function);
         offset.set_constant(0, function);
+        all_latin1.set_constant(1, function);
 
         for &(prefix, _) in pairs {
-            let units = schema.reserve_non_null_gc_local(function).initialize(
-                schema
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(prefix, schema, function)
-                    .reference(),
-                function,
-            );
             let len = schema.reserve_i32_local(function);
-            schema
-                .array_type::<CodeUnitArray>()
-                .length(&units, schema, function);
+            self.emit_string_length_i32(prefix, function);
             len.store(function);
             offset.load(function);
             len.load(function);
             function.instruction(&Instruction::I32Add);
             offset.store(function);
-            prefix_slices.push((units, len));
+            all_latin1.load(function);
+            self.emit_string_is_latin1_i32(prefix, function);
+            function.instruction(&Instruction::I32And);
+            all_latin1.store(function);
+            prefix_lens.push(len);
         }
 
-        let suffix_units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(suffix, schema, function)
-                .reference(),
-            function,
-        );
         let suffix_len = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&suffix_units, schema, function);
+        self.emit_string_length_i32(suffix, function);
         suffix_len.store(function);
         offset.load(function);
         suffix_len.load(function);
         function.instruction(&Instruction::I32Add);
         offset.store(function);
+        all_latin1.load(function);
+        self.emit_string_is_latin1_i32(suffix, function);
+        function.instruction(&Instruction::I32And);
+        all_latin1.store(function);
 
         let miss = self.open_frame(ControlFrameKind::Block, function);
         self.rarely_taken(miss, function);
 
-        // Pass 1: measure dynamic values and reject non-primitive / huge strings.
+        // Pass 1: measure dynamic values, track Latin-1 width, and reject
+        // non-primitive / huge strings.
         for &(_, val) in pairs {
-            self.emit_json_plain_measure_dynamic_value(val, offset, miss, function);
+            self.emit_json_plain_measure_dynamic_value(val, offset, all_latin1, miss, function);
         }
 
-        // Pass 2: allocate one exact `StringConstruction` and copy pieces.
-        let construction =
-            StringConstruction::allocate(schema, schema.reserve_gc_local(function), offset, function);
-        offset.set_constant(0, function);
+        // Pass 2: allocate one exact `Latin1StringConstruction` when every
+        // prefix, dynamic string, and suffix is Latin-1; otherwise UTF-16.
+        all_latin1.load(function);
+        self.open_frame(ControlFrameKind::If, function);
+        {
+            let construction = Latin1StringConstruction::allocate(
+                schema,
+                schema.reserve_gc_local(function),
+                offset,
+                function,
+            );
+            offset.set_constant(0, function);
+            let src_off = schema.reserve_i32_local(function);
 
-        for ((p_units, p_len), &(_, val)) in prefix_slices.iter().zip(pairs.iter()) {
-            construction.copy_units_from(offset, p_units, *p_len, schema, function);
-            offset.load(function);
-            p_len.load(function);
-            function.instruction(&Instruction::I32Add);
-            offset.store(function);
-            self.emit_json_plain_write_dynamic_value(&construction, offset, val, miss, function);
+            for (&p_len, &(prefix, val)) in prefix_lens.iter().zip(pairs.iter()) {
+                let p_l = schema
+                    .reserve_gc_local(function)
+                    .initialize(prefix.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+                let p_bytes = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(Latin1StringSchema::BYTES)
+                        .read(&p_l, schema, function)
+                        .reference(),
+                    function,
+                );
+                schema
+                    .field(Latin1StringSchema::OFFSET)
+                    .read(&p_l, schema, function)
+                    .store(src_off, function);
+                p_l.clear(function);
+                construction.copy_bytes_range_from(offset, &p_bytes, src_off, p_len, schema, function);
+                p_bytes.clear(function);
+                offset.load(function);
+                p_len.load(function);
+                function.instruction(&Instruction::I32Add);
+                offset.store(function);
+                self.emit_json_plain_write_dynamic_value_latin1(
+                    &construction,
+                    offset,
+                    val,
+                    miss,
+                    function,
+                );
+            }
+            let s_l = schema
+                .reserve_gc_local(function)
+                .initialize(suffix.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+            let s_bytes = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(Latin1StringSchema::BYTES)
+                    .read(&s_l, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(Latin1StringSchema::OFFSET)
+                .read(&s_l, schema, function)
+                .store(src_off, function);
+            s_l.clear(function);
+            construction.copy_bytes_range_from(
+                offset,
+                &s_bytes,
+                src_off,
+                suffix_len,
+                schema,
+                function,
+            );
+            s_bytes.clear(function);
+            schema.release_i32_local(src_off, function);
+            result.replace(construction.publish(schema, function).nullable(), function);
         }
-        construction.copy_units_from(offset, &suffix_units, suffix_len, schema, function);
-        result.replace(construction.publish(schema, function).nullable(), function);
+        function.instruction(&Instruction::Else);
+        {
+            let construction = StringConstruction::allocate(
+                schema,
+                schema.reserve_gc_local(function),
+                offset,
+                function,
+            );
+            offset.set_constant(0, function);
+
+            for (&p_len, &(prefix, val)) in prefix_lens.iter().zip(pairs.iter()) {
+                construction.copy_string_from(
+                    offset,
+                    prefix,
+                    self.runtime_helper_base,
+                    schema,
+                    function,
+                );
+                offset.load(function);
+                p_len.load(function);
+                function.instruction(&Instruction::I32Add);
+                offset.store(function);
+                self.emit_json_plain_write_dynamic_value(
+                    &construction,
+                    offset,
+                    val,
+                    miss,
+                    function,
+                );
+            }
+            construction.copy_string_from(
+                offset,
+                suffix,
+                self.runtime_helper_base,
+                schema,
+                function,
+            );
+            result.replace(construction.publish(schema, function).nullable(), function);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
 
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
 
         schema.release_i32_local(suffix_len, function);
-        suffix_units.clear(function);
-        for (p_units, p_len) in prefix_slices.into_iter().rev() {
+        for p_len in prefix_lens.into_iter().rev() {
             schema.release_i32_local(p_len, function);
-            p_units.clear(function);
         }
+        schema.release_i32_local(all_latin1, function);
         schema.release_i32_local(offset, function);
         result
     }
@@ -1136,22 +1224,13 @@ impl FunctionBuilder<'_> {
         let key_str = schema
             .reserve_non_null_gc_local(function)
             .initialize(key.cast_reference::<StringValue>(schema, function), function);
-        let key_units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&key_str, schema, function)
-                .reference(),
-            function,
-        );
         let key_len = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&key_units, schema, function);
+        self.emit_string_length_i32(&key_str, function);
         key_len.store(function);
 
         let matched = self.open_frame(ControlFrameKind::Block, function);
         for (entry_key, _) in entries {
-            self.emit_table_key_equals_i32(&key_str, &key_units, key_len, entry_key, function)?;
+            self.emit_table_key_equals_i32(&key_str, key_len, entry_key, function)?;
             self.open_frame(ControlFrameKind::If, function);
             output.set_scalar(ScalarValue::Boolean(true), function);
             self.emit_branch_to_target(matched, function);
@@ -1163,7 +1242,6 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
 
         schema.release_i32_local(key_len, function);
-        key_units.clear(function);
         key_str.clear(function);
         self.emit_branch_to_target(done, function);
 
@@ -1229,22 +1307,13 @@ impl FunctionBuilder<'_> {
         let key_str = schema
             .reserve_non_null_gc_local(function)
             .initialize(key.cast_reference::<StringValue>(schema, function), function);
-        let key_units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&key_str, schema, function)
-                .reference(),
-            function,
-        );
         let key_len = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&key_units, schema, function);
+        self.emit_string_length_i32(&key_str, function);
         key_len.store(function);
 
         let hit = self.open_frame(ControlFrameKind::Block, function);
         for (entry_key, entry_val) in entries {
-            self.emit_table_key_equals_i32(&key_str, &key_units, key_len, entry_key, function)?;
+            self.emit_table_key_equals_i32(&key_str, key_len, entry_key, function)?;
             self.open_frame(ControlFrameKind::If, function);
             self.compile_expr_to_value(entry_val, output, function)?;
             self.emit_branch_to_target(hit, function);
@@ -1256,7 +1325,6 @@ impl FunctionBuilder<'_> {
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         schema.release_i32_local(key_len, function);
-        key_units.clear(function);
         key_str.clear(function);
         self.emit_branch_to_target(done, function);
 
@@ -1359,6 +1427,7 @@ impl FunctionBuilder<'_> {
         &mut self,
         value: &ValueLocals,
         offset: I32Local,
+        all_latin1: I32Local,
         miss: ControlTarget,
         function: &mut Function,
     ) {
@@ -1373,19 +1442,13 @@ impl FunctionBuilder<'_> {
         let string = schema
             .reserve_non_null_gc_local(function)
             .initialize(value.cast_reference::<StringValue>(schema, function), function);
-        let units = schema.reserve_non_null_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
         let length = schema.reserve_i32_local(function);
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
+        self.emit_string_length_i32(&string, function);
         length.store(function);
-        units.clear(function);
+        all_latin1.load(function);
+        self.emit_string_is_latin1_i32(&string, function);
+        function.instruction(&Instruction::I32And);
+        all_latin1.store(function);
         string.clear(function);
         length.load(function);
         function.instruction(&Instruction::I32Const(MAX_INLINE_JSON_STRING_UNITS));
@@ -1454,9 +1517,9 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
     }
 
-    fn emit_json_plain_write_dynamic_value(
+    fn emit_json_plain_write_dynamic_value_latin1(
         &mut self,
-        construction: &StringConstruction,
+        construction: &Latin1StringConstruction,
         offset: I32Local,
         value: &ValueLocals,
         miss: ControlTarget,
@@ -1465,28 +1528,33 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let written = self.open_frame(ControlFrameKind::Block, function);
 
-        // String: `"` + plain UTF-16 run + `"`, branching to `miss` if any unit
-        // requires JSON escaping or surrogate handling.
+        // String: `"` + plain Latin-1 run (16B SIMD) + `"`, branching to `miss`
+        // if any byte requires JSON escaping.
         value.tag().load(function);
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        self.emit_write_ascii_bytes(construction, offset, b"\"", function);
+        self.emit_write_ascii_bytes_latin1(construction, offset, b"\"", function);
         let string = schema
-            .reserve_non_null_gc_local(function)
-            .initialize(value.cast_reference::<StringValue>(schema, function), function);
-        let units = schema.reserve_non_null_gc_local(function).initialize(
+            .reserve_gc_local(function)
+            .initialize(value.cast_reference::<Latin1String>(schema, function), function);
+        let bytes = schema.reserve_gc_local(function).initialize(
             schema
-                .field(StringValueSchema::CODE_UNITS)
+                .field(Latin1StringSchema::BYTES)
                 .read(&string, schema, function)
                 .reference(),
             function,
         );
+        let src_offset = schema.reserve_i32_local(function);
         let length = schema.reserve_i32_local(function);
         schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
-        length.store(function);
+            .field(Latin1StringSchema::OFFSET)
+            .read(&string, schema, function)
+            .store(src_offset, function);
+        schema
+            .field(Latin1StringSchema::LENGTH)
+            .read(&string, schema, function)
+            .store(length, function);
         string.clear(function);
 
         let copied = self.open_frame(ControlFrameKind::Block, function);
@@ -1495,10 +1563,19 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::I32Const(16));
             function.instruction(&Instruction::I32GeU);
             self.open_frame(ControlFrameKind::If, function);
-            let stopped =
-                construction.copy_json_plain_run(offset, &units, length, base, schema, function);
+            let stopped = construction.copy_json_plain_run_range(
+                offset,
+                &bytes,
+                src_offset,
+                length,
+                base,
+                schema,
+                function,
+            );
             stopped.load(function);
+            src_offset.load(function);
             length.load(function);
+            function.instruction(&Instruction::I32Add);
             function.instruction(&Instruction::I32Ne);
             schema.release_i32_local(stopped, function);
             self.emit_branch_if_to_target(miss, function);
@@ -1511,29 +1588,28 @@ impl FunctionBuilder<'_> {
             function.instruction(&Instruction::End);
         }
 
-        // Inline short-string scan + copy (accepts plain ASCII, Latin-1, and
-        // non-surrogate BMP 0x005d..0xd800 without helper call overhead).
-        let index = schema.reserve_i32_local(function);
-        index.set_constant(0, function);
+        let end = schema.reserve_i32_local(function);
+        src_offset.load(function);
+        length.load(function);
+        function.instruction(&Instruction::I32Add);
+        end.store(function);
         let unit = schema.reserve_i32_local(function);
         let loop_done = self.open_frame(ControlFrameKind::Block, function);
         let next = self.open_frame(ControlFrameKind::Loop, function);
-        index.load(function);
-        length.load(function);
+        src_offset.load(function);
+        end.load(function);
         function.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(loop_done, function);
         schema
-            .array_type::<CodeUnitArray>()
-            .read(&units, index, schema, function)
+            .array_type::<ByteArray>()
+            .read(&bytes, src_offset, schema, function)
             .store(unit, function);
         let clean = self.open_frame(ControlFrameKind::Block, function);
         unit.load(function);
         function.instruction(&Instruction::I32Const(0x5d));
-        function.instruction(&Instruction::I32Sub);
-        function.instruction(&Instruction::I32Const(0xd800 - 0x5d));
-        function.instruction(&Instruction::I32LtU);
+        function.instruction(&Instruction::I32GeU);
         self.emit_branch_if_to_target(clean, function);
-        self.emit_json_quote_stop_latin1(unit, miss, function);
+        self.emit_json_quote_stop_byte(unit, miss, function);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         construction.write(offset, unit, schema, function);
@@ -1541,22 +1617,251 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);
         offset.store(function);
-        index.load(function);
+        src_offset.load(function);
         function.instruction(&Instruction::I32Const(1));
         function.instruction(&Instruction::I32Add);
-        index.store(function);
+        src_offset.store(function);
         self.emit_branch_to_target(next, function);
         self.pop_control(ControlFrameKind::Loop);
         function.instruction(&Instruction::End);
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         schema.release_i32_local(unit, function);
-        schema.release_i32_local(index, function);
+        schema.release_i32_local(end, function);
 
         self.pop_control(ControlFrameKind::Block);
         function.instruction(&Instruction::End);
         schema.release_i32_local(length, function);
-        units.clear(function);
+        schema.release_i32_local(src_offset, function);
+        bytes.clear(function);
+        self.emit_write_ascii_bytes_latin1(construction, offset, b"\"", function);
+        self.emit_branch_to_target(written, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // Safe integer Number (already validated in Pass 1).
+        value.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Number.tag()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_json_integer_decimal(
+            offset,
+            value,
+            JsonIntegerPass::WriteMeasured(|at, unit, f: &mut Function| {
+                construction.write(at, unit, schema, f);
+            }),
+            miss,
+            function,
+        );
+        self.emit_branch_to_target(written, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // Boolean.
+        value.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::Boolean.tag()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        value.scalar().load(function);
+        function.instruction(&Instruction::I64Eqz);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_write_ascii_bytes_latin1(construction, offset, b"false", function);
+        function.instruction(&Instruction::Else);
+        self.emit_write_ascii_bytes_latin1(construction, offset, b"true", function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+        self.emit_branch_to_target(written, function);
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        // Null (only remaining tag admitted by Pass 1).
+        self.emit_write_ascii_bytes_latin1(construction, offset, b"null", function);
+
+        self.pop_control(ControlFrameKind::Block);
+        function.instruction(&Instruction::End);
+    }
+
+    fn emit_json_plain_write_dynamic_value(
+        &mut self,
+        construction: &StringConstruction,
+        offset: I32Local,
+        value: &ValueLocals,
+        miss: ControlTarget,
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let written = self.open_frame(ControlFrameKind::Block, function);
+
+        // String: `"` + plain run (Latin-1 or UTF-16) + `"`, branching to `miss`
+        // if any unit requires JSON escaping or surrogate handling.
+        value.tag().load(function);
+        function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String.tag()));
+        function.instruction(&Instruction::I32Eq);
+        self.open_frame(ControlFrameKind::If, function);
+        self.emit_write_ascii_bytes(construction, offset, b"\"", function);
+        let string = schema
+            .reserve_non_null_gc_local(function)
+            .initialize(value.cast_reference::<StringValue>(schema, function), function);
+        let length = schema.reserve_i32_local(function);
+        let src_offset = schema.reserve_i32_local(function);
+        let end = schema.reserve_i32_local(function);
+        let unit = schema.reserve_i32_local(function);
+        self.emit_string_length_i32(&string, function);
+        length.store(function);
+
+        self.emit_string_is_latin1_i32(&string, function);
+        self.open_frame(ControlFrameKind::If, function);
+        {
+            let l = schema
+                .reserve_gc_local(function)
+                .initialize(string.load(schema, function).cast_subtype::<Latin1String>(schema, function), function);
+            let bytes = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(Latin1StringSchema::BYTES)
+                    .read(&l, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(Latin1StringSchema::OFFSET)
+                .read(&l, schema, function)
+                .store(src_offset, function);
+            l.clear(function);
+            src_offset.load(function);
+            length.load(function);
+            function.instruction(&Instruction::I32Add);
+            end.store(function);
+            let loop_done = self.open_frame(ControlFrameKind::Block, function);
+            let next = self.open_frame(ControlFrameKind::Loop, function);
+            src_offset.load(function);
+            end.load(function);
+            function.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(loop_done, function);
+            schema
+                .array_type::<ByteArray>()
+                .read(&bytes, src_offset, schema, function)
+                .store(unit, function);
+            let clean = self.open_frame(ControlFrameKind::Block, function);
+            unit.load(function);
+            function.instruction(&Instruction::I32Const(0x5d));
+            function.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(clean, function);
+            self.emit_json_quote_stop_byte(unit, miss, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            construction.write(offset, unit, schema, function);
+            offset.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            offset.store(function);
+            src_offset.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            src_offset.store(function);
+            self.emit_branch_to_target(next, function);
+            self.pop_control(ControlFrameKind::Loop);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            bytes.clear(function);
+        }
+        function.instruction(&Instruction::Else);
+        {
+            let u = schema
+                .reserve_gc_local(function)
+                .initialize(string.load(schema, function).cast_subtype::<Utf16String>(schema, function), function);
+            let units = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(Utf16StringSchema::UNITS)
+                    .read(&u, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(Utf16StringSchema::OFFSET)
+                .read(&u, schema, function)
+                .store(src_offset, function);
+            u.clear(function);
+            src_offset.load(function);
+            length.load(function);
+            function.instruction(&Instruction::I32Add);
+            end.store(function);
+
+            let copied = self.open_frame(ControlFrameKind::Block, function);
+            if let Some(base) = self.runtime_helper_base {
+                length.load(function);
+                function.instruction(&Instruction::I32Const(16));
+                function.instruction(&Instruction::I32GeU);
+                self.open_frame(ControlFrameKind::If, function);
+                let stopped = construction.copy_json_plain_run_range(
+                    offset,
+                    &units,
+                    src_offset,
+                    length,
+                    base,
+                    schema,
+                    function,
+                );
+                stopped.load(function);
+                end.load(function);
+                function.instruction(&Instruction::I32Ne);
+                schema.release_i32_local(stopped, function);
+                self.emit_branch_if_to_target(miss, function);
+                offset.load(function);
+                length.load(function);
+                function.instruction(&Instruction::I32Add);
+                offset.store(function);
+                self.emit_branch_to_target(copied, function);
+                self.pop_control(ControlFrameKind::If);
+                function.instruction(&Instruction::End);
+            }
+
+            let loop_done = self.open_frame(ControlFrameKind::Block, function);
+            let next = self.open_frame(ControlFrameKind::Loop, function);
+            src_offset.load(function);
+            end.load(function);
+            function.instruction(&Instruction::I32GeU);
+            self.emit_branch_if_to_target(loop_done, function);
+            schema
+                .array_type::<CodeUnitArray>()
+                .read(&units, src_offset, schema, function)
+                .store(unit, function);
+            let clean = self.open_frame(ControlFrameKind::Block, function);
+            unit.load(function);
+            function.instruction(&Instruction::I32Const(0x5d));
+            function.instruction(&Instruction::I32Sub);
+            function.instruction(&Instruction::I32Const(0xd800 - 0x5d));
+            function.instruction(&Instruction::I32LtU);
+            self.emit_branch_if_to_target(clean, function);
+            self.emit_json_quote_stop_latin1(unit, miss, function);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            construction.write(offset, unit, schema, function);
+            offset.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            offset.store(function);
+            src_offset.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            src_offset.store(function);
+            self.emit_branch_to_target(next, function);
+            self.pop_control(ControlFrameKind::Loop);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            self.pop_control(ControlFrameKind::Block);
+            function.instruction(&Instruction::End);
+            units.clear(function);
+        }
+        self.pop_control(ControlFrameKind::If);
+        function.instruction(&Instruction::End);
+
+        schema.release_i32_local(unit, function);
+        schema.release_i32_local(end, function);
+        schema.release_i32_local(src_offset, function);
+        schema.release_i32_local(length, function);
+        string.clear(function);
         self.emit_write_ascii_bytes(construction, offset, b"\"", function);
         self.emit_branch_to_target(written, function);
         self.pop_control(ControlFrameKind::If);
@@ -1604,6 +1909,26 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::End);
     }
 
+    fn emit_write_ascii_bytes_latin1(
+        &self,
+        construction: &Latin1StringConstruction,
+        offset: I32Local,
+        bytes: &[u8],
+        function: &mut Function,
+    ) {
+        let schema = self.runtime_schema();
+        let unit = schema.reserve_i32_local(function);
+        for &byte in bytes {
+            unit.set_constant(i32::from(byte), function);
+            construction.write(offset, unit, schema, function);
+            offset.load(function);
+            function.instruction(&Instruction::I32Const(1));
+            function.instruction(&Instruction::I32Add);
+            offset.store(function);
+        }
+        schema.release_i32_local(unit, function);
+    }
+
     fn emit_write_ascii_bytes(
         &self,
         construction: &StringConstruction,
@@ -1627,14 +1952,12 @@ impl FunctionBuilder<'_> {
     fn emit_table_key_equals_i32(
         &self,
         key_str: &GcLocal<StringValue>,
-        key_units: &GcLocal<CodeUnitArray>,
         key_len: I32Local,
         expected: &str,
         function: &mut Function,
     ) -> Result<(), EmitError> {
         let schema = self.runtime_schema();
         let utf16 = scriptw_ir::decode_js_string_utf16(expected);
-        let array = schema.array_type::<CodeUnitArray>();
         key_len.load(function);
         function.instruction(&Instruction::I32Const(utf16.len() as i32));
         function.instruction(&Instruction::I32Eq);
@@ -1643,14 +1966,95 @@ impl FunctionBuilder<'_> {
         }
         function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
         if utf16.len() <= MAX_INLINE_TABLE_KEY_UNITS {
+            let all_latin1 = utf16.iter().all(|&u| u <= 0xFF);
+            let src_offset = schema.reserve_i32_local(function);
+            let pos = schema.reserve_i32_local(function);
+            self.emit_string_is_latin1_i32(key_str, function);
+            if all_latin1 {
+                function.likely(&Instruction::If(BlockType::Result(ValType::I32)));
+                let l = schema.reserve_gc_local(function).initialize(
+                    key_str
+                        .load(schema, function)
+                        .cast_subtype::<Latin1String>(schema, function),
+                    function,
+                );
+                let bytes = schema.reserve_gc_local(function).initialize(
+                    schema
+                        .field(Latin1StringSchema::BYTES)
+                        .read(&l, schema, function)
+                        .reference(),
+                    function,
+                );
+                schema
+                    .field(Latin1StringSchema::OFFSET)
+                    .read(&l, schema, function)
+                    .store(src_offset, function);
+                l.clear(function);
+                let byte_array = schema.array_type::<ByteArray>();
+                for (idx, &code_unit) in utf16.iter().enumerate() {
+                    let at = if idx == 0 {
+                        src_offset
+                    } else {
+                        src_offset.load(function);
+                        function.instruction(&Instruction::I32Const(idx as i32));
+                        function.instruction(&Instruction::I32Add);
+                        pos.store(function);
+                        pos
+                    };
+                    byte_array.read(&bytes, at, schema, function);
+                    function.instruction(&Instruction::I32Const(i32::from(code_unit)));
+                    function.instruction(&Instruction::I32Eq);
+                    if idx > 0 {
+                        function.instruction(&Instruction::I32And);
+                    }
+                }
+                bytes.clear(function);
+            } else {
+                function.instruction(&Instruction::If(BlockType::Result(ValType::I32)));
+                // A Latin1String can never match a key containing a >0xFF unit.
+                function.instruction(&Instruction::I32Const(0));
+            }
+            function.instruction(&Instruction::Else);
+            let u = schema.reserve_gc_local(function).initialize(
+                key_str
+                    .load(schema, function)
+                    .cast_subtype::<Utf16String>(schema, function),
+                function,
+            );
+            let units = schema.reserve_gc_local(function).initialize(
+                schema
+                    .field(Utf16StringSchema::UNITS)
+                    .read(&u, schema, function)
+                    .reference(),
+                function,
+            );
+            schema
+                .field(Utf16StringSchema::OFFSET)
+                .read(&u, schema, function)
+                .store(src_offset, function);
+            u.clear(function);
+            let unit_array = schema.array_type::<CodeUnitArray>();
             for (idx, &code_unit) in utf16.iter().enumerate() {
-                array.read(key_units, GcIndex::Constant(idx as u32), schema, function);
+                let at = if idx == 0 {
+                    src_offset
+                } else {
+                    src_offset.load(function);
+                    function.instruction(&Instruction::I32Const(idx as i32));
+                    function.instruction(&Instruction::I32Add);
+                    pos.store(function);
+                    pos
+                };
+                unit_array.read(&units, at, schema, function);
                 function.instruction(&Instruction::I32Const(i32::from(code_unit)));
                 function.instruction(&Instruction::I32Eq);
                 if idx > 0 {
                     function.instruction(&Instruction::I32And);
                 }
             }
+            units.clear(function);
+            function.instruction(&Instruction::End);
+            schema.release_i32_local(pos, function);
+            schema.release_i32_local(src_offset, function);
         } else {
             let literal = schema.reserve_non_null_gc_local(function).initialize(
                 self.emit_interned_string_reference(expected, function)?,

@@ -36,13 +36,11 @@ impl StringPool {
         let mut seen = vec![false; count as usize];
         for (ordinal, units) in self.pooled_string_initializers() {
             let slot = seen.get_mut(ordinal.ordinal() as usize).ok_or_else(error)?;
-            let end = units
-                .length
-                .checked_mul(2)
-                .and_then(|len| units.byte_offset.checked_add(len))
-                .ok_or_else(error)?;
+            let byte_len = units.byte_len().ok_or_else(error)?;
+            let end = units.byte_offset.checked_add(byte_len).ok_or_else(error)?;
             if std::mem::replace(slot, true)
-                || units.byte_offset % 2 != 0
+                || units.byte_offset >= LATIN1_LITERAL_OFFSET_FLAG
+                || (!units.is_latin1 && units.byte_offset % 2 != 0)
                 || end as usize > self.pooled_code_unit_bytes.len()
             {
                 return Err(error());
@@ -51,16 +49,23 @@ impl StringPool {
             // caller-specific tag mixing. A real zero retains its sentinel
             // meaning and may be safely recomputed by the runtime owner.
             let mut raw_hash = 14695981039346656037u64;
-            for unit in self.pooled_code_unit_bytes[units.byte_offset as usize..end as usize]
-                .chunks_exact(2)
-            {
-                raw_hash ^= u64::from(u16::from_le_bytes(unit.try_into().unwrap()));
-                raw_hash = raw_hash.wrapping_mul(1099511628211);
+            let slice = &self.pooled_code_unit_bytes[units.byte_offset as usize..end as usize];
+            if units.is_latin1 {
+                for &byte in slice {
+                    raw_hash ^= u64::from(byte);
+                    raw_hash = raw_hash.wrapping_mul(1099511628211);
+                }
+            } else {
+                for unit in slice.chunks_exact(2) {
+                    raw_hash ^= u64::from(u16::from_le_bytes(unit.try_into().unwrap()));
+                    raw_hash = raw_hash.wrapping_mul(1099511628211);
+                }
             }
+            let tagged_offset = units.tagged_offset();
             let start = ordinal.ordinal() as usize * RuntimeStringDescriptors::ROW_BYTES as usize;
             let row = &mut rows[start..start + RuntimeStringDescriptors::ROW_BYTES as usize];
             row[..8].copy_from_slice(&raw_hash.to_le_bytes());
-            row[8..12].copy_from_slice(&units.byte_offset.to_le_bytes());
+            row[8..12].copy_from_slice(&tagged_offset.to_le_bytes());
             row[12..16].copy_from_slice(&units.length.to_le_bytes());
         }
         if seen.iter().any(|present| !present) || rows.len() != length as usize {
@@ -107,14 +112,15 @@ mod tests {
         let expected = pool
             .pooled_string_initializers()
             .map(|(index, units)| {
-                (
-                    index.ordinal(),
-                    (
-                        cases[index.ordinal() as usize].1,
-                        units.byte_offset,
-                        units.length,
-                    ),
-                )
+                let (case_units, hash) = cases[index.ordinal() as usize];
+                let expected_latin1 = case_units.iter().all(|&unit| unit <= 0xFF);
+                assert_eq!(units.is_latin1(), expected_latin1);
+                let tagged_offset = units.tagged_offset();
+                assert_eq!(
+                    (tagged_offset & LATIN1_LITERAL_OFFSET_FLAG) != 0,
+                    expected_latin1
+                );
+                (index.ordinal(), (hash, tagged_offset, units.length))
             })
             .collect::<Vec<_>>();
         assert!(

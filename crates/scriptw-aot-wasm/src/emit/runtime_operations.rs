@@ -194,6 +194,119 @@ impl<'a> FunctionBuilder<'a> {
         Ok(self.finish_function(function))
     }
 
+    pub(super) fn compile_latin1_widen_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::Latin1Widen);
+        let schema = self.runtime_schema();
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::Latin1WidenParameters>(&mut function);
+        crate::gc_types::emit_latin1_widen_helper_body(&parameters, schema, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_ensure_string_code_units_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::EnsureStringCodeUnits);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::EnsureStringCodeUnitsParameters>(
+                &mut function,
+            );
+        let _ = crate::gc_types::emit_ensure_string_code_units_body(
+            &parameters.string,
+            self.runtime_helper_base,
+            schema,
+            &mut function,
+        );
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_string_raw_hash_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::StringRawHash);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::StringRawHashParameters>(&mut function);
+        crate::gc_types::emit_string_raw_hash_body(&parameters.string, schema, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_latin1_find_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::Latin1Find);
+        let schema = self.runtime_schema();
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::Latin1FindParameters>(&mut function);
+        crate::gc_types::emit_latin1_find_kernel(
+            &parameters.bytes,
+            parameters.start,
+            parameters.end,
+            parameters.byte,
+            schema,
+            &mut function,
+        );
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_json_plain_run_latin1_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::JsonPlainRunLatin1);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::JsonPlainRunLatin1Parameters>(
+                &mut function,
+            );
+        crate::gc_types::emit_json_plain_run_latin1_helper_body(&parameters, schema, &mut function);
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_json_parse_plain_run_latin1_helper(
+        &mut self,
+    ) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::JsonParsePlainRunLatin1);
+        let schema = self.runtime_schema();
+        let parameters = self
+            .helper_parameters::<crate::runtime_helpers::JsonParsePlainRunLatin1Parameters>(
+                &mut function,
+            );
+        crate::gc_types::emit_json_parse_plain_run_latin1_kernel(
+            &parameters.source,
+            parameters.start,
+            parameters.end,
+            schema,
+            &mut function,
+        );
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
+    pub(super) fn compile_latin1_equal_helper(&mut self) -> Result<Function, EmitError> {
+        let mut function = self.begin_helper_body(RuntimeHelperId::Latin1Equal);
+        let schema = self.runtime_schema();
+        let parameters =
+            self.helper_parameters::<crate::runtime_helpers::Latin1EqualParameters>(&mut function);
+        crate::gc_types::emit_latin1_equal_kernel(
+            &parameters.left,
+            parameters.left_start,
+            &parameters.right,
+            parameters.right_start,
+            parameters.length,
+            schema,
+            &mut function,
+        );
+        parameters.release(&mut function);
+        function.instruction(&Instruction::End);
+        Ok(self.finish_function(function))
+    }
+
     pub(super) fn compile_code_unit_find_helper(&mut self) -> Result<Function, EmitError> {
         let mut function = self.begin_helper_body(RuntimeHelperId::CodeUnitFind);
         let schema = self.runtime_schema();
@@ -249,7 +362,9 @@ impl<'a> FunctionBuilder<'a> {
             .helper_parameters::<crate::runtime_helpers::CodeUnitEqualParameters>(&mut function);
         crate::gc_types::emit_code_unit_equal_kernel(
             &parameters.left,
+            parameters.left_start,
             &parameters.right,
+            parameters.right_start,
             parameters.length,
             schema,
             &mut function,

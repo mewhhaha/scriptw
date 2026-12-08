@@ -111,84 +111,61 @@ impl ProgramStringDescriptorRowLocals {
 }
 
 impl StringConstruction {
-    pub(crate) fn from_program_pooled_row(
+    /// Publish a checked P literal row directly as `Latin1String` or `Utf16String`.
+    pub(crate) fn publish_program_pooled_row(
         schema: &RuntimeSchema,
-        slot: GcLocalSlot<CodeUnitArray>,
         row: &ProgramStringDescriptorRowLocals,
-        packed: bool,
         function: &mut Function,
-    ) -> Self {
-        if packed {
-            row.literal.byte_offset.load(function);
-            function.instruction(&Instruction::I32Const(0));
-            function.instruction(&Instruction::I32LtS);
-            function.unlikely(&Instruction::If(BlockType::Result(ValType::Ref(
-                schema.reference_type::<CodeUnitArray>(GcNullability::NonNullable),
-            ))));
-            Self::emit_widened_program_span(schema, &row.literal, function);
-            function.instruction(&Instruction::Else);
-        }
+    ) -> GcStackReference<StringValue> {
+        let string_ty = schema.reference_type::<StringValue>(GcNullability::NonNullable);
+        row.literal.byte_offset.load(function);
+        function.instruction(&Instruction::I32Const(0));
+        function.instruction(&Instruction::I32LtS);
+        function.likely(&Instruction::If(BlockType::Result(ValType::Ref(
+            string_ty,
+        ))));
+        row.literal.byte_offset.load(function);
+        function.instruction(&Instruction::I32Const(
+            !LATIN1_LITERAL_OFFSET_FLAG as i32,
+        ));
+        function.instruction(&Instruction::I32And);
+        row.literal.length.load(function);
+        function.instruction(&Instruction::ArrayNewData {
+            array_type_index: schema.array_type::<ByteArray>().type_index().raw(),
+            array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
+        });
+        let bytes = schema
+            .reserve_gc_local::<ByteArray, NonNullable>(function)
+            .initialize(GcStackReference::new(), function);
+        let _ = schema.struct_type::<Latin1String>().publish_bytes(
+            GcOperand::i64(0),
+            GcOperand::i32_local(row.literal.length),
+            GcOperand::i32(-1),
+            GcOperand::reference(&bytes, schema),
+            GcOperand::i32(0),
+            function,
+        );
+        bytes.clear(function);
+        function.instruction(&Instruction::Else);
         row.literal.byte_offset.load(function);
         row.literal.length.load(function);
         function.instruction(&Instruction::ArrayNewData {
             array_type_index: schema.array_type::<CodeUnitArray>().type_index().raw(),
             array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
         });
-        if packed {
-            function.instruction(&Instruction::End);
-        }
-        Self {
-            units: slot.initialize(GcStackReference::new(), function),
-        }
-    }
-
-    fn emit_widened_program_span(
-        schema: &RuntimeSchema,
-        literal: &ProgramPooledCodeUnitLocals,
-        function: &mut Function,
-    ) {
-        literal.byte_offset.load(function);
-        function.instruction(&Instruction::I32Const(!LATIN1_LITERAL_OFFSET_FLAG as i32));
-        function.instruction(&Instruction::I32And);
-        literal.length.load(function);
-        let byte_type = schema.array_type::<ImmutableByteArray>();
-        function.instruction(&Instruction::ArrayNewData {
-            array_type_index: byte_type.type_index().raw(),
-            array_data_index: crate::data::PooledCodeUnits::DATA_SEGMENT.index(),
-        });
-        let bytes = schema
-            .reserve_gc_local::<ImmutableByteArray, NonNullable>(function)
+        let units = schema
+            .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
             .initialize(GcStackReference::new(), function);
-        let units = Self::allocate(
-            schema,
-            schema.reserve_gc_local(function),
-            literal.length,
+        let _ = schema.struct_type::<Utf16String>().publish_units(
+            GcOperand::i64(0),
+            GcOperand::i32_local(row.literal.length),
+            GcOperand::i32(-1),
+            GcOperand::reference(&units, schema),
+            GcOperand::i32(0),
             function,
         );
-        let index = schema.reserve_i32_local(function);
-        let unit = schema.reserve_i32_local(function);
-        index.set_constant(0, function);
-        function.instruction(&Instruction::Block(BlockType::Empty));
-        function.instruction(&Instruction::Loop(BlockType::Empty));
-        index.load(function);
-        literal.length.load(function);
-        function.instruction(&Instruction::I32GeU);
-        function.instruction(&Instruction::BrIf(1));
-        byte_type
-            .read(&bytes, index, schema, function)
-            .store(unit, function);
-        units.write(index, unit, schema, function);
-        index.load(function);
-        function.instruction(&Instruction::I32Const(1));
-        function.instruction(&Instruction::I32Add);
-        index.store(function);
-        function.instruction(&Instruction::Br(0));
+        units.clear(function);
         function.instruction(&Instruction::End);
-        function.instruction(&Instruction::End);
-        schema.release_i32_local(unit, function);
-        schema.release_i32_local(index, function);
-        bytes.clear(function);
-        let _ = units.units.load(schema, function);
-        units.units.clear(function);
+        GcStackReference::new()
     }
 }

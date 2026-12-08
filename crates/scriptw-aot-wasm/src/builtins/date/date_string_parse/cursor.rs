@@ -17,14 +17,9 @@ impl DateParseCursor {
         function: &mut Function,
     ) -> Self {
         let schema = builder.runtime_schema();
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(source, schema, function)
-                .reference(),
-            function,
-        );
+        let units = schema
+            .reserve_gc_local(function)
+            .initialize(builder.emit_string_code_units(source, function), function);
         let cursor = Self {
             units,
             length: schema.reserve_i64_local(function),

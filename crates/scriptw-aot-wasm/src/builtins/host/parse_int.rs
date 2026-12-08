@@ -44,20 +44,9 @@ impl FunctionBuilder<'_> {
         let length = schema.reserve_i64_local(f);
         let index = schema.reserve_i64_local(f);
         let unit = schema.reserve_i64_local(f);
-        let units = schema.reserve_gc_local(f).initialize(
-            schema
-                .struct_type::<StringValue>()
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, f)
-                .reference(),
-            f,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, f);
+        self.emit_string_length_i32(&string, f);
         f.instruction(&Instruction::I64ExtendI32U);
         length.store(f);
-        units.clear(f);
         f.instruction(&Instruction::I64Const(0));
         index.store(f);
         let text = HostNumericText {

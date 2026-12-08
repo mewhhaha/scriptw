@@ -15,9 +15,10 @@ impl StringPool {
             .filter(|entry| entry.index.ordinal() >= boundary.strings)
             .collect();
         strings.sort_unstable_by(|a, b| {
-            b.code_units
-                .length
-                .cmp(&a.code_units.length)
+            a.code_units
+                .is_latin1
+                .cmp(&b.code_units.is_latin1)
+                .then_with(|| b.code_units.length.cmp(&a.code_units.length))
                 .then_with(|| a.index.ordinal().cmp(&b.index.ordinal()))
         });
         // Bound search work independently of the number of literals. Exhausting
@@ -27,25 +28,46 @@ impl StringPool {
         let mut offsets = vec![0; count as usize];
         for entry in strings {
             let start = entry.code_units.byte_offset as usize - boundary.code_unit_bytes;
-            let end = start + entry.code_units.length as usize * 2;
-            let bytes = &original[start..end];
-            let offset = match aligned_substring(&packed, bytes, &mut budget) {
-                Some(offset) => offset,
-                None => {
-                    let offset = packed.len();
-                    packed.extend_from_slice(bytes);
-                    offset
+            let byte_len = entry
+                .code_units
+                .byte_len()
+                .expect("pooled string byte length fits u32") as usize;
+            let bytes = &original[start..start + byte_len];
+            let offset = if entry.code_units.is_latin1 {
+                match unaligned_substring(&packed, bytes, &mut budget) {
+                    Some(offset) => offset,
+                    None => {
+                        let offset = packed.len();
+                        packed.extend_from_slice(bytes);
+                        offset
+                    }
+                }
+            } else {
+                match aligned_substring(&packed, bytes, &mut budget) {
+                    Some(offset) => offset,
+                    None => {
+                        if packed.len() % 2 != 0 {
+                            packed.push(0);
+                        }
+                        let offset = packed.len();
+                        packed.extend_from_slice(bytes);
+                        offset
+                    }
                 }
             };
-            offsets[(entry.index.ordinal() - boundary.strings) as usize] =
-                u32::try_from(boundary.code_unit_bytes + offset)
-                    .expect("packed UTF-16 retains the original Wasm byte domain");
+            let full_offset = u32::try_from(boundary.code_unit_bytes + offset)
+                .expect("packed literal image retains the original Wasm byte domain");
+            assert!(
+                full_offset < LATIN1_LITERAL_OFFSET_FLAG,
+                "packed literal byte offset exceeds tagged 31-bit offset domain"
+            );
+            offsets[(entry.index.ordinal() - boundary.strings) as usize] = full_offset;
         }
         if packed.len() >= original.len() {
             return;
         }
         // No code has been emitted yet. Ordinals, metadata addresses and the
-        // shared runtime prefix stay fixed; only final UTF-16 spans change.
+        // shared runtime prefix stay fixed; only final literal spans change.
         self.pooled_code_unit_bytes
             .replace_suffix(boundary.code_unit_bytes, packed);
         for entry in self.refs.program_values_mut() {
@@ -55,6 +77,17 @@ impl StringPool {
             }
         }
     }
+}
+
+fn unaligned_substring(haystack: &[u8], needle: &[u8], budget: &mut usize) -> Option<usize> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    if needle.len() > haystack.len() || haystack.len() > *budget {
+        return None;
+    }
+    *budget -= haystack.len();
+    memchr::memmem::find(haystack, needle)
 }
 
 fn aligned_substring(haystack: &[u8], needle: &[u8], budget: &mut usize) -> Option<usize> {

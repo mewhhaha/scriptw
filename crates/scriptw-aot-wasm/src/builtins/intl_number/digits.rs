@@ -494,14 +494,7 @@ impl FunctionBuilder<'_> {
         let schema = self.runtime_schema();
         let units = schema
             .reserve_gc_local::<CodeUnitArray, NonNullable>(function)
-            .initialize(
-                schema
-                    .struct_type::<StringValue>()
-                    .field(StringValueSchema::CODE_UNITS)
-                    .read(currency, schema, function)
-                    .reference(),
-                function,
-            );
+            .initialize(self.emit_string_code_units(currency, function), function);
         let length = schema.reserve_i32_local(function);
         let index = schema.reserve_i32_local(function);
         let unit = schema.reserve_i32_local(function);

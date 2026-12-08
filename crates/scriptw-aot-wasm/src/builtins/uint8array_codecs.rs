@@ -246,12 +246,9 @@ impl FunctionBuilder<'_> {
         let text = s
             .reserve_gc_local(f)
             .initialize(value.cast_reference::<StringValue>(s, f), f);
-        let units = s.reserve_gc_local(f).initialize(
-            s.field(StringValueSchema::CODE_UNITS)
-                .read(&text, s, f)
-                .reference(),
-            f,
-        );
+        let units = s
+            .reserve_gc_local(f)
+            .initialize(self.emit_string_code_units(&text, f), f);
         let length = s.reserve_i64_local(f);
         s.array_type::<CodeUnitArray>().length(&units, s, f);
         f.instruction(&Instruction::I64ExtendI32U);

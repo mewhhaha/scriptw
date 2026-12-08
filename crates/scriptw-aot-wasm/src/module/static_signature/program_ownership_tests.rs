@@ -112,7 +112,7 @@ fn program_publication_and_host_source_compilation_have_distinct_result_domains(
     assert_eq!(&host.result_types()[..5], &COMPLETION_TYPES);
     assert!(matches!(
         host.result_types()[5],
-        Gc(GcLayout::StringValue, Nullable)
+        Gc(GcLayout::Utf16String, Nullable)
     ));
     assert_eq!(host.result_types().len(), 6);
 }

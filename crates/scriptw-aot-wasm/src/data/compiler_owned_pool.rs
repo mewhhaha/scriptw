@@ -3,7 +3,7 @@ use super::*;
 use scriptw_intl::IntlDataSelection;
 use std::sync::Arc;
 
-const BUILD_PREFIX_MAGIC: &[u8; 8] = b"SCRWSP01";
+const BUILD_PREFIX_MAGIC: &[u8; 8] = b"SCRWSP02";
 
 struct PrefixReader<'a>(&'a [u8]);
 
@@ -90,12 +90,26 @@ impl CompilerOwnedPool {
         // compiler spelling and verify it against the exact original ref.
         for reference in pool.refs.values() {
             let units = &reference.code_units;
-            let start = units.byte_offset as usize;
-            let end = start + units.length as usize * 2;
-            let utf16 = pool.pooled_code_unit_bytes[start..end]
-                .chunks_exact(2)
-                .map(|word| u16::from_le_bytes([word[0], word[1]]))
-                .collect::<Vec<_>>();
+            if units.byte_offset >= LATIN1_LITERAL_OFFSET_FLAG {
+                return Err(EmitError::unsupported(
+                    "compiler prefix string offset exceeds tagged 31-bit domain",
+                ));
+            }
+            let byte_len = units
+                .byte_len()
+                .ok_or_else(|| EmitError::unsupported("compiler prefix string exceeds Wasm32"))?;
+            let end = units
+                .byte_offset
+                .checked_add(byte_len)
+                .ok_or_else(|| EmitError::unsupported("compiler prefix string exceeds Wasm32"))?;
+            if (!units.is_latin1 && units.byte_offset % 2 != 0)
+                || end as usize > pool.pooled_code_unit_bytes.len()
+            {
+                return Err(EmitError::unsupported(
+                    "compiler prefix string span exceeds its passive image",
+                ));
+            }
+            let utf16 = pool.decode_pooled_code_units(units);
             let key = scriptw_ir::encode_js_string_utf16(&utf16);
             if !pool
                 .refs
@@ -109,7 +123,7 @@ impl CompilerOwnedPool {
             let len = u32::try_from(key.len())
                 .map_err(|_| EmitError::unsupported("compiler prefix string exceeds Wasm32"))?;
             out.extend_from_slice(&reference.index.ordinal().to_le_bytes());
-            out.extend_from_slice(&units.byte_offset.to_le_bytes());
+            out.extend_from_slice(&units.tagged_offset().to_le_bytes());
             out.extend_from_slice(&units.length.to_le_bytes());
             out.extend_from_slice(&len.to_le_bytes());
             out.extend_from_slice(key.as_bytes());
@@ -223,13 +237,20 @@ impl CompilerOwnedPool {
         let mut previous = None;
         for _ in 0..boundary.strings() {
             let ordinal = reader.word()?;
-            let byte_offset = reader.word()?;
+            let tagged_offset = reader.word()?;
             let length = reader.word()?;
             let name_len = reader.word()?;
             let name = std::str::from_utf8(reader.take(name_len as usize)?).ok()?;
-            let end = byte_offset.checked_add(length.checked_mul(2)?)?;
+            let is_latin1 = (tagged_offset & LATIN1_LITERAL_OFFSET_FLAG) != 0;
+            let byte_offset = tagged_offset & !LATIN1_LITERAL_OFFSET_FLAG;
+            let byte_len = if is_latin1 {
+                length
+            } else {
+                length.checked_mul(2)?
+            };
+            let end = byte_offset.checked_add(byte_len)?;
             if ordinal >= boundary.strings()
-                || byte_offset % 2 != 0
+                || (!is_latin1 && byte_offset % 2 != 0)
                 || end as usize > utf16.len()
                 || previous.is_some_and(|previous| previous >= name)
             {
@@ -243,6 +264,7 @@ impl CompilerOwnedPool {
                     code_units: PooledCodeUnits {
                         byte_offset,
                         length,
+                        is_latin1,
                     },
                 },
             );

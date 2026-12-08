@@ -3,11 +3,10 @@
 
 use super::*;
 use crate::gc_types::{
-    ArgumentsObject, ArgumentsObjectSchema, ArrayObject, CodeUnitArray, GlobalBuiltinBacking,
+    ArgumentsObject, ArgumentsObjectSchema, ArrayObject, GlobalBuiltinBacking,
     GlobalBuiltinBackingSchema, I32Local, I64Local, IndexedTable, IntrinsicPropertyStorage,
     IntrinsicPropertyStorageSchema, ModuleNamespaceObject, ObjectPropertyStorage, PrimitiveBox,
-    PrimitiveBoxSchema, PropertyKeyConstruction, PropertyKeyTable, StringValue, StringValueSchema,
-    TypedArrayObject,
+    PrimitiveBoxSchema, PropertyKeyConstruction, PropertyKeyTable, StringValue, TypedArrayObject,
 };
 use crate::runtime_helpers::{
     HelperParameters, ObjectOwnKeysArguments, ObjectOwnKeysParameters, RuntimeHelperId,
@@ -592,24 +591,12 @@ impl FunctionBuilder<'_> {
         function.instruction(&Instruction::I32Const(WasmRuntimeValueTag::String as i32));
         function.instruction(&Instruction::I32Eq);
         self.open_frame(ControlFrameKind::If, function);
-        let string = schema.reserve_gc_local(function).initialize(
+        self.emit_string_length_top_i32(
             primitive.cast_reference::<StringValue>(schema, function),
             function,
         );
-        let units = schema.reserve_gc_local(function).initialize(
-            schema
-                .field(StringValueSchema::CODE_UNITS)
-                .read(&string, schema, function)
-                .reference(),
-            function,
-        );
-        schema
-            .array_type::<CodeUnitArray>()
-            .length(&units, schema, function);
         function.instruction(&Instruction::I64ExtendI32U);
         virtual_length.store(function);
-        units.clear(function);
-        string.clear(function);
         self.pop_control(ControlFrameKind::If);
         function.instruction(&Instruction::End);
         stored.clear(function);
